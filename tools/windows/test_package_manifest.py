@@ -51,5 +51,24 @@ class ManifestTest(unittest.TestCase):
         self.check(False)
 
 
+    def test_noncanonical_and_windows_drive_paths(self):
+        for name in ('licenses with spaces//NOTICE.txt', './licenses with spaces/NOTICE.txt',
+                     'licenses with spaces/./NOTICE.txt', 'C:/NOTICE.txt', 'C:NOTICE.txt',
+                     'licenses with spaces/NOTICE.txt.', 'licenses with spaces/NOTICE.txt '):
+            with self.subTest(path=name):
+                self.write_manifest(name)
+                self.check(False)
+
+    def test_links_are_rejected_when_supported(self):
+        link = self.root / 'linked.txt'
+        try:
+            link.symlink_to(self.data)
+        except (OSError, NotImplementedError):
+            self.skipTest('Symlink creation requires filesystem support and permissions')
+        self.check(False)
+        link.unlink()
+        self.check(True)
+
+
 if __name__ == '__main__':
     unittest.main()

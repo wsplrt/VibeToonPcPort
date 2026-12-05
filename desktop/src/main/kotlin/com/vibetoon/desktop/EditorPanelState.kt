@@ -90,12 +90,11 @@ internal enum class LayerPanelMessage { NO_PSD, LOADING, EMPTY, NO_PREVIEWABLE, 
 /** Distinguish empty/error states from loading; an invalid selection never indexes the list. */
 internal fun layerPanelMessage(hasPsd: Boolean, panel: LayerPanelState): LayerPanelMessage = when {
     !hasPsd -> LayerPanelMessage.NO_PSD
-    !panel.loaded && panel.unavailable -> LayerPanelMessage.UNAVAILABLE
+    panel.unavailable -> LayerPanelMessage.UNAVAILABLE
     !panel.loaded -> LayerPanelMessage.LOADING
     panel.layers.isEmpty() -> LayerPanelMessage.EMPTY
     panel.layers.none(::isPreviewable) -> LayerPanelMessage.NO_PREVIEWABLE
     !selectionConsistent(panel) -> LayerPanelMessage.INVALID_SELECTION
-    panel.unavailable -> LayerPanelMessage.UNAVAILABLE
     else -> LayerPanelMessage.READY
 }
 

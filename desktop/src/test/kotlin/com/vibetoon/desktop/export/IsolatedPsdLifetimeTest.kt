@@ -115,16 +115,16 @@ class IsolatedPsdLifetimeTest {
         val deps = ExportCliDependencies(loadNative = {}, readFrame = { path, index -> isolatedPsdFrame(path, index, fake) },
             export = { frames, fps, format, _ ->
                 calls++; assertEquals(1, frames.size); assertEquals(10, fps); assertEquals(ExportFormat.PNG, format)
-                ExportResult.Failure("Export failed: unsafe\n\u202E" + "x".repeat(300))
+                ExportResult.Failure("Export failed: unsafe\n\u202E" + "x".repeat(300), listOf("cleanup\nfailed"))
             })
         val stdout = ByteArrayOutputStream(); val stderr = ByteArrayOutputStream()
         val status = exportCli(arrayOf("--export-isolated=png", "--psd=in.psd", "--layer=first", "--out=out.png"),
             deps, PrintStream(stdout, true, StandardCharsets.UTF_8), PrintStream(stderr, true, StandardCharsets.UTF_8))
-        val line = stderr.toString(StandardCharsets.UTF_8).trimEnd('\r', '\n')
+        val lines = stderr.toString(StandardCharsets.UTF_8).lines().filter { it.isNotEmpty() }
         assertEquals(2, status); assertEquals(1, calls); assertEquals(1, fake.closes)
-        assertEquals("", stdout.toString(StandardCharsets.UTF_8))
-        assertTrue(line.startsWith("Export failed: unsafe\\n?")); assertTrue(line.endsWith("…"))
-        assertEquals(241, line.length); assertFalse(line.contains('\n'))
+        assertEquals("", stdout.toString(StandardCharsets.UTF_8)); assertEquals(2, lines.size)
+        assertTrue(lines[0].startsWith("Export failed: unsafe\\n?")); assertTrue(lines[0].endsWith("…"))
+        assertEquals(241, lines[0].length); assertEquals("cleanup\\nfailed", lines[1])
     }
 
     @Test fun cliSuccessRequiresClosedFrameAndSuccessfulExporter() {

@@ -38,7 +38,11 @@ internal fun exportCli(
         dependencies.loadNative()
         when (val result = dependencies.export(listOf(dependencies.readFrame(source, index)), 10, format, output)) {
             is ExportResult.Success -> { out.println("Isolated original PSD layer $layer: ${result.path} (${result.frameCount} frame); no PSD composition or preview edits"); 0 }
-            is ExportResult.Failure -> { err.println(diagnosticText(result.message)); 2 }
+            is ExportResult.Failure -> {
+                err.println(diagnosticText(result.message))
+                result.details.forEach { err.println(diagnosticText(it)) }
+                2
+            }
         }
     } catch (e: Exception) { exportErrorLines(e).forEach(err::println); 2 }
     catch (e: LinkageError) {

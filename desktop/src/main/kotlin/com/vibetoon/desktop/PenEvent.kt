@@ -6,6 +6,11 @@ internal enum class PointerKind(val wire: Int) { PEN(0), MOUSE(1), TOUCH(2) }
 
 internal enum class StrokeTool(val wire: Int) { BRUSH(0), ERASER(1) }
 
+/** Reject malformed native callbacks before mutating EDT stroke state. */
+internal fun validPointerSample(phase: Int, id: Int, pressure: Float, tiltX: Float, tiltY: Float): Boolean =
+    phase in 0..3 && id >= 0 && pressure.isFinite() && pressure in 0f..1f &&
+        tiltX.isFinite() && tiltX in -90f..90f && tiltY.isFinite() && tiltY in -90f..90f
+
 /** Coordinates are layer pixels (not screen/DIP); tilt is signed degrees, pressure is normalized. */
 internal data class PenEvent(
     val phase: PenPhase, val pointerId: Int, val kind: PointerKind, val tool: StrokeTool,

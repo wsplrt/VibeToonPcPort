@@ -157,8 +157,12 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     }
 
     private fun handleNativePointer(phase: Int, id: Int, kind: Int, eraser: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float) {
-        if (closed || failed || recovering || triangle || psdPath == null || !x.isFinite() || !y.isFinite()) return
+        if (closed || failed || recovering || triangle || psdPath == null) return
         val k = when (kind) { 0 -> PointerKind.PEN; 2 -> PointerKind.TOUCH; else -> return }
+        if (!x.isFinite() || !y.isFinite() || !validPointerSample(phase, id, pressure, tiltX, tiltY)) {
+            if (mouseDown && activeId == id && activeKind == k) cancelMouseStroke()
+            return
+        }
         if (phase == 0) {
             if (mouseDown || finishingStroke || latestLayerPanel.selecting) return
             val info = inputPreviewLayer(latestLayerPanel) ?: return
@@ -220,7 +224,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
                 }
             } catch (e: Exception) {
                 recovered = recoverAfterLoss(e)
-                failure = if (recovered) null else "Stroke failed: ${e.message}"
+                failure = if (recovered) null else "Stroke failed: ${diagnosticText(e.message)}"
                 if (!recovered && !isPreviewContextLoss(e) && !workerStrokeFailed && phase != PenPhase.DOWN) {
                     try { event.copy(phase = PenPhase.CANCEL).send(host) } catch (_: Exception) { }
                 }

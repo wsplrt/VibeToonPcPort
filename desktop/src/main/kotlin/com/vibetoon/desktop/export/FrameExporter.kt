@@ -1,5 +1,9 @@
 package com.vibetoon.desktop.export
 
+import com.vibetoon.desktop.diagnosticDetail
+import com.vibetoon.desktop.diagnosticText
+import com.vibetoon.desktop.relatedErrorLines
+
 import java.awt.Color
 import java.awt.image.BufferedImage
 import java.awt.image.IndexColorModel
@@ -24,7 +28,15 @@ import org.jcodec.containers.mp4.muxer.MP4Muxer
 internal enum class ExportFormat { PNG, ZIP, GIF, MOV }
 internal sealed interface ExportResult {
     data class Success(val path: Path, val frameCount: Int) : ExportResult
-    data class Failure(val message: String) : ExportResult
+    data class Failure(val message: String, val details: List<String> = emptyList()) : ExportResult
+}
+
+/** The original export error remains primary even if temporary-file deletion fails. */
+internal fun exportFailure(primary: Exception, deleteTemporary: () -> Unit): ExportResult.Failure {
+    val cleanup = try { deleteTemporary(); null } catch (e: Exception) { e }
+    val details = relatedErrorLines(primary, "Export accompanying error").toMutableList()
+    if (cleanup != null) details.add("Temporary export cleanup failed; file may remain: ${diagnosticDetail(cleanup)}")
+    return ExportResult.Failure("Export failed: ${diagnosticText(primary.message, primary.javaClass.simpleName)}", details)
 }
 
 /** Frames are explicit images, not implicitly a project, a timeline or a renderer capture. */
@@ -62,7 +74,9 @@ internal object FrameExporter {
             temp = null
             ExportResult.Success(target, frames.size)
         } catch (e: Exception) {
-            ExportResult.Failure("Export failed: ${e.message ?: e.javaClass.simpleName}")
+            val failedTemp = temp
+            temp = null // cleanup is attempted exactly once on this path, and failures are reported
+            exportFailure(e) { if (failedTemp != null) Files.deleteIfExists(failedTemp) }
         } finally {
             if (temp != null) try { Files.deleteIfExists(temp) } catch (_: Exception) { }
         }

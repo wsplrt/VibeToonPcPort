@@ -3,6 +3,8 @@ package com.vibetoon.desktop
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import kotlin.test.assertFalse
 
 class PenEventTest {
     private fun event(x: Float = 1f, pressure: Float = .5f, tilt: Float = 0f, radius: Float = 2f, id: Int = 4) =
@@ -12,6 +14,16 @@ class PenEventTest {
         assertEquals(listOf(0,1,2,3), PenPhase.entries.map { it.wire })
         assertEquals(listOf(0,1,2), PointerKind.entries.map { it.wire })
         assertEquals(listOf(0,1), StrokeTool.entries.map { it.wire })
+    }
+    @Test fun nativeCallbackValidationRejectsMalformedSamplesBeforeStrokeStateChanges() {
+        assertTrue(validPointerSample(0, 0, 0f, -90f, 90f))
+        assertTrue(validPointerSample(3, Int.MAX_VALUE, 1f, 0f, 0f))
+        assertFalse(validPointerSample(4, 1, 1f, 0f, 0f))
+        assertFalse(validPointerSample(0, -1, 1f, 0f, 0f))
+        assertFalse(validPointerSample(1, 1, Float.NaN, 0f, 0f))
+        assertFalse(validPointerSample(1, 1, 1.01f, 0f, 0f))
+        assertFalse(validPointerSample(1, 1, 1f, Float.NEGATIVE_INFINITY, 0f))
+        assertFalse(validPointerSample(1, 1, 1f, 0f, 91f))
     }
     @Test fun rejectsOutOfRangeAndNonFinite() {
         for (x in listOf(Float.NaN, Float.POSITIVE_INFINITY, 1_000_001f)) assertFailsWith<IllegalArgumentException> { event(x = x) }

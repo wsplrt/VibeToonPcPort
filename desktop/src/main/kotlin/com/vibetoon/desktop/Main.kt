@@ -115,6 +115,17 @@ fun main(args: Array<String>) {
                     attempts = 0
                     while (preview.frameSignature == afterMouse && attempts++ < 100) delay(100)
                     check(preview.frameSignature != afterMouse) { "Synthetic native pen route failed: ${preview.latestLayerPanel.error}" }
+                    attempts = 0
+                    while (preview.strokePending() && attempts++ < 100) delay(100)
+                    check(!preview.strokePending()) { "Synthetic pen stroke did not finish" }
+                    val beforeInvalidPen = preview.frameSignature
+                    preview.onNativePointer(0, 18, 0, 0, .5f, .5f, Float.NaN, 0f, 0f)
+                    preview.onNativePointer(2, 18, 0, 0, .5f, .5f, 1f, 0f, 0f)
+                    withContext(Dispatchers.IO) { SwingUtilities.invokeAndWait { } }
+                    check(!preview.strokePending() && preview.frameSignature == beforeInvalidPen &&
+                        preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
+                        "Malformed synthetic pointer changed preview or left a pending stroke"
+                    }
                     val beforeLoss = preview.recoveryCount
                     val beforeLossFrames = preview.framesCompleted
                     val selectedBeforeLoss = preview.latestLayerPanel.selectedIndex

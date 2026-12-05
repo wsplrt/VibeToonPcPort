@@ -42,6 +42,19 @@ class ExportEdgeTest {
             assertEquals(2, exportCli(arrayOf("--export-isolated=png", "--psd=x", "--layer=first")))
         } finally { dir.toFile().deleteRecursively() }
     }
+    @Test fun exportFailureKeepsPrimaryAndReportsTemporaryCleanupFailure() {
+        val primary = IllegalStateException("encode\nfailed")
+        primary.addSuppressed(IllegalArgumentException("stream\u2028close"))
+        var attempts = 0
+        val result = exportFailure(primary) { attempts++; throw IllegalStateException("delete failed") }
+        assertEquals(1, attempts)
+        assertEquals("Export failed: encode\\nfailed", result.message)
+        assertTrue(result.details.any { it.contains("stream?close") })
+        assertTrue(result.details.any { it.contains("Temporary export cleanup failed; file may remain") && it.contains("delete failed") })
+        assertEquals(1, primary.suppressed.size)
+        assertEquals(emptyList(), exportFailure(IllegalStateException("only")) {}.details)
+    }
+
     @Test fun gifTransparencyAndTiming() {
         val dir = Files.createTempDirectory("gif-edge")
         try {

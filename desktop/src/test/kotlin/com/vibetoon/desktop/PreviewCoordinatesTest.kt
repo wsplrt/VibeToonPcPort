@@ -15,6 +15,11 @@ class PreviewCoordinatesTest {
         assertEquals(previewLayerPoint(100f, 75f, 200, 150, 400, 300, 100, 100),
             previewLayerPoint(200f, 150f, 400, 300, 400, 300, 100, 100))
     }
+    @Test fun extremeCoordinatesNeverProduceNonFiniteLayerPoints() {
+        assertNull(previewLayerPoint(Float.MAX_VALUE, 0f, 1, 1, Int.MAX_VALUE, 1, Int.MAX_VALUE, 1))
+        val point = previewLayerPoint(Float.MAX_VALUE, 1f, 1, 1, 1, 1, 1, 1)
+        assertTrue(point == null || (point.first.isFinite() && point.second.isFinite()))
+    }
     @Test fun invalidSizesAndNanRejected() {
         assertNull(previewLayerPoint(0f, 0f, 0, 1, 1, 1, 1, 1))
         assertNull(previewLayerPoint(Float.NaN, 0f, 1, 1, 1, 1, 1, 1))
