@@ -31,6 +31,18 @@ internal sealed interface ExportResult {
     data class Failure(val message: String, val details: List<String> = emptyList()) : ExportResult
 }
 
+/** Dispose exactly once without masking the primary error, including self-suppression. */
+internal inline fun <T> withEncoderCleanup(cleanup: () -> Unit, action: () -> T): T {
+    var primary: Throwable? = null
+    try { return action() } catch (error: Throwable) { primary = error; throw error }
+    finally {
+        try { cleanup() } catch (error: Throwable) {
+            if (primary == null) throw error
+            if (primary !== error) primary.addSuppressed(error)
+        }
+    }
+}
+
 /** The original export error remains primary even if temporary-file deletion fails. */
 internal fun exportFailure(primary: Exception, deleteTemporary: () -> Unit): ExportResult.Failure {
     val cleanup = try { deleteTemporary(); null } catch (e: Exception) { e }
@@ -100,7 +112,7 @@ internal object FrameExporter {
 
     private fun writeGif(path: Path, frames: List<BufferedImage>, fps: Int) {
         val writer = ImageIO.getImageWritersByFormatName("gif").asSequence().firstOrNull() ?: error("GIF encoder unavailable")
-        try {
+        withEncoderCleanup({ writer.dispose() }) {
             ImageIO.createImageOutputStream(path.toFile()).use { output ->
                 checkNotNull(output); writer.output = output; writer.prepareWriteSequence(null)
                 for (frame in frames) {
@@ -134,7 +146,7 @@ internal object FrameExporter {
                 }
                 writer.endWriteSequence()
             }
-        } finally { writer.dispose() }
+        }
     }
 
     // Fixed 6x6x6 RGB palette, reserving index zero for transparency. GIF has

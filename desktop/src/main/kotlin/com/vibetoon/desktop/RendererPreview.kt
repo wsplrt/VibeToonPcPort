@@ -160,7 +160,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         if (closed || failed || recovering || triangle || psdPath == null) return
         val k = when (kind) { 0 -> PointerKind.PEN; 2 -> PointerKind.TOUCH; else -> return }
         if (!x.isFinite() || !y.isFinite() || !validPointerSample(phase, id, pressure, tiltX, tiltY, eraser)) {
-            if (mouseDown && activeId == id && activeKind == k) cancelMouseStroke()
+            if (shouldCancelMalformedPointer(mouseDown, activeId, activeKind, id, k)) cancelMouseStroke()
             return
         }
         if (phase == 0) {

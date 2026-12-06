@@ -6,11 +6,6 @@ import stat
 import sys
 from pathlib import Path, PurePosixPath
 
-root = Path(sys.argv[1]).resolve(strict=True)
-manifest = root / 'SHA256SUMS.txt'
-expected = {}
-case_names = set()
-
 def is_link_or_reparse(path):
     info = path.lstat()
     return (stat.S_ISLNK(info.st_mode) or
@@ -23,6 +18,16 @@ def reserved_windows_name(part):
     return stem in {'CON', 'PRN', 'AUX', 'NUL'} or stem in {
         f'{prefix}{n}' for prefix in ('COM', 'LPT') for n in '123456789¹²³'
     }
+
+# Do not silently follow a package-root link; parent paths and concurrent
+# replacement still need trusted filesystem controls.
+root_arg = Path(sys.argv[1]).absolute()
+if is_link_or_reparse(root_arg):
+    raise ValueError('Package root must not be a link or reparse point')
+root = root_arg.resolve(strict=True)
+manifest = root / 'SHA256SUMS.txt'
+expected = {}
+case_names = set()
 
 if is_link_or_reparse(manifest):
     raise ValueError('Manifest must not be a link')
@@ -42,6 +47,9 @@ for line in manifest.read_text(encoding='utf-8').splitlines():
         raise ValueError(f'Unsafe or duplicate manifest path: {name!r}')
     expected[name] = digest
     case_names.add(folded)
+if not expected:
+    raise ValueError('Package inventory is empty')
+
 # Refuse links and Windows reparse points reported by lstat. This is not a
 # race-proof verifier for attacker-controlled directories or all filesystem APIs.
 def walk_error(error):

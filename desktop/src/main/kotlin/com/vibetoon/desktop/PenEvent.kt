@@ -11,6 +11,11 @@ internal fun validPointerSample(phase: Int, id: Int, pressure: Float, tiltX: Flo
     phase in 0..3 && id >= 0 && eraser in 0..1 && pressure.isFinite() && pressure in 0f..1f &&
         tiltX.isFinite() && tiltX in -90f..90f && tiltY.isFinite() && tiltY in -90f..90f
 
+/** A bad sample can cancel only its own active pointer, never another pointer's stroke. */
+internal fun shouldCancelMalformedPointer(active: Boolean, activeId: Int, activeKind: PointerKind,
+                                          sampleId: Int, sampleKind: PointerKind): Boolean =
+    active && activeId == sampleId && activeKind == sampleKind
+
 /** Coordinates are layer pixels (not screen/DIP); tilt is signed degrees, pressure is normalized. */
 internal data class PenEvent(
     val phase: PenPhase, val pointerId: Int, val kind: PointerKind, val tool: StrokeTool,

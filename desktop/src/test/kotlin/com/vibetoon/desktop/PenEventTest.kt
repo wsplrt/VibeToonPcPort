@@ -28,6 +28,13 @@ class PenEventTest {
         assertFalse(validPointerSample(1, 1, 1f, 0f, 0f, -1))
         assertFalse(validPointerSample(1, 1, 1f, 0f, 0f, 2))
     }
+    @Test fun malformedPointerCancelsOnlyMatchingActiveStroke() {
+        assertTrue(shouldCancelMalformedPointer(true, 7, PointerKind.PEN, 7, PointerKind.PEN))
+        assertFalse(shouldCancelMalformedPointer(false, 7, PointerKind.PEN, 7, PointerKind.PEN))
+        assertFalse(shouldCancelMalformedPointer(true, 7, PointerKind.PEN, 8, PointerKind.PEN))
+        assertFalse(shouldCancelMalformedPointer(true, 7, PointerKind.PEN, 7, PointerKind.TOUCH))
+        assertFalse(shouldCancelMalformedPointer(true, 0, PointerKind.MOUSE, 0, PointerKind.PEN))
+    }
     @Test fun rejectsOutOfRangeAndNonFinite() {
         for (x in listOf(Float.NaN, Float.POSITIVE_INFINITY, 1_000_001f)) assertFailsWith<IllegalArgumentException> { event(x = x) }
         for (pressure in listOf(-.1f, 1.1f, Float.NaN)) assertFailsWith<IllegalArgumentException> { event(pressure = pressure) }

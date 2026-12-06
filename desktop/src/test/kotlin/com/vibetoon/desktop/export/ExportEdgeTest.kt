@@ -10,6 +10,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ExportEdgeTest {
@@ -42,6 +44,31 @@ class ExportEdgeTest {
             assertEquals(2, exportCli(arrayOf("--export-isolated=png", "--psd=x", "--layer=first")))
         } finally { dir.toFile().deleteRecursively() }
     }
+    @Test fun encoderDisposeDoesNotMaskPrimaryOrDuplicateCleanup() {
+        val primary = java.io.IOException("write failed")
+        val close = java.io.IOException("stream close failed")
+        val dispose = IllegalStateException("writer dispose failed")
+        var count = 0
+        val error = assertFailsWith<java.io.IOException> {
+            withEncoderCleanup({ count++; throw dispose }) {
+                primary.addSuppressed(close)
+                throw primary
+            }
+        }
+        assertSame(primary, error); assertEquals(1, count)
+        assertEquals(listOf(close, dispose), error.suppressed.toList())
+        val report = exportFailure(error) {}
+        assertTrue(report.message.contains("write failed"))
+        assertTrue(report.details.any { it.contains("stream close failed") })
+        assertTrue(report.details.any { it.contains("writer dispose failed") })
+        val only = assertFailsWith<IllegalStateException> { withEncoderCleanup({ throw dispose }) { 7 } }
+        assertSame(dispose, only)
+        val same = IllegalStateException("same")
+        assertSame(same, assertFailsWith<IllegalStateException> { withEncoderCleanup({ throw same }) { throw same } })
+        assertTrue(same.suppressed.isEmpty())
+        assertEquals(7, withEncoderCleanup({ count++ }) { 7 }); assertEquals(2, count)
+    }
+
     @Test fun exportFailureKeepsPrimaryAndReportsTemporaryCleanupFailure() {
         val primary = IllegalStateException("encode\nfailed")
         primary.addSuppressed(IllegalArgumentException("stream\u2028close"))

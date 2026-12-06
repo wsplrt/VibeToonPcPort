@@ -63,6 +63,23 @@ class ManifestTest(unittest.TestCase):
                 self.write_manifest(name)
                 self.check(False)
 
+    def test_empty_manifest_is_rejected(self):
+        self.data.unlink()
+        self.manifest.write_text('', encoding='utf-8')
+        self.check(False)
+
+    def test_root_symlink_is_rejected_when_supported(self):
+        link = self.root.parent / (self.root.name + ' root link')
+        try:
+            link.symlink_to(self.root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('Directory symlink creation requires permission')
+        try:
+            result = subprocess.run([sys.executable, str(CHECKER), str(link)], capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        finally:
+            link.unlink()
+
     def test_casefold_duplicate_is_rejected(self):
         self.write_manifest('licenses with spaces/NOTICE.txt')
         with self.manifest.open('a', encoding='utf-8') as out:

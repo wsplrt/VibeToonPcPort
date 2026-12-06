@@ -89,6 +89,24 @@ class EditorPanelStateTest {
         state.close(); assertNull(inputPreviewLayer(LayerPanelState.from(state)))
     }
 
+    @Test fun unavailableAndPendingSnapshotsNeverExposeInputOrLiveTimeline() {
+        val info = layer(1).copy(width = 4096, height = 4096, hasAlphaChannel = true, opacity = Float.NaN)
+        val state = DesktopLayerState(); assertTrue(state.open("p", listOf(info, layer(2))))
+        assertTrue(state.selectPhysicalIndex(0)); val panel = LayerPanelState.from(state)
+        assertTrue(isPreviewable(info)); assertEquals("Layer opacity: unknown · blend: norm", selectedLayerMetadata(panel)[2])
+        assertEquals("Transparency channel: present", selectedLayerMetadata(panel)[3])
+        for (blocked in listOf(panel.copy(unavailable = true), panel.copy(unavailable = true, selecting = true))) {
+            assertEquals(LayerPanelMessage.UNAVAILABLE, layerPanelMessage(true, blocked))
+            assertNull(inputPreviewLayer(blocked)); assertNull(panelNavigationTarget(true, blocked, 1))
+            assertEquals(SelectionRequest.IGNORE_UNAVAILABLE, planSelectionRequest(blocked, 1))
+            assertEquals("Preview unavailable · no timeline frames", isolatedTimelineCaption(true, blocked))
+        }
+        val pending = panel.copy(selecting = true)
+        assertNull(inputPreviewLayer(pending)); assertNull(panelNavigationTarget(true, pending, 1))
+        assertTrue(isolatedTimelineCaption(true, pending).startsWith("Previous preview:"))
+        state.close(); assertNull(LayerPanelState.from(state).timelineMarker)
+    }
+
     @Test fun snapshotGuardChecksAllPhysicalRecordsAndProperties() {
         val original = listOf(layer(4), layer(9, visible = false).copy(hasAlphaChannel = true))
         fun matches(actual: List<LayerInfo>) = matchesPhysicalLayerSnapshot(original, actual.size) { actual[it] }
