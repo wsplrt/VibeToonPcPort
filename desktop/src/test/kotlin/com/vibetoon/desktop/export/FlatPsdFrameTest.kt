@@ -6,6 +6,9 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
+import javax.imageio.ImageIO
+import kotlin.test.assertContentEquals
+import kotlin.test.assertIs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
@@ -58,6 +61,31 @@ class FlatPsdFrameTest {
             assertFails { flatPsdFrame(Path.of("x"), reader) }
             assertEquals(0, reader.decodes); assertEquals(1, reader.closes)
         }
+    }
+    @Test fun flatOpacityAndExtremeOffsetsAreClipped() {
+        val reader = Fake()
+        reader.layers = listOf(layer(0), layer(1).copy(opacity = 128f / 255f), layer(2, Int.MAX_VALUE, Int.MIN_VALUE))
+        val image = flatPsdFrame(Path.of("x"), reader)
+        // Blue has alpha 128 and layer opacity 128: source-over opaque red.
+        assertEquals(0xffbf0040.toInt(), image.getRGB(0, 0))
+        assertEquals(3, reader.decodes); assertEquals(1, reader.closes)
+    }
+    @Test fun flatGifPreservesBinaryTransparencyAndRefusesOverwrite() {
+        val reader = Fake()
+        val frame = flatPsdFrame(Path.of("fake"), reader) // second pixel remains transparent
+        val dir = Files.createTempDirectory("flat gif with spaces ")
+        try {
+            val target = dir.resolve("flat output.gif")
+            assertIs<ExportResult.Success>(FrameExporter.export(listOf(frame), 10, ExportFormat.GIF, target))
+            val decoded = ImageIO.read(target.toFile())
+            assertEquals(0, decoded.getRGB(1, 0) ushr 24)
+            assertEquals(255, decoded.getRGB(0, 0) ushr 24)
+            // Fixed 6x6x6 palette quantizes (127, 0, 128) to (102, 0, 153).
+            assertEquals(0xff660099.toInt(), decoded.getRGB(0, 0))
+            val original = Files.readAllBytes(target)
+            assertIs<ExportResult.Failure>(FrameExporter.export(listOf(frame), 10, ExportFormat.GIF, target))
+            assertContentEquals(original, Files.readAllBytes(target))
+        } finally { Files.walk(dir).use { it.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) } }
     }
     @Test fun windowsFixtureAndActualEncoders() {
         if (!System.getProperty("os.name").startsWith("Windows")) return

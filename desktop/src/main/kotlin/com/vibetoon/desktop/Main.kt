@@ -22,7 +22,17 @@ import javax.swing.SwingUtilities
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
-    if (args.any { it.startsWith("--export-isolated=") || it.startsWith("--export-flat-psd=") }) exitProcess(exportCli(args))
+    if (args.any { it.startsWith("--export-isolated=") || it.startsWith("--export-flat-psd=") }) {
+        require(args.none { it == "--preview-flat-psd" || it == "--flat-preview-smoke" }) { "Preview and export are separate modes" }
+        exitProcess(exportCli(args))
+    }
+    if (args.contains("--preview-flat-psd") || args.contains("--flat-preview-smoke")) {
+        require(args.none { it.startsWith("--layer=") } && !args.contains("--triangle")) { "Flat preview cannot be combined with --layer or triangle" }
+        val paths = args.filter { it.startsWith("--psd=") }
+        require(paths.size == 1 && paths.single().substringAfter('=').isNotBlank()) { "Flat preview requires one --psd=<path>" }
+        flatPsdPreview(paths.single().substringAfter('='), args.contains("--flat-preview-smoke"))
+        return
+    }
     application {
     val triangleSmoke = args.contains("--triangle-smoke")
     val psdSmoke = args.contains("--psd-smoke")

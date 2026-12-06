@@ -102,6 +102,7 @@ jobs:
             $descriptors = & javap -s -classpath desktop/build/classes/kotlin/main com.vibetoon.nativebridge.LayerInfo
             if (!($descriptors -match '\(ILjava/lang/String;IIIIFZIILjava/lang/String;ZZ\)V') -or !($descriptors -match '\(ILjava/lang/String;IIIIFZIILjava/lang/String;Z\)V')) { throw 'LayerInfo JNI or compatibility constructor descriptor mismatch' }
             Run 'Compose triangle and renderer smoke' { .\gradlew.bat :desktop:triangleComposeSmoke :desktop:rendererComposeSmoke :desktop:psdComposeSmoke --no-daemon }
+            Run 'Read-only flat PSD preview process smoke' { .\gradlew.bat :desktop:flatPsdPreviewSmoke --no-daemon }
             Run 'Package manifest regression tests' { python tools/windows/test_package_manifest.py }
             # Exercise the capture script's deterministic failure path without requiring a desktop.
             $captureFailure = & pwsh -NoProfile -File tools/windows/capture-preview.ps1 -Exe (Join-Path $env:RUNNER_TEMP 'missing preview.exe') -Psd 'missing.psd' -Output (Join-Path $env:RUNNER_TEMP 'unused.png') 2>&1

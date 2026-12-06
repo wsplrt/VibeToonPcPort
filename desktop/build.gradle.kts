@@ -57,3 +57,11 @@ tasks.withType<Test>().configureEach {
         environment("PATH", "${nativeDir.absolutePath};${System.getenv("PATH") ?: ""}")
     }
 }
+
+// Separate read-only flat preview smoke; does not test physical display or stylus.
+tasks.register<JavaExec>("flatPsdPreviewSmoke") {
+    dependsOn(tasks.named("classes"))
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("com.vibetoon.desktop.MainKt")
+    args("--flat-preview-smoke", "--psd=${rootProject.layout.projectDirectory.file("fixtures/psd/flat-composite.psd").asFile.absolutePath}")
+}
