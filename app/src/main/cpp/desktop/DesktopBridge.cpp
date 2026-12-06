@@ -110,3 +110,30 @@ extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_injectCo
     auto* host = from(handle); if (!host) { fail(env, "null host"); return; }
     std::string error; if (!host->injectContextLossForSmoke(error)) fail(env, error);
 }
+
+extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_textureGeneration(JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle); if (!host || !host->onOwnerThread()) { fail(env, "invalid host or owner thread"); return 0; }
+    return static_cast<jlong>(host->textureGeneration());
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_vibetoon_desktop_NativeSmoke_takeStrokePatch(JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle); if (!host || !host->onOwnerThread()) { fail(env, "invalid host or owner thread"); return nullptr; }
+    try {
+        auto data = host->takeStrokePatch();
+        if (data.empty()) return nullptr;
+        jbyteArray result = env->NewByteArray(static_cast<jsize>(data.size()));
+        if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(data.size()), reinterpret_cast<const jbyte*>(data.data()));
+        return result;
+    } catch (const std::exception& e) { fail(env, e.what()); return nullptr; }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_restoreStrokePatch(JNIEnv* env, jobject, jlong handle, jlong generation, jint x, jint y, jint w, jint h, jbyteArray bytes) {
+    auto* host = from(handle); if (!host || !bytes) { fail(env, "invalid stroke patch"); return; }
+    const jsize size = env->GetArrayLength(bytes);
+    if (size <= 0 || size > 8 * 1024 * 1024) { fail(env, "invalid stroke patch size"); return; }
+    try {
+        std::vector<unsigned char> pixels(static_cast<size_t>(size));
+        env->GetByteArrayRegion(bytes, 0, size, reinterpret_cast<jbyte*>(pixels.data()));
+        if (env->ExceptionCheck()) return;
+        std::string error;
+        if (!host->restoreStrokePatch(generation, x, y, w, h, pixels.data(), pixels.size(), error)) fail(env, error);
+    } catch (const std::exception& e) { fail(env, e.what()); }
+}

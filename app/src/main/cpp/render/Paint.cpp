@@ -839,7 +839,7 @@ bool Renderer::paintGradient(int layerId, const float* g) {
     return true;
 }
 
-bool Renderer::paintEnd(bool commit, std::vector<uint8_t>& out) {
+bool Renderer::paintEnd(bool commit, std::vector<uint8_t>& out, size_t maxUndoBytes) {
     bumpEpoch();   // текстура слоя меняется на месте: кэш эффектов устарел
     touchTex(paintLayer_);   // пакет 27: и кэш групп с этим слоем
     if (!paintActive_) return false;
@@ -859,6 +859,14 @@ bool Renderer::paintEnd(bool commit, std::vector<uint8_t>& out) {
         return false;
     }
     const size_t bytes = static_cast<size_t>(w) * h * 4;
+    // Oversized desktop strokes are cancelled before allocating the undo readback.
+    if (maxUndoBytes < 16 || bytes > (maxUndoBytes - 16) / 2) {
+        paintCopy(backupTex_, backupFbo_, layerFbo_, x, y, w, h);
+        glBindTexture(GL_TEXTURE_2D, t->second.id);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        checkGl("paintEnd budget rollback");
+        out.clear(); return false;
+    }
     out.assign(16 + bytes * 2, 0);
     const int hdr[4] = {x, y, w, h};
     for (int i = 0; i < 4; ++i)

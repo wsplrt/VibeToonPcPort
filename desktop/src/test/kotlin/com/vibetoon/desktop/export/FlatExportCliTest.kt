@@ -10,9 +10,9 @@ import kotlin.test.assertTrue
 
 class FlatExportCliTest {
     @Test fun explicitFlatModeUsesFlatReaderAndRejectsLayerOrMixedModes() {
-        var flatReads = 0; var isolatedReads = 0; var exports = 0
+        var flatReads = 0; var isolatedReads = 0; var exports = 0; var nativeLoads = 0
         val image = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
-        val deps = ExportCliDependencies(loadNative = {},
+        val deps = ExportCliDependencies(loadNative = { nativeLoads++ },
             readFrame = { _, _ -> isolatedReads++; image },
             readFlatFrame = { flatReads++; image },
             export = { frames, _, _, target -> exports++; assertEquals(image, frames.single()); ExportResult.Success(target, 1) })
@@ -27,6 +27,11 @@ class FlatExportCliTest {
             assertEquals(2, run(*base, mode))
         assertEquals(2, run(*base, "--psd=second.psd"))
         assertEquals(2, run(*base, "--export-flat-psd=gif"))
-        assertEquals(1, flatReads); assertEquals(1, exports)
+        for (format in listOf("png", "zip", "gif", "mov")) {
+            val args = arrayOf("--export-flat-psd=$format", "--psd=source with spaces.psd", "--out=result with spaces.$format")
+            assertEquals(2, run(*args, "--flat-preview-smoke"))
+            assertEquals(2, run(*args, "--out=duplicate.$format"))
+        }
+        assertEquals(1, nativeLoads); assertEquals(1, flatReads); assertEquals(1, exports)
     }
 }

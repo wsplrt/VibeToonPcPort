@@ -1,6 +1,6 @@
 package com.vibetoon.desktop
 
-/** In-memory prototype only; not connected to GL, the editor or metadata files.
+/** In-memory active texture history; not persisted to metadata files.
  * A generation identifies one particular texture, not just a reusable layer ID. */
 internal class StrokePatchHistory(private val maxBytes: Int = 16 * 1024 * 1024, private val maxEntries: Int = 128) {
     data class Target(val document: String, val layer: Int, val generation: Long, val width: Int, val height: Int)
@@ -32,7 +32,8 @@ internal class StrokePatchHistory(private val maxBytes: Int = 16 * 1024 * 1024, 
             clearEntries(); return false
         }
         // Copy before altering the chain: the caller cannot later mutate retained pixels.
-        val entry = Entry(before.x, before.y, before.width, before.height, before.rgba.copyOf(), after.rgba.copyOf())
+        val entry = try { Entry(before.x, before.y, before.width, before.height, before.rgba.copyOf(), after.rgba.copyOf()) }
+        catch (e: Throwable) { clearEntries(); throw e }
         while (entries.size > cursor) retainedBytes -= entries.removeAt(entries.lastIndex).bytes
         while (entries.isNotEmpty() && (entries.size >= maxEntries || retainedBytes.toLong() + entry.bytes > maxBytes)) {
             retainedBytes -= entries.removeAt(0).bytes; cursor--
@@ -48,8 +49,10 @@ internal class StrokePatchHistory(private val maxBytes: Int = 16 * 1024 * 1024, 
     fun move(expected: Target, redo: Boolean, restore: (Patch) -> Boolean): Boolean {
         if (expected != target || if (redo) !canRedo else !canUndo) return false
         val entry = entries[if (redo) cursor else cursor - 1]
-        val patch = Patch(entry.x, entry.y, entry.width, entry.height, (if (redo) entry.after else entry.before).copyOf())
-        val success = try { restore(patch) } catch (e: Exception) { clearEntries(); throw e }
+        val success = try {
+            val patch = Patch(entry.x, entry.y, entry.width, entry.height, (if (redo) entry.after else entry.before).copyOf())
+            restore(patch)
+        } catch (e: Throwable) { clearEntries(); throw e }
         if (!success) { clearEntries(); return false }
         if (redo) cursor++ else cursor--
         return true

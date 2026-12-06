@@ -48,6 +48,9 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         override fun paint(g: Graphics) { paintPreview(g) }
         override fun update(g: Graphics) = paint(g)
     }
+    private var historyBusy = false // EDT: excludes strokes and layer changes while restoring
+    private val strokeHistory = StrokePatchHistory() // GL worker only
+    private var historyTarget: StrokePatchHistory.Target? = null // GL worker only
     private var finishingStroke = false
     private var strokeTool = StrokeTool.BRUSH
     private var lastPoint = 0f to 0f
@@ -93,7 +96,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         val mouse = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 if (e.button != MouseEvent.BUTTON1 || closed || failed || recovering || triangle || psdPath == null ||
-                    mouseDown || finishingStroke || latestLayerPanel.selecting) return
+                    mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting) return
                 val point = pointForMouse(e) ?: return
                 val layer = inputPreviewLayer(latestLayerPanel) ?: return
                 if (point.first < 0f || point.second < 0f || point.first >= layer.width || point.second >= layer.height) return
@@ -164,7 +167,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
             return
         }
         if (phase == 0) {
-            if (mouseDown || finishingStroke || latestLayerPanel.selecting) return
+            if (mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting) return
             val info = inputPreviewLayer(latestLayerPanel) ?: return
             val image = frame ?: return
             val p = previewLayerPoint(x * canvas.width, y * canvas.height, canvas.width, canvas.height, image.width, image.height, info.width, info.height) ?: return
@@ -182,7 +185,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         }
     }
 
-    internal fun strokePending(): Boolean = mouseDown || finishingStroke || queuedPenEvents != 0
+    internal fun strokePending(): Boolean = mouseDown || finishingStroke || historyBusy || queuedPenEvents != 0
     internal fun releasePointerForSmoke() = detachPointer()
     internal fun probePointer(): Boolean = pointerAdapter != 0L && NativeSmoke.probePointerAdapter(pointerAdapter)
     internal fun syntheticMouse(x: Int, y: Int) {
@@ -220,9 +223,13 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
             try {
                 if (!workerTerminalFailure && epoch == recoveryEpoch) {
                     if (phase == PenPhase.DOWN) workerStrokeFailed = false
-                    if (!workerStrokeFailed) event.send(host)
+                    if (!workerStrokeFailed) {
+                        event.send(host)
+                        if (phase == PenPhase.UP) recordStrokePatch()
+                    }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                clearStrokeHistory()
                 recovered = recoverAfterLoss(e)
                 failure = if (recovered) null else "Stroke failed: ${diagnosticText(e.message)}"
                 if (!recovered && !isPreviewContextLoss(e) && !workerStrokeFailed && phase != PenPhase.DOWN) {
@@ -242,6 +249,61 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
                     }
                     if (phase == PenPhase.UP || phase == PenPhase.CANCEL || failure != null) finishingStroke = false
                     if (!failed) invalidateFrame()
+                }
+            }
+        }
+    }
+
+    /** Worker only. Native validates the generation again at the actual GL restore. */
+    private fun clearStrokeHistory() { strokeHistory.reset(null); historyTarget = null }
+    private fun resetStrokeHistoryForSelection() {
+        clearStrokeHistory()
+        val selected = layerState.selectedLayer ?: return
+        val doc = psdPath ?: return
+        val generation = NativeSmoke.textureGeneration(host)
+        if (generation <= 0) return
+        val target = StrokePatchHistory.Target(doc, selected.id, generation, selected.width, selected.height)
+        strokeHistory.reset(target); historyTarget = target
+    }
+    private fun recordStrokePatch() {
+        val target = historyTarget ?: return
+        val blob = NativeSmoke.takeStrokePatch(host)
+        if (NativeSmoke.textureGeneration(host) != target.generation) { clearStrokeHistory(); return }
+        if (blob == null || blob.size < 16) { strokeHistory.reset(target); return }
+        val header = java.nio.ByteBuffer.wrap(blob).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val x = header.int; val y = header.int; val w = header.int; val h = header.int
+        val bytes = if (w > 0 && h > 0) w.toLong() * h else -1L
+        if (bytes <= 0 || bytes > (blob.size - 16L) / 8 || 16L + bytes * 8 != blob.size.toLong()) {
+            strokeHistory.reset(target); return
+        }
+        val size = (bytes * 4).toInt()
+        val before = StrokePatchHistory.Patch(x, y, w, h, blob.copyOfRange(16, 16 + size))
+        val after = StrokePatchHistory.Patch(x, y, w, h, blob.copyOfRange(16 + size, blob.size))
+        strokeHistory.record(target, before, after)
+    }
+    internal fun moveStrokeHistory(redo: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed || recovering || latestLayerPanel.selecting || strokePending() || inputPreviewLayer(latestLayerPanel) == null) return
+        historyBusy = true
+        worker.execute {
+            var failure: String? = null
+            try {
+                val target = historyTarget
+                if (!workerTerminalFailure && target != null) {
+                    strokeHistory.move(target, redo) { patch ->
+                        NativeSmoke.restoreStrokePatch(host, target.generation, patch.x, patch.y, patch.width, patch.height, patch.rgba)
+                        true
+                    }
+                }
+            } catch (e: Throwable) {
+                clearStrokeHistory()
+                if (!recoverAfterLoss(e)) failure = "Stroke history failed: ${diagnosticDetail(e)}"
+            }
+            SwingUtilities.invokeLater {
+                historyBusy = false
+                if (!closed && !failed) {
+                    if (failure != null) { latestLayerPanel = latestLayerPanel.copy(error = failure); onLayersChanged?.invoke(latestLayerPanel) }
+                    invalidateFrame()
                 }
             }
         }
@@ -274,7 +336,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     /** Serialize PSD reopen/decode/upload with drawFrame; recoverable errors keep the prior selection. */
     internal fun selectLayer(index: Int) {
         check(SwingUtilities.isEventDispatchThread())
-        if (closed || failed || recovering || psdPath == null || mouseDown || finishingStroke) return
+        if (closed || failed || recovering || psdPath == null || strokePending()) return
         if (planSelectionRequest(latestLayerPanel, index) != SelectionRequest.START) return
         latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
         onLayersChanged?.invoke(latestLayerPanel)
@@ -283,7 +345,9 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
             val closeTracker = PsdCloseTracker()
             try {
                 check(host != 0L) { "Preview is still starting" }
+                clearStrokeHistory()
                 selectPsdLayer(host, psdPath, index, layerState, closeTracker)
+                resetStrokeHistoryForSelection()
                 publishLayers(LayerPanelState.from(layerState))
                 SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
             } catch (e: Throwable) {
@@ -305,6 +369,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     private fun recoverAfterLoss(e: Throwable): Boolean {
         if (!isPreviewContextLoss(e)) return false
         recovering = true
+        clearStrokeHistory()
         recoveryEpoch++ // reject input that was queued for the destroyed host
         workerStrokeFailed = true
         return try {
@@ -315,6 +380,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
             restorePsdAfterRecovery(psdPath != null, layerState.selectedIndex,
                 initial = { loadPsdLayer(host, checkNotNull(psdPath), layerIndex, layerState) },
                 selected = { selectPsdLayer(host, checkNotNull(psdPath), it, layerState) })
+            resetStrokeHistoryForSelection()
             recoveryCount++
             publishLayers(LayerPanelState.from(layerState, "Graphics context reset: unsaved preview edits were lost"))
             SwingUtilities.invokeLater {
@@ -378,6 +444,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
                     host = if (triangle) NativeSmoke.createTriangleHost(pixelWidth, pixelHeight) else NativeSmoke.createHost(pixelWidth, pixelHeight)
                     if (psdPath != null) {
                         loadPsdLayer(host, psdPath, layerIndex, layerState, closeTracker)
+                        resetStrokeHistoryForSelection()
                         publishLayers(LayerPanelState.from(layerState))
                     }
                 } else if (hostWidth != pixelWidth || hostHeight != pixelHeight) {
@@ -438,7 +505,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         worker.execute {
             try { if (host != 0L) { NativeSmoke.closeHost(host); host = 0L } }
             catch (e: Throwable) { lastError = "close: ${e.message}" }
-            finally { layerState.close(); closedLatch.countDown() }
+            finally { clearStrokeHistory(); layerState.close(); closedLatch.countDown() }
         }
         worker.shutdown()
     }

@@ -139,7 +139,7 @@ public:
     bool paintGradient(int layerId, const float* geometry);
     // Конец штриха. commit = true: в out кладутся x, y, w, h (int32 LE) и два буфера RGBA premultiplied (до, после) для Undo;
     // false - возвращает слой к состоянию до штриха. Результат true, если штрих что-то изменил.
-    bool paintEnd(bool commit, std::vector<uint8_t>& out);
+    bool paintEnd(bool commit, std::vector<uint8_t>& out, size_t maxUndoBytes = SIZE_MAX);
     // 0.4.4: выделение как маска рисования (см. PaintClipPolicy.h). key 0 - маски нет. cov - покрытие w x h (R8,
     // строка 0 - строка 0 слоя), нужен только при paintClipNeedsData; bounds - охват x0, y0, x1, y1. Только из GL-потока.
     bool paintClipNeedsData(uint64_t key) const;

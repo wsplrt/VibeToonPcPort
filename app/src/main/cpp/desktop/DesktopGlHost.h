@@ -22,6 +22,9 @@ public:
                   float tiltX, float tiltY, float radius, std::string& error);
     // Test the checked replacement path without bypassing its paint guard.
     int replaceLayerChecked(int id, int width, int height, const unsigned char* rgba, std::string& error);
+    int64_t textureGeneration() const { return generation_; }
+    std::vector<uint8_t> takeStrokePatch();
+    bool restoreStrokePatch(int64_t generation, int x, int y, int w, int h, const unsigned char* rgba, size_t size, std::string& error);
     bool copyShaderVerified(std::string& error);
     bool onOwnerThread() const;
     bool injectContextLossForSmoke(std::string& error);
@@ -46,6 +49,8 @@ private:
     bool strokeActive_ = false;
     int strokePointer_ = -1, strokeType_ = -1, strokeTool_ = -1, previewLayer_ = 0;
     bool hasPreviewLayer_ = false;
+    int64_t generation_ = 0;
+    std::vector<uint8_t> pendingPatch_;
     unsigned int triangleProgram_ = 0, triangleVao_ = 0;
     std::unique_ptr<vt::Renderer> renderer_;
     std::thread::id owner_;

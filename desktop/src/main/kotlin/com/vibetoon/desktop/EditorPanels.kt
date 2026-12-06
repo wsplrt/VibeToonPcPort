@@ -25,7 +25,7 @@ internal fun TablerIcon(path: String, description: String? = null) {
 @Composable
 internal fun EditorToolbar(tool: StrokeTool, enabled: Boolean, canUndoTool: Boolean, canRedoTool: Boolean,
                            onUndoTool: () -> Unit, onRedoTool: () -> Unit, onSaveMetadata: () -> Unit,
-                           onLoadMetadata: () -> Unit, onTool: (StrokeTool) -> Unit) {
+                           onLoadMetadata: () -> Unit, onUndoStroke: () -> Unit, onRedoStroke: () -> Unit, onTool: (StrokeTool) -> Unit) {
     Surface(color = MaterialTheme.colors.surface) {
         Column(Modifier.width(125.dp).padding(4.dp)) {
             Text("Tools · preview")
@@ -38,6 +38,8 @@ internal fun EditorToolbar(tool: StrokeTool, enabled: Boolean, canUndoTool: Bool
                     Spacer(Modifier.width(5.dp)); Text(if (choice == StrokeTool.BRUSH) "Brush" else "Eraser", color = foreground)
                 }
             }
+            Button(onClick = onUndoStroke, enabled = enabled) { Text("Undo stroke") }
+            Button(onClick = onRedoStroke, enabled = enabled) { Text("Redo stroke") }
             Button(onClick = onUndoTool, enabled = enabled && canUndoTool) { TablerIcon(EditorIcons.UNDO); Text("Undo tool") }
             Button(onClick = onRedoTool, enabled = enabled && canRedoTool) { TablerIcon(EditorIcons.REDO); Text("Redo tool") }
             Button(onClick = onSaveMetadata, enabled = enabled) { TablerIcon(EditorIcons.SAVE); Text("Save metadata") }

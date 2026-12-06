@@ -35,6 +35,19 @@ public final class PenHostSmoke {
             event(b, h, 2, 7, 0, 35, 32, .8f);
             int[] painted = b.renderHost(h);
             check(!Arrays.equals(blank, painted), "brush did not change drawFrame pixels");
+            long generation = b.textureGeneration(h);
+            byte[] patch = b.takeStrokePatch(h);
+            check(patch != null && patch.length > 16, "missing stroke patch");
+            java.nio.ByteBuffer hdr = java.nio.ByteBuffer.wrap(patch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int x = hdr.getInt(), y = hdr.getInt(), w = hdr.getInt(), height = hdr.getInt();
+            int n = w * height * 4;
+            check(n > 0 && patch.length == 16 + 2 * n, "invalid patch");
+            byte[] before = Arrays.copyOfRange(patch, 16, 16 + n);
+            byte[] after = Arrays.copyOfRange(patch, 16 + n, patch.length);
+            b.restoreStrokePatch(h, generation, x, y, w, height, before);
+            check(Arrays.equals(blank, b.renderHost(h)), "undo did not restore drawFrame pixels");
+            b.restoreStrokePatch(h, generation, x, y, w, height, after);
+            check(Arrays.equals(painted, b.renderHost(h)), "redo did not restore drawFrame pixels");
             event(b, h, 0, 8, 1, 32, 32, 1);
             event(b, h, 2, 8, 1, 32, 32, 1);
             int[] erased = b.renderHost(h);
@@ -46,6 +59,9 @@ public final class PenHostSmoke {
             rejected(() -> event(b, h, 2, 9, 0, 15, 15, 1));
             check(b.replaceLayerChecked(h, 3, 64, 64, clear) == 0, "checked replacement after stroke failed");
             check(Arrays.equals(blank, b.renderHost(h)), "replacement was not displayed");
+            rejected(() -> b.restoreStrokePatch(h, generation, x, y, w, height, after));
+            check(Arrays.equals(blank, b.renderHost(h)), "stale generation changed replacement");
+            System.out.println("Stroke patch undo/redo drawFrame and stale-generation rejection OK");
             System.out.println("Synthetic pen brush/eraser/cancel, shader backup, drawFrame pixels, GL errors, validation, isolation and owner thread OK");
         } finally { b.closeHost(h); }
         // Explicit destroy + new EGL context/renderer, not recovery of an unexpectedly lost context.

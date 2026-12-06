@@ -99,6 +99,17 @@ fun main(args: Array<String>) {
                     while (preview.framesCompleted <= beforeSettleFrames && attempts++ < 100) delay(100)
                     check(preview.framesCompleted > beforeSettleFrames) { "Preview did not redraw after mouse stroke" }
                     val afterMouse = preview.frameSignature
+                    val beforeUndoFrames = preview.framesCompleted
+                    SwingUtilities.invokeLater { preview.moveStrokeHistory(false) }
+                    attempts = 0
+                    while ((preview.framesCompleted <= beforeUndoFrames || preview.strokePending()) && attempts++ < 100) delay(100)
+                    check(preview.framesCompleted > beforeUndoFrames && preview.frameSignature == signature) { "Stroke undo did not restore drawFrame pixels" }
+                    val beforeRedoFrames = preview.framesCompleted
+                    SwingUtilities.invokeLater { preview.moveStrokeHistory(true) }
+                    attempts = 0
+                    while ((preview.framesCompleted <= beforeRedoFrames || preview.strokePending()) && attempts++ < 100) delay(100)
+                    check(preview.framesCompleted > beforeRedoFrames && preview.frameSignature == afterMouse) { "Stroke redo did not restore drawFrame pixels" }
+                    println("Synthetic mouse stroke history undo/redo drawFrame pixels OK")
                     val beforeReselectFrames = preview.framesCompleted
                     SwingUtilities.invokeLater { preview.selectLayer(target); preview.invalidateFrame() }
                     attempts = 0
@@ -324,6 +335,8 @@ fun main(args: Array<String>) {
                                 }
                             }
                         },
+                        onUndoStroke = { preview?.moveStrokeHistory(false) },
+                        onRedoStroke = { preview?.moveStrokeHistory(true) },
                         onTool = { chosen ->
                             toolHistory.sync(psdPath, preview?.latestLayerPanel ?: LayerPanelState(), tool)
                             toolHistory.change(chosen); historyVersion++

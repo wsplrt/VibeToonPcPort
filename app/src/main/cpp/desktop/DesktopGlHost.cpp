@@ -7,10 +7,20 @@
 #include "render/GlUtil.h"
 #include <sstream>
 #include <mutex>
+#include <atomic>
+#include <limits>
+#include <exception>
+#include <utility>
 #include <unordered_map>
 
 namespace {
 std::mutex displayMutex;
+std::atomic<int64_t> nextGeneration{1};
+int64_t freshGeneration() {
+    const auto value = nextGeneration.fetch_add(1);
+    if (value <= 0 || value == std::numeric_limits<int64_t>::max()) std::terminate();
+    return value;
+}
 std::unordered_map<EGLDisplay, unsigned> displayUsers;
 bool retainDisplay(EGLDisplay display) {
     std::lock_guard<std::mutex> guard(displayMutex);
@@ -108,6 +118,7 @@ bool DesktopGlHost::showLayer(int layerId, int width, int height, const unsigned
     if (!rendererInitialized_) { error = "Renderer is not initialized"; return false; }
     if (!makeCurrent(error)) return false;
     if (strokeActive_) { error = "Cannot replace layer during stroke"; return false; }
+    generation_ = freshGeneration(); pendingPatch_.clear();
     const auto lossBefore = vt::observedGlContextLosses();
     if (!renderer_->uploadHostLayer(layerId, width, height, rgba, stride)) {
         if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
@@ -123,7 +134,9 @@ bool DesktopGlHost::showLayer(int layerId, int width, int height, const unsigned
 
 int DesktopGlHost::replaceLayerChecked(int id, int width, int height, const unsigned char* rgba, std::string& error) {
     if (!rendererInitialized_ || !makeCurrent(error)) return -99;
-    return renderer_->replaceTextureChecked(id, width, height, width, height, rgba);
+    const int result = renderer_->replaceTextureChecked(id, width, height, width, height, rgba);
+    if (!strokeActive_ && hasPreviewLayer_ && id == previewLayer_) { generation_ = freshGeneration(); pendingPatch_.clear(); }
+    return result;
 }
 
 bool DesktopGlHost::copyShaderVerified(std::string& error) {
@@ -151,6 +164,7 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
     }
     const auto before = vt::observedGlErrors();
     if (phase == 0) {
+        pendingPatch_.clear();
         vt::Renderer::BrushPreset preset;
         if (!renderer_->paintBegin(previewLayer_, tool == 1 ? 2 : 0, 1.f, false, 0.9f, 0.2f, 0.2f, preset, nullptr)) {
             if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
@@ -163,17 +177,37 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
         renderer_->paintDabs(dabs, 1);
     } else {
         std::vector<uint8_t> undo;
-        const bool changed = renderer_->paintEnd(phase == 2, undo);
+        const bool changed = renderer_->paintEnd(phase == 2, undo, 16u * 1024u * 1024u + 16u);
         strokeActive_ = false; strokePointer_ = strokeType_ = strokeTool_ = -1;
         // Empty strokes may legitimately produce no changes (e.g. pressure zero/outside).
         if (phase == 2 && changed && undo.size() < 16) { error = "Invalid undo result"; return false; }
+        if (phase == 2 && changed) pendingPatch_ = std::move(undo);
     }
     const bool clean = vt::checkGl("desktop pen event") && vt::observedGlErrors() == before;
     if (!clean) {
         if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
         if (strokeActive_) { std::vector<uint8_t> unused; renderer_->paintEnd(false, unused); }
         strokeActive_ = false; strokePointer_ = strokeType_ = strokeTool_ = -1;
-        error = "GL error during pen event"; return false;
+        pendingPatch_.clear(); error = "GL error during pen event"; return false;
+    }
+    return true;
+}
+
+std::vector<uint8_t> DesktopGlHost::takeStrokePatch() {
+    if (!onOwnerThread() || contextLost_ || strokeActive_) return {};
+    std::vector<uint8_t> result; result.swap(pendingPatch_);
+    return result;
+}
+
+bool DesktopGlHost::restoreStrokePatch(int64_t generation, int x, int y, int w, int h, const unsigned char* rgba, size_t size, std::string& error) {
+    if (!rendererInitialized_ || !makeCurrent(error)) return false;
+    if (!hasPreviewLayer_ || strokeActive_ || generation == 0 || generation != generation_) { error = "Stale texture generation or active stroke"; return false; }
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || !rgba || (size % 4 != 0 || uint64_t(w) * uint64_t(h) != size / 4) || size > 8u * 1024u * 1024u) { error = "Invalid stroke patch"; return false; }
+    const auto lossBefore = vt::observedGlContextLosses();
+    if (!renderer_->paintRestore(previewLayer_, x, y, w, h, rgba)) {
+        generation_ = freshGeneration(); pendingPatch_.clear();
+        if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
+        error = "Stroke restore failed; history invalidated"; return false;
     }
     return true;
 }

@@ -29,6 +29,8 @@ class StrokePatchHistoryTest {
         val h = StrokePatchHistory(); h.reset(t); assertTrue(h.record(t, p(1), p(2)))
         assertFailsWith<IllegalStateException> { h.move(t, false) { error("failed") } }; assertFalse(h.canUndo)
         assertTrue(h.record(t, p(1), p(2)))
+        assertFailsWith<AssertionError> { h.move(t, false) { throw AssertionError("restore failed") } }; assertFalse(h.canUndo)
+        assertTrue(h.record(t, p(1), p(2)))
         assertFalse(h.record(t, p(1).copy(x = Int.MAX_VALUE), p(2))); assertFalse(h.canUndo)
         val huge = t.copy(width = Int.MAX_VALUE, height = Int.MAX_VALUE); h.reset(huge)
         val malformed = StrokePatchHistory.Patch(0, 0, 1 shl 30, 1 shl 30, ByteArray(0))
