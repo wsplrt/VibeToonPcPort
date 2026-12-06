@@ -2,11 +2,13 @@ package com.vibetoon.domain.project
 
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -69,6 +71,39 @@ class StagedZipTest {
             assertEquals(64L * 1024, Files.size(it.root.resolve("zeroes.bin")))
         }
         assertTrue(isEmpty(staging))
+    }
+    @Test fun declaredSizesAreRejectedBeforePathCreation() = temp { root, staging ->
+        val zip = root.resolve("declared size.zip")
+        archive(zip, Item("../invalid", ByteArray(17)))
+        val failure = assertFailsWith<IOException> { StagedZip.extract(zip, staging, StagedZip.Limits(bytes = 16)) }
+        assertEquals("ZIP expanded size limit exceeded", failure.message)
+        assertTrue(isEmpty(staging))
+        archive(zip, Item("../invalid", ByteArray(64 * 1024)))
+        val ratio = assertFailsWith<IOException> { StagedZip.extract(zip, staging, StagedZip.Limits(compressionRatio = 2)) }
+        assertEquals("ZIP compression ratio limit exceeded", ratio.message)
+        assertTrue(isEmpty(staging))
+    }
+    @Test fun stagingParentSymlinkIsRejectedWhereSupported() = temp { root, staging ->
+        val link = root.resolve("parent-link")
+        try { Files.createSymbolicLink(link, staging) } catch (_: UnsupportedOperationException) { return@temp }
+        catch (_: IOException) { return@temp } // Windows may not grant symlink creation to this account.
+        catch (_: SecurityException) { return@temp }
+        val zip = root.resolve("ok.zip"); archive(zip, Item("ok", byteArrayOf(1)))
+        assertFailsWith<IOException> { StagedZip.extract(zip, link) }
+        assertTrue(isEmpty(staging))
+    }
+    @Test fun noFollowCreateNewDoesNotOverwriteSymlinkTargetWhereSupported() = temp { root, _ ->
+        val target = root.resolve("target"); Files.writeString(target, "untouched")
+        val link = root.resolve("link")
+        try { Files.createSymbolicLink(link, target) } catch (_: UnsupportedOperationException) { return@temp }
+        catch (_: IOException) { return@temp }
+        catch (_: SecurityException) { return@temp }
+        // Provider contract check only; CREATE_NEW itself also rejects an existing link.
+        assertFailsWith<IOException> {
+            Files.newOutputStream(link, java.nio.file.StandardOpenOption.CREATE_NEW,
+                java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.write(1) }
+        }
+        assertEquals("untouched", Files.readString(target))
     }
     @Test fun compressionRatioComparisonDoesNotOverflow() {
         assertFalse(StagedZip.exceedsCompressionRatio(0, 0, 1))

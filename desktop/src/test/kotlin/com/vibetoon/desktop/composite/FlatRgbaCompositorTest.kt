@@ -31,4 +31,28 @@ class FlatRgbaCompositorTest {
         assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, List(1025) { layer(0, 0, rgba(0, 0, 0, 0)) }) }
         assertTrue(FlatRgbaCompositor.compose(1, 1, emptyList()).contentEquals(ByteArray(4)))
     }
+    @Test fun malformedHiddenAndOffCanvasPixelsAreRejected() {
+        val invalid = rgba(1, 0, 0, 0)
+        assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, listOf(layer(0, 0, invalid, visible = false))) }
+        assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, listOf(layer(0, 0, invalid, opacity = 0))) }
+        assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, listOf(layer(Int.MAX_VALUE, 0, invalid))) }
+        val partlyInvalid = FlatRgbaCompositor.Layer(-1, 0, 2, 1, 255, true, rgba(1, 0, 0, 0, 0, 0, 0, 0))
+        assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, listOf(partlyInvalid)) }
+    }
+    @Test fun budgetCountsHiddenLayersAndRepeatedBuffers() {
+        val buffer = ByteArray(2048 * 2048 * 4)
+        val layer = FlatRgbaCompositor.Layer(0, 0, 2048, 2048, 255, false, buffer)
+        // Eight references plus the output exceed 128 MiB; reject before scanning or allocating output.
+        assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, List(8) { layer }) }
+    }
+    @Test fun transparentAndPartialLayersPreserveInputAndPremultipliedBounds() {
+        val back = rgba(30, 10, 0, 64)
+        val front = rgba(0, 40, 60, 100)
+        val result = FlatRgbaCompositor.compose(1, 1, listOf(layer(0, 0, back), layer(0, 0, front)))
+        assertContentEquals(rgba(18, 46, 60, 139), result)
+        assertContentEquals(rgba(30, 10, 0, 64), back)
+        assertContentEquals(rgba(0, 40, 60, 100), front)
+        assertTrue((0..2).all { (result[it].toInt() and 255) <= (result[3].toInt() and 255) })
+        assertContentEquals(back, FlatRgbaCompositor.compose(1, 1, listOf(layer(0, 0, back), layer(0, 0, rgba(0, 0, 0, 0)))))
+    }
 }

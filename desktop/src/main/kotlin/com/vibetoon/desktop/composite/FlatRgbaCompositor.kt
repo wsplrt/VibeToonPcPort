@@ -4,7 +4,12 @@ package com.vibetoon.desktop.composite
  * Experimental in-memory primitive for caller-supplied flat, normal-blend layers.
  * This is NOT a PSD compositor: PSD masks, groups, clipping, blend modes and
  * document metadata are not represented. Do not use it as a PSD preview/export.
- * Inputs are caller-owned and must not be mutated during this synchronous call.
+ * Inputs and list are caller-owned and must not be mutated during this synchronous call.
+ * Every pixel (including hidden or clipped pixels) must be valid premultiplied RGBA.
+ * The 128 MiB logical budget counts the output and every supplied layer buffer, even
+ * hidden layers and repeated references. It excludes the caller's other allocations,
+ * JVM overhead and any downstream image/texture copies; it is not a process memory cap.
+ * Rounding is nearest integer for each 8-bit multiplication, not color-managed.
  */
 internal object FlatRgbaCompositor {
     private const val MAX_SIDE = 4096
@@ -30,6 +35,16 @@ internal object FlatRgbaCompositor {
             require(size <= MAX_TOTAL_BYTES - total) { "Composite memory budget exceeded" }
             total += size
         }
+        // Validate the entire input before output allocation, not just visible pixels.
+        // This keeps malformed hidden/off-canvas content from being silently accepted.
+        for (layer in layers) {
+            val rgba = layer.rgba
+            for (i in rgba.indices step 4) {
+                val a = rgba[i + 3].toInt() and 255
+                require((rgba[i].toInt() and 255) <= a && (rgba[i + 1].toInt() and 255) <= a &&
+                    (rgba[i + 2].toInt() and 255) <= a) { "RGBA must be premultiplied" }
+            }
+        }
         val out = ByteArray(canvasBytes.toInt())
         fun mul(a: Int, b: Int) = (a * b + 127) / 255
         for (layer in layers) {
@@ -46,7 +61,6 @@ internal object FlatRgbaCompositor {
                 val inv = 255 - sa
                 for (channel in 0..2) {
                     val color = layer.rgba[src + channel].toInt() and 255
-                    require(color <= a) { "RGBA must be premultiplied" }
                     out[dst + channel] = (mul(color, layer.opacity) + mul(out[dst + channel].toInt() and 255, inv)).coerceAtMost(255).toByte()
                 }
                 out[dst + 3] = (sa + mul(out[dst + 3].toInt() and 255, inv)).coerceAtMost(255).toByte()
