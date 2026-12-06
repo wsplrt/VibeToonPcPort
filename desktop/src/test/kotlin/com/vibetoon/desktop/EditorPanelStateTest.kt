@@ -42,6 +42,30 @@ class EditorPanelStateTest {
         assertFailsWith<IllegalArgumentException> { adjacentPreviewableIndex(layers, 0, 0) }
     }
 
+    @Test fun previewBudgetAndInvalidMetadataDoNotInventASelection() {
+        val within = layer(1).copy(width = 4096, height = 4096)
+        val tooLarge = layer(2).copy(width = 4097, height = 4096)
+        val extreme = layer(3).copy(width = Int.MAX_VALUE, height = Int.MAX_VALUE)
+        assertTrue(isPreviewable(within)); assertFalse(isPreviewable(tooLarge)); assertFalse(isPreviewable(extreme))
+        val state = DesktopLayerState()
+        assertTrue(state.open("p", listOf(tooLarge, within, extreme)))
+        assertEquals(1, adjacentPreviewableIndex(state.layers, null, 1))
+        assertTrue(state.selectPhysicalIndex(0))
+        val unsupported = LayerPanelState.from(state)
+        assertEquals(LayerPanelMessage.INVALID_SELECTION, layerPanelMessage(true, unsupported))
+        assertNull(inputPreviewLayer(unsupported)); assertNull(panelNavigationTarget(true, unsupported, 1))
+        assertEquals("No selected preview layer · no timeline frames", isolatedTimelineCaption(true, unsupported))
+        assertTrue(state.selectPhysicalIndex(1))
+        val panel = LayerPanelState.from(state)
+        for (opacity in listOf(Float.NaN, Float.POSITIVE_INFINITY, -0.1f, 1.1f)) {
+            val invalid = panel.copy(layers = listOf(tooLarge, within.copy(opacity = opacity), extreme))
+            assertEquals("Layer opacity: unknown · blend: norm", selectedLayerMetadata(invalid)[2])
+        }
+        assertEquals("Transparency channel: absent", selectedLayerMetadata(panel)[3])
+        assertTrue(matchesPhysicalLayerSnapshot(state.layers, state.layers.size) { state.layers[it] })
+        assertFalse(matchesPhysicalLayerSnapshot(state.layers, state.layers.size) { if (it == 1) within.copy(hasAlphaChannel = true) else state.layers[it] })
+    }
+
     @Test fun snapshotGuardChecksAllPhysicalRecordsAndProperties() {
         val original = listOf(layer(4), layer(9, visible = false).copy(hasAlphaChannel = true))
         fun matches(actual: List<LayerInfo>) = matchesPhysicalLayerSnapshot(original, actual.size) { actual[it] }

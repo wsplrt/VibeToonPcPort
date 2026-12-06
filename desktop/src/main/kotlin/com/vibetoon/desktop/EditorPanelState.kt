@@ -5,7 +5,9 @@ import com.vibetoon.domain.project.StaticPreviewTimelineMarker
 import java.util.Collections
 import kotlin.math.roundToInt
 
-internal fun isPreviewable(layer: LayerInfo): Boolean = layer.kindCode == 0 && layer.width > 0 && layer.height > 0
+// Must agree with uploadLayer's 64 MiB RGBA allocation limit without multiplying by four first.
+internal fun isPreviewable(layer: LayerInfo): Boolean = layer.kindCode == 0 && layer.width > 0 && layer.height > 0 &&
+    layer.width.toLong() * layer.height.toLong() <= 16L * 1024 * 1024
 
 /** Navigate physical record order, skipping records that cannot be previewed. Never wraps. */
 internal fun adjacentPreviewableIndex(layers: List<LayerInfo>, selectedIndex: Int?, direction: Int): Int? {
@@ -57,7 +59,8 @@ internal fun selectedLayerRecord(panel: LayerPanelState): SelectedLayerRecord? {
 }
 
 internal fun selectionConsistent(panel: LayerPanelState): Boolean =
-    if (panel.selectedIndex == null) panel.timelineMarker == null else selectedLayerRecord(panel) != null
+    if (panel.selectedIndex == null) panel.timelineMarker == null
+    else selectedLayerRecord(panel)?.layer?.let(::isPreviewable) == true
 
 /** Input uses the same committed record as the layer panel, never a pending or unavailable preview. */
 internal fun inputPreviewLayer(panel: LayerPanelState): LayerInfo? {
@@ -118,10 +121,12 @@ internal fun selectedLayerMetadata(panel: LayerPanelState): List<String> {
         panel.selecting -> "Previous PSD record"
         else -> "PSD record"
     }
+    val opacity = if (layer.opacity.isFinite() && layer.opacity in 0f..1f)
+        "${(layer.opacity * 100).roundToInt()}%" else "unknown"
     return listOf(
         "$prefix ${selected.index} · ${if (layer.isVisible) "visible" else "hidden"}",
         "PSD bounds: ${layer.x}, ${layer.y} · ${layer.width} × ${layer.height}",
-        "Layer opacity: ${(layer.opacity * 100).roundToInt()}% · blend: ${layer.blendMode}",
+        "Layer opacity: $opacity · blend: ${layer.blendMode}",
         "Transparency channel: ${if (layer.hasAlphaChannel) "present" else "absent"}",
         "Clipped: ${if (layer.isClipped) "yes" else "no"} · parent ID: ${layer.parentId}",
         "Metadata only · not composited",

@@ -9,7 +9,7 @@ internal fun loadPsdLayer(host: Long, path: String, requestedIndex: Int?, state:
         val records = (0 until PsdNative.nativeGetLayerCount(doc)).map { PsdNative.nativeGetLayerInfo(doc, it) }
         check(state.open(path, records)) { "Invalid PSD layer list: ${state.error}" }
         val index = requestedIndex ?: records.indexOfFirst(::isPreviewable).takeIf { it >= 0 }
-            ?: error("PSD contains no non-empty pixel layer")
+            ?: error("PSD contains no supported non-empty pixel layer within the 64 MiB preview limit")
         uploadLayer(host, doc, index, state)
     }
 }
@@ -30,7 +30,7 @@ internal fun selectPsdLayer(host: Long, path: String, index: Int, state: Desktop
 
 private fun uploadLayer(host: Long, doc: Long, index: Int, state: DesktopLayerState, beforeUpload: () -> Unit = {}) {
     val info = state.layers.getOrNull(index) ?: error("Invalid PSD record index: $index")
-    require(isPreviewable(info)) { "Selected PSD record is not a non-empty layer" }
+    require(isPreviewable(info)) { "Selected PSD record is not a supported non-empty pixel layer within the 64 MiB preview limit" }
     val size = info.width.toLong() * info.height.toLong() * 4
     require(size in 1..(64L * 1024 * 1024)) { "Preview layer exceeds 64 MiB" }
     val stride = Math.multiplyExact(info.width, 4)

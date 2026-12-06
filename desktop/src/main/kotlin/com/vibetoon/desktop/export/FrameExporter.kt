@@ -39,9 +39,20 @@ internal fun exportFailure(primary: Exception, deleteTemporary: () -> Unit): Exp
     return ExportResult.Failure("Export failed: ${diagnosticText(primary.message, primary.javaClass.simpleName)}", details)
 }
 
+/** Internal file-operation seams; production always uses the defaults below. */
+internal class ExportFileOperations(
+    val createTemp: (Path) -> Path = { Files.createTempFile(it, ".vibetoon-export-", ".tmp") },
+    val move: (Path, Path) -> Unit = { from, to -> Files.move(from, to); Unit },
+    val delete: (Path) -> Unit = { Files.deleteIfExists(it); Unit },
+)
+
 /** Frames are explicit images, not implicitly a project, a timeline or a renderer capture. */
 internal object FrameExporter {
-    fun export(frames: List<BufferedImage>, fps: Int, format: ExportFormat, destination: Path): ExportResult {
+    fun export(frames: List<BufferedImage>, fps: Int, format: ExportFormat, destination: Path): ExportResult =
+        exportWithFileOperations(frames, fps, format, destination, ExportFileOperations())
+
+    internal fun exportWithFileOperations(frames: List<BufferedImage>, fps: Int, format: ExportFormat, destination: Path,
+                                          files: ExportFileOperations): ExportResult {
         var temp: Path? = null
         return try {
             require(frames.isNotEmpty() && frames.size <= 300) { "Expected 1..300 frames" }
@@ -55,7 +66,7 @@ internal object FrameExporter {
             require(target.fileName.toString().lowercase().endsWith(".${format.name.lowercase()}")) { "Output extension does not match format" }
             require(!Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "Output already exists" }
             val parent = requireNotNull(target.parent) { "Missing output directory" }
-            temp = Files.createTempFile(parent, ".vibetoon-export-", ".tmp")
+            temp = files.createTemp(parent)
             when (format) {
                 ExportFormat.PNG -> Files.newOutputStream(temp).use { check(ImageIO.write(frames.single(), "png", it)) { "PNG encoder unavailable" } }
                 ExportFormat.ZIP -> Files.newOutputStream(temp).use { output -> ZipOutputStream(output).use { zip ->
@@ -70,15 +81,15 @@ internal object FrameExporter {
                 ExportFormat.MOV -> writeMov(temp, frames, fps)
             }
             // No REPLACE_EXISTING: never intentionally overwrite an existing user file.
-            Files.move(temp, target)
+            files.move(temp, target)
             temp = null
             ExportResult.Success(target, frames.size)
         } catch (e: Exception) {
             val failedTemp = temp
             temp = null // cleanup is attempted exactly once on this path, and failures are reported
-            exportFailure(e) { if (failedTemp != null) Files.deleteIfExists(failedTemp) }
+            exportFailure(e) { if (failedTemp != null) files.delete(failedTemp) }
         } finally {
-            if (temp != null) try { Files.deleteIfExists(temp) } catch (_: Exception) { }
+            if (temp != null) try { files.delete(temp) } catch (_: Exception) { }
         }
     }
 

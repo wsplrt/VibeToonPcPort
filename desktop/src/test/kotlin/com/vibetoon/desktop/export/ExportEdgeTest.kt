@@ -55,6 +55,28 @@ class ExportEdgeTest {
         assertEquals(emptyList(), exportFailure(IllegalStateException("only")) {}.details)
     }
 
+    @Test fun simulatedMoveAndDeleteFailuresRetainEncodedTempForEveryFormat() {
+        val dir = Files.createTempDirectory("vibetoon export failure with spaces ")
+        try {
+            for (format in ExportFormat.entries) {
+                val path = dir.resolve("result.${format.name.lowercase()}")
+                var deleteCalls = 0
+                val files = ExportFileOperations(
+                    move = { _, _ -> throw java.io.IOException("simulated move failure") },
+                    delete = { deleteCalls++; throw java.io.IOException("simulated delete failure") },
+                )
+                val result = assertIs<ExportResult.Failure>(FrameExporter.exportWithFileOperations(listOf(frame(0xff4488cc.toInt())), 10, format, path, files))
+                assertEquals(1, deleteCalls)
+                assertTrue(result.message.contains("simulated move failure"))
+                assertTrue(result.details.any { it.contains("file may remain") && it.contains("simulated delete failure") })
+                assertTrue(Files.notExists(path))
+                val remaining = Files.list(dir).use { stream -> stream.filter { it.fileName.toString().startsWith(".vibetoon-export-") }.toList() }
+                assertEquals(1, remaining.size); assertTrue(Files.size(remaining.single()) > 0)
+                Files.delete(remaining.single())
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
     @Test fun gifTransparencyAndTiming() {
         val dir = Files.createTempDirectory("gif-edge")
         try {

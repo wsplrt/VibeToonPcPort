@@ -54,10 +54,18 @@ class ManifestTest(unittest.TestCase):
     def test_noncanonical_and_windows_drive_paths(self):
         for name in ('licenses with spaces//NOTICE.txt', './licenses with spaces/NOTICE.txt',
                      'licenses with spaces/./NOTICE.txt', 'C:/NOTICE.txt', 'C:NOTICE.txt',
-                     'licenses with spaces/NOTICE.txt.', 'licenses with spaces/NOTICE.txt '):
+                     'licenses with spaces/NOTICE.txt.', 'licenses with spaces/NOTICE.txt ',
+                     'SHA256SUMS.TXT', 'licenses with spaces/CON.txt', 'NUL', 'dir/LPT1.log',
+                     'dir/bad?.txt', 'dir/bad|.txt', 'dir/COM1.ext') :
             with self.subTest(path=name):
                 self.write_manifest(name)
                 self.check(False)
+
+    def test_casefold_duplicate_is_rejected(self):
+        self.write_manifest('licenses with spaces/NOTICE.txt')
+        with self.manifest.open('a', encoding='utf-8') as out:
+            out.write(f'{self.digest}  licenses with spaces/notice.txt\n')
+        self.check(False)
 
     def test_links_are_rejected_when_supported(self):
         link = self.root / 'linked.txt'
@@ -67,6 +75,14 @@ class ManifestTest(unittest.TestCase):
             self.skipTest('Symlink creation requires filesystem support and permissions')
         self.check(False)
         link.unlink()
+        self.check(True)
+        directory_link = self.root / 'linked directory'
+        try:
+            directory_link.symlink_to(self.data.parent, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest('Directory symlink creation requires permission')
+        self.check(False)
+        directory_link.unlink()
         self.check(True)
 
 

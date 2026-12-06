@@ -126,6 +126,23 @@ fun main(args: Array<String>) {
                         preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
                         "Malformed synthetic pointer changed preview or left a pending stroke"
                     }
+                    // Synthetic invalid move on an active pointer must cancel the stroke,
+                    // then an ordinary drawFrame must show the pre-stroke preview again.
+                    val beforeCancelled = preview.frameSignature
+                    preview.onNativePointer(0, 19, 0, 0, .5f, .5f, 1f, 0f, 0f)
+                    preview.onNativePointer(1, 19, 0, 0, .5f, .5f, Float.NaN, 0f, 0f)
+                    withContext(Dispatchers.IO) { SwingUtilities.invokeAndWait { } }
+                    attempts = 0
+                    while (preview.strokePending() && attempts++ < 100) delay(100)
+                    check(!preview.strokePending()) { "Malformed active pointer was not cancelled" }
+                    val beforeCancelRedraw = preview.framesCompleted
+                    SwingUtilities.invokeLater { preview.invalidateFrame() }
+                    attempts = 0
+                    while (preview.framesCompleted <= beforeCancelRedraw && attempts++ < 100) delay(100)
+                    check(preview.framesCompleted > beforeCancelRedraw && preview.frameSignature == beforeCancelled &&
+                        preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
+                        "Malformed active pointer cancellation changed preview or selection"
+                    }
                     val beforeLoss = preview.recoveryCount
                     val beforeLossFrames = preview.framesCompleted
                     val selectedBeforeLoss = preview.latestLayerPanel.selectedIndex
