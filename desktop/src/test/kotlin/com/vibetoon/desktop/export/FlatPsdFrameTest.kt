@@ -87,6 +87,20 @@ class FlatPsdFrameTest {
             assertContentEquals(original, Files.readAllBytes(target))
         } finally { Files.walk(dir).use { it.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) } }
     }
+    @Test fun pixelCopyBudgetExactBoundaryAndOverflow() {
+        val mib = 1024L * 1024
+        checkFlatCopyBudget(8 * mib, 24 * mib, 8 * mib) // 16 + 24 + 24 = 64 MiB
+        assertFails { checkFlatCopyBudget(8 * mib, 24 * mib + 1, 8 * mib) }
+        assertFails { checkFlatCopyBudget(Long.MAX_VALUE, Long.MAX_VALUE, Long.MAX_VALUE) }
+        assertFails { checkFlatCopyBudget(-1, 0, 0) }
+        assertFails { checkFlatCopyBudget(0, 4, 5) }
+    }
+    @Test fun hiddenUnsupportedRecordsStillRejectBeforeDecode() {
+        val reader = Fake()
+        reader.layers = listOf(layer(0), layer(1, visible = false).copy(blendMode = "mul "))
+        assertFails { flatPsdFrame(Path.of("x"), reader) }
+        assertEquals(0, reader.decodes); assertEquals(1, reader.closes)
+    }
     @Test fun windowsFixtureAndActualEncoders() {
         if (!System.getProperty("os.name").startsWith("Windows")) return
         val path = File(System.getProperty("vibetoon.fixture.dir"), "flat-composite.psd").toPath()

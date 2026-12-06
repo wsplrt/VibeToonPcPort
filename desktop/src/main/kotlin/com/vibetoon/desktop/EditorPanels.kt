@@ -23,12 +23,9 @@ internal fun TablerIcon(path: String, description: String? = null) {
 }
 
 @Composable
-private fun Placeholder(path: String, label: String) {
-    Row(Modifier.padding(4.dp)) { TablerIcon(path); Spacer(Modifier.width(5.dp)); Text("$label · soon") }
-}
-
-@Composable
-internal fun EditorToolbar(tool: StrokeTool, enabled: Boolean, onTool: (StrokeTool) -> Unit) {
+internal fun EditorToolbar(tool: StrokeTool, enabled: Boolean, canUndoTool: Boolean, canRedoTool: Boolean,
+                           onUndoTool: () -> Unit, onRedoTool: () -> Unit, onSaveMetadata: () -> Unit,
+                           onLoadMetadata: () -> Unit, onTool: (StrokeTool) -> Unit) {
     Surface(color = MaterialTheme.colors.surface) {
         Column(Modifier.width(125.dp).padding(4.dp)) {
             Text("Tools · preview")
@@ -41,9 +38,11 @@ internal fun EditorToolbar(tool: StrokeTool, enabled: Boolean, onTool: (StrokeTo
                     Spacer(Modifier.width(5.dp)); Text(if (choice == StrokeTool.BRUSH) "Brush" else "Eraser", color = foreground)
                 }
             }
-            Placeholder(EditorIcons.SAVE, "Save")
-            Placeholder(EditorIcons.UNDO, "Undo")
-            Placeholder(EditorIcons.REDO, "Redo")
+            Button(onClick = onUndoTool, enabled = enabled && canUndoTool) { TablerIcon(EditorIcons.UNDO); Text("Undo tool") }
+            Button(onClick = onRedoTool, enabled = enabled && canRedoTool) { TablerIcon(EditorIcons.REDO); Text("Redo tool") }
+            Button(onClick = onSaveMetadata, enabled = enabled) { TablerIcon(EditorIcons.SAVE); Text("Save metadata") }
+            Button(onClick = onLoadMetadata, enabled = enabled) { Text("Load metadata") }
+            Text("Metadata includes document path · private trusted folder · no strokes")
         }
     }
 }

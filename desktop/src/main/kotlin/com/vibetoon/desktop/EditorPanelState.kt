@@ -134,7 +134,7 @@ internal fun selectedLayerMetadata(panel: LayerPanelState): List<String> {
     )
 }
 
-/** Bindings are resource paths, not drawn icons. All actions except layer selection are placeholders. */
+/** Bindings are resource paths, not drawn icons. Tool history is metadata-only, not stroke undo. */
 internal object EditorIcons {
     const val BRUSH = "assets/tabler/brush.svg"
     const val ERASER = "assets/tabler/eraser.svg"

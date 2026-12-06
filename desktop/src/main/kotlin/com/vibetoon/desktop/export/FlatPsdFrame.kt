@@ -31,6 +31,19 @@ private object JniFlatPsdReader : FlatPsdReader {
     override fun close(handle: Long) = PsdNative.nativeClose(handle)
 }
 
+/** Overflow-safe logical estimate, not a process-wide memory limit. */
+internal fun checkFlatCopyBudget(canvasBytes: Long, layerBytes: Long, largestLayerBytes: Long) {
+    require(canvasBytes >= 0 && layerBytes >= 0 && largestLayerBytes in 0..layerBytes) { "Invalid flat PSD pixel sizes" }
+    var remaining = 64L * 1024 * 1024
+    fun consume(bytes: Long) {
+        require(bytes <= remaining) { "Flat PSD pixel-copy budget exceeded" }
+        remaining -= bytes
+    }
+    consume(layerBytes)
+    repeat(2) { consume(canvasBytes) }
+    repeat(3) { consume(largestLayerBytes) }
+}
+
 /**
  * Reject observed unsupported features before decoding. Bounds a conservative estimate of
  * explicit pixel copies, NOT PSD SDK allocations, JVM overhead, encoders or process RSS.
@@ -63,7 +76,7 @@ internal fun flatPsdFrame(path: Path, reader: FlatPsdReader = JniFlatPsdReader):
                 }
                 records.add(l)
             }
-            require(sum + 2 * canvasBytes + 3 * maxLayer <= 64L * 1024 * 1024) { "Flat PSD pixel-copy budget exceeded" }
+            checkFlatCopyBudget(canvasBytes, sum, maxLayer)
             val layers = ArrayList<FlatRgbaCompositor.Layer>()
             val direct = if (maxLayer > 0) ByteBuffer.allocateDirect(maxLayer.toInt()) else null
             for ((index, l) in records.withIndex()) {

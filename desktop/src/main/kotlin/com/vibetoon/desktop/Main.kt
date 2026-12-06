@@ -16,6 +16,10 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import com.vibetoon.domain.project.SessionStateFile
+import javax.swing.JFileChooser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.swing.SwingUtilities
@@ -26,11 +30,9 @@ fun main(args: Array<String>) {
         require(args.none { it == "--preview-flat-psd" || it == "--flat-preview-smoke" }) { "Preview and export are separate modes" }
         exitProcess(exportCli(args))
     }
-    if (args.contains("--preview-flat-psd") || args.contains("--flat-preview-smoke")) {
-        require(args.none { it.startsWith("--layer=") } && !args.contains("--triangle")) { "Flat preview cannot be combined with --layer or triangle" }
-        val paths = args.filter { it.startsWith("--psd=") }
-        require(paths.size == 1 && paths.single().substringAfter('=').isNotBlank()) { "Flat preview requires one --psd=<path>" }
-        flatPsdPreview(paths.single().substringAfter('='), args.contains("--flat-preview-smoke"))
+    val flatRequest = flatPreviewRequest(args)
+    if (flatRequest != null) {
+        flatPsdPreview(flatRequest.path, flatRequest.smoke)
         return
     }
     application {
@@ -235,23 +237,100 @@ fun main(args: Array<String>) {
     }
     Window(onCloseRequest = ::exitApplication, title = if (triangle) "ANGLE triangle S1 preview" else "VibeToon Windows renderer preview", state = state) {
         var tool by remember { mutableStateOf(StrokeTool.BRUSH) }
+        val toolHistory = remember(preview) { ToolSessionHistory() }
+        var historyVersion by remember(preview) { mutableIntStateOf(0) }
+        var panelRevision by remember(preview) { mutableLongStateOf(0L) }
+        var metadataMessage by remember(preview) { mutableStateOf<String?>(null) }
+        var metadataBusy by remember(preview) { mutableStateOf(false) }
+        val sessionScope = rememberCoroutineScope()
         var layerPanel by remember(preview) { mutableStateOf(
             if (preview == null) LayerPanelState(error = "Native startup failed", unavailable = true) else LayerPanelState()
         ) }
         DisposableEffect(preview) {
             // Compose Desktop window callbacks and Swing listeners use the AWT event thread.
-            preview?.onLayersChanged = { layerPanel = it }
-            preview?.let { layerPanel = it.latestLayerPanel }
-            onDispose { preview?.onLayersChanged = null; preview?.let { SwingUtilities.invokeLater { it.close() } } }
+            preview?.onLayersChanged = {
+                layerPanel = it
+                panelRevision++
+                toolHistory.sync(psdPath, it, tool)
+                historyVersion++
+            }
+            preview?.let { layerPanel = it.latestLayerPanel; toolHistory.sync(psdPath, layerPanel, tool); historyVersion++ }
+            onDispose { toolHistory.clear(); preview?.onLayersChanged = null; preview?.let { SwingUtilities.invokeLater { it.close() } } }
         }
         MaterialTheme(colors = CatppuccinTheme.colors) {
             Column(Modifier.fillMaxSize().background(MaterialTheme.colors.background)) {
                 Text(if (psdPath != null) "Isolated preview · experimental pointer · edits discarded on layer change/close" else "VibeToon · preview shell")
+                metadataMessage?.let { Text(it) }
                 Row(Modifier.weight(1f).fillMaxSize()) {
-                    EditorToolbar(tool, psdPath != null && !triangle) { chosen ->
-                        tool = chosen
-                        preview?.setTool(chosen)
+                    // Reading the version makes changes in the EDT-owned history observable to Compose.
+                    val canUndoTool = remember(historyVersion) { toolHistory.canUndo }
+                    val canRedoTool = remember(historyVersion) { toolHistory.canRedo }
+                    fun currentSessionReady(): Boolean {
+                        val p = preview ?: return false
+                        if (p.strokePending()) return false
+                        toolHistory.sync(psdPath, p.latestLayerPanel, tool)
+                        historyVersion++
+                        return toolHistory.snapshot() != null
                     }
+                    fun chooseMetadata(save: Boolean): java.nio.file.Path? {
+                        val chooser = JFileChooser().apply { dialogTitle = if (save) "Save metadata to a private trusted folder (new file)" else "Load metadata from a private trusted folder" }
+                        val result = if (save) chooser.showSaveDialog(null) else chooser.showOpenDialog(null)
+                        return if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
+                    }
+                    EditorToolbar(tool, psdPath != null && !triangle && !metadataBusy, canUndoTool, canRedoTool,
+                        onUndoTool = {
+                            if (currentSessionReady()) toolHistory.undo()?.let { tool = it; preview?.setTool(it) }
+                            historyVersion++
+                        },
+                        onRedoTool = {
+                            if (currentSessionReady()) toolHistory.redo()?.let { tool = it; preview?.setTool(it) }
+                            historyVersion++
+                        },
+                        onSaveMetadata = {
+                            if (currentSessionReady()) chooseMetadata(true)?.let { path ->
+                                if (currentSessionReady()) toolHistory.snapshot()?.let { snapshot ->
+                                    metadataBusy = true
+                                    sessionScope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) { SessionStateFile.saveAtomicNew(path, snapshot) }
+                                            metadataMessage = "Metadata saved (includes document path; no strokes or pixels)"
+                                        } catch (e: CancellationException) { throw e }
+                                        catch (e: Exception) { metadataMessage = "Metadata save failed: ${diagnosticDetail(e)}" }
+                                        finally { metadataBusy = false }
+                                    }
+                                }
+                            }
+                        },
+                        onLoadMetadata = {
+                            if (currentSessionReady()) chooseMetadata(false)?.let { path ->
+                                if (currentSessionReady()) toolHistory.snapshot()?.let { baseline ->
+                                    val baselineRevision = panelRevision
+                                    metadataBusy = true
+                                    sessionScope.launch {
+                                        try {
+                                            val saved = withContext(Dispatchers.IO) { SessionStateFile.load(path) }
+                                            if (panelRevision != baselineRevision || !currentSessionReady() || toolHistory.snapshot() != baseline)
+                                                metadataMessage = "Metadata not applied: preview state changed or stroke active"
+                                            else {
+                                                val restored = toolHistory.restore(saved)
+                                                if (restored == null) metadataMessage = "Metadata not applied: document, layers or selection differ"
+                                                else { tool = restored; preview?.setTool(restored); metadataMessage = "Tool restored; no strokes or pixels loaded" }
+                                                historyVersion++
+                                            }
+                                        } catch (e: CancellationException) { throw e }
+                                        catch (e: Exception) { metadataMessage = "Metadata load failed: ${diagnosticDetail(e)}" }
+                                        finally { metadataBusy = false }
+                                    }
+                                }
+                            }
+                        },
+                        onTool = { chosen ->
+                            toolHistory.sync(psdPath, preview?.latestLayerPanel ?: LayerPanelState(), tool)
+                            toolHistory.change(chosen); historyVersion++
+                            tool = chosen
+                            preview?.setTool(chosen)
+                        },
+                    )
                     if (preview != null) {
                         SwingPanel(factory = { preview }, modifier = Modifier.weight(1f).fillMaxSize())
                     } else Text("Native startup failed: ${startup.exceptionOrNull()?.message}", modifier = Modifier.weight(1f))

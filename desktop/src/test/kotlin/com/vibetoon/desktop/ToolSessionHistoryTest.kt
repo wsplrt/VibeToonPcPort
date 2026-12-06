@@ -1,0 +1,37 @@
+package com.vibetoon.desktop
+
+import com.vibetoon.domain.project.SessionTool
+import com.vibetoon.nativebridge.LayerInfo
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ToolSessionHistoryTest {
+    private fun layer(id: Int) = LayerInfo(id, "layer$id", 0, 0, 1, 1, 1f, true, 0, -1, "norm", false)
+    private fun panel(index: Int = 0): LayerPanelState {
+        val state = DesktopLayerState(); check(state.open("doc", listOf(layer(1), layer(2)))); check(state.selectPhysicalIndex(index))
+        return LayerPanelState.from(state)
+    }
+    @Test fun toolUndoRedoAndResetsOnSelectionTransitions() {
+        val h = ToolSessionHistory(); val a = panel()
+        h.sync("doc", a, StrokeTool.BRUSH); h.change(StrokeTool.ERASER)
+        assertTrue(h.canUndo); assertEquals(StrokeTool.BRUSH, h.undo()); assertTrue(h.canRedo)
+        assertEquals(StrokeTool.ERASER, h.redo())
+        h.sync("doc", a.copy(selecting = true), StrokeTool.ERASER)
+        assertFalse(h.canUndo); assertNull(h.snapshot())
+        h.sync("doc", panel(1), StrokeTool.ERASER); assertFalse(h.canUndo)
+        h.change(StrokeTool.BRUSH); h.sync("doc", panel(1).copy(error = "error"), StrokeTool.BRUSH)
+        assertNull(h.snapshot())
+    }
+    @Test fun restoreRejectsStaleDocumentLayersOrSelection() {
+        val h = ToolSessionHistory(); h.sync("doc", panel(), StrokeTool.BRUSH)
+        val saved = checkNotNull(h.snapshot()).copy(tool = SessionTool.ERASER)
+        assertNull(h.restore(saved.copy(documentId = "different")))
+        assertNull(h.restore(saved.copy(selectedId = 2)))
+        assertNull(h.restore(saved.copy(layers = saved.layers.reversed())))
+        assertEquals(StrokeTool.ERASER, h.restore(saved)); assertEquals(StrokeTool.BRUSH, h.undo())
+        h.sync("other doc", panel(), StrokeTool.BRUSH); assertFalse(h.canUndo)
+    }
+}
