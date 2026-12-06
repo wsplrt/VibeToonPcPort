@@ -359,7 +359,16 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
                     if (isPreviewContextLoss(e)) return@execute // recovery failure already published
                     val detail = diagnosticDetail(e)
                     if (selectionNeedsShutdown(e)) publishRendererFailure(detail)
-                    else publishLayers(LayerPanelState.from(layerState, detail))
+                    else {
+                        // Pre-upload failure leaves the old texture in place. History was cleared
+                        // before the attempt, but future strokes need a fresh baseline for it.
+                        try {
+                            resetStrokeHistoryForSelection()
+                            publishLayers(LayerPanelState.from(layerState, detail))
+                        } catch (resetError: Throwable) {
+                            publishRendererFailure("Cannot rebind stroke history: ${diagnosticDetail(resetError)}")
+                        }
+                    }
                 }
             }
         }

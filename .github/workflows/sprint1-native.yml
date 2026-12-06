@@ -67,6 +67,7 @@ jobs:
             Run 'configure' { cmake -S app/src/main/cpp -B out/native -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_MANIFEST_DIR=$env:GITHUB_WORKSPACE" "-DVCPKG_INSTALLED_DIR=$installed" '-DVCPKG_TARGET_TRIPLET=x64-windows' "-DJAVA_HOME=$($env:JAVA_HOME.Replace('\', '/'))" }
             Run 'build native' { cmake --build out/native --config Release }
             Run 'policy test' { ctest --test-dir out/native -C Release -R '^PaintBackupPolicy$' --output-on-failure --no-tests=error }
+            Run 'stroke undo budget policy' { ctest --test-dir out/native -C Release -R '^PaintUndoBudget$' --output-on-failure --no-tests=error }
             Run 'pointer normalization policy' { ctest --test-dir out/native -C Release -R '^PointerPolicy$' --output-on-failure --no-tests=error }
             Run 'Win32File sparse and Unicode test' { ctest --test-dir out/native -C Release -R '^Win32File$' --output-on-failure --no-tests=error }
             Run 'PSD header rejection test' { ctest --test-dir out/native -C Release -R '^PsdHeaderWin32$' --output-on-failure --no-tests=error }

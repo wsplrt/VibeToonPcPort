@@ -25,6 +25,24 @@ class StrokePatchHistoryTest {
         assertFalse(h.move(t, false) { false }); assertFalse(h.canUndo); assertEquals(0, h.retainedBytes)
         h.reset(t.copy(layer = 2)); assertFalse(h.record(t, p(1), p(2))); assertFalse(h.canUndo)
     }
+    @Test fun exactDefaultByteBudgetAndOneRowOver() {
+        val h = StrokePatchHistory(); val target = t.copy(width = 2049, height = 1024); h.reset(target)
+        val exact = StrokePatchHistory.Patch(0, 0, 2048, 1024, ByteArray(2048 * 1024 * 4))
+        assertTrue(h.record(target, exact, exact)); assertEquals(16 * 1024 * 1024, h.retainedBytes)
+        val over = StrokePatchHistory.Patch(0, 0, 2049, 1024, ByteArray(2049 * 1024 * 4))
+        assertFalse(h.record(target, over, over)); assertEquals(0, h.retainedBytes); assertFalse(h.canUndo)
+    }
+    @Test fun defaultEntryLimitEvictsOldestAndResetRejectsStaleGeneration() {
+        val h = StrokePatchHistory(); h.reset(t)
+        repeat(129) { assertTrue(h.record(t, p(it), p(it + 1))) }
+        assertEquals(128 * 8, h.retainedBytes)
+        repeat(128) { assertTrue(h.move(t, false) { true }) }
+        assertFalse(h.canUndo); assertTrue(h.canRedo)
+        h.reset(t.copy(generation = t.generation + 1))
+        assertFalse(h.move(t, true) { fail("stale generation must not restore") })
+        assertFalse(h.canRedo); assertEquals(0, h.retainedBytes)
+        assertTrue(h.record(t.copy(generation = t.generation + 1), p(1), p(2)))
+    }
     @Test fun invalidRectAndRestoreExceptionDiscardHistory() {
         val h = StrokePatchHistory(); h.reset(t); assertTrue(h.record(t, p(1), p(2)))
         assertFailsWith<IllegalStateException> { h.move(t, false) { error("failed") } }; assertFalse(h.canUndo)

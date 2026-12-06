@@ -34,12 +34,14 @@ internal class StrokePatchHistory(private val maxBytes: Int = 16 * 1024 * 1024, 
         // Copy before altering the chain: the caller cannot later mutate retained pixels.
         val entry = try { Entry(before.x, before.y, before.width, before.height, before.rgba.copyOf(), after.rgba.copyOf()) }
         catch (e: Throwable) { clearEntries(); throw e }
-        while (entries.size > cursor) retainedBytes -= entries.removeAt(entries.lastIndex).bytes
-        while (entries.isNotEmpty() && (entries.size >= maxEntries || retainedBytes.toLong() + entry.bytes > maxBytes)) {
-            retainedBytes -= entries.removeAt(0).bytes; cursor--
-        }
-        entries.add(entry); retainedBytes += entry.bytes; cursor++
-        return true
+        try {
+            while (entries.size > cursor) retainedBytes -= entries.removeAt(entries.lastIndex).bytes
+            while (entries.isNotEmpty() && (entries.size >= maxEntries || retainedBytes.toLong() + entry.bytes > maxBytes)) {
+                retainedBytes -= entries.removeAt(0).bytes; cursor--
+            }
+            entries.add(entry); retainedBytes += entry.bytes; cursor++
+            return true
+        } catch (e: Throwable) { clearEntries(); throw e }
     }
     private fun valid(t: Target, p: Patch): Boolean = p.x >= 0 && p.y >= 0 && p.width > 0 && p.height > 0 &&
         p.x.toLong() + p.width <= t.width && p.y.toLong() + p.height <= t.height &&

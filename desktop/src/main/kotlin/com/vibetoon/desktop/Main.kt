@@ -103,7 +103,7 @@ fun main(args: Array<String>) {
                     SwingUtilities.invokeLater { preview.moveStrokeHistory(false) }
                     attempts = 0
                     while ((preview.framesCompleted <= beforeUndoFrames || preview.strokePending()) && attempts++ < 100) delay(100)
-                    check(preview.framesCompleted > beforeUndoFrames && preview.frameSignature == signature) { "Stroke undo did not restore drawFrame pixels" }
+                    check(preview.framesCompleted > beforeUndoFrames && preview.frameSignature == signature) { "Stroke undo did not restore drawFrame pixels: before=$signature afterStroke=$afterMouse afterUndo=${preview.frameSignature}, error=${preview.latestLayerPanel.error}" }
                     val beforeRedoFrames = preview.framesCompleted
                     SwingUtilities.invokeLater { preview.moveStrokeHistory(true) }
                     attempts = 0

@@ -1,10 +1,12 @@
 // Рисование слоя: Stroke FBO, штампы (instanced quads), зерно кисти, запекание превью, Undo-прямоугольники, превью кистей.
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 #include "common/Log.h"
 #include "render/PackPolicy.h"
 #include "render/PaintBackupPolicy.h"
+#include "render/PaintUndoBudget.h"
 #include "render/GlUtil.h"
 #include "render/GlState.h"
 #include "render/GradientMath.h"
@@ -858,10 +860,11 @@ bool Renderer::paintEnd(bool commit, std::vector<uint8_t>& out, size_t maxUndoBy
         glGenerateMipmap(GL_TEXTURE_2D);
         return false;
     }
-    const size_t bytes = static_cast<size_t>(w) * h * 4;
+    size_t bytes = 0;
     // Oversized desktop strokes are cancelled before allocating the undo readback.
-    if (maxUndoBytes < 16 || bytes > (maxUndoBytes - 16) / 2) {
-        paintCopy(backupTex_, backupFbo_, layerFbo_, x, y, w, h);
+    if (!paintUndoBudget(w, h, maxUndoBytes, bytes)) {
+        if (!paintCopy(backupTex_, backupFbo_, layerFbo_, x, y, w, h))
+            throw std::runtime_error("Stroke budget rollback failed; texture state uncertain");
         glBindTexture(GL_TEXTURE_2D, t->second.id);
         glGenerateMipmap(GL_TEXTURE_2D);
         checkGl("paintEnd budget rollback");

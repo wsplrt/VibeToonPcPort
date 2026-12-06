@@ -177,7 +177,14 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
         renderer_->paintDabs(dabs, 1);
     } else {
         std::vector<uint8_t> undo;
-        const bool changed = renderer_->paintEnd(phase == 2, undo, 16u * 1024u * 1024u + 16u);
+        bool changed = false;
+        try { changed = renderer_->paintEnd(phase == 2, undo, 16u * 1024u * 1024u + 16u); }
+        catch (...) {
+            strokeActive_ = false; strokePointer_ = strokeType_ = strokeTool_ = -1;
+            generation_ = freshGeneration(); pendingPatch_.clear();
+            if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
+            throw;
+        }
         strokeActive_ = false; strokePointer_ = strokeType_ = strokeTool_ = -1;
         // Empty strokes may legitimately produce no changes (e.g. pressure zero/outside).
         if (phase == 2 && changed && undo.size() < 16) { error = "Invalid undo result"; return false; }
@@ -188,7 +195,7 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
         if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
         if (strokeActive_) { std::vector<uint8_t> unused; renderer_->paintEnd(false, unused); }
         strokeActive_ = false; strokePointer_ = strokeType_ = strokeTool_ = -1;
-        pendingPatch_.clear(); error = "GL error during pen event"; return false;
+        generation_ = freshGeneration(); pendingPatch_.clear(); error = "GL error during pen event"; return false;
     }
     return true;
 }

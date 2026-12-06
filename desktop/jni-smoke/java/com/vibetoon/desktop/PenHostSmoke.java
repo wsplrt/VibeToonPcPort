@@ -48,6 +48,10 @@ public final class PenHostSmoke {
             check(Arrays.equals(blank, b.renderHost(h)), "undo did not restore drawFrame pixels");
             b.restoreStrokePatch(h, generation, x, y, w, height, after);
             check(Arrays.equals(painted, b.renderHost(h)), "redo did not restore drawFrame pixels");
+            rejected(() -> b.restoreStrokePatch(h, generation + 1, x, y, w, height, before));
+            rejected(() -> b.restoreStrokePatch(h, generation, Integer.MAX_VALUE, y, w, height, before));
+            rejected(() -> b.restoreStrokePatch(h, generation, x, y, w, height, new byte[1]));
+            check(Arrays.equals(painted, b.renderHost(h)), "invalid restore changed drawFrame pixels");
             event(b, h, 0, 8, 1, 32, 32, 1);
             event(b, h, 2, 8, 1, 32, 32, 1);
             int[] erased = b.renderHost(h);
@@ -61,7 +65,23 @@ public final class PenHostSmoke {
             check(Arrays.equals(blank, b.renderHost(h)), "replacement was not displayed");
             rejected(() -> b.restoreStrokePatch(h, generation, x, y, w, height, after));
             check(Arrays.equals(blank, b.renderHost(h)), "stale generation changed replacement");
+            long afterReplacement = b.textureGeneration(h);
+            b.showLayer(h, 3, 64, 64, clear, 256);
+            check(b.textureGeneration(h) != afterReplacement, "showLayer reused generation");
+            rejected(() -> b.restoreStrokePatch(h, afterReplacement, x, y, w, height, after));
+            check(Arrays.equals(blank, b.renderHost(h)), "stale generation changed reloaded layer");
             System.out.println("Stroke patch undo/redo drawFrame and stale-generation rejection OK");
+            // 2049x1024 RGBA before+after is just over the 16 MiB history budget.
+            int wide = 2049, tall = 1024;
+            ByteBuffer large = ByteBuffer.allocateDirect(wide * tall * 4);
+            b.showLayer(h, 4, wide, tall, large, wide * 4);
+            int[] largeBlank = b.renderHost(h);
+            b.penEvent(h, 0, 31, 0, 0, 1024, 512, 1, 0, 0, 2048);
+            check(!Arrays.equals(largeBlank, b.renderHost(h)), "oversize test stroke missing before end");
+            b.penEvent(h, 2, 31, 0, 0, 1024, 512, 1, 0, 0, 2048);
+            check(b.takeStrokePatch(h) == null, "oversize stroke returned an undo patch");
+            check(Arrays.equals(largeBlank, b.renderHost(h)), "oversize stroke failed to roll back drawFrame");
+            System.out.println("Oversize stroke rolled back before undo allocation OK");
             System.out.println("Synthetic pen brush/eraser/cancel, shader backup, drawFrame pixels, GL errors, validation, isolation and owner thread OK");
         } finally { b.closeHost(h); }
         // Explicit destroy + new EGL context/renderer, not recovery of an unexpectedly lost context.
