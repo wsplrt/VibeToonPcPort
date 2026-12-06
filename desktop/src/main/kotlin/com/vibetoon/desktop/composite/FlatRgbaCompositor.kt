@@ -21,19 +21,34 @@ internal object FlatRgbaCompositor {
     data class Layer(val x: Int, val y: Int, val width: Int, val height: Int,
                      val opacity: Int, val visible: Boolean, val rgba: ByteArray)
 
-    fun compose(width: Int, height: Int, layers: List<Layer>): ByteArray {
-        fun bytes(w: Int, h: Int): Long {
-            require(w in 1..MAX_SIDE && h in 1..MAX_SIDE && w.toLong() * h <= MAX_PIXELS) { "Invalid dimensions" }
-            return w.toLong() * h * 4
+    private fun bytes(w: Int, h: Int): Long {
+        require(w in 1..MAX_SIDE && h in 1..MAX_SIDE && w.toLong() * h <= MAX_PIXELS) { "Invalid dimensions" }
+        return w.toLong() * h * 4
+    }
+
+    /** Preflight accounts logical bytes, not actual JVM or pipeline memory usage. */
+    internal class Budget(width: Int, height: Int) {
+        val canvasBytes: Long = bytes(width, height)
+        var totalBytes: Long = canvasBytes
+            private set
+        private var count = 0
+
+        fun addLayer(width: Int, height: Int): Long {
+            require(count < MAX_LAYERS) { "Too many layers" }
+            val size = bytes(width, height)
+            require(size <= MAX_TOTAL_BYTES - totalBytes) { "Composite memory budget exceeded" }
+            totalBytes += size
+            count++
+            return size
         }
-        val canvasBytes = bytes(width, height)
-        require(layers.size <= MAX_LAYERS) { "Too many layers" }
-        var total = canvasBytes
+    }
+
+    fun compose(width: Int, height: Int, layers: List<Layer>): ByteArray {
+        val budget = Budget(width, height)
+        // Fail before touching any pixel or allocating output, including for aliases and hidden layers.
         for (layer in layers) {
-            val size = bytes(layer.width, layer.height)
+            val size = budget.addLayer(layer.width, layer.height)
             require(layer.opacity in 0..255 && layer.rgba.size.toLong() == size) { "Invalid layer data" }
-            require(size <= MAX_TOTAL_BYTES - total) { "Composite memory budget exceeded" }
-            total += size
         }
         // Validate the entire input before output allocation, not just visible pixels.
         // This keeps malformed hidden/off-canvas content from being silently accepted.
@@ -45,7 +60,7 @@ internal object FlatRgbaCompositor {
                     (rgba[i + 2].toInt() and 255) <= a) { "RGBA must be premultiplied" }
             }
         }
-        val out = ByteArray(canvasBytes.toInt())
+        val out = ByteArray(budget.canvasBytes.toInt())
         fun mul(a: Int, b: Int) = (a * b + 127) / 255
         for (layer in layers) {
             if (!layer.visible || layer.opacity == 0) continue

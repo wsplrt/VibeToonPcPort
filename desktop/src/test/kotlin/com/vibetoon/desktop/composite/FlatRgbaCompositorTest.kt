@@ -2,6 +2,7 @@ package com.vibetoon.desktop.composite
 
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
@@ -54,5 +55,32 @@ class FlatRgbaCompositorTest {
         assertContentEquals(rgba(0, 40, 60, 100), front)
         assertTrue((0..2).all { (result[it].toInt() and 255) <= (result[3].toInt() and 255) })
         assertContentEquals(back, FlatRgbaCompositor.compose(1, 1, listOf(layer(0, 0, back), layer(0, 0, rgba(0, 0, 0, 0)))))
+    }
+    @Test fun budgetExactBoundaryAndFailedAddsLeaveStateUnchanged() {
+        val budget = FlatRgbaCompositor.Budget(2048, 2048)
+        assertEquals(16L * 1024 * 1024, budget.canvasBytes)
+        repeat(7) { assertEquals(16L * 1024 * 1024, budget.addLayer(2048, 2048)) }
+        assertEquals(128L * 1024 * 1024, budget.totalBytes)
+        assertFailsWith<IllegalArgumentException> { budget.addLayer(1, 1) }
+        assertEquals(128L * 1024 * 1024, budget.totalBytes)
+        val small = FlatRgbaCompositor.Budget(1, 1)
+        assertFailsWith<IllegalArgumentException> { small.addLayer(Int.MAX_VALUE, 2) }
+        assertEquals(4L, small.totalBytes)
+        repeat(1024) { small.addLayer(1, 1) }
+        assertFailsWith<IllegalArgumentException> { small.addLayer(1, 1) }
+        assertEquals(4100L, small.totalBytes)
+    }
+    @Test fun malformedLengthsAndDimensionsAreRejectedEvenIfInvisible() {
+        val invalid = FlatRgbaCompositor.Layer(0, 0, 1, 1, 255, false, ByteArray(3))
+        assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, listOf(invalid)) }
+        val badWidth = FlatRgbaCompositor.Layer(0, 0, 0, 1, 255, false, ByteArray(0))
+        assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, listOf(badWidth)) }
+        assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(4096, 4096, emptyList()) }
+    }
+    @Test fun preflightFailureDoesNotModifyAliasedBuffers() {
+        val invalid = rgba(1, 2, 3, 0)
+        val l = layer(0, 0, invalid)
+        assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, List(1025) { l }) }
+        assertContentEquals(rgba(1, 2, 3, 0), invalid)
     }
 }

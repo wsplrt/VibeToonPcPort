@@ -114,6 +114,33 @@ class StagedZipTest {
         assertTrue(StagedZip.exceedsCompressionRatio(Long.MAX_VALUE, 1, 200))
         assertFails { StagedZip.Limits(compressionRatio = 0) }
     }
+    @Test fun emptyEntriesAndZeroBudgetHaveExactBoundaries() = temp { root, staging ->
+        val zip = root.resolve("empty entries.zip")
+        archive(zip, Item("a"), Item("b"))
+        StagedZip.extract(zip, staging, StagedZip.Limits(entries = 2, bytes = 0, compressionRatio = 1)).use {
+            assertEquals(0L, Files.size(it.root.resolve("a")))
+            assertEquals(0L, Files.size(it.root.resolve("b")))
+        }
+        assertTrue(isEmpty(staging))
+        assertFailsWith<IOException> { StagedZip.extract(zip, staging, StagedZip.Limits(entries = 1, bytes = 0)) }
+        assertTrue(isEmpty(staging))
+        archive(zip, Item("a", byteArrayOf(1)))
+        assertFailsWith<IOException> { StagedZip.extract(zip, staging, StagedZip.Limits(bytes = 0)) }
+        assertTrue(isEmpty(staging))
+    }
+    @Test fun mismatchedCentralDirectoryCrcRemovesStaging() = temp { root, staging ->
+        val zip = root.resolve("corrupted crc.zip")
+        archive(zip, Item("valid", "payload".toByteArray()))
+        val data = Files.readAllBytes(zip)
+        val signature = byteArrayOf(0x50, 0x4b, 0x01, 0x02)
+        val at = (0..data.size - signature.size).first { pos -> signature.indices.all { data[pos + it] == signature[it] } }
+        // CRC32 in the central directory is at offset 16. Payload and local header are unchanged.
+        data[at + 16] = (data[at + 16].toInt() xor 1).toByte()
+        Files.write(zip, data)
+        val error = assertFailsWith<IOException> { StagedZip.extract(zip, staging) }
+        assertEquals("ZIP size or CRC mismatch", error.message)
+        assertTrue(isEmpty(staging))
+    }
     @Test fun collisionsAndCorruptArchivesCleanup() = temp { root, staging ->
         rejected(root, staging, Item("a.txt"), Item("A.txt"))
         rejected(root, staging, Item("é.txt"), Item("e\u0301.txt"))
