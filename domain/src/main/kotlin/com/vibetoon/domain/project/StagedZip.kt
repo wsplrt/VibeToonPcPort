@@ -14,8 +14,17 @@ import java.util.Locale
 
 /** Bounded staging only, not a project importer or a publication operation. */
 object StagedZip {
-    data class Limits(val entries: Int = 50_000, val bytes: Long = 4L * 1024 * 1024 * 1024) {
-        init { require(entries > 0 && bytes >= 0) }
+    data class Limits(val entries: Int = 50_000, val bytes: Long = 4L * 1024 * 1024 * 1024,
+                      val compressionRatio: Int = 200) {
+        init { require(entries > 0 && bytes >= 0 && compressionRatio > 0) }
+    }
+
+    /** Compare without overflow; zero-length payloads are allowed even with zero compressed bytes. */
+    internal fun exceedsCompressionRatio(expanded: Long, compressed: Long, ratio: Int): Boolean {
+        require(expanded >= 0 && compressed >= 0 && ratio > 0)
+        if (expanded == 0L) return false
+        if (compressed == 0L) return true
+        return (expanded - 1) / compressed >= ratio.toLong()
     }
 
     /** Caller owns and must close the resulting staging directory. */
@@ -44,6 +53,12 @@ object StagedZip {
                     validateType(entry)
                     if (!zip.canReadEntryData(entry)) throw IOException("Unsupported or encrypted ZIP entry")
                     val directory = entry.isDirectory
+                    if (!directory) {
+                        if (entry.size < 0 || entry.compressedSize < 0) throw IOException("ZIP entry sizes unavailable")
+                        if (entry.size > limits.bytes - bytes) throw IOException("ZIP expanded size limit exceeded")
+                        if (exceedsCompressionRatio(entry.size, entry.compressedSize, limits.compressionRatio))
+                            throw IOException("ZIP compression ratio limit exceeded")
+                    }
                     val path = DesktopArchivePath.normalize(entry.name, directory) ?: throw IOException("Invalid ZIP path")
                     register(path, directory, seen)
                     val parts = path.split('/')
@@ -59,7 +74,7 @@ object StagedZip {
                         checkDirectory(target)
                     } else {
                         zip.getInputStream(entry).use { input ->
-                            Files.newOutputStream(target, CREATE_NEW, WRITE).use { output ->
+                            Files.newOutputStream(target, CREATE_NEW, WRITE, NOFOLLOW_LINKS).use { output ->
                                 val crc = java.util.zip.CRC32()
                                 var entryBytes = 0L
                                 val buffer = ByteArray(64 * 1024)
@@ -67,9 +82,12 @@ object StagedZip {
                                     if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Interrupted")
                                     val n = input.read(buffer)
                                     if (n < 0) break
+                                    if (n == 0) throw IOException("ZIP decoder made no progress")
                                     if (n.toLong() > limits.bytes - bytes) throw IOException("ZIP expanded size limit exceeded")
                                     bytes += n
                                     entryBytes += n
+                                    if (exceedsCompressionRatio(entryBytes, entry.compressedSize, limits.compressionRatio))
+                                        throw IOException("ZIP compression ratio limit exceeded")
                                     crc.update(buffer, 0, n)
                                     output.write(buffer, 0, n)
                                 }
@@ -82,7 +100,7 @@ object StagedZip {
             }
             return Stage(root)
         } catch (e: Throwable) {
-            try { deleteTree(root) } catch (cleanup: Throwable) { e.addSuppressed(cleanup) }
+            try { deleteTree(root) } catch (cleanup: Throwable) { if (cleanup !== e) e.addSuppressed(cleanup) }
             throw e
         }
     }

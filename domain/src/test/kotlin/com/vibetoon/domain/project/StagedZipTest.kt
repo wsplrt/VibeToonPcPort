@@ -60,6 +60,25 @@ class StagedZipTest {
         val zip = root.resolve("ok.zip"); archive(zip, Item("a", ByteArray(16)))
         StagedZip.extract(zip, staging, StagedZip.Limits(bytes = 16)).use { assertEquals(16L, Files.size(it.root.resolve("a"))) }
     }
+    @Test fun rejectsExcessiveCompressionAndKeepsLimitConfigurable() = temp { root, staging ->
+        val zip = root.resolve("ratio with spaces.zip")
+        archive(zip, Item("zeroes.bin", ByteArray(64 * 1024)))
+        assertFails { StagedZip.extract(zip, staging, StagedZip.Limits(compressionRatio = 2)) }
+        assertTrue(isEmpty(staging))
+        StagedZip.extract(zip, staging, StagedZip.Limits(compressionRatio = 2000)).use {
+            assertEquals(64L * 1024, Files.size(it.root.resolve("zeroes.bin")))
+        }
+        assertTrue(isEmpty(staging))
+    }
+    @Test fun compressionRatioComparisonDoesNotOverflow() {
+        assertFalse(StagedZip.exceedsCompressionRatio(0, 0, 1))
+        assertTrue(StagedZip.exceedsCompressionRatio(1, 0, 1))
+        assertFalse(StagedZip.exceedsCompressionRatio(200, 1, 200))
+        assertTrue(StagedZip.exceedsCompressionRatio(201, 1, 200))
+        assertFalse(StagedZip.exceedsCompressionRatio(Long.MAX_VALUE, Long.MAX_VALUE, 200))
+        assertTrue(StagedZip.exceedsCompressionRatio(Long.MAX_VALUE, 1, 200))
+        assertFails { StagedZip.Limits(compressionRatio = 0) }
+    }
     @Test fun collisionsAndCorruptArchivesCleanup() = temp { root, staging ->
         rejected(root, staging, Item("a.txt"), Item("A.txt"))
         rejected(root, staging, Item("é.txt"), Item("e\u0301.txt"))

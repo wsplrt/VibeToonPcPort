@@ -18,6 +18,8 @@ try {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Collections.Generic;
+using System.Text;
 public static class VibeToonCaptureWindow {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr FindWindowW(string cls, string title);
@@ -27,6 +29,29 @@ public static class VibeToonCaptureWindow {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int length);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(IntPtr hwnd, StringBuilder text, int length);
+    private static string Safe(string s) {
+        var b = new StringBuilder();
+        foreach (char c in s) b.Append(char.IsControl(c) ? '?' : c);
+        return b.ToString();
+    }
+    // Restrict diagnostics to our launched PID, never enumerate other applications' titles.
+    public static string[] OwnWindows(uint processId) {
+        var result = new List<string>();
+        EnumWindows((hwnd, data) => {
+            uint pid; GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != processId) return true;
+            if (result.Count >= 16) return false;
+            var title = new StringBuilder(257); var cls = new StringBuilder(257);
+            GetWindowTextW(hwnd, title, title.Capacity); GetClassNameW(hwnd, cls, cls.Capacity);
+            result.Add("class=" + Safe(cls.ToString()) + "; title=" + Safe(title.ToString()) + "; visible=" + IsWindowVisible(hwnd) + "; minimized=" + IsIconic(hwnd));
+            return true;
+        }, IntPtr.Zero);
+        return result.ToArray();
+    }
 }
 '@
     $stdout = Join-Path $env:RUNNER_TEMP 'preview-screenshot-stdout.txt'
@@ -44,7 +69,13 @@ public static class VibeToonCaptureWindow {
         if ($hwnd -ne [IntPtr]::Zero -and $decoded) { break }
     }
     Write-Host "Capture observations: windowFound=$($hwnd -ne [IntPtr]::Zero); decoderMessageSeen=$decoded"
-    if ($hwnd -eq [IntPtr]::Zero -or !$decoded) { throw 'Required window and decoder evidence were not both observed within 30 seconds' }
+    if ($hwnd -eq [IntPtr]::Zero -or !$decoded) {
+        $owned = @([VibeToonCaptureWindow]::OwnWindows([uint32]$proc.Id))
+        Write-Host "Capture owned top-level window count (up to 16): $($owned.Count); launched PID=$($proc.Id)"
+        foreach ($item in $owned) { Write-Host "Capture own window: $item" }
+        Write-Host 'These observations cover only the launched PID and this desktop, not child processes or other sessions.'
+        throw 'Required window and decoder evidence were not both observed within 30 seconds'
+    }
     [uint32]$windowPid = 0
     [void][VibeToonCaptureWindow]::GetWindowThreadProcessId($hwnd, [ref]$windowPid)
     if ($windowPid -ne $proc.Id) { throw 'Preview title belongs to a different process; refusing capture' }
