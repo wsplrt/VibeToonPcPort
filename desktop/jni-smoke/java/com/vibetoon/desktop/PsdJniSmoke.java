@@ -23,9 +23,13 @@ public final class PsdJniSmoke {
         long alphaFixture = psd.nativeOpen(new File(args[5]).getAbsolutePath());
         try {
             check(psd.nativeGetLayerCount(alphaFixture) == 3, "alpha fixture count");
+            check(java.util.Arrays.equals(psd.nativeGetDocumentInfo(alphaFixture), new int[] {4,4,8,3}), "alpha document metadata");
+            expect(IndexOutOfBoundsException.class, () -> psd.nativeGetLayerFeatures(alphaFixture, -1));
+            expect(IndexOutOfBoundsException.class, () -> psd.nativeGetLayerFeatures(alphaFixture, 3));
             int matched = 0;
             for (int i = 0; i < 3; i++) {
                 LayerInfo info = psd.nativeGetLayerInfo(alphaFixture, i);
+                check(psd.nativeGetLayerFeatures(alphaFixture, i) == 0, "ordinary pixel layer feature flags");
                 if (info.name.equals("no-alpha")) { check(!info.hasAlphaChannel, "absent alpha channel"); matched++; }
                 else if (info.name.equals("opaque-alpha") || info.name.equals("partial-alpha")) {
                     check(info.hasAlphaChannel, "present alpha channel"); matched++;
@@ -33,6 +37,8 @@ public final class PsdJniSmoke {
             }
             check(matched == 3, "alpha fixture records");
         } finally { psd.nativeClose(alphaFixture); }
+        expect(IllegalStateException.class, () -> psd.nativeGetDocumentInfo(alphaFixture));
+        expect(IllegalStateException.class, () -> psd.nativeGetLayerFeatures(alphaFixture, 0));
         Path dir = Files.createTempDirectory("vibetoon-\u0422\u0435\u0441\u0442-\uD83C\uDFA8");
         Path copy = dir.resolve("\u0421\u043B\u043E\u0439-\uD83C\uDFA8.psd");
         Files.copy(Path.of(args[2]), copy);

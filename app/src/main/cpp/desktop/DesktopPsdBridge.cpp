@@ -53,6 +53,23 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_nativebridge_PsdNative_nati
 extern "C" JNIEXPORT jint JNICALL Java_com_vibetoon_nativebridge_PsdNative_nativeGetLayerCount(JNIEnv* e, jobject, jlong id) {
     auto d = get(e,id); return d ? static_cast<jint>(d->meta.layers.size()) : 0;
 }
+// Additional metadata does not change the existing LayerInfo constructor/JNI ABI.
+// This SDK does not expose every PSD effect; flags are observations, not a completeness certificate.
+extern "C" JNIEXPORT jintArray JNICALL Java_com_vibetoon_nativebridge_PsdNative_nativeGetDocumentInfo(JNIEnv* e, jobject, jlong id) {
+    auto d = get(e, id); if (!d) return nullptr;
+    const jint values[] = {static_cast<jint>(d->meta.docWidth), static_cast<jint>(d->meta.docHeight),
+                           static_cast<jint>(d->meta.bitsPerChannel), static_cast<jint>(d->meta.colorMode)};
+    jintArray out = e->NewIntArray(4); if (out) e->SetIntArrayRegion(out, 0, 4, values);
+    return out;
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_vibetoon_nativebridge_PsdNative_nativeGetLayerFeatures(JNIEnv* e, jobject, jlong id, jint index) {
+    auto d = get(e, id); if (!d) return -1;
+    if (index < 0 || static_cast<size_t>(index) >= d->meta.layers.size()) {
+        error(e, "java/lang/IndexOutOfBoundsException", "PSD layer index"); return -1;
+    }
+    const auto& l = d->meta.layers[index];
+    return (l.hasUserMask ? 1 : 0) | (l.hasVectorMask ? 2 : 0) | (l.hasSmartObject ? 4 : 0);
+}
 extern "C" JNIEXPORT jobject JNICALL Java_com_vibetoon_nativebridge_PsdNative_nativeGetLayerInfo(JNIEnv* e, jobject, jlong id, jint index) {
     auto d = get(e,id); if (!d) return nullptr;
     if (index < 0 || static_cast<size_t>(index) >= d->meta.layers.size()) { error(e,"java/lang/IndexOutOfBoundsException","PSD layer index"); return nullptr; }

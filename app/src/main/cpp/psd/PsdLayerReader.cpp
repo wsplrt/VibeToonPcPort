@@ -158,6 +158,9 @@ ReadResult readPsdLayers(const std::string& path) {
                 break;
             }
         }
+        rec.hasUserMask = l.layerMask != nullptr;
+        rec.hasVectorMask = l.vectorMask != nullptr;
+        rec.hasSmartObject = l.smartObject != nullptr;
         if (l.layerMask) LOGW("layer %u has a layer mask (ignored at stage 1)", i);
         r.layers.push_back(std::move(rec));
     }

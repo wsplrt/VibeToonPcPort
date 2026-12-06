@@ -38,6 +38,19 @@ public static class VibeToonCaptureWindow {
         foreach (char c in s) b.Append(char.IsControl(c) ? '?' : c);
         return b.ToString();
     }
+    // Only exact title AND AWT class on the supplied PID; reject ambiguity in caller.
+    public static IntPtr[] OwnPreviewWindows(uint processId) {
+        var result = new List<IntPtr>();
+        EnumWindows((hwnd, data) => {
+            uint pid; GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != processId) return true;
+            var title = new StringBuilder(257); var cls = new StringBuilder(257);
+            GetWindowTextW(hwnd, title, title.Capacity); GetClassNameW(hwnd, cls, cls.Capacity);
+            if (title.ToString() == "VibeToon Windows renderer preview" && cls.ToString() == "SunAwtFrame") result.Add(hwnd);
+            return result.Count < 2;
+        }, IntPtr.Zero);
+        return result.ToArray();
+    }
     // Restrict diagnostics to our launched PID, never enumerate other applications' titles.
     public static string[] OwnWindows(uint processId) {
         var result = new List<string>();
@@ -58,12 +71,40 @@ public static class VibeToonCaptureWindow {
     $stderr = Join-Path $env:RUNNER_TEMP 'preview-screenshot-stderr.txt'
     $proc = Start-Process -FilePath $Exe -WorkingDirectory (Split-Path -Parent $Exe) -ArgumentList @("`"--psd=$Psd`"") -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
     $hwnd = [IntPtr]::Zero
+    $ownerPid = 0
+    $ownerStart = $null
     $decoded = $false
+    $launchStart = $proc.StartTime
+    $launchSession = $proc.SessionId
+    function Get-VerifiedPreviewProcesses {
+        # The launcher may spawn another instance of the packaged exe. Restrict to direct
+        # children of the still-live launcher, same executable and session, created after it.
+        $ids = [System.Collections.Generic.List[int]]::new()
+        $ids.Add($proc.Id)
+        try {
+            @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)" | Select-Object -First 16) | ForEach-Object { $ids.Add([int]$_.ProcessId) }
+        } catch { Write-Host 'Child-process lookup unavailable; only launched PID can be checked.' }
+        foreach ($id in $ids) {
+            try {
+                $p = Get-Process -Id $id -ErrorAction Stop
+                if (!$p.HasExited -and $p.SessionId -eq $launchSession -and $p.StartTime -ge $launchStart -and
+                    [string]::Equals($p.Path, $Exe, [StringComparison]::OrdinalIgnoreCase)) { $p }
+            } catch { } # inaccessible or exited; do not authorize
+        }
+    }
     Write-Host "Capture environment: userInteractive=$([Environment]::UserInteractive); session=$([System.Diagnostics.Process]::GetCurrentProcess().SessionId); virtualScreen=$([System.Windows.Forms.SystemInformation]::VirtualScreen)"
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Seconds 1
         if ($proc.HasExited) { throw "Preview process exited: $($proc.ExitCode)" }
-        $hwnd = [VibeToonCaptureWindow]::FindWindowW($null, 'VibeToon Windows renderer preview')
+        $matches = @()
+        foreach ($candidate in @(Get-VerifiedPreviewProcesses)) {
+            foreach ($window in @([VibeToonCaptureWindow]::OwnPreviewWindows([uint32]$candidate.Id))) {
+                $matches += [pscustomobject]@{ Window = $window; Pid = $candidate.Id; Start = $candidate.StartTime }
+            }
+        }
+        if ($matches.Count -gt 1) { throw 'Multiple matching owned preview windows; refusing capture' }
+        if ($matches.Count -eq 1) { $hwnd = $matches[0].Window; $ownerPid = $matches[0].Pid; $ownerStart = $matches[0].Start }
+        else { $hwnd = [IntPtr]::Zero }
         $logs = @($stdout, $stderr) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-Content -LiteralPath $_ -Raw }
         $decoded = [bool]($logs -match 'VT/Native: decode layer')
         if ($hwnd -ne [IntPtr]::Zero -and $decoded) { break }
@@ -73,24 +114,18 @@ public static class VibeToonCaptureWindow {
         $owned = @([VibeToonCaptureWindow]::OwnWindows([uint32]$proc.Id))
         Write-Host "Capture owned top-level window count (up to 16): $($owned.Count); launched PID=$($proc.Id)"
         foreach ($item in $owned) { Write-Host "Capture own window: $item" }
-        Write-Host 'Launched-PID observations cover only this desktop, not other sessions.'
-        # Diagnostic only: direct child PIDs can exit or be reused between enumeration and inspection.
-        # Never use these results to authorize a capture or relax the exact title/PID check below.
-        try {
-            $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)" | Select-Object -First 16)
-            Write-Host "Capture direct child process count (up to 16): $($children.Count)"
-            foreach ($child in $children) {
-                $childPid = [uint32]$child.ProcessId
-                $childName = ([string]$child.Name) -replace '[\x00-\x1f\x7f]', '?'
-                Write-Host "Capture direct child PID=$childPid; name=$childName (diagnostic only; PID may be reused)"
-                foreach ($item in @([VibeToonCaptureWindow]::OwnWindows($childPid))) { Write-Host "Capture child window: $item" }
-            }
-        } catch { Write-Host 'Capture child-process diagnostics unavailable; reason not established.' }
+        Write-Host 'No verified matching window and decoder evidence; only direct children and this desktop were checked.'
         throw 'Required window and decoder evidence were not both observed within 30 seconds'
     }
+    # Revalidate ownership and creation time to reduce PID-reuse risk before capture.
     [uint32]$windowPid = 0
     [void][VibeToonCaptureWindow]::GetWindowThreadProcessId($hwnd, [ref]$windowPid)
-    if ($windowPid -ne $proc.Id) { throw 'Preview title belongs to a different process; refusing capture' }
+    $verified = @(Get-VerifiedPreviewProcesses | Where-Object { $_.Id -eq $ownerPid -and $_.StartTime -eq $ownerStart })
+    if ($proc.HasExited -or $windowPid -ne $ownerPid -or $verified.Count -ne 1 -or
+        @([VibeToonCaptureWindow]::OwnPreviewWindows([uint32]$ownerPid) | Where-Object { $_ -eq $hwnd }).Count -ne 1) {
+        throw 'Preview ownership changed; refusing capture'
+    }
+    Write-Host "Capture verified owner PID=$ownerPid; launched PID=$($proc.Id); direct child=$($ownerPid -ne $proc.Id)"
     if (![VibeToonCaptureWindow]::IsWindowVisible($hwnd) -or [VibeToonCaptureWindow]::IsIconic($hwnd)) { throw 'Preview window is hidden or minimized' }
     [void][VibeToonCaptureWindow]::SetForegroundWindow($hwnd)
     Start-Sleep -Seconds 2

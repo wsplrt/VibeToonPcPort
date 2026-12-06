@@ -18,6 +18,10 @@ struct LayerRecord {
     bool clipped = false;
     // Presence of PSD channel -1; not a pixel alpha range, mask, or composited opacity.
     bool hasAlphaChannel = false;
+    // Only constructs exposed by this PSD SDK; absence is not proof that no effects exist.
+    bool hasUserMask = false;
+    bool hasVectorMask = false;
+    bool hasSmartObject = false;
 };
 
 struct ReadResult {

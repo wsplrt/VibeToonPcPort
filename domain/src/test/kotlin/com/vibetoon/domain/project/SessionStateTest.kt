@@ -97,4 +97,16 @@ class SessionStateTest {
         val utf = bytes.copyOf(); utf[12] = 0xff.toByte()
         assertFailsWith<IOException> { SessionStateCodec.decode(utf) }
     }
+    @Test fun atomicNewFileRoundTripsAndRefusesExistingTarget() {
+        val root = Files.createTempDirectory("session atomic spaces ")
+        try {
+            val target = root.resolve("metadata.vtpc")
+            SessionStateFile.saveAtomicNew(target, state())
+            val before = Files.readAllBytes(target)
+            assertEquals(state(), SessionStateFile.load(target))
+            assertFailsWith<IOException> { SessionStateFile.saveAtomicNew(target, state().copy(selectedId = null)) }
+            assertContentEquals(before, Files.readAllBytes(target))
+            assertEquals(listOf("metadata.vtpc"), Files.list(root).use { it.map { p -> p.fileName.toString() }.toList() })
+        } finally { Files.walk(root).use { it.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) } }
+    }
 }

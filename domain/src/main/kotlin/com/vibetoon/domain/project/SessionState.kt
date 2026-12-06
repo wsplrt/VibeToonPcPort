@@ -100,6 +100,31 @@ object SessionStateFile {
             throw e
         }
     }
+    /**
+     * Publish a new file atomically via a hard link to a completed temporary file.
+     * Requires a private trusted directory and same-filesystem hard-link support; fails
+     * rather than falling back to a partial or overwriting move. Atomic visibility is
+     * not crash durability: no file/directory fsync is attempted. A crash may leave a temp.
+     */
+    fun saveAtomicNew(path: Path, state: SessionState) {
+        val bytes = SessionStateCodec.encode(state)
+        val target = path.toAbsolutePath().normalize()
+        val parent = target.parent ?: throw IOException("Missing session parent")
+        val tmp = Files.createTempFile(parent, ".vtpc-", ".tmp")
+        var primary: Throwable? = null
+        try {
+            Files.newOutputStream(tmp, WRITE, NOFOLLOW_LINKS).use { it.write(bytes) }
+            // createLink is create-new: it cannot replace an existing target, including a symlink.
+            Files.createLink(target, tmp)
+        } catch (e: Throwable) { primary = e; throw e }
+        finally {
+            try { Files.deleteIfExists(tmp) }
+            catch (e: Throwable) {
+                if (primary == null) throw e
+                if (primary !== e) primary.addSuppressed(e)
+            }
+        }
+    }
     fun load(path: Path): SessionState {
         val attrs = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         if (!attrs.isRegularFile || attrs.isSymbolicLink || attrs.size() > SessionStateCodec.MAX_BYTES)
