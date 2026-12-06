@@ -208,6 +208,16 @@ jobs:
             $archiveRoot = Join-Path $unpacked 'VibeToonPreview'
             if (!(Test-Path -LiteralPath (Join-Path $archiveRoot 'VibeToonPreview.exe') -PathType Leaf)) { throw 'Archived launcher missing' }
             Run 'Archived portable SHA-256 inventory' { & $python tools/windows/check_package_manifest.py $archiveRoot }
+            $archiveOutput = Join-Path $smoke 'archive flat output.png'
+            $archiveStdout = Join-Path $smoke 'archive-flat-stdout.txt'
+            $archiveStderr = Join-Path $smoke 'archive-flat-stderr.txt'
+            $archiveExe = Join-Path $archiveRoot 'VibeToonPreview.exe'
+            $archiveProcess = Start-Process -FilePath $archiveExe -WorkingDirectory $archiveRoot -ArgumentList @('--export-flat-psd=png', "`"--psd=$flatSource`"", "`"--out=$archiveOutput`"") -RedirectStandardOutput $archiveStdout -RedirectStandardError $archiveStderr -PassThru
+            if (!$archiveProcess.WaitForExit(120000)) { & taskkill /PID $archiveProcess.Id /T /F | Out-Host; throw 'Archived flat PSD export timed out' }
+            if (Test-Path $archiveStdout) { Get-Content $archiveStdout | ForEach-Object { Note "ARCHIVED FLAT STDOUT: $_" } }
+            if (Test-Path $archiveStderr) { Get-Content $archiveStderr | ForEach-Object { Note "ARCHIVED FLAT STDERR: $_" } }
+            if ($archiveProcess.ExitCode -ne 0 -or !(Test-Path -LiteralPath $archiveOutput)) { throw "Archived flat PSD export failed: $($archiveProcess.ExitCode)" }
+            Run 'Archived portable flat PNG pixel smoke' { & $python tools/fixtures/check_flat_composite_png.py $archiveOutput }
             Note "Verified experimental portable archive: $archive"
             Note 'Portable four-format and overwrite process smokes passed'
             Note 'RESULT: build, policy, JNI, pbuffer and Compose process smokes passed; visual, actual DPI and physical GPU tests NOT performed.'

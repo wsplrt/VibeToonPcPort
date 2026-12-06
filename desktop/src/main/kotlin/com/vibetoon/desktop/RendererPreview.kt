@@ -275,9 +275,9 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         strokeHistory.reset(target); historyTarget = target
     }
     private fun recordStrokePatch() {
-        val target = historyTarget ?: return
+        val target = checkNotNull(historyTarget) { "No stroke history target for committed preview" }
         val blob = NativeSmoke.takeStrokePatch(host)
-        if (NativeSmoke.textureGeneration(host) != target.generation) { clearStrokeHistory(); return }
+        check(NativeSmoke.textureGeneration(host) == target.generation) { "Stroke texture generation changed during commit" }
         if (blob == null || blob.size < 16) { strokeHistory.reset(target); return }
         val header = java.nio.ByteBuffer.wrap(blob).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         val x = header.int; val y = header.int; val w = header.int; val h = header.int
@@ -307,7 +307,11 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
                 }
             } catch (e: Throwable) {
                 clearStrokeHistory()
-                if (!recoverAfterLoss(e)) failure = "Stroke history failed: ${diagnosticDetail(e)}"
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) {
+                    failure = "Stroke history failed: ${diagnosticDetail(e)}"
+                    // A rejected or partially failed restore cannot safely accept more edits.
+                    publishRendererFailure(checkNotNull(failure))
+                }
             }
             SwingUtilities.invokeLater {
                 historyBusy = false

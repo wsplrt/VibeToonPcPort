@@ -30,6 +30,22 @@ public final class PenHostSmoke {
         for (int i = 16 + n + 3; i < patch.length; i += 4) sum += patch[i] & 255;
         return sum;
     }
+    static long eraserAlpha(NativeSmoke b, long h, float pressure) {
+        ByteBuffer opaque = ByteBuffer.allocateDirect(64 * 64 * 4);
+        for (int i = 0; i < opaque.capacity(); ++i) opaque.put(i, (byte) 255);
+        b.showLayer(h, 3, 64, 64, opaque, 256);
+        b.penEvent(h, 0, 43, 0, 1, 32, 32, pressure, 0, 0, 9);
+        b.penEvent(h, 2, 43, 0, 1, 32, 32, pressure, 0, 0, 9);
+        byte[] patch = b.takeStrokePatch(h);
+        check(patch != null, "missing eraser pressure patch");
+        ByteBuffer hdr = ByteBuffer.wrap(patch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        hdr.getInt(); hdr.getInt(); int w = hdr.getInt(), height = hdr.getInt();
+        int n = w * height * 4;
+        check(n > 0 && patch.length == 16 + 2 * n, "invalid eraser pressure patch");
+        long sum = 0;
+        for (int i = 16 + n + 3; i < patch.length; i += 4) sum += patch[i] & 255;
+        return sum;
+    }
     public static void main(String[] args) throws Exception {
         System.load(new File(args[0], "vibetoon_native.dll").getAbsolutePath());
         NativeSmoke b = new NativeSmoke(); long h = b.createHost(128, 128);
@@ -104,6 +120,10 @@ public final class PenHostSmoke {
             rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, -.1f, 0, 0, 9));
             rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, 1, Float.NaN, 0, 9));
             System.out.println("Synthetic JNI pressure affects GL brush alpha; zero/light/firm=" + zero + "/" + light + "/" + firm);
+            long eraseZero = eraserAlpha(b, h, 0f), eraseLight = eraserAlpha(b, h, .25f), eraseFirm = eraserAlpha(b, h, 1f);
+            check(eraseZero > eraseLight && eraseLight > eraseFirm,
+                "pressure did not change eraser alpha: " + eraseZero + ", " + eraseLight + ", " + eraseFirm);
+            System.out.println("Synthetic JNI pressure affects GL eraser alpha; zero/light/firm=" + eraseZero + "/" + eraseLight + "/" + eraseFirm);
             System.out.println("Synthetic pen brush/eraser/cancel, shader backup, drawFrame pixels, GL errors, validation, isolation and owner thread OK");
         } finally { b.closeHost(h); }
         // Explicit destroy + new EGL context/renderer, not recovery of an unexpectedly lost context.
