@@ -23,6 +23,10 @@ class FlatExportCliTest {
         assertTrue(out.toString().contains("SDK may omit effects"))
         assertEquals(2, run(*base, "--layer=0"))
         assertEquals(2, run(*base, "--export-isolated=png"))
+        for (mode in listOf("--preview-flat-psd", "--flat-preview-smoke", "--triangle", "--renderer-smoke", "--psd-smoke"))
+            assertEquals(2, run(*base, mode))
+        assertEquals(2, run(*base, "--psd=second.psd"))
+        assertEquals(2, run(*base, "--export-flat-psd=gif"))
         assertEquals(1, flatReads); assertEquals(1, exports)
     }
 }

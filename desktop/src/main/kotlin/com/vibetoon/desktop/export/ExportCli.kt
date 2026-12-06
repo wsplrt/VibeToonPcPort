@@ -30,6 +30,7 @@ internal fun exportCli(
     return try {
         fun value(key: String): String = args.singleOrNull { it.startsWith("--$key=") }?.substringAfter('=')?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("Expected exactly one --$key=<value>")
+        require(args.none { it in setOf("--preview-flat-psd", "--flat-preview-smoke", "--triangle", "--triangle-smoke", "--renderer-smoke", "--psd-smoke") }) { "Export and preview are separate modes" }
         val flat = args.any { it.startsWith("--export-flat-psd=") }
         require(!(flat && args.any { it.startsWith("--export-isolated=") })) { "Choose one export mode" }
         val format = ExportFormat.valueOf(value(if (flat) "export-flat-psd" else "export-isolated").uppercase())
