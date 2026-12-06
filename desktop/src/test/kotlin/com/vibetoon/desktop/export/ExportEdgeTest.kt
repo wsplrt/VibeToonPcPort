@@ -69,6 +69,29 @@ class ExportEdgeTest {
         assertEquals(7, withEncoderCleanup({ count++ }) { 7 }); assertEquals(2, count)
     }
 
+    private class NoSuppressionException(message: String) : Exception(message, null, false, true)
+
+    @Test fun nestedCleanupRetainsDisabledSuppressionPrimaryAndBothFailures() {
+        val primary = NoSuppressionException("encode failed")
+        val close = java.io.IOException("close failed")
+        val dispose = IllegalStateException("dispose failed")
+        var closes = 0; var disposes = 0
+        val error = assertFailsWith<EncoderCleanupException> {
+            withEncoderCleanup({ disposes++; throw dispose }) {
+                withEncoderCleanup({ closes++; throw close }) { throw primary }
+            }
+        }
+        assertSame(primary, error.cause); assertEquals(1, closes); assertEquals(1, disposes)
+        assertEquals(listOf(close, dispose), error.suppressed.toList())
+        val report = exportFailure(error) { }
+        assertTrue(report.message.contains("encode failed"))
+        assertTrue(report.details.any { it.contains("close failed") })
+        assertTrue(report.details.any { it.contains("dispose failed") })
+        assertSame(primary, error.cause)
+        val same = NoSuppressionException("same")
+        assertSame(same, assertFailsWith<NoSuppressionException> { withEncoderCleanup({ throw same }) { throw same } })
+    }
+
     @Test fun exportFailureKeepsPrimaryAndReportsTemporaryCleanupFailure() {
         val primary = IllegalStateException("encode\nfailed")
         primary.addSuppressed(IllegalArgumentException("stream\u2028close"))

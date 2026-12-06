@@ -15,7 +15,7 @@ def is_link_or_reparse(path):
 def reserved_windows_name(part):
     # Windows recognizes trailing spaces before an extension and superscript 1/2/3.
     stem = part.split('.', 1)[0].rstrip(' ').upper()
-    return stem in {'CON', 'PRN', 'AUX', 'NUL'} or stem in {
+    return stem in {'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$'} or stem in {
         f'{prefix}{n}' for prefix in ('COM', 'LPT') for n in '123456789¹²³'
     }
 

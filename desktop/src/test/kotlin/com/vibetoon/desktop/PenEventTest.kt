@@ -35,6 +35,21 @@ class PenEventTest {
         assertFalse(shouldCancelMalformedPointer(true, 7, PointerKind.PEN, 7, PointerKind.TOUCH))
         assertFalse(shouldCancelMalformedPointer(true, 0, PointerKind.MOUSE, 0, PointerKind.PEN))
     }
+    @Test fun pointerMatchingAndExtremeSampleValuesAreFailClosed() {
+        for (kind in PointerKind.entries) for (other in PointerKind.entries) {
+            assertEquals(kind == other, shouldCancelMalformedPointer(true, 17, kind, 17, other))
+            assertFalse(shouldCancelMalformedPointer(true, 17, kind, 18, other))
+            assertFalse(shouldCancelMalformedPointer(false, 17, kind, 17, other))
+        }
+        for (phase in 0..3) for (eraser in 0..1) {
+            assertTrue(validPointerSample(phase, Int.MAX_VALUE, 0f, -90f, 90f, eraser))
+            assertTrue(validPointerSample(phase, 0, 1f, 90f, -90f, eraser))
+        }
+        assertFalse(validPointerSample(Int.MIN_VALUE, 0, 1f, 0f, 0f, 0))
+        assertFalse(validPointerSample(1, 0, Float.POSITIVE_INFINITY, 0f, 0f, 0))
+        assertFalse(validPointerSample(1, 0, 1f, Float.NaN, 0f, 0))
+    }
+
     @Test fun rejectsOutOfRangeAndNonFinite() {
         for (x in listOf(Float.NaN, Float.POSITIVE_INFINITY, 1_000_001f)) assertFailsWith<IllegalArgumentException> { event(x = x) }
         for (pressure in listOf(-.1f, 1.1f, Float.NaN)) assertFailsWith<IllegalArgumentException> { event(pressure = pressure) }

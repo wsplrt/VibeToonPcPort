@@ -31,6 +31,12 @@ internal sealed interface ExportResult {
     data class Failure(val message: String, val details: List<String> = emptyList()) : ExportResult
 }
 
+/** Exception fallback when JVM suppression is disabled; the primary stays available as cause. */
+internal class EncoderCleanupException(primary: Exception, cleanup: Throwable) :
+    IllegalStateException(primary.message ?: primary.javaClass.simpleName, primary) {
+    init { addSuppressed(cleanup) }
+}
+
 /** Dispose exactly once without masking the primary error, including self-suppression. */
 internal inline fun <T> withEncoderCleanup(cleanup: () -> Unit, action: () -> T): T {
     var primary: Throwable? = null
@@ -38,7 +44,11 @@ internal inline fun <T> withEncoderCleanup(cleanup: () -> Unit, action: () -> T)
     finally {
         try { cleanup() } catch (error: Throwable) {
             if (primary == null) throw error
-            if (primary !== error) primary.addSuppressed(error)
+            if (primary !== error) {
+                primary.addSuppressed(error)
+                if (primary is Exception && primary.suppressed.none { it === error })
+                    throw EncoderCleanupException(primary, error)
+            }
         }
     }
 }
@@ -113,8 +123,9 @@ internal object FrameExporter {
     private fun writeGif(path: Path, frames: List<BufferedImage>, fps: Int) {
         val writer = ImageIO.getImageWritersByFormatName("gif").asSequence().firstOrNull() ?: error("GIF encoder unavailable")
         withEncoderCleanup({ writer.dispose() }) {
-            ImageIO.createImageOutputStream(path.toFile()).use { output ->
-                checkNotNull(output); writer.output = output; writer.prepareWriteSequence(null)
+            val output = checkNotNull(ImageIO.createImageOutputStream(path.toFile()))
+            withEncoderCleanup({ output.close() }) {
+                writer.output = output; writer.prepareWriteSequence(null)
                 for (frame in frames) {
                     val indexed = gifIndexed(frame)
                     val meta = writer.getDefaultImageMetadata(javax.imageio.ImageTypeSpecifier.createFromRenderedImage(indexed), writer.defaultWriteParam)

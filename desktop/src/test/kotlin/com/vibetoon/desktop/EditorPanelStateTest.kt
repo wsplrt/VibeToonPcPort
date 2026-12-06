@@ -107,6 +107,29 @@ class EditorPanelStateTest {
         state.close(); assertNull(LayerPanelState.from(state).timelineMarker)
     }
 
+    @Test fun staleMarkersAndBudgetChangesCannotEnableInputDuringTransitions() {
+        val first = layer(5).copy(x = Int.MIN_VALUE, y = Int.MAX_VALUE, hasAlphaChannel = true, opacity = Float.NaN)
+        val second = layer(6).copy(width = 4096, height = 4096, hasAlphaChannel = false)
+        val state = DesktopLayerState(); assertTrue(state.open("p", listOf(first, second)))
+        assertTrue(state.selectPhysicalIndex(0)); val snapshot = LayerPanelState.from(state)
+        assertEquals("Layer opacity: unknown · blend: norm", selectedLayerMetadata(snapshot)[2])
+        assertEquals("Transparency channel: present", selectedLayerMetadata(snapshot)[3])
+        assertEquals(1, panelNavigationTarget(true, snapshot, 1))
+        val corrupt = listOf(snapshot.copy(timelineMarker = StaticPreviewTimelineMarker(5, "stale")),
+            snapshot.copy(layers = listOf(first.copy(width = Int.MAX_VALUE, height = Int.MAX_VALUE), second)))
+        for (candidate in corrupt) {
+            assertEquals(LayerPanelMessage.INVALID_SELECTION, layerPanelMessage(true, candidate))
+            assertNull(inputPreviewLayer(candidate)); assertNull(panelNavigationTarget(true, candidate, 1))
+            assertEquals("No selected preview layer · no timeline frames", isolatedTimelineCaption(true, candidate))
+            assertEquals(LayerPanelMessage.UNAVAILABLE, layerPanelMessage(true, candidate.copy(unavailable = true)))
+            assertNull(inputPreviewLayer(candidate.copy(selecting = true)))
+        }
+        assertTrue(state.selectPhysicalIndex(1)); val changed = LayerPanelState.from(state)
+        assertEquals("Transparency channel: absent", selectedLayerMetadata(changed)[3])
+        assertTrue(isolatedTimelineCaption(true, changed).contains("not a frame"))
+        state.close(); assertNull(LayerPanelState.from(state).timelineMarker)
+    }
+
     @Test fun snapshotGuardChecksAllPhysicalRecordsAndProperties() {
         val original = listOf(layer(4), layer(9, visible = false).copy(hasAlphaChannel = true))
         fun matches(actual: List<LayerInfo>) = matchesPhysicalLayerSnapshot(original, actual.size) { actual[it] }

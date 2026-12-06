@@ -27,9 +27,11 @@ class ManifestTest(unittest.TestCase):
     def write_manifest(self, path):
         self.manifest.write_text(f'{self.digest}  {path}\n', encoding='utf-8')
 
-    def check(self, success):
+    def check(self, success, diagnostic=None):
         result = subprocess.run([sys.executable, str(CHECKER), str(self.root)], capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        if diagnostic is not None:
+            self.assertIn(diagnostic, result.stdout + result.stderr)
 
     def test_spaces_and_exact_bytes(self):
         self.check(True)
@@ -58,10 +60,22 @@ class ManifestTest(unittest.TestCase):
                      'licenses with spaces/NOTICE.txt.', 'licenses with spaces/NOTICE.txt ',
                      'SHA256SUMS.TXT', 'licenses with spaces/CON.txt', 'NUL', 'dir/LPT1.log',
                      'dir/bad?.txt', 'dir/bad|.txt', 'dir/COM1.ext', 'COM¹.txt',
-                     'LPT².txt', 'NUL .txt', 'COM³.bin'):
+                     'LPT².txt', 'NUL .txt', 'COM³.bin', 'CONIN$', 'CONOUT$.txt'):
             with self.subTest(path=name):
                 self.write_manifest(name)
                 self.check(False)
+
+    def test_malformed_manifest_lines_and_utf8_are_rejected(self):
+        for content in (b'broken\n', b'\xef\xbb\xbf' + self.digest.encode() + b'  item\n',
+                        self.digest.encode() + b' item\n', self.digest.encode() + b'  bad\x00name\n',
+                        self.digest.encode() + b'  bad\xffname\n'):
+            with self.subTest(content=content):
+                self.manifest.write_bytes(content)
+                self.check(False)
+
+    def test_unicode_casefold_duplicate_is_rejected_by_parser(self):
+        self.manifest.write_text(f'{self.digest}  Straße.txt\n{self.digest}  STRASSE.txt\n', encoding='utf-8')
+        self.check(False, 'Unsafe or duplicate manifest path')
 
     def test_empty_manifest_is_rejected(self):
         self.data.unlink()
