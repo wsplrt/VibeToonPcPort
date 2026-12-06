@@ -59,15 +59,15 @@ class FlatRgbaCompositorTest {
     @Test fun budgetExactBoundaryAndFailedAddsLeaveStateUnchanged() {
         val budget = FlatRgbaCompositor.Budget(2048, 2048)
         assertEquals(16L * 1024 * 1024, budget.canvasBytes)
-        repeat(7) { assertEquals(16L * 1024 * 1024, budget.addLayer(2048, 2048)) }
+        repeat(7) { assertEquals(16L * 1024 * 1024, budget.addLayer(2048, 2048, 16L * 1024 * 1024, 255)) }
         assertEquals(128L * 1024 * 1024, budget.totalBytes)
-        assertFailsWith<IllegalArgumentException> { budget.addLayer(1, 1) }
+        assertFailsWith<IllegalArgumentException> { budget.addLayer(1, 1, 4, 255) }
         assertEquals(128L * 1024 * 1024, budget.totalBytes)
         val small = FlatRgbaCompositor.Budget(1, 1)
-        assertFailsWith<IllegalArgumentException> { small.addLayer(Int.MAX_VALUE, 2) }
+        assertFailsWith<IllegalArgumentException> { small.addLayer(Int.MAX_VALUE, 2, 4, 255) }
         assertEquals(4L, small.totalBytes)
-        repeat(1024) { small.addLayer(1, 1) }
-        assertFailsWith<IllegalArgumentException> { small.addLayer(1, 1) }
+        repeat(1024) { small.addLayer(1, 1, 4, 255) }
+        assertFailsWith<IllegalArgumentException> { small.addLayer(1, 1, 4, 255) }
         assertEquals(4100L, small.totalBytes)
     }
     @Test fun malformedLengthsAndDimensionsAreRejectedEvenIfInvisible() {
@@ -82,5 +82,28 @@ class FlatRgbaCompositorTest {
         val l = layer(0, 0, invalid)
         assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, List(1025) { l }) }
         assertContentEquals(rgba(1, 2, 3, 0), invalid)
+    }
+    @Test fun budgetRejectsInvalidMetadataAtomicallyAndCanContinue() {
+        val budget = FlatRgbaCompositor.Budget(1, 1)
+        for (length in listOf(-1L, 0L, 3L, 5L, Long.MAX_VALUE)) {
+            assertFailsWith<IllegalArgumentException> { budget.addLayer(1, 1, length, 255) }
+            assertEquals(4L, budget.totalBytes)
+        }
+        for (opacity in listOf(Int.MIN_VALUE, -1, 256, Int.MAX_VALUE)) {
+            assertFailsWith<IllegalArgumentException> { budget.addLayer(1, 1, 4, opacity) }
+            assertEquals(4L, budget.totalBytes)
+        }
+        repeat(1024) { budget.addLayer(1, 1, 4, 0) }
+        assertEquals(4100L, budget.totalBytes)
+        assertFailsWith<IllegalArgumentException> { budget.addLayer(1, 1, 4, 255) }
+    }
+    @Test fun failuresLeaveAllAliasedAndHiddenBuffersUntouched() {
+        val good = rgba(10, 20, 30, 40)
+        val bad = rgba(0, 0, 1, 0)
+        val visible = layer(0, 0, good)
+        val hidden = layer(Int.MIN_VALUE, Int.MAX_VALUE, bad, visible = false)
+        assertFailsWith<IllegalArgumentException> { FlatRgbaCompositor.compose(1, 1, listOf(visible, visible, hidden)) }
+        assertContentEquals(rgba(10, 20, 30, 40), good)
+        assertContentEquals(rgba(0, 0, 1, 0), bad)
     }
 }

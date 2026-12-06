@@ -215,7 +215,13 @@ jobs:
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'sprint1-result.txt'
           $text = if (Test-Path $log) { Get-Content $log -Raw } else { 'No build log was produced.' }
-          if ($text.Length -gt 48000) { $text = "[Earlier output truncated; see artifact]`n" + $text.Substring($text.Length - 48000) }
+          # Keep domain test outcomes visible even when a verbose dependency tree truncates the log.
+          # Symlink markers distinguish a real assertion from the test's early return.
+          $focus = @(($text -split "`n") | Where-Object { $_ -match 'StagedZipTest >|ZIP_SYMLINK_|EXIT Domain JVM tests' })
+          $focusText = ($focus -join "`n")
+          if ($focusText.Length -gt 6000) { $focusText = $focusText.Substring(0, 6000) + "`n[Focused results truncated]" }
+          if ($text.Length -gt 40000) { $text = "[Earlier output truncated; see artifact]`n" + $text.Substring($text.Length - 40000) }
+          $text = "Domain test observations (if available):`n$focusText`n`n$text"
           $conclusion = if ($env:BUILD_OUTCOME -eq 'success') { 'success' } else { 'failure' }
           $body = @{ name = 'Sprint 1 detailed result'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = $conclusion; output = @{ title = "Sprint 1 build: $conclusion"; summary = "``````text`n$text`n``````" } } | ConvertTo-Json -Depth 6 -Compress
           $bodyFile = Join-Path $env:RUNNER_TEMP 'sprint1-check.json'

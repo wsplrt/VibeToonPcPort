@@ -31,6 +31,19 @@ class StagedZipTest {
         }
     }
     private fun isEmpty(dir: Path) = Files.list(dir).use { !it.findAny().isPresent }
+    private fun trySymlink(link: Path, target: Path, label: String): Boolean {
+        try {
+            Files.createSymbolicLink(link, target)
+            return true
+        } catch (_: UnsupportedOperationException) {
+            println("ZIP_SYMLINK_$label: creation failed or unsupported")
+        } catch (_: IOException) {
+            println("ZIP_SYMLINK_$label: creation failed or unsupported")
+        } catch (_: SecurityException) {
+            println("ZIP_SYMLINK_$label: creation failed or unsupported")
+        }
+        return false
+    }
     private fun rejected(root: Path, staging: Path, vararg items: Item, limits: StagedZip.Limits = StagedZip.Limits()) {
         val zip = root.resolve("bad.zip")
         archive(zip, *items)
@@ -85,25 +98,23 @@ class StagedZipTest {
     }
     @Test fun stagingParentSymlinkIsRejectedWhereSupported() = temp { root, staging ->
         val link = root.resolve("parent-link")
-        try { Files.createSymbolicLink(link, staging) } catch (_: UnsupportedOperationException) { return@temp }
-        catch (_: IOException) { return@temp } // Windows may not grant symlink creation to this account.
-        catch (_: SecurityException) { return@temp }
+        if (!trySymlink(link, staging, "PARENT")) return@temp
         val zip = root.resolve("ok.zip"); archive(zip, Item("ok", byteArrayOf(1)))
         assertFailsWith<IOException> { StagedZip.extract(zip, link) }
         assertTrue(isEmpty(staging))
+        println("ZIP_SYMLINK_PARENT: assertions executed")
     }
     @Test fun noFollowCreateNewDoesNotOverwriteSymlinkTargetWhereSupported() = temp { root, _ ->
         val target = root.resolve("target"); Files.writeString(target, "untouched")
         val link = root.resolve("link")
-        try { Files.createSymbolicLink(link, target) } catch (_: UnsupportedOperationException) { return@temp }
-        catch (_: IOException) { return@temp }
-        catch (_: SecurityException) { return@temp }
+        if (!trySymlink(link, target, "PROVIDER")) return@temp
         // Provider contract check only; CREATE_NEW itself also rejects an existing link.
         assertFailsWith<IOException> {
             Files.newOutputStream(link, java.nio.file.StandardOpenOption.CREATE_NEW,
                 java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.write(1) }
         }
         assertEquals("untouched", Files.readString(target))
+        println("ZIP_SYMLINK_PROVIDER: assertions executed")
     }
     @Test fun compressionRatioComparisonDoesNotOverflow() {
         assertFalse(StagedZip.exceedsCompressionRatio(0, 0, 1))

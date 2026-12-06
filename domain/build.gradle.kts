@@ -6,7 +6,7 @@ dependencies { testImplementation(kotlin("test")) }
 
 // Keep test discovery visible in Windows CI rather than relying on a non-NO-SOURCE task alone.
 tasks.test {
-    testLogging { events("passed", "skipped", "failed") }
+    testLogging { events("passed", "skipped", "failed"); showStandardStreams = true }
 }
 
 dependencies {

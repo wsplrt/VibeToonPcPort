@@ -33,9 +33,11 @@ internal object FlatRgbaCompositor {
             private set
         private var count = 0
 
-        fun addLayer(width: Int, height: Int): Long {
+        /** Atomically validate metadata and account one logical buffer, including aliases. */
+        fun addLayer(width: Int, height: Int, bufferBytes: Long, opacity: Int): Long {
             require(count < MAX_LAYERS) { "Too many layers" }
             val size = bytes(width, height)
+            require(opacity in 0..255 && bufferBytes == size) { "Invalid layer data" }
             require(size <= MAX_TOTAL_BYTES - totalBytes) { "Composite memory budget exceeded" }
             totalBytes += size
             count++
@@ -46,9 +48,9 @@ internal object FlatRgbaCompositor {
     fun compose(width: Int, height: Int, layers: List<Layer>): ByteArray {
         val budget = Budget(width, height)
         // Fail before touching any pixel or allocating output, including for aliases and hidden layers.
+        require(layers.size <= MAX_LAYERS) { "Too many layers" }
         for (layer in layers) {
-            val size = budget.addLayer(layer.width, layer.height)
-            require(layer.opacity in 0..255 && layer.rgba.size.toLong() == size) { "Invalid layer data" }
+            budget.addLayer(layer.width, layer.height, layer.rgba.size.toLong(), layer.opacity)
         }
         // Validate the entire input before output allocation, not just visible pixels.
         // This keeps malformed hidden/off-canvas content from being silently accepted.
