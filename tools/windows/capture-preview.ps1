@@ -73,7 +73,19 @@ public static class VibeToonCaptureWindow {
         $owned = @([VibeToonCaptureWindow]::OwnWindows([uint32]$proc.Id))
         Write-Host "Capture owned top-level window count (up to 16): $($owned.Count); launched PID=$($proc.Id)"
         foreach ($item in $owned) { Write-Host "Capture own window: $item" }
-        Write-Host 'These observations cover only the launched PID and this desktop, not child processes or other sessions.'
+        Write-Host 'Launched-PID observations cover only this desktop, not other sessions.'
+        # Diagnostic only: direct child PIDs can exit or be reused between enumeration and inspection.
+        # Never use these results to authorize a capture or relax the exact title/PID check below.
+        try {
+            $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)" | Select-Object -First 16)
+            Write-Host "Capture direct child process count (up to 16): $($children.Count)"
+            foreach ($child in $children) {
+                $childPid = [uint32]$child.ProcessId
+                $childName = ([string]$child.Name) -replace '[\x00-\x1f\x7f]', '?'
+                Write-Host "Capture direct child PID=$childPid; name=$childName (diagnostic only; PID may be reused)"
+                foreach ($item in @([VibeToonCaptureWindow]::OwnWindows($childPid))) { Write-Host "Capture child window: $item" }
+            }
+        } catch { Write-Host 'Capture child-process diagnostics unavailable; reason not established.' }
         throw 'Required window and decoder evidence were not both observed within 30 seconds'
     }
     [uint32]$windowPid = 0
