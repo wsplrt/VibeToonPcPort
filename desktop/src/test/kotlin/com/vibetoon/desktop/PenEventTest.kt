@@ -24,6 +24,9 @@ class PenEventTest {
         assertFalse(validPointerSample(1, 1, 1.01f, 0f, 0f))
         assertFalse(validPointerSample(1, 1, 1f, Float.NEGATIVE_INFINITY, 0f))
         assertFalse(validPointerSample(1, 1, 1f, 0f, 91f))
+        assertTrue(validPointerSample(0, 1, 1f, 0f, 0f, 1))
+        assertFalse(validPointerSample(1, 1, 1f, 0f, 0f, -1))
+        assertFalse(validPointerSample(1, 1, 1f, 0f, 0f, 2))
     }
     @Test fun rejectsOutOfRangeAndNonFinite() {
         for (x in listOf(Float.NaN, Float.POSITIVE_INFINITY, 1_000_001f)) assertFailsWith<IllegalArgumentException> { event(x = x) }

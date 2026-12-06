@@ -32,7 +32,7 @@ private fun uploadLayer(host: Long, doc: Long, index: Int, state: DesktopLayerSt
     val info = state.layers.getOrNull(index) ?: error("Invalid PSD record index: $index")
     require(isPreviewable(info)) { "Selected PSD record is not a supported non-empty pixel layer within the 64 MiB preview limit" }
     val size = info.width.toLong() * info.height.toLong() * 4
-    require(size in 1..(64L * 1024 * 1024)) { "Preview layer exceeds 64 MiB" }
+    require(size in 1..(MAX_PREVIEW_PIXELS * 4)) { "Preview layer exceeds 64 MiB" }
     val stride = Math.multiplyExact(info.width, 4)
     val pixels = ByteBuffer.allocateDirect(size.toInt())
     check(PsdNative.nativeDecodeLayer(doc, index, pixels, stride) == stride)

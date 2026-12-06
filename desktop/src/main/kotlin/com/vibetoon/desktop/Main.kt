@@ -143,6 +143,22 @@ fun main(args: Array<String>) {
                         preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
                         "Malformed active pointer cancellation changed preview or selection"
                     }
+                    // A malformed eraser flag for the active synthetic pen also cancels.
+                    val beforeBadEraser = preview.frameSignature
+                    preview.onNativePointer(0, 20, 0, 0, .5f, .5f, 1f, 0f, 0f)
+                    preview.onNativePointer(1, 20, 0, 2, .5f, .5f, 1f, 0f, 0f)
+                    withContext(Dispatchers.IO) { SwingUtilities.invokeAndWait { } }
+                    attempts = 0
+                    while (preview.strokePending() && attempts++ < 100) delay(100)
+                    check(!preview.strokePending()) { "Malformed eraser flag left a pending stroke" }
+                    val beforeEraserRedraw = preview.framesCompleted
+                    SwingUtilities.invokeLater { preview.invalidateFrame() }
+                    attempts = 0
+                    while (preview.framesCompleted <= beforeEraserRedraw && attempts++ < 100) delay(100)
+                    check(preview.framesCompleted > beforeEraserRedraw && preview.frameSignature == beforeBadEraser &&
+                        preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
+                        "Malformed eraser flag cancellation changed preview or selection"
+                    }
                     val beforeLoss = preview.recoveryCount
                     val beforeLossFrames = preview.framesCompleted
                     val selectedBeforeLoss = preview.latestLayerPanel.selectedIndex

@@ -66,6 +66,29 @@ class EditorPanelStateTest {
         assertFalse(matchesPhysicalLayerSnapshot(state.layers, state.layers.size) { if (it == 1) within.copy(hasAlphaChannel = true) else state.layers[it] })
     }
 
+    @Test fun previewLimitAndUnavailableTransitionsRetainOnlyLastKnownState() {
+        val exact = layer(1).copy(width = 8192, height = 2048, x = Int.MIN_VALUE, y = Int.MAX_VALUE,
+            opacity = 0f, hasAlphaChannel = true, isVisible = false)
+        val excess = layer(2).copy(width = 8192, height = 2049)
+        assertTrue(isPreviewable(exact)); assertFalse(isPreviewable(excess))
+        for (bad in listOf(exact.copy(width = -1), exact.copy(height = 0), exact.copy(kindCode = 1))) assertFalse(isPreviewable(bad))
+        val state = DesktopLayerState(); assertTrue(state.open("p", listOf(exact, excess)))
+        assertTrue(state.selectPhysicalIndex(0))
+        val valid = LayerPanelState.from(state)
+        assertEquals(exact, inputPreviewLayer(valid)); assertEquals(SelectionRequest.NO_OP, planSelectionRequest(valid, 0))
+        assertEquals("Layer opacity: 0% · blend: norm", selectedLayerMetadata(valid)[2])
+        assertEquals("Transparency channel: present", selectedLayerMetadata(valid)[3])
+        assertNull(panelNavigationTarget(true, valid, 1))
+        val unavailable = valid.copy(unavailable = true, selecting = true)
+        assertEquals(LayerPanelMessage.UNAVAILABLE, layerPanelMessage(true, unavailable))
+        assertNull(inputPreviewLayer(unavailable)); assertNull(panelNavigationTarget(true, unavailable, -1))
+        assertEquals(SelectionRequest.IGNORE_UNAVAILABLE, planSelectionRequest(unavailable, 0))
+        assertEquals("Preview unavailable · no timeline frames", isolatedTimelineCaption(true, unavailable))
+        assertTrue(selectedLayerMetadata(unavailable).first().startsWith("Last known PSD record"))
+        assertFalse(state.selectPhysicalIndex(Int.MAX_VALUE)); assertEquals(exact, state.selectedLayer)
+        state.close(); assertNull(inputPreviewLayer(LayerPanelState.from(state)))
+    }
+
     @Test fun snapshotGuardChecksAllPhysicalRecordsAndProperties() {
         val original = listOf(layer(4), layer(9, visible = false).copy(hasAlphaChannel = true))
         fun matches(actual: List<LayerInfo>) = matchesPhysicalLayerSnapshot(original, actual.size) { actual[it] }

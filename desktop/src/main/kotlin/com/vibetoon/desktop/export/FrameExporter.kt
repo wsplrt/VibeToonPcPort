@@ -52,7 +52,8 @@ internal object FrameExporter {
         exportWithFileOperations(frames, fps, format, destination, ExportFileOperations())
 
     internal fun exportWithFileOperations(frames: List<BufferedImage>, fps: Int, format: ExportFormat, destination: Path,
-                                          files: ExportFileOperations): ExportResult {
+                                          files: ExportFileOperations,
+                                          encode: (ExportFormat, Path, List<BufferedImage>, Int) -> Unit = ::encodeFrames): ExportResult {
         var temp: Path? = null
         return try {
             require(frames.isNotEmpty() && frames.size <= 300) { "Expected 1..300 frames" }
@@ -67,19 +68,7 @@ internal object FrameExporter {
             require(!Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "Output already exists" }
             val parent = requireNotNull(target.parent) { "Missing output directory" }
             temp = files.createTemp(parent)
-            when (format) {
-                ExportFormat.PNG -> Files.newOutputStream(temp).use { check(ImageIO.write(frames.single(), "png", it)) { "PNG encoder unavailable" } }
-                ExportFormat.ZIP -> Files.newOutputStream(temp).use { output -> ZipOutputStream(output).use { zip ->
-                    frames.forEachIndexed { i, image ->
-                        val entry = ZipEntry("frame-${i.toString().padStart(6, '0')}.png"); entry.time = 0L
-                        zip.putNextEntry(entry)
-                        val png = ByteArrayOutputStream().use { output -> check(ImageIO.write(image, "png", output)) { "PNG encoder unavailable" }; output.toByteArray() }
-                        zip.write(png); zip.closeEntry()
-                    }
-                } }
-                ExportFormat.GIF -> writeGif(temp, frames, fps)
-                ExportFormat.MOV -> writeMov(temp, frames, fps)
-            }
+            encode(format, temp, frames, fps)
             // No REPLACE_EXISTING: never intentionally overwrite an existing user file.
             files.move(temp, target)
             temp = null
@@ -90,6 +79,22 @@ internal object FrameExporter {
             exportFailure(e) { if (failedTemp != null) files.delete(failedTemp) }
         } finally {
             if (temp != null) try { files.delete(temp) } catch (_: Exception) { }
+        }
+    }
+
+    private fun encodeFrames(format: ExportFormat, temp: Path, frames: List<BufferedImage>, fps: Int) {
+        when (format) {
+            ExportFormat.PNG -> Files.newOutputStream(temp).use { check(ImageIO.write(frames.single(), "png", it)) { "PNG encoder unavailable" } }
+            ExportFormat.ZIP -> Files.newOutputStream(temp).use { output -> ZipOutputStream(output).use { zip ->
+                frames.forEachIndexed { i, image ->
+                    val entry = ZipEntry("frame-${i.toString().padStart(6, '0')}.png"); entry.time = 0L
+                    zip.putNextEntry(entry)
+                    val png = ByteArrayOutputStream().use { output -> check(ImageIO.write(image, "png", output)) { "PNG encoder unavailable" }; output.toByteArray() }
+                    zip.write(png); zip.closeEntry()
+                }
+            } }
+            ExportFormat.GIF -> writeGif(temp, frames, fps)
+            ExportFormat.MOV -> writeMov(temp, frames, fps)
         }
     }
 

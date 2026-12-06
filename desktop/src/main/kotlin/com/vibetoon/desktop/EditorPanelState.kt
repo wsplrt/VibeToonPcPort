@@ -5,9 +5,10 @@ import com.vibetoon.domain.project.StaticPreviewTimelineMarker
 import java.util.Collections
 import kotlin.math.roundToInt
 
-// Must agree with uploadLayer's 64 MiB RGBA allocation limit without multiplying by four first.
+// Pixel count before multiplying by four: fixed 64 MiB RGBA preview budget.
+internal const val MAX_PREVIEW_PIXELS: Long = 16L * 1024 * 1024
 internal fun isPreviewable(layer: LayerInfo): Boolean = layer.kindCode == 0 && layer.width > 0 && layer.height > 0 &&
-    layer.width.toLong() * layer.height.toLong() <= 16L * 1024 * 1024
+    layer.width.toLong() * layer.height.toLong() <= MAX_PREVIEW_PIXELS
 
 /** Navigate physical record order, skipping records that cannot be previewed. Never wraps. */
 internal fun adjacentPreviewableIndex(layers: List<LayerInfo>, selectedIndex: Int?, direction: Int): Int? {

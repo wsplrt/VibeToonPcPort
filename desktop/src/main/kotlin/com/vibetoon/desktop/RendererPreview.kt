@@ -159,7 +159,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     private fun handleNativePointer(phase: Int, id: Int, kind: Int, eraser: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float) {
         if (closed || failed || recovering || triangle || psdPath == null) return
         val k = when (kind) { 0 -> PointerKind.PEN; 2 -> PointerKind.TOUCH; else -> return }
-        if (!x.isFinite() || !y.isFinite() || !validPointerSample(phase, id, pressure, tiltX, tiltY)) {
+        if (!x.isFinite() || !y.isFinite() || !validPointerSample(phase, id, pressure, tiltX, tiltY, eraser)) {
             if (mouseDown && activeId == id && activeKind == k) cancelMouseStroke()
             return
         }

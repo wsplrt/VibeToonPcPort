@@ -1,5 +1,6 @@
 """Small regression tests for package-manifest validation; no third-party modules."""
 import hashlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -56,7 +57,8 @@ class ManifestTest(unittest.TestCase):
                      'licenses with spaces/./NOTICE.txt', 'C:/NOTICE.txt', 'C:NOTICE.txt',
                      'licenses with spaces/NOTICE.txt.', 'licenses with spaces/NOTICE.txt ',
                      'SHA256SUMS.TXT', 'licenses with spaces/CON.txt', 'NUL', 'dir/LPT1.log',
-                     'dir/bad?.txt', 'dir/bad|.txt', 'dir/COM1.ext') :
+                     'dir/bad?.txt', 'dir/bad|.txt', 'dir/COM1.ext', 'COM¹.txt',
+                     'LPT².txt', 'NUL .txt', 'COM³.bin'):
             with self.subTest(path=name):
                 self.write_manifest(name)
                 self.check(False)
@@ -65,6 +67,24 @@ class ManifestTest(unittest.TestCase):
         self.write_manifest('licenses with spaces/NOTICE.txt')
         with self.manifest.open('a', encoding='utf-8') as out:
             out.write(f'{self.digest}  licenses with spaces/notice.txt\n')
+        self.check(False)
+
+    def test_manifest_symlink_is_rejected_when_supported(self):
+        target = self.root / 'actual-manifest.txt'
+        self.manifest.rename(target)
+        try:
+            self.manifest.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest('Symlink creation requires filesystem support and permissions')
+        self.check(False)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'FIFOs unavailable on this platform')
+    def test_non_regular_file_is_rejected(self):
+        fifo = self.root / 'unexpected-fifo'
+        try:
+            os.mkfifo(fifo)
+        except OSError:
+            self.skipTest('Filesystem does not support FIFO creation')
         self.check(False)
 
     def test_links_are_rejected_when_supported(self):

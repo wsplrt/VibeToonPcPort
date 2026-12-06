@@ -77,6 +77,38 @@ class ExportEdgeTest {
         } finally { dir.toFile().deleteRecursively() }
     }
 
+    @Test fun simulatedPartialWriteAndCloseFailuresForEveryFormat() {
+        val dir = Files.createTempDirectory("vibetoon partial write with spaces ")
+        try {
+            for (format in ExportFormat.entries) for (failDelete in listOf(false, true)) {
+                val path = dir.resolve("result.${format.name.lowercase()}")
+                var temp: java.nio.file.Path? = null
+                var deletes = 0
+                val files = ExportFileOperations(delete = {
+                    deletes++
+                    if (failDelete) throw java.io.IOException("simulated delete failure")
+                    Files.delete(it)
+                })
+                val result = assertIs<ExportResult.Failure>(FrameExporter.exportWithFileOperations(
+                    listOf(frame(0xff4488cc.toInt())), 10, format, path, files,
+                    encode = { _, output, _, _ ->
+                        temp = output
+                        Files.write(output, byteArrayOf(1, 2, 3))
+                        throw java.io.IOException("simulated write failure").also {
+                            it.addSuppressed(java.io.IOException("simulated stream close failure"))
+                        }
+                    }))
+                assertEquals(1, deletes); assertTrue(Files.notExists(path))
+                assertTrue(result.message.contains("simulated write failure"))
+                assertTrue(result.details.any { it.contains("simulated stream close failure") })
+                assertEquals(failDelete, result.details.any { it.contains("simulated delete failure") })
+                val tmp = requireNotNull(temp)
+                assertEquals(failDelete, Files.exists(tmp))
+                if (failDelete) { assertEquals(3L, Files.size(tmp)); Files.delete(tmp) }
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
     @Test fun gifTransparencyAndTiming() {
         val dir = Files.createTempDirectory("gif-edge")
         try {
