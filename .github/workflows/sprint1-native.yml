@@ -77,6 +77,7 @@ jobs:
             Run 'PSD fixture dimensions and layer count' { & out/native/Release/PsdFixtureTest.exe fixtures/psd/test.psd }
             Run 'PSD independent metadata comparison' { python tools/psd/run_compare.py out/native/Release/psd_dump.exe fixtures/psd/test.psd docs/windows/fixtures/test-psd-layers.reference.json }
             Run 'generate alpha metadata fixture' { python tools/fixtures/generate_alpha_metadata_psd.py }
+            Run 'generate flat composite PSD fixture' { python tools/fixtures/generate_flat_composite_psd.py }
             Run 'PSD alpha present and absent comparison' { python tools/psd/run_compare.py out/native/Release/psd_dump.exe fixtures/psd/alpha-metadata.psd out/alpha-metadata-reference.json }
             $bin = Join-Path $installed 'x64-windows/bin'
             Copy-Item (Join-Path $bin '*.dll') 'out/native/Release/'
@@ -183,6 +184,18 @@ jobs:
             PortableExport 'png' $png 2
             if ((Get-FileHash -LiteralPath $png -Algorithm SHA256).Hash -ne $before) { throw 'Portable overwrite failure modified the file' }
             Run 'Independent portable export structure smoke' { & $python tools/windows/check_portable_exports.py $smoke }
+            # Explicit opt-in flat export: synthetic fixture, not a claim of full PSD support.
+            $flatSource = Join-Path $smoke 'flat source.psd'
+            Copy-Item 'fixtures/psd/flat-composite.psd' $flatSource -Force
+            $flatOutput = Join-Path $smoke 'flat output.png'
+            $flatStdout = Join-Path $smoke 'flat-stdout.txt'
+            $flatStderr = Join-Path $smoke 'flat-stderr.txt'
+            $flat = Start-Process -FilePath $exe -WorkingDirectory $portable -ArgumentList @('--export-flat-psd=png', "`"--psd=$flatSource`"", "`"--out=$flatOutput`"") -RedirectStandardOutput $flatStdout -RedirectStandardError $flatStderr -PassThru
+            if (!$flat.WaitForExit(120000)) { & taskkill /PID $flat.Id /T /F | Out-Host; throw 'Flat PSD portable export timed out' }
+            if (Test-Path $flatStdout) { Get-Content $flatStdout | ForEach-Object { Note "FLAT EXPORT STDOUT: $_" } }
+            if (Test-Path $flatStderr) { Get-Content $flatStderr | ForEach-Object { Note "FLAT EXPORT STDERR: $_" } }
+            if ($flat.ExitCode -ne 0 -or !(Test-Path -LiteralPath $flatOutput)) { throw "Flat PSD portable export failed: $($flat.ExitCode)" }
+            Run 'Flat PSD portable PNG pixel smoke' { & $python tools/fixtures/check_flat_composite_png.py $flatOutput }
             Note 'Portable four-format and overwrite process smokes passed'
             Note 'RESULT: build, policy, JNI, pbuffer and Compose process smokes passed; visual, actual DPI and physical GPU tests NOT performed.'
           } catch { Note "RESULT: NOT PASSED: $($_.Exception.Message)"; throw }

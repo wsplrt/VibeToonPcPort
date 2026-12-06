@@ -3,7 +3,8 @@ package com.vibetoon.desktop.composite
 /**
  * Experimental in-memory primitive for caller-supplied flat, normal-blend layers.
  * This is NOT a PSD compositor: PSD masks, groups, clipping, blend modes and
- * document metadata are not represented. Do not use it as a PSD preview/export.
+ * document metadata are not represented. An explicitly experimental PSD flat-export adapter
+ * screens observed metadata but cannot prove the absence of unsupported PSD effects.
  * Inputs and list are caller-owned and must not be mutated during this synchronous call.
  * Every pixel (including hidden or clipped pixels) must be valid premultiplied RGBA.
  * The 128 MiB logical budget counts the output and every supplied layer buffer, even

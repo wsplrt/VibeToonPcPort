@@ -22,7 +22,7 @@ import javax.swing.SwingUtilities
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
-    if (args.any { it.startsWith("--export-isolated=") }) exitProcess(exportCli(args))
+    if (args.any { it.startsWith("--export-isolated=") || it.startsWith("--export-flat-psd=") }) exitProcess(exportCli(args))
     application {
     val triangleSmoke = args.contains("--triangle-smoke")
     val psdSmoke = args.contains("--psd-smoke")

@@ -17,6 +17,7 @@ internal class ExportCliDependencies(
     val loadNative: () -> Unit = { NativeSmoke.load() },
     val readFrame: (Path, Int) -> BufferedImage = { path, index -> isolatedPsdFrame(path, index) },
     val export: (List<BufferedImage>, Int, ExportFormat, Path) -> ExportResult = FrameExporter::export,
+    val readFlatFrame: (Path) -> BufferedImage = { path -> flatPsdFrame(path) },
 )
 
 /** S6 experimental headless interface: explicitly exports one original isolated PSD pixel layer. */
@@ -29,15 +30,23 @@ internal fun exportCli(
     return try {
         fun value(key: String): String = args.singleOrNull { it.startsWith("--$key=") }?.substringAfter('=')?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("Expected exactly one --$key=<value>")
-        val format = ExportFormat.valueOf(value("export-isolated").uppercase())
+        val flat = args.any { it.startsWith("--export-flat-psd=") }
+        require(!(flat && args.any { it.startsWith("--export-isolated=") })) { "Choose one export mode" }
+        val format = ExportFormat.valueOf(value(if (flat) "export-flat-psd" else "export-isolated").uppercase())
         val source = Path.of(value("psd"))
         val output = Path.of(value("out"))
-        val layer = value("layer")
-        val index = if (layer == "first") -1 else layer.toInt().also { require(it >= 0) { "Layer index must be non-negative" } }
+        require(!flat || args.none { it.startsWith("--layer=") }) { "Flat PSD mode cannot be combined with --layer" }
+        val layer = if (flat) "" else value("layer")
+        val index = if (flat || layer == "first") -1 else layer.toInt().also { require(it >= 0) { "Layer index must be non-negative" } }
         require(source.toAbsolutePath().normalize() != output.toAbsolutePath().normalize()) { "Output must differ from input" }
         dependencies.loadNative()
-        when (val result = dependencies.export(listOf(dependencies.readFrame(source, index)), 10, format, output)) {
-            is ExportResult.Success -> { out.println("Isolated original PSD layer $layer: ${result.path} (${result.frameCount} frame); no PSD composition or preview edits"); 0 }
+        val frame = if (flat) dependencies.readFlatFrame(source) else dependencies.readFrame(source, index)
+        when (val result = dependencies.export(listOf(frame), 10, format, output)) {
+            is ExportResult.Success -> {
+                if (flat) out.println("Experimental flat PSD export: ${result.path}; SDK may omit effects; no preview edits")
+                else out.println("Isolated original PSD layer $layer: ${result.path} (${result.frameCount} frame); no PSD composition or preview edits")
+                0
+            }
             is ExportResult.Failure -> {
                 err.println(diagnosticText(result.message))
                 result.details.forEach { err.println(diagnosticText(it)) }
