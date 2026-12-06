@@ -253,12 +253,15 @@ fun main(args: Array<String>) {
         var panelRevision by remember(preview) { mutableLongStateOf(0L) }
         var metadataMessage by remember(preview) { mutableStateOf<String?>(null) }
         var metadataBusy by remember(preview) { mutableStateOf(false) }
+        var strokeUndo by remember(preview) { mutableStateOf(false) }
+        var strokeRedo by remember(preview) { mutableStateOf(false) }
         val sessionScope = rememberCoroutineScope()
         var layerPanel by remember(preview) { mutableStateOf(
             if (preview == null) LayerPanelState(error = "Native startup failed", unavailable = true) else LayerPanelState()
         ) }
         DisposableEffect(preview) {
             // Compose Desktop window callbacks and Swing listeners use the AWT event thread.
+            preview?.onStrokeHistoryChanged = { undo, redo -> strokeUndo = undo; strokeRedo = redo }
             preview?.onLayersChanged = {
                 layerPanel = it
                 panelRevision++
@@ -266,7 +269,7 @@ fun main(args: Array<String>) {
                 historyVersion++
             }
             preview?.let { layerPanel = it.latestLayerPanel; toolHistory.sync(psdPath, layerPanel, tool); historyVersion++ }
-            onDispose { toolHistory.clear(); preview?.onLayersChanged = null; preview?.let { SwingUtilities.invokeLater { it.close() } } }
+            onDispose { toolHistory.clear(); preview?.onStrokeHistoryChanged = null; preview?.onLayersChanged = null; preview?.let { SwingUtilities.invokeLater { it.close() } } }
         }
         MaterialTheme(colors = CatppuccinTheme.colors) {
             Column(Modifier.fillMaxSize().background(MaterialTheme.colors.background)) {
@@ -288,7 +291,8 @@ fun main(args: Array<String>) {
                         val result = if (save) chooser.showSaveDialog(null) else chooser.showOpenDialog(null)
                         return if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
                     }
-                    EditorToolbar(tool, psdPath != null && !triangle && !metadataBusy, canUndoTool, canRedoTool,
+                    val toolbarEnabled = preview != null && psdPath != null && !triangle && !metadataBusy && inputPreviewLayer(layerPanel) != null
+                    EditorToolbar(tool, toolbarEnabled, toolbarEnabled && layerPanel.error == null, canUndoTool, canRedoTool, strokeUndo, strokeRedo,
                         onUndoTool = {
                             if (currentSessionReady()) toolHistory.undo()?.let { tool = it; preview?.setTool(it) }
                             historyVersion++

@@ -64,6 +64,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         private set
     private val layerState = DesktopLayerState() // worker only; no native resources
     internal var onLayersChanged: ((LayerPanelState) -> Unit)? = null // EDT only
+    internal var onStrokeHistoryChanged: ((Boolean, Boolean) -> Unit)? = null // EDT only
     @Volatile internal var latestLayerPanel = LayerPanelState()
         private set
     private var host = 0L // worker only
@@ -225,7 +226,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
                     if (phase == PenPhase.DOWN) workerStrokeFailed = false
                     if (!workerStrokeFailed) {
                         event.send(host)
-                        if (phase == PenPhase.UP) recordStrokePatch()
+                        if (phase == PenPhase.UP) { recordStrokePatch(); publishStrokeAvailability() }
                     }
                 }
             } catch (e: Throwable) {
@@ -233,9 +234,12 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
                 recovered = recoverAfterLoss(e)
                 failure = if (recovered) null else "Stroke failed: ${diagnosticText(e.message)}"
                 if (!recovered && !isPreviewContextLoss(e) && !workerStrokeFailed && phase != PenPhase.DOWN) {
-                    try { event.copy(phase = PenPhase.CANCEL).send(host) } catch (_: Exception) { }
+                    try { event.copy(phase = PenPhase.CANCEL).send(host) } catch (_: Throwable) { }
                 }
                 workerStrokeFailed = true
+                // A failed native stroke can leave its texture or transaction uncertain.
+                // Do not accept new edits against an untracked texture/empty history.
+                if (!recovered && !isPreviewContextLoss(e)) publishRendererFailure(checkNotNull(failure))
             }
             SwingUtilities.invokeLater {
                 if (!closed) {
@@ -254,8 +258,13 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         }
     }
 
+    /** Worker snapshots are sent to the EDT in worker order. */
+    private fun publishStrokeAvailability() {
+        val undo = strokeHistory.canUndo; val redo = strokeHistory.canRedo
+        SwingUtilities.invokeLater { if (!closed) onStrokeHistoryChanged?.invoke(undo, redo) }
+    }
     /** Worker only. Native validates the generation again at the actual GL restore. */
-    private fun clearStrokeHistory() { strokeHistory.reset(null); historyTarget = null }
+    private fun clearStrokeHistory() { strokeHistory.reset(null); historyTarget = null; publishStrokeAvailability() }
     private fun resetStrokeHistoryForSelection() {
         clearStrokeHistory()
         val selected = layerState.selectedLayer ?: return
@@ -294,6 +303,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
                         NativeSmoke.restoreStrokePatch(host, target.generation, patch.x, patch.y, patch.width, patch.height, patch.rgba)
                         true
                     }
+                    publishStrokeAvailability()
                 }
             } catch (e: Throwable) {
                 clearStrokeHistory()
@@ -510,6 +520,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         closed = true
         detachPointer()
         onLayersChanged = null
+        onStrokeHistoryChanged = null
         timer.stop()
         worker.execute {
             try { if (host != 0L) { NativeSmoke.closeHost(host); host = 0L } }

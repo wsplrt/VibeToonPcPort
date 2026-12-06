@@ -198,6 +198,17 @@ jobs:
             if (Test-Path $flatStderr) { Get-Content $flatStderr | ForEach-Object { Note "FLAT EXPORT STDERR: $_" } }
             if ($flat.ExitCode -ne 0 -or !(Test-Path -LiteralPath $flatOutput)) { throw "Flat PSD portable export failed: $($flat.ExitCode)" }
             Run 'Flat PSD portable PNG pixel smoke' { & $python tools/fixtures/check_flat_composite_png.py $flatOutput }
+            # Preserve a downloadable experimental portable package. Verify the archive after
+            # extraction to a path with spaces; upload only after all required smokes pass.
+            $archiveSource = Join-Path $env:GITHUB_WORKSPACE 'desktop/build/compose/binaries/main/app/VibeToonPreview'
+            $archive = Join-Path $env:RUNNER_TEMP 'VibeToonPreview-portable-windows-x64.zip'
+            $unpacked = Join-Path $env:RUNNER_TEMP 'portable archive verification with spaces'
+            Compress-Archive -LiteralPath $archiveSource -DestinationPath $archive -CompressionLevel Optimal -Force
+            Expand-Archive -LiteralPath $archive -DestinationPath $unpacked -Force
+            $archiveRoot = Join-Path $unpacked 'VibeToonPreview'
+            if (!(Test-Path -LiteralPath (Join-Path $archiveRoot 'VibeToonPreview.exe') -PathType Leaf)) { throw 'Archived launcher missing' }
+            Run 'Archived portable SHA-256 inventory' { & $python tools/windows/check_package_manifest.py $archiveRoot }
+            Note "Verified experimental portable archive: $archive"
             Note 'Portable four-format and overwrite process smokes passed'
             Note 'RESULT: build, policy, JNI, pbuffer and Compose process smokes passed; visual, actual DPI and physical GPU tests NOT performed.'
           } catch { Note "RESULT: NOT PASSED: $($_.Exception.Message)"; throw }
@@ -215,6 +226,13 @@ jobs:
           Add-Content -Path $log -Value "SCREENSHOT EXIT: $captureCode" -Encoding utf8
           if ($captureCode -ne 0) { Write-Warning 'CI desktop screenshot unavailable; manual Windows capture remains open.' }
           $global:LASTEXITCODE = 0 # Screenshot is best effort; it must not mask export/build results.
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outcome == 'success'
+        with:
+          name: vibetoon-experimental-windows-x64-portable
+          path: ${{ runner.temp }}/VibeToonPreview-portable-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: steps.build.outcome == 'success'
         with:

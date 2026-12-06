@@ -17,7 +17,7 @@ public:
     bool render(std::vector<unsigned char>& pixels, bool& needsMore, std::string& error);
     bool renderTriangle(std::vector<unsigned char>& pixels, float angle, std::string& error);
     bool showLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error);
-    // Coordinates are already layer pixels; events are synthetic until a WM_POINTER adapter exists.
+    // Coordinates are already layer pixels; WM_POINTER and synthetic input share this validated path.
     bool penEvent(int phase, int pointerId, int pointerType, int tool, float x, float y, float pressure,
                   float tiltX, float tiltY, float radius, std::string& error);
     // Test the checked replacement path without bypassing its paint guard.

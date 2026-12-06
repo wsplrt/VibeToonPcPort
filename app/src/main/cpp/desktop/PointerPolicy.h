@@ -3,6 +3,11 @@
 #include <cstdint>
 
 namespace vt::pointer {
+// A pointer may not change from pen to touch (or another type) mid-transaction.
+// Only the matching active ID may cancel that transaction.
+inline bool cancelOnTypeChange(bool active, uint32_t activeId, uint32_t sampleId, int activeKind, int sampleKind) {
+    return active && activeId == sampleId && activeKind != sampleKind;
+}
 // Windows promotion signature shared by pen and touch generated mouse messages.
 inline bool promotedMouse(uintptr_t extra) { return (extra & 0xFFFFFF00u) == 0xFF515700u; }
 inline float pressure(bool present, uint32_t value) { return present ? std::min(value, 1024u) / 1024.f : 1.f; }

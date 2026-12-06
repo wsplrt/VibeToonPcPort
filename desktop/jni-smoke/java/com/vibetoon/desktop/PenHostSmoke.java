@@ -14,6 +14,22 @@ public final class PenHostSmoke {
     static void rejected(Runnable r) {
         try { r.run(); throw new AssertionError("Expected rejection"); } catch (IllegalStateException expected) { }
     }
+    // Synthetic JNI pen sample: compare real GL layer alpha, not an opaque screen pixel.
+    static long brushAlpha(NativeSmoke b, long h, float pressure) {
+        ByteBuffer clear = ByteBuffer.allocateDirect(64 * 64 * 4);
+        b.showLayer(h, 3, 64, 64, clear, 256);
+        b.penEvent(h, 0, 41, 0, 0, 32, 32, pressure, 0, 0, 9);
+        b.penEvent(h, 2, 41, 0, 0, 32, 32, pressure, 0, 0, 9);
+        byte[] patch = b.takeStrokePatch(h);
+        if (patch == null) return 0;
+        ByteBuffer hdr = ByteBuffer.wrap(patch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        hdr.getInt(); hdr.getInt(); int w = hdr.getInt(), height = hdr.getInt();
+        int n = w * height * 4;
+        check(n > 0 && patch.length == 16 + 2 * n, "invalid pressure patch");
+        long sum = 0;
+        for (int i = 16 + n + 3; i < patch.length; i += 4) sum += patch[i] & 255;
+        return sum;
+    }
     public static void main(String[] args) throws Exception {
         System.load(new File(args[0], "vibetoon_native.dll").getAbsolutePath());
         NativeSmoke b = new NativeSmoke(); long h = b.createHost(128, 128);
@@ -82,6 +98,12 @@ public final class PenHostSmoke {
             check(b.takeStrokePatch(h) == null, "oversize stroke returned an undo patch");
             check(Arrays.equals(largeBlank, b.renderHost(h)), "oversize stroke failed to roll back drawFrame");
             System.out.println("Oversize stroke rolled back before undo allocation OK");
+            long zero = brushAlpha(b, h, 0f), light = brushAlpha(b, h, .25f), firm = brushAlpha(b, h, 1f);
+            check(zero == 0 && light > 0 && firm > light, "pressure did not change brush alpha: " + zero + ", " + light + ", " + firm);
+            rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, Float.POSITIVE_INFINITY, 0, 0, 9));
+            rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, -.1f, 0, 0, 9));
+            rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, 1, Float.NaN, 0, 9));
+            System.out.println("Synthetic JNI pressure affects GL brush alpha; zero/light/firm=" + zero + "/" + light + "/" + firm);
             System.out.println("Synthetic pen brush/eraser/cancel, shader backup, drawFrame pixels, GL errors, validation, isolation and owner thread OK");
         } finally { b.closeHost(h); }
         // Explicit destroy + new EGL context/renderer, not recovery of an unexpectedly lost context.

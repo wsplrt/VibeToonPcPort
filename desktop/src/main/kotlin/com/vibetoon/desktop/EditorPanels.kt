@@ -23,12 +23,14 @@ internal fun TablerIcon(path: String, description: String? = null) {
 }
 
 @Composable
-internal fun EditorToolbar(tool: StrokeTool, enabled: Boolean, canUndoTool: Boolean, canRedoTool: Boolean,
+internal fun EditorToolbar(tool: StrokeTool, enabled: Boolean, metadataEnabled: Boolean, canUndoTool: Boolean, canRedoTool: Boolean,
+                           canUndoStroke: Boolean, canRedoStroke: Boolean,
                            onUndoTool: () -> Unit, onRedoTool: () -> Unit, onSaveMetadata: () -> Unit,
                            onLoadMetadata: () -> Unit, onUndoStroke: () -> Unit, onRedoStroke: () -> Unit, onTool: (StrokeTool) -> Unit) {
     Surface(color = MaterialTheme.colors.surface) {
-        Column(Modifier.width(125.dp).padding(4.dp)) {
+        Column(Modifier.width(145.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(4.dp)) {
             Text("Tools · preview")
+            Text("Experimental · fixed brush")
             listOf(StrokeTool.BRUSH to EditorIcons.BRUSH, StrokeTool.ERASER to EditorIcons.ERASER).forEach { (choice, icon) ->
                 val selected = tool == choice
                 val background = if (selected) MaterialTheme.colors.primary else MaterialTheme.colors.surface
@@ -38,12 +40,12 @@ internal fun EditorToolbar(tool: StrokeTool, enabled: Boolean, canUndoTool: Bool
                     Spacer(Modifier.width(5.dp)); Text(if (choice == StrokeTool.BRUSH) "Brush" else "Eraser", color = foreground)
                 }
             }
-            Button(onClick = onUndoStroke, enabled = enabled) { Text("Undo stroke") }
-            Button(onClick = onRedoStroke, enabled = enabled) { Text("Redo stroke") }
+            Button(onClick = onUndoStroke, enabled = enabled && canUndoStroke) { Text("Undo stroke") }
+            Button(onClick = onRedoStroke, enabled = enabled && canRedoStroke) { Text("Redo stroke") }
             Button(onClick = onUndoTool, enabled = enabled && canUndoTool) { TablerIcon(EditorIcons.UNDO); Text("Undo tool") }
             Button(onClick = onRedoTool, enabled = enabled && canRedoTool) { TablerIcon(EditorIcons.REDO); Text("Redo tool") }
-            Button(onClick = onSaveMetadata, enabled = enabled) { TablerIcon(EditorIcons.SAVE); Text("Save metadata") }
-            Button(onClick = onLoadMetadata, enabled = enabled) { Text("Load metadata") }
+            Button(onClick = onSaveMetadata, enabled = metadataEnabled) { TablerIcon(EditorIcons.SAVE); Text("Save metadata") }
+            Button(onClick = onLoadMetadata, enabled = metadataEnabled) { Text("Load metadata") }
             Text("Metadata includes document path · private trusted folder · no strokes")
         }
     }

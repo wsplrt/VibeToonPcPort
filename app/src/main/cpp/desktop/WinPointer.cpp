@@ -92,11 +92,17 @@ LRESULT CALLBACK subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id
             if (a->hasActive && a->active == pid) { emit(a.get(), 3); a->hasActive = false; return 0; }
             return DefSubclassProc(hwnd, msg, wp, lp);
         }
+        // A changed or unsupported type for the active ID must cancel the transaction;
+        // unrelated mouse/unknown pointers must not cancel another pointer's stroke.
+        const int currentKind = type == PT_PEN ? 0 : type == PT_TOUCH ? 2 : -1;
+        if (vt::pointer::cancelOnTypeChange(a->hasActive, a->active, pid, a->kind, currentKind)) {
+            emit(a.get(), 3); a->hasActive = false; return 0;
+        }
         // Mouse stays on the AWT mouse path. Touch and pen take the pointer path.
-        if (type != PT_PEN && type != PT_TOUCH) return DefSubclassProc(hwnd, msg, wp, lp);
+        if (currentKind < 0) return DefSubclassProc(hwnd, msg, wp, lp);
         if (msg == WM_POINTERDOWN) {
             if (a->hasActive) return 0;
-            a->active = pid; a->hasActive = true; a->kind = type == PT_PEN ? 0 : 2; a->eraser = 0;
+            a->active = pid; a->hasActive = true; a->kind = currentKind; a->eraser = 0;
         } else if (!a->hasActive || a->active != pid) return 0;
         POINT p = info.ptPixelLocation; RECT rect{};
         if (!ScreenToClient(hwnd, &p) || !GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0) {
