@@ -37,6 +37,22 @@ class ToolSessionHistoryTest {
         assertEquals(StrokeTool.BRUSH, h.undo()); assertEquals(StrokeTool.MARKER, h.restore(saved))
         assertEquals(StrokeTool.BRUSH, h.undo())
     }
+    @Test fun pendingSelectionBlocksRestoreAndInvalidationNeverRevivesStaleHistory() {
+        val h = ToolSessionHistory(); val original = panel()
+        h.sync("doc", original, StrokeTool.BRUSH); h.change(StrokeTool.MARKER)
+        val saved = checkNotNull(h.snapshot())
+        h.sync("doc", original.copy(selecting = true), StrokeTool.MARKER)
+        assertNull(h.restore(saved)); assertNull(h.undo()); assertNull(h.redo())
+        h.sync("doc", original.copy(error = "invalid index"), StrokeTool.MARKER)
+        assertTrue(h.canUndo); assertEquals(StrokeTool.BRUSH, h.undo())
+        h.sync("doc", original.copy(unavailable = true), StrokeTool.BRUSH)
+        h.sync("doc", original, StrokeTool.BRUSH)
+        assertFalse(h.canUndo); assertNull(h.restore(saved.copy(selectedId = 2)))
+        h.change(StrokeTool.ERASER)
+        h.sync("doc", panel(1), StrokeTool.ERASER)
+        assertFalse(h.canUndo); assertNull(h.restore(saved))
+    }
+
     @Test fun restoreRejectsStaleDocumentLayersOrSelection() {
         val h = ToolSessionHistory(); h.sync("doc", panel(), StrokeTool.BRUSH)
         val saved = checkNotNull(h.snapshot()).copy(tool = SessionTool.ERASER)
