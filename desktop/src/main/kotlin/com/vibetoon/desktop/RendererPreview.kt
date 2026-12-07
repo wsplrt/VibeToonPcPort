@@ -298,7 +298,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     }
     internal fun moveStrokeHistory(redo: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
-        if (closed || failed || recovering || latestLayerPanel.selecting || strokePending() || inputPreviewLayer(latestLayerPanel) == null) return
+        if (closed || failed || recovering || operationLocked || latestLayerPanel.selecting || strokePending() || inputPreviewLayer(latestLayerPanel) == null) return
         historyBusy = true
         worker.execute {
             var failure: String? = null

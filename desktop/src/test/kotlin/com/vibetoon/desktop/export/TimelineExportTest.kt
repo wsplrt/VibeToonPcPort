@@ -4,6 +4,14 @@ import com.vibetoon.domain.project.LayerFrameTimeline
 import com.vibetoon.nativebridge.LayerInfo
 import java.nio.ByteBuffer
 import java.nio.file.Path
+import java.nio.file.Files
+import java.io.ByteArrayInputStream
+import java.util.zip.ZipFile
+import javax.imageio.ImageIO
+import org.jcodec.common.io.NIOUtils
+import org.jcodec.containers.mp4.demuxer.MP4Demuxer
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -55,6 +63,39 @@ class TimelineExportTest {
         val timeline = LayerFrameTimeline(listOf(4, 9), 4)
         assertFailsWith<IllegalArgumentException> { timelinePsdFrames(Path.of("a"), records, timeline.snapshot(), reader) }
         assertEquals(1, reader.closes); assertTrue(reader.decodes > 0)
+    }
+    @Test fun fakePsdTimelineRunsRealMultiFrameEncodersInExposureOrder() {
+        val records = listOf(layer(4), layer(9)); val timeline = LayerFrameTimeline(listOf(4, 9), 4)
+        timeline.insertAfter(true); timeline.expose(9)
+        val frames = timelinePsdFrames(Path.of("a"), records, timeline.snapshot(), Fake(records))
+        val dir = Files.createTempDirectory("timeline encoder ")
+        try {
+            for (format in listOf(ExportFormat.ZIP, ExportFormat.GIF, ExportFormat.MOV)) {
+                val path = dir.resolve("frames.${format.name.lowercase()}")
+                assertIs<ExportResult.Success>(FrameExporter.export(frames, 10, format, path))
+                val pixels = when (format) {
+                    ExportFormat.ZIP -> ZipFile(path.toFile()).use { zip ->
+                        (0..1).map { i -> ImageIO.read(zip.getInputStream(zip.getEntry("frame-${i.toString().padStart(6, '0')}.png"))).getRGB(0, 0) }
+                    }
+                    ExportFormat.GIF -> ImageIO.createImageInputStream(path.toFile()).use { input ->
+                        val reader = ImageIO.getImageReadersByFormatName("gif").next()
+                        try { reader.input = input; assertEquals(2, reader.getNumImages(true)); (0..1).map { reader.read(it).getRGB(0, 0) } }
+                        finally { reader.dispose() }
+                    }
+                    ExportFormat.MOV -> NIOUtils.readableChannel(path.toFile()).use { channel ->
+                        val track = assertNotNull(MP4Demuxer.createMP4Demuxer(channel).videoTrack)
+                        (0..1).map {
+                            val packet = assertNotNull(track.nextFrame()); assertEquals(10, packet.timescale); assertEquals(1L, packet.duration)
+                            val bytes = ByteArray(packet.data.remaining()); packet.data.get(bytes)
+                            ImageIO.read(ByteArrayInputStream(bytes)).getRGB(0, 0)
+                        }
+                    }
+                    else -> error("Unexpected format")
+                }
+                assertEquals(listOf(0xffff0000.toInt(), 0xff00ff00.toInt()), pixels)
+                assertIs<ExportResult.Failure>(FrameExporter.export(frames, 10, format, path))
+            }
+        } finally { dir.toFile().deleteRecursively() }
     }
     @Test fun premultipliedAlphaAndCleanupFailureAreNotHidden() {
         val records = listOf(layer(4)); val timeline = LayerFrameTimeline(listOf(4), 4)
