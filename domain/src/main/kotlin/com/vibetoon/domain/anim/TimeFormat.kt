@@ -45,7 +45,8 @@ object TimeFormat {
     /** Смена частоты с сохранением длительности по времени (а не по числу кадров). */
     fun reframe(frames: Int, fromFps: Int, toFps: Int): Int {
         val f = fromFps.coerceAtLeast(1); val t = toFps.coerceAtLeast(1)
-        return ((frames.toLong() * t + f / 2) / f).toInt().coerceIn(1, MAX_DURATION_FRAMES)
+        // Clamp while still Long: narrowing first can wrap a large valid product.
+        return ((frames.toLong() * t + f / 2) / f).coerceIn(1L, MAX_DURATION_FRAMES.toLong()).toInt()
     }
 
     private fun two(v: Int) = v.toString().padStart(2, '0')
@@ -72,7 +73,8 @@ object TimeFormat {
         val min = d.substring(0, 2).toInt()
         val sec = d.substring(2, 4).toInt()
         val ff = d.substring(4, 6).toInt()
-        return (min * 60 + sec) * fps.coerceAtLeast(1) + ff
+        // Saturate rather than wrap if a caller supplies an extreme fps.
+        return ((min * 60L + sec) * fps.coerceAtLeast(1).toLong() + ff).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 }
 

@@ -55,4 +55,13 @@ class FrameRatesTest {
         assertEquals(240, TimeFormat.reframe(120, 12, 24))
         assertEquals(72_000, TimeFormat.reframe(72_000, 1, 120))
     }
+
+    @Test fun timelineMathDoesNotWrapBeforeClamping() {
+        assertEquals(TimeFormat.MAX_DURATION_FRAMES, TimeFormat.reframe(Int.MAX_VALUE, 1, Int.MAX_VALUE))
+        assertEquals(TimeFormat.MAX_DURATION_FRAMES, TimeFormat.reframe(72_000, 1, Int.MAX_VALUE))
+        assertEquals(1, TimeFormat.reframe(Int.MIN_VALUE, 1, Int.MAX_VALUE))
+        assertEquals(Int.MAX_VALUE, TimeFormat.parseDigits("995999", Int.MAX_VALUE))
+        assertEquals(30, TimeFormat.parseDigits("106", 24))
+        assertNull(TimeFormat.parseDuration("99999:59:59", Int.MAX_VALUE))
+    }
 }
