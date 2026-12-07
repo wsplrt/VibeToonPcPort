@@ -128,14 +128,17 @@ bool DesktopGlHost::showLayer(int layerId, int width, int height, const unsigned
     const float params[] = {float(width), 0.f, 0.f, float(height), 0.f, 0.f, 1.f, 0.f};
     renderer_->setCanvas(width, height);
     renderer_->setScene(ops, params, 1);
-    previewLayer_ = layerId; hasPreviewLayer_ = true;
+    previewLayer_ = layerId; previewWidth_ = width; previewHeight_ = height; hasPreviewLayer_ = true;
     return true;
 }
 
 int DesktopGlHost::replaceLayerChecked(int id, int width, int height, const unsigned char* rgba, std::string& error) {
     if (!rendererInitialized_ || !makeCurrent(error)) return -99;
     const int result = renderer_->replaceTextureChecked(id, width, height, width, height, rgba);
-    if (!strokeActive_ && hasPreviewLayer_ && id == previewLayer_) { generation_ = freshGeneration(); pendingPatch_.clear(); }
+    if (!strokeActive_ && hasPreviewLayer_ && id == previewLayer_) {
+        generation_ = freshGeneration(); pendingPatch_.clear();
+        if (result == 0) { previewWidth_ = width; previewHeight_ = height; }
+    }
     return result;
 }
 
@@ -175,10 +178,20 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
         }
         strokeActive_ = true; strokePointer_ = pointerId; strokeType_ = pointerType; strokeTool_ = tool;
     }
-    if (phase == 0 || phase == 1) {
+    const vt::desktopstroke::Sample sample{x, y, pressure};
+    if (phase == 0) {
+        previousStrokeSample_ = sample;
         const float dabs[] = {x, y, radius, pressure, 0.f, 0.f, 0.f, 0.f, 0.f};
         renderer_->paintDabs(dabs, 1);
-    } else {
+    } else if (phase == 1 || phase == 2) {
+        std::vector<float> dabs;
+        if (!vt::desktopstroke::segment(previousStrokeSample_, sample, radius, previewWidth_, previewHeight_, dabs)) {
+            error = "Stroke segment exceeds bounded sampling policy"; return false;
+        }
+        previousStrokeSample_ = sample;
+        if (!dabs.empty()) renderer_->paintDabs(dabs.data(), static_cast<int>(dabs.size() / vt::desktopstroke::kStride));
+    }
+    if (phase == 2 || phase == 3) {
         std::vector<uint8_t> undo;
         bool changed = false;
         try { changed = renderer_->paintEnd(phase == 2, undo, 16u * 1024u * 1024u + 16u); }

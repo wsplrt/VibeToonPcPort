@@ -138,6 +138,28 @@ public final class PenHostSmoke {
             check(Arrays.equals(markerDrawn, b.renderHost(h)), "marker redo failed");
             rejected(() -> b.penEvent(h, 0, 34, 0, 3, 32, 32, 1, 0, 0, 9));
             System.out.println("Synthetic marker chisel shape and generation-checked drawFrame undo/redo OK");
+            // Sparse input must connect DOWN to the terminal UP rather than drop its position.
+            ByteBuffer lineClear = ByteBuffer.allocateDirect(64 * 64 * 4);
+            b.showLayer(h, 6, 64, 64, lineClear, 256);
+            int[] lineBlank = b.renderHost(h);
+            b.penEvent(h, 0, 35, 0, 0, 10, 32, 1, 0, 0, 5);
+            rejected(() -> b.penEvent(h, 1, 35, 0, 2, 20, 32, 1, 0, 0, 5));
+            b.penEvent(h, 2, 35, 0, 0, 54, 32, 1, 0, 0, 5);
+            int[] lineDrawn = b.renderHost(h);
+            byte[] linePatch = b.takeStrokePatch(h);
+            check(linePatch != null && linePatch.length > 16, "sparse stroke patch missing");
+            ByteBuffer lh = ByteBuffer.wrap(linePatch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int lx = lh.getInt(), ly = lh.getInt(), lw = lh.getInt(), lt = lh.getInt(), ln = lw * lt * 4;
+            check(ln > 0 && linePatch.length == 16 + 2 * ln && lx <= 32 && ly <= 32 && lx + lw > 32 && ly + lt > 32,
+                  "invalid sparse stroke patch");
+            check((linePatch[16 + ln + ((32 - ly) * lw + 32 - lx) * 4 + 3] & 255) > 0,
+                  "sparse UP segment left a gap");
+            long lineGen = b.textureGeneration(h);
+            b.restoreStrokePatch(h, lineGen, lx, ly, lw, lt, Arrays.copyOfRange(linePatch, 16, 16 + ln));
+            check(Arrays.equals(lineBlank, b.renderHost(h)), "sparse stroke undo failed");
+            b.restoreStrokePatch(h, lineGen, lx, ly, lw, lt, Arrays.copyOfRange(linePatch, 16 + ln, linePatch.length));
+            check(Arrays.equals(lineDrawn, b.renderHost(h)), "sparse stroke redo failed");
+            System.out.println("Synthetic sparse DOWN-to-UP segment and drawFrame undo/redo OK");
             long zero = brushAlpha(b, h, 0f), light = brushAlpha(b, h, .25f), firm = brushAlpha(b, h, 1f);
             check(zero == 0 && light > 0 && firm > light, "pressure did not change brush alpha: " + zero + ", " + light + ", " + firm);
             rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, Float.POSITIVE_INFINITY, 0, 0, 9));

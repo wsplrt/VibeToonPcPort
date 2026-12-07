@@ -6,6 +6,7 @@
 #include <thread>
 #include <vector>
 #include "render/Renderer.h"
+#include "desktop/DesktopStrokeSampler.h"
 
 // S1 preview only: EGL and Renderer are owned by one calling thread.
 class DesktopGlHost {
@@ -48,6 +49,8 @@ private:
     bool displayRetained_ = false;
     bool strokeActive_ = false;
     int strokePointer_ = -1, strokeType_ = -1, strokeTool_ = -1, previewLayer_ = 0;
+    int previewWidth_ = 0, previewHeight_ = 0;
+    vt::desktopstroke::Sample previousStrokeSample_{};
     bool hasPreviewLayer_ = false;
     int64_t generation_ = 0;
     std::vector<uint8_t> pendingPatch_;

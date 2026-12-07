@@ -44,6 +44,10 @@ if(WIN32)
     target_include_directories(PointerPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(PointerPolicyTest PRIVATE /UNDEBUG)
     add_test(NAME PointerPolicy COMMAND PointerPolicyTest)
+    add_executable(DesktopStrokeSamplerTest ../../test/cpp/DesktopStrokeSamplerTest.cpp)
+    target_include_directories(DesktopStrokeSamplerTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(DesktopStrokeSamplerTest PRIVATE /UNDEBUG)
+    add_test(NAME DesktopStrokeSampler COMMAND DesktopStrokeSamplerTest)
     # Isolated SDK file adapter smoke: sparse I/O, not a PSD parser test.
     set(PSD_SDK_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/psd_sdk/src)
     add_executable(Win32FileTest ../../test/cpp/Win32FileTest.cpp psd/Win32File.cpp
