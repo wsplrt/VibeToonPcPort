@@ -6,6 +6,11 @@ import stat
 import sys
 from pathlib import Path, PurePosixPath
 
+# Bounds verifier inputs; they do not cap total process memory or filesystem races.
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+MAX_ENTRIES = 100_000
+MAX_PATH_CHARS = 4096
+
 def is_link_or_reparse(path):
     info = path.lstat()
     return (stat.S_ISLNK(info.st_mode) or
@@ -31,7 +36,15 @@ case_names = set()
 
 if is_link_or_reparse(manifest):
     raise ValueError('Manifest must not be a link')
-for line in manifest.read_text(encoding='utf-8').splitlines():
+# Bound the actual read, not just a racy lstat size check. CRLF and LF are accepted;
+# byte hashes of the packaged payloads are unaffected by line ending conversion.
+with manifest.open('rb') as stream:
+    manifest_bytes = stream.read(MAX_MANIFEST_BYTES + 1)
+if len(manifest_bytes) > MAX_MANIFEST_BYTES:
+    raise ValueError('Manifest exceeds byte limit')
+for line_number, line in enumerate(manifest_bytes.decode('utf-8').splitlines(), 1):
+    if line_number > MAX_ENTRIES:
+        raise ValueError('Manifest entry limit exceeded')
     match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
     if not match:
         raise ValueError(f'Invalid manifest line: {line!r}')
@@ -40,7 +53,7 @@ for line in manifest.read_text(encoding='utf-8').splitlines():
     # Do not let a non-canonical name alias a different entry on Windows or POSIX.
     parts = name.split('/')
     folded = name.casefold()
-    if (path.is_absolute() or any(part in ('', '.', '..') or any(ch in '<>:"|?*' for ch in part) or
+    if (len(name) > MAX_PATH_CHARS or path.is_absolute() or any(part in ('', '.', '..') or any(ch in '<>:"|?*' for ch in part) or
             part.endswith((' ', '.')) or reserved_windows_name(part) or
             any(ord(ch) < 32 or ord(ch) == 127 for ch in part) for part in parts)
             or '\\' in name or folded == 'sha256sums.txt' or folded in case_names):

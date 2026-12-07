@@ -33,6 +33,29 @@ class ManifestTest(unittest.TestCase):
         if diagnostic is not None:
             self.assertIn(diagnostic, result.stdout + result.stderr)
 
+    def test_443_file_crlf_inventory_and_late_corruption(self):
+        lines = [f'{self.digest}  licenses with spaces/NOTICE.txt']
+        bulk = self.root / 'bulk'
+        bulk.mkdir()
+        for i in range(442):
+            data = f'file-{i}'.encode()
+            (bulk / f'{i:03}.txt').write_bytes(data)
+            lines.append(f'{hashlib.sha256(data).hexdigest()}  bulk/{i:03}.txt')
+        self.manifest.write_bytes(('\r\n'.join(lines) + '\r\n').encode())
+        self.check(True, '443 files')
+        (bulk / '441.txt').write_bytes(b'corrupt')
+        self.check(False, 'SHA-256 mismatch')
+
+    def test_manifest_input_limits(self):
+        self.manifest.write_bytes(b'x' * (16 * 1024 * 1024 + 1))
+        self.check(False, 'Manifest exceeds byte limit')
+        self.write_manifest('a' * 4097)
+        self.check(False, 'Unsafe or duplicate manifest path')
+        with self.manifest.open('w', encoding='utf-8', newline='\n') as out:
+            for i in range(100_001):
+                out.write(f'{self.digest}  bulk/{i}.txt\n')
+        self.check(False, 'Manifest entry limit exceeded')
+
     def test_spaces_and_exact_bytes(self):
         self.check(True)
         self.data.write_bytes(b'upstream notice\r\nsecond line\r\n')
