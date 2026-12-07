@@ -146,6 +146,19 @@ class ExportEdgeTest {
                 assertEquals(1, results.count { it is ExportResult.Success })
                 assertEquals(1, results.count { it is ExportResult.Failure })
                 assertTrue(Files.size(target) > 0)
+                val decoded = when (format) {
+                    ExportFormat.PNG, ExportFormat.GIF -> ImageIO.read(target.toFile())
+                    ExportFormat.ZIP -> java.util.zip.ZipFile(target.toFile()).use { zip ->
+                        ImageIO.read(zip.getInputStream(zip.getEntry("frame-000000.png")))
+                    }
+                    ExportFormat.MOV -> NIOUtils.readableChannel(target.toFile()).use { channel ->
+                        val track = assertNotNull(MP4Demuxer.createMP4Demuxer(channel).videoTrack)
+                        val data = assertNotNull(track.nextFrame()).data
+                        val bytes = ByteArray(data.remaining()); data.get(bytes)
+                        ImageIO.read(ByteArrayInputStream(bytes))
+                    }
+                }
+                assertTrue(assertNotNull(decoded).getRGB(0, 0) in listOf(0xffff0000.toInt(), 0xff00ff00.toInt()))
                 assertEquals(1L, Files.list(dir).use { it.count() })
                 Files.delete(target)
             }
