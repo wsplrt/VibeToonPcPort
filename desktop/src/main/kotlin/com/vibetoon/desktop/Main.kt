@@ -182,6 +182,24 @@ fun main(args: Array<String>) {
                         preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
                         "Malformed eraser flag cancellation changed preview or selection"
                     }
+                    // An adapter failure must cancel an active native stroke even if its
+                    // terminal callback was lost; mouse input remains on its own route.
+                    val beforeAdapterLoss = preview.frameSignature
+                    preview.onNativePointer(0, 21, 0, 0, .5f, .5f, 1f, 0f, 0f)
+                    preview.onNativePointerStatus(false)
+                    withContext(Dispatchers.IO) { SwingUtilities.invokeAndWait { } }
+                    attempts = 0
+                    while (preview.strokePending() && attempts++ < 100) delay(100)
+                    check(!preview.strokePending()) { "Pointer adapter loss left a pending stroke" }
+                    val beforeAdapterRedraw = preview.framesCompleted
+                    SwingUtilities.invokeLater { preview.invalidateFrame() }
+                    attempts = 0
+                    while (preview.framesCompleted <= beforeAdapterRedraw && attempts++ < 100) delay(100)
+                    check(preview.framesCompleted > beforeAdapterRedraw && preview.frameSignature == beforeAdapterLoss &&
+                        preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
+                        "Pointer adapter loss cancellation changed preview or selection"
+                    }
+                    println("Synthetic pointer adapter loss cancellation drawFrame OK")
                     // Existing toolbar tool route and the ordinary history path, not native test-only paint.
                     val beforeMarker = preview.frameSignature
                     SwingUtilities.invokeLater { preview.setTool(StrokeTool.MARKER); preview.syntheticMouse(preview.width / 2, preview.height / 2) }

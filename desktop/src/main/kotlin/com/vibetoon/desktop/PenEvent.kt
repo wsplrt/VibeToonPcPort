@@ -16,6 +16,10 @@ internal fun shouldCancelMalformedPointer(active: Boolean, activeId: Int, active
                                           sampleId: Int, sampleKind: PointerKind): Boolean =
     active && activeId == sampleId && activeKind == sampleKind
 
+/** Loss of the native pointer adapter cancels its pen/touch transaction, not an unrelated AWT mouse stroke. */
+internal fun shouldCancelOnPointerAdapterLoss(active: Boolean, kind: PointerKind): Boolean =
+    active && kind != PointerKind.MOUSE
+
 /** Coordinates are layer pixels (not screen/DIP); tilt is signed degrees, pressure is normalized. */
 internal data class PenEvent(
     val phase: PenPhase, val pointerId: Int, val kind: PointerKind, val tool: StrokeTool,

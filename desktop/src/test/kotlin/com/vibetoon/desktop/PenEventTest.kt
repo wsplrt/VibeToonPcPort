@@ -35,6 +35,12 @@ class PenEventTest {
         assertFalse(shouldCancelMalformedPointer(true, 7, PointerKind.PEN, 7, PointerKind.TOUCH))
         assertFalse(shouldCancelMalformedPointer(true, 0, PointerKind.MOUSE, 0, PointerKind.PEN))
     }
+    @Test fun adapterLossCancelsOnlyNativePointerTransaction() {
+        for (kind in PointerKind.entries) {
+            assertFalse(shouldCancelOnPointerAdapterLoss(false, kind))
+            assertEquals(kind != PointerKind.MOUSE, shouldCancelOnPointerAdapterLoss(true, kind))
+        }
+    }
     @Test fun pointerMatchingAndExtremeSampleValuesAreFailClosed() {
         for (kind in PointerKind.entries) for (other in PointerKind.entries) {
             assertEquals(kind == other, shouldCancelMalformedPointer(true, 17, kind, 17, other))

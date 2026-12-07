@@ -30,6 +30,20 @@ public final class PenHostSmoke {
         for (int i = 16 + n + 3; i < patch.length; i += 4) sum += patch[i] & 255;
         return sum;
     }
+    static long markerAlpha(NativeSmoke b, long h, int pointerKind, float tiltX, float tiltY) {
+        b.showLayer(h, 7, 64, 64, ByteBuffer.allocateDirect(64 * 64 * 4), 256);
+        b.penEvent(h, 0, 44, pointerKind, 2, 32, 32, .4f, tiltX, tiltY, 9);
+        b.penEvent(h, 2, 44, pointerKind, 2, 32, 32, .4f, tiltX, tiltY, 9);
+        byte[] patch = b.takeStrokePatch(h);
+        check(patch != null, "missing marker tilt patch");
+        ByteBuffer hdr = ByteBuffer.wrap(patch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        hdr.getInt(); hdr.getInt(); int w = hdr.getInt(), height = hdr.getInt();
+        int n = w * height * 4;
+        check(n > 0 && patch.length == 16 + 2 * n, "invalid marker tilt patch");
+        long sum = 0;
+        for (int i = 16 + n + 3; i < patch.length; i += 4) sum += patch[i] & 255;
+        return sum;
+    }
     static long eraserAlpha(NativeSmoke b, long h, float pressure) {
         ByteBuffer opaque = ByteBuffer.allocateDirect(64 * 64 * 4);
         for (int i = 0; i < opaque.capacity(); ++i) opaque.put(i, (byte) 255);
@@ -138,6 +152,12 @@ public final class PenHostSmoke {
             check(Arrays.equals(markerDrawn, b.renderHost(h)), "marker redo failed");
             rejected(() -> b.penEvent(h, 0, 34, 0, 3, 32, 32, 1, 0, 0, 9));
             System.out.println("Synthetic marker chisel shape and generation-checked drawFrame undo/redo OK");
+            long upright = markerAlpha(b, h, 0, 0, 0), tilted = markerAlpha(b, h, 0, 90, 0);
+            long mouseTilt = markerAlpha(b, h, 1, 90, 0);
+            check(upright > 0 && tilted > upright && mouseTilt == upright,
+                  "marker tilt opacity mismatch " + upright + "/" + tilted + "/" + mouseTilt);
+            rejected(() -> b.penEvent(h, 0, 44, 0, 2, 32, 32, .4f, Float.NaN, 0, 9));
+            System.out.println("Synthetic marker pen tilt alpha and mouse isolation OK: " + upright + "/" + tilted);
             // Sparse input must connect DOWN to the terminal UP rather than drop its position.
             ByteBuffer lineClear = ByteBuffer.allocateDirect(64 * 64 * 4);
             b.showLayer(h, 6, 64, 64, lineClear, 256);

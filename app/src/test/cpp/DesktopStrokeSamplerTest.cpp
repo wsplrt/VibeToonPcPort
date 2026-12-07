@@ -8,6 +8,15 @@
 using namespace vt::desktopstroke;
 int main() {
     std::vector<float> out;
+    assert(markerOpacity(0.f,90.f,90.f) == 0.f);
+    assert(markerOpacity(.5f,0.f,0.f) == .5f);
+    assert(markerOpacity(.5f,90.f,0.f) == .625f);
+    assert(markerOpacity(.5f,-90.f,0.f) == .625f);
+    assert(markerOpacity(1.f,90.f,90.f) == 1.f);
+    for (int x = -90; x <= 90; ++x) for (int y = -90; y <= 90; ++y) {
+        float v = markerOpacity(.4f, float(x), float(y));
+        assert(std::isfinite(v) && v >= .4f && v <= .5f);
+    }
     Sample a{10, 10, 0}, b{30, 10, 1};
     assert(segment(a,b,5,64,64,out));
     assert(out.size() == 8 * kStride);

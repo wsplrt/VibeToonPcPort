@@ -12,6 +12,14 @@ struct Sample { float x, y, pressure; };
 constexpr int kStride = 9;
 constexpr std::size_t kMaxDabs = 32768;
 
+// Experimental marker only: tilt increases the deposited opacity modestly.
+// Inputs are degrees in [-90,90], validated by the caller. An upright pen
+// and all mouse/touch events retain the original pressure response.
+inline float markerOpacity(float pressure, float tiltX, float tiltY) {
+    const float tilt = std::min(1.f, std::hypot(tiltX, tiltY) / 90.f);
+    return std::min(1.f, pressure * (1.f + 0.25f * tilt));
+}
+
 // Clip first, so a pointer moving far outside the layer cannot cause an
 // unbounded allocation. Up to radius+2 outside is relevant for the dab edge.
 inline bool segment(const Sample& from, const Sample& to, float radius, int width, int height,

@@ -132,7 +132,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         }
     }
 
-    override fun removeNotify() { detachPointer(); super.removeNotify() }
+    override fun removeNotify() { cancelMouseStroke(); detachPointer(); super.removeNotify() }
 
     private fun detachPointer() {
         check(SwingUtilities.isEventDispatchThread())
@@ -143,7 +143,13 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     // Invoked on the HWND thread; always marshal to EDT and bound the pending queue.
     fun onNativePointerStatus(ok: Boolean) {
         SwingUtilities.invokeLater {
-            if (!closed) { pointerInstalled = ok; pointerStatusCount++; System.err.println("Pointer adapter callback: $ok"); if (!ok) { message = "Windows pointer unavailable"; canvas.repaint() } }
+            if (!closed) {
+                pointerInstalled = ok; pointerStatusCount++; System.err.println("Pointer adapter callback: $ok")
+                if (!ok) {
+                    if (shouldCancelOnPointerAdapterLoss(mouseDown, activeKind)) cancelMouseStroke()
+                    message = "Windows pointer unavailable"; canvas.repaint()
+                }
+            }
         }
     }
     fun onNativePointer(phase: Int, id: Int, kind: Int, eraser: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float) {

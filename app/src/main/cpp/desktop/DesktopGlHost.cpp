@@ -169,8 +169,7 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
     if (phase == 0) {
         pendingPatch_.clear();
         vt::Renderer::BrushPreset preset;
-        // Fixed, axis-aligned chisel marker; no new UI or texture assets.
-        // Pointer tilt is validated but does not control this preset.
+        // Axis-aligned chisel; pen tilt modestly changes opacity, not orientation.
         if (tool == 2) { preset.shape = 1; preset.roundness = 0.4f; }
         if (!renderer_->paintBegin(previewLayer_, tool == 1 ? 2 : 0, 1.f, false, 0.9f, 0.2f, 0.2f, preset, nullptr)) {
             if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
@@ -178,10 +177,12 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
         }
         strokeActive_ = true; strokePointer_ = pointerId; strokeType_ = pointerType; strokeTool_ = tool;
     }
-    const vt::desktopstroke::Sample sample{x, y, pressure};
+    const float opacity = tool == 2 && pointerType == 0
+        ? vt::desktopstroke::markerOpacity(pressure, tiltX, tiltY) : pressure;
+    const vt::desktopstroke::Sample sample{x, y, opacity};
     if (phase == 0) {
         previousStrokeSample_ = sample;
-        const float dabs[] = {x, y, radius, pressure, 0.f, 0.f, 0.f, 0.f, 0.f};
+        const float dabs[] = {x, y, radius, opacity, 0.f, 0.f, 0.f, 0.f, 0.f};
         renderer_->paintDabs(dabs, 1);
     } else if (phase == 1 || phase == 2) {
         std::vector<float> dabs;
