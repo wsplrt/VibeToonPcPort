@@ -110,7 +110,7 @@ class EditableCelsTest {
         assertEquals(255, green(model.renderExportFrame(0), 0, 0))
 
         // Deleting a layer removes its pixels but keeps them for undo.
-        assertTrue(model.deleteLayer(2))
+        assertTrue(model.deleteLayer(model.layers.indexOfFirst { it.info.id == 3 }))
         assertEquals(2, model.layers.size)
         assertEquals(0, green(model.renderExportFrame(0), 0, 0))
         assertTrue(model.undoEdit() != null)
