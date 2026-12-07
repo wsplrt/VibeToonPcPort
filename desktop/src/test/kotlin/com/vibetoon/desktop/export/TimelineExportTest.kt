@@ -67,12 +67,13 @@ class TimelineExportTest {
     @Test fun fakePsdTimelineRunsRealMultiFrameEncodersInExposureOrder() {
         val records = listOf(layer(4), layer(9)); val timeline = LayerFrameTimeline(listOf(4, 9), 4)
         timeline.insertAfter(true); timeline.expose(9)
-        val frames = timelinePsdFrames(Path.of("a"), records, timeline.snapshot(), Fake(records))
         val dir = Files.createTempDirectory("timeline encoder ")
         try {
             for (format in listOf(ExportFormat.ZIP, ExportFormat.GIF, ExportFormat.MOV)) {
                 val path = dir.resolve("frames.${format.name.lowercase()}")
-                assertIs<ExportResult.Success>(FrameExporter.export(frames, 10, format, path))
+                val reader = Fake(records)
+                assertIs<ExportResult.Success>(exportTimeline(Path.of("a"), records, timeline.snapshot(), format, path, reader))
+                assertEquals(2, reader.decodes); assertEquals(1, reader.closes)
                 val pixels = when (format) {
                     ExportFormat.ZIP -> ZipFile(path.toFile()).use { zip ->
                         (0..1).map { i -> ImageIO.read(zip.getInputStream(zip.getEntry("frame-${i.toString().padStart(6, '0')}.png"))).getRGB(0, 0) }
@@ -93,8 +94,19 @@ class TimelineExportTest {
                     else -> error("Unexpected format")
                 }
                 assertEquals(listOf(0xffff0000.toInt(), 0xff00ff00.toInt()), pixels)
-                assertIs<ExportResult.Failure>(FrameExporter.export(frames, 10, format, path))
+                assertIs<ExportResult.Failure>(exportTimeline(Path.of("a"), records, timeline.snapshot(), format, path, Fake(records)))
             }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+    @Test fun changedSourceDoesNotPublishTarget() {
+        val records = listOf(layer(4)); val timeline = LayerFrameTimeline(listOf(4), 4)
+        val reader = Fake(records).apply { changeOnDecode = true }
+        val dir = Files.createTempDirectory("timeline failed export ")
+        try {
+            val path = dir.resolve("out.zip")
+            assertFailsWith<IllegalArgumentException> { exportTimeline(Path.of("source.psd"), records, timeline.snapshot(), ExportFormat.ZIP, path, reader) }
+            assertTrue(Files.notExists(path)); assertEquals(1, reader.closes)
+            assertFailsWith<IllegalArgumentException> { exportTimeline(Path.of("source.psd"), records, timeline.snapshot(), ExportFormat.PNG, dir.resolve("out.png"), Fake(records)) }
         } finally { dir.toFile().deleteRecursively() }
     }
     @Test fun premultipliedAlphaAndCleanupFailureAreNotHidden() {

@@ -67,8 +67,9 @@ internal fun timelinePsdFrames(path: Path, expected: List<LayerInfo>, timeline: 
 }
 
 internal fun exportTimeline(path: Path, expected: List<LayerInfo>, timeline: LayerFrameTimeline.Snapshot,
-                            format: ExportFormat, output: Path): ExportResult {
+                            format: ExportFormat, output: Path,
+                            reader: IsolatedPsdReader = JniIsolatedPsdReader): ExportResult {
     require(format != ExportFormat.PNG) { "Timeline export supports ZIP, GIF or MOV" }
-    val frames = timelinePsdFrames(path, expected, timeline)
+    val frames = timelinePsdFrames(path, expected, timeline, reader)
     return FrameExporter.export(frames, 10, format, output)
 }
