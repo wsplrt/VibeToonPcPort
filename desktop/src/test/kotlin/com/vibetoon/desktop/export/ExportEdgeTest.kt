@@ -165,6 +165,22 @@ class ExportEdgeTest {
         } finally { executor.shutdownNow(); dir.toFile().deleteRecursively() }
     }
 
+    @Test fun unlinkFailureAfterPublicationReportsThatTargetMayExist() {
+        val dir = Files.createTempDirectory("export post-publication unlink ")
+        try {
+            val temp = dir.resolve("encoded.tmp"); val target = dir.resolve("output.png")
+            val bytes = byteArrayOf(11, 22, 33); Files.write(temp, bytes)
+            val failure = java.io.IOException("simulated unlink error")
+            val caught = assertFailsWith<java.io.IOException> {
+                publishNewExport(temp, target) { throw failure }
+            }
+            assertSame(failure, caught.cause)
+            assertTrue(caught.message!!.contains("target may exist"))
+            assertContentEquals(bytes, Files.readAllBytes(target))
+            assertContentEquals(bytes, Files.readAllBytes(temp))
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
     @Test fun simulatedMoveAndDeleteFailuresRetainEncodedTempForEveryFormat() {
         val dir = Files.createTempDirectory("vibetoon export failure with spaces ")
         try {

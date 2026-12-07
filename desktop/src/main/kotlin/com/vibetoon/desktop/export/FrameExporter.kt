@@ -64,16 +64,16 @@ internal fun exportFailure(primary: Exception, deleteTemporary: () -> Unit): Exp
 /** Publish without replacement, even if a target appears after the initial existence check.
  * Requires hard-link support and a private trusted destination directory. The link and
  * temporary file are in the same directory; publication is not crash-durable. */
-internal fun publishNewExport(from: Path, to: Path) {
+internal fun publishNewExport(from: Path, to: Path, unlink: (Path) -> Unit = { Files.delete(it) }) {
     Files.createLink(to, from) // create-new: never replaces an existing target
-    try { Files.delete(from) }
+    try { unlink(from) }
     catch (e: Exception) { throw java.io.IOException("Export published but temporary unlink failed; target may exist", e) }
 }
 
 /** Internal file-operation seams; production always uses the defaults below. */
 internal class ExportFileOperations(
     val createTemp: (Path) -> Path = { Files.createTempFile(it, ".vibetoon-export-", ".tmp") },
-    val move: (Path, Path) -> Unit = ::publishNewExport,
+    val move: (Path, Path) -> Unit = { from, to -> publishNewExport(from, to) },
     val delete: (Path) -> Unit = { Files.deleteIfExists(it); Unit },
 )
 
