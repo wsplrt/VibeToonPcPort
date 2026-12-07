@@ -36,6 +36,8 @@ case_names = set()
 
 if is_link_or_reparse(manifest):
     raise ValueError('Manifest must not be a link')
+if not stat.S_ISREG(manifest.lstat().st_mode):
+    raise ValueError('Manifest must be a regular file')
 # Bound the actual read, not just a racy lstat size check. CRLF and LF are accepted;
 # byte hashes of the packaged payloads are unaffected by line ending conversion.
 with manifest.open('rb') as stream:

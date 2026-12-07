@@ -133,6 +133,18 @@ class ManifestTest(unittest.TestCase):
         self.check(False)
 
     @unittest.skipUnless(hasattr(os, 'mkfifo'), 'FIFOs unavailable on this platform')
+    def test_manifest_fifo_is_rejected_without_blocking(self):
+        self.manifest.unlink()
+        try:
+            os.mkfifo(self.manifest)
+        except OSError:
+            self.skipTest('Filesystem does not support FIFO creation')
+        result = subprocess.run([sys.executable, str(CHECKER), str(self.root)],
+                                capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn('Manifest must be a regular file', result.stderr)
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'FIFOs unavailable on this platform')
     def test_non_regular_file_is_rejected(self):
         fifo = self.root / 'unexpected-fifo'
         try:
