@@ -80,7 +80,17 @@ fun main(args: Array<String>) {
             if (startup.isSuccess) RendererPreview(triangle, initialPsdPath, layerIndex, enableStarterCanvas = enableStarter)
             else null
         }
-        val state = rememberWindowState(width = 1280.dp, height = 820.dp)
+        // Studio default is 1280x820; clamp it to the desktop work area so small or virtual
+        // screens (CI runners run at 1024x768) still show the whole frameless window.
+        val workArea = remember {
+            runCatching {
+                java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+            }.getOrNull()
+        }
+        val state = rememberWindowState(
+            width = minOf(1280, workArea?.width?.takeIf { it > 0 } ?: 1280).dp,
+            height = minOf(820, workArea?.height?.takeIf { it > 0 } ?: 820).dp,
+        )
         var timelinePlaying by remember { mutableStateOf(false) }
         var exportFps by remember { mutableIntStateOf(10) }
         // Playback options are declared before the playback effect that reads them.

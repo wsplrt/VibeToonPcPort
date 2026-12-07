@@ -35,7 +35,10 @@ below are part of the change.
   coordinate mapping (`previewCameraLayerPoint`), so painting stays accurate after zooming or
   panning; the eyedropper samples the rendered pixel; brush colour, opacity and alpha lock are
   pushed to the native `paintBegin` path instead of a hard-coded red.
-- **Forward-only stabili[z]er** (`StrokeStabilizer.kt`): an EMA applied to incoming stroke samples
+- **Window sizing**: the frameless studio window defaults to 1280x820 dp but is clamped to the AWT
+  desktop work area at startup, so 1024x768 CI runners and small laptops still show the whole
+  window instead of pushing the canvas or the timeline off-screen.
+- **Forward-only stabilizer** (`StrokeStabilizer.kt`): an EMA applied to incoming stroke samples
   only. Committed stamps are never re-filtered or rewritten. It is off by default.
 
 ## Explicit limitations
@@ -58,3 +61,12 @@ below are part of the change.
 - `python3 -m unittest discover -s tools/windows -p "test_*.py"` (15 tests).
 - `git diff --check`, plus a manual review pass over every new Compose file (no local JDK/Compose
   toolchain is available in this environment, so Kotlin compilation is verified by Windows CI).
+
+## CI verification
+
+Sprint 1 Windows build run `47886679190` (commit `88b0f74`) is green end to end: policy binaries,
+PSD fixtures and `run_compare.py`, JNI smokes, `:desktop:assemble`, `:domain:test`, `:desktop:test`
+(including the new `StudioShellTest`), the `LayerInfo` `javap` descriptor check, the triangle /
+renderer / PSD compose smokes, `flatPsdPreviewSmoke` and the portable packaging plus export smokes.
+The CI screenshot step still reports the capture as unavailable on the 1024x768 virtual desktop; it
+is a best-effort artifact and not a pass/fail gate.
