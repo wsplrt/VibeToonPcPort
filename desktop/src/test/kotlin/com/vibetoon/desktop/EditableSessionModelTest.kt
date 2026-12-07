@@ -11,6 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class EditableSessionModelTest {
@@ -69,7 +70,7 @@ class EditableSessionModelTest {
         assertEquals(topBlue, session.renderExportFrame(0).getRGB(3, 3))
     }
 
-    @Test fun timelineBlankDuplicateAndFourFormatExportIncludeWorkingStrokes() {
+    @Test fun timelineBlankDuplicateAllFpsPresetsAndNoOverwriteExport() {
         val session = EditableSessionModel.starter(12, 12)
         val blank = solidPatch(4, 4, 2, 2, 0, 0, 0, 0)
         val green = solidPatch(4, 4, 2, 2, 0, 255, 0, 255)
@@ -99,13 +100,23 @@ class EditableSessionModelTest {
             val readPng = ImageIO.read(singlePng.toFile())
             assertEquals(255, (readPng.getRGB(1, 1) ushr 16) and 255)
 
-            for (format in listOf(ExportFormat.ZIP, ExportFormat.GIF, ExportFormat.MOV)) {
-                val out = dir.resolve("anim.${format.name.lowercase()}")
-                val res = FrameExporter.export(session.renderAllExportFrames(singleActiveOnly = false), 10, format, out)
-                assertTrue(res is ExportResult.Success && res.frameCount == 3, "Failed $format: $res")
-                assertTrue(Files.size(out) > 0)
+            // No-overwrite hard-link guarantee: second export to existing path fails and preserves original bytes
+            val originalBytes = Files.readAllBytes(singlePng)
+            val overwriteAttempt = FrameExporter.export(session.renderAllExportFrames(singleActiveOnly = true), 10, ExportFormat.PNG, singlePng)
+            assertTrue(overwriteAttempt is ExportResult.Failure)
+            assertTrue(originalBytes.contentEquals(Files.readAllBytes(singlePng)))
+
+            // All 5 interactive FPS presets (2, 5, 10, 20, 25) divide 100 and export cleanly across ZIP, GIF, and MOV
+            val frames = session.renderAllExportFrames(singleActiveOnly = false)
+            for (fps in INTERACTIVE_FPS_PRESETS) {
+                for (format in listOf(ExportFormat.ZIP, ExportFormat.GIF, ExportFormat.MOV)) {
+                    val out = dir.resolve("anim_${fps}fps.${format.name.lowercase()}")
+                    val res = FrameExporter.export(frames, fps, format, out)
+                    assertTrue(res is ExportResult.Success && res.frameCount == 3, "Failed $format @ $fps fps: $res")
+                    assertTrue(Files.size(out) > 0)
+                }
             }
-            ZipFile(dir.resolve("anim.zip").toFile()).use { zip ->
+            ZipFile(dir.resolve("anim_10fps.zip").toFile()).use { zip ->
                 assertEquals(3, zip.size())
             }
         } finally {
@@ -113,33 +124,128 @@ class EditableSessionModelTest {
         }
     }
 
-    @Test fun sceneSpecRespectsVisibilityOffsetAndBlendModes() {
-        val l1 = LayerInfo(10, "bg", 5, 7, 20, 30, 0.5f, true, 0, -1, "norm", false, true)
-        val l2 = LayerInfo(20, "mul", 0, 0, 20, 30, 1f, true, 0, -1, "mul ", true, true)
+    @Test fun workingPixelBudget96MiBAndPatchHistoryBudget32MiBEnforceBoundaries() {
+        // 1. Working pixel budget (96 MiB = 100_663_296 bytes):
+        // One 2048x2048 RGBA8 buffer is 16 MiB. Starter(2048, 2048) uses 2 base + 2 frame-1 = 64 MiB.
+        val big = EditableSessionModel.starter(2048, 2048)
+        assertEquals(64L * 1024 * 1024, big.workingBytesUsed())
+        // Duplicating Frame 1 adds 2 * 16 MiB = 32 MiB -> total 96 MiB (exact boundary succeeds!)
+        assertTrue(big.duplicateActiveFrame())
+        assertEquals(EditableSessionModel.MAX_WORKING_PIXEL_BYTES, big.workingBytesUsed())
+        // One more frame (blank or duplicate) would exceed 96 MiB -> rejected cleanly without corrupting state
+        assertFalse(big.addBlankFrame())
+        assertFalse(big.duplicateActiveFrame())
+        assertEquals(2, big.frameCount)
+        assertEquals(EditableSessionModel.MAX_WORKING_PIXEL_BYTES, big.workingBytesUsed())
+
+        // 2. Patch undo/redo budget (32 MiB / 128 entries) and caller-buffer mutation isolation:
+        val small = EditableSessionModel.starter(64, 64)
+        val mutableBefore = solidPatch(0, 0, 2, 2, 0, 0, 0, 0)
+        val mutableAfter = solidPatch(0, 0, 2, 2, 100, 150, 200, 255)
+        assertTrue(small.recordStroke(1, mutableBefore, mutableAfter))
+        // Mutate caller arrays after recordStroke -> retained history must remain unaffected
+        mutableBefore.rgba.fill(99)
+        mutableAfter.rgba.fill(11)
+        small.undoEdit()
+        assertEquals(0, (small.renderExportFrame(0).getRGB(0, 0) ushr 24) and 255)
+        small.redoEdit()
+        assertEquals(200, small.renderExportFrame(0).getRGB(0, 0) and 255)
+
+        // Push 135 strokes -> capped at MAX_HISTORY_ENTRIES (128), accounting stays exact
+        for (i in 0 until 135) {
+            val c = (i % 250) + 1
+            assertTrue(small.recordStroke(1, solidPatch(0, 0, 1, 1, 0, 0, 0, 255), solidPatch(0, 0, 1, 1, c, 0, 0, 255)))
+        }
+        var undoneCount = 0
+        while (small.undoEdit() != null) undoneCount++
+        assertEquals(EditableSessionModel.MAX_HISTORY_ENTRIES, undoneCount)
+
+        // Large patch eviction under 32 MiB cap: each 1024x1024 stroke pair = 8 MiB (4 MiB before + 4 MiB after)
+        val medium = EditableSessionModel.starter(1024, 1024)
+        val pZero = StrokePatchHistory.Patch(0, 0, 1024, 1024, ByteArray(4 * 1024 * 1024))
+        val pOne = StrokePatchHistory.Patch(0, 0, 1024, 1024, ByteArray(4 * 1024 * 1024) { 255.toByte() })
+        for (k in 0 until 5) {
+            assertTrue(medium.recordStroke(1, pZero, pOne))
+            assertTrue(medium.retainedPatchBytes <= EditableSessionModel.MAX_PATCH_HISTORY_BYTES)
+        }
+        assertEquals(EditableSessionModel.MAX_PATCH_HISTORY_BYTES, medium.retainedPatchBytes)
+        // Oversize patch (>32 MiB pair: 2048x2048 pair = 32 MiB exact, 2048x2049 > 32 MiB)
+        val oversizeSession = EditableSessionModel(
+            "doc", 2048, 2050, true,
+            listOf(EditableSessionModel.LayerEntry(LayerInfo(1, "L", 0, 0, 2048, 2050, 1f, true, 0, -1, "norm", false, true))),
+        )
+        val overPatch = StrokePatchHistory.Patch(0, 0, 2048, 2049, ByteArray(2048 * 2049 * 4))
+        assertFalse(oversizeSession.recordStroke(1, overPatch, overPatch))
+    }
+
+    @Test fun editUndoSkipsDeletedFrameCleanlyAndTimelineUndoRestoresFrame() {
+        val session = EditableSessionModel.starter(16, 16)
+        // Stroke A on Frame 1
+        assertTrue(session.recordStroke(1, solidPatch(0, 0, 2, 2, 0, 0, 0, 0), solidPatch(0, 0, 2, 2, 255, 0, 0, 255)))
+        // Add Blank Frame 2 and draw Stroke B on Frame 2
+        assertTrue(session.addBlankFrame())
+        assertEquals(1, session.activeFramePosition)
+        assertTrue(session.recordStroke(1, solidPatch(2, 2, 2, 2, 0, 0, 0, 0), solidPatch(2, 2, 2, 2, 0, 255, 0, 255)))
+        // Delete Frame 2 -> active returns to Frame 1
+        assertTrue(session.deleteActiveFrame())
+        assertEquals(1, session.frameCount)
+        assertEquals(0, session.activeFramePosition)
+
+        // Calling undoEdit() now skips orphaned Stroke B on deleted Frame 2 and directly undoes Stroke A on Frame 1!
+        val applied = session.undoEdit()
+        assertTrue(applied != null && applied.action is EditableSessionModel.EditAction.Stroke)
+        assertEquals(0, (session.renderExportFrame(0).getRGB(0, 0) ushr 24) and 255)
+        assertNull(session.undoEdit())
+
+        // Timeline undo restores Frame 2 with its green pixel intact; timeline redo removes it again
+        assertTrue(session.undoTimeline())
+        assertEquals(2, session.frameCount)
+        assertEquals(255, (session.renderExportFrame(1).getRGB(2, 2) ushr 8) and 255)
+        assertTrue(session.redoTimeline())
+        assertEquals(1, session.frameCount)
+    }
+
+    @Test fun exportRespectsLayerOffsetsMultiplyBlendAndClippingMask() {
+        // Base layer at offset (4, 6), 8x8, solid white (255, 255, 255, 255) with transparent border outside (4..11, 6..13)
+        val baseInfo = LayerInfo(10, "base", 4, 6, 8, 8, 1f, true, 0, -1, "norm", false, true)
+        // Clipped Multiply layer covering (0, 0) 16x16 with solid half-red (128, 0, 0, 255)
+        val clipMulInfo = LayerInfo(20, "clipMul", 0, 0, 16, 16, 1f, true, 0, -1, "mul ", true, true)
         val session = EditableSessionModel(
-            documentId = "psd",
-            canvasWidth = 64,
-            canvasHeight = 64,
+            documentId = "psd-blend-clip",
+            canvasWidth = 16,
+            canvasHeight = 16,
             compositeCanvas = true,
             initialLayers = listOf(
-                EditableSessionModel.LayerEntry(l1, visible = true, previewable = true),
-                EditableSessionModel.LayerEntry(l2, visible = true, previewable = true),
+                EditableSessionModel.LayerEntry(baseInfo, visible = true, previewable = true),
+                EditableSessionModel.LayerEntry(clipMulInfo, visible = true, previewable = true),
             ),
         )
+        assertTrue(session.putInitialLayerPixels(10, solidPatch(0, 0, 8, 8, 255, 255, 255, 255).rgba))
+        assertTrue(session.putInitialLayerPixels(20, solidPatch(0, 0, 16, 16, 128, 0, 0, 255).rgba))
         session.selectLayerById(20)
+
         val spec = session.buildSceneSpec(setOf(10, 20))
         assertEquals(2, spec.itemCount)
         assertEquals(20, spec.activeLayerId)
         assertEquals(1, spec.ops[4 + 2]) // mul -> kMultiply (1)
         assertEquals(1, spec.ops[4 + 3]) // clipped flag
-        assertEquals(5f, spec.params[4])
-        assertEquals(7f, spec.params[5])
+        assertEquals(4f, spec.params[4])
+        assertEquals(6f, spec.params[5])
 
-        // Hide layer 10 -> only 1 item in scene
-        session.toggleVisibility(0)
-        val afterHide = session.buildSceneSpec(setOf(10, 20))
-        assertEquals(1, afterHide.itemCount)
-        assertEquals(20, afterHide.ops[1])
+        val exported = session.renderExportFrame(0)
+        // Outside base layer at (1, 1): clipped layer must be masked out -> alpha 0!
+        assertEquals(0, (exported.getRGB(1, 1) ushr 24) and 255)
+        // Inside base layer at (6, 8): white * (128, 0, 0) = (128, 0, 0, 255)
+        val inside = exported.getRGB(6, 8)
+        assertEquals(255, (inside ushr 24) and 255)
+        assertEquals(128, (inside ushr 16) and 255)
+        assertEquals(0, (inside ushr 8) and 255)
+        assertEquals(0, inside and 255)
+
+        // Hide base layer -> clipped layer has no visible base, so entire frame becomes transparent
+        assertTrue(session.toggleVisibility(0))
         assertFalse(session.layers[0].visible)
+        val hiddenBaseExport = session.renderExportFrame(0)
+        assertEquals(0, (hiddenBaseExport.getRGB(6, 8) ushr 24) and 255)
     }
 }

@@ -51,7 +51,13 @@ internal class EditableSessionModel(
         val frames: List<FrameSnapshot>,
         val activeIndex: Int,
         val nextFrameId: Int,
-    )
+    ) {
+        fun estimatedBytes(): Long {
+            var sum = 0L
+            for (f in frames) for (b in f.layerBuffers.values) sum += b.size
+            return sum
+        }
+    }
 
     private data class FrameSnapshot(
         val id: Int,
@@ -65,6 +71,8 @@ internal class EditableSessionModel(
         const val MAX_HISTORY_ENTRIES = 128
         const val MAX_PATCH_HISTORY_BYTES = 32 * 1024 * 1024 // 32 MiB bounded stroke undo/redo
         const val MAX_WORKING_PIXEL_BYTES = 96L * 1024 * 1024 // 96 MiB bounded CPU layer/frame pixels
+        const val MAX_TIMELINE_HISTORY_BYTES = 32L * 1024 * 1024 // 32 MiB bounded timeline frame snapshots
+        const val MAX_TIMELINE_HISTORY_ENTRIES = 32
         const val STARTER_DOCUMENT_ID = "starter://canvas"
         const val STARTER_WIDTH = 1024
         const val STARTER_HEIGHT = 768
@@ -102,6 +110,39 @@ internal class EditableSessionModel(
             "div " -> 9
             "idiv" -> 10
             else -> 0 // norm and fallback
+        }
+
+        private fun mul8(a: Int, b: Int): Int = (a * b + 127) / 255
+
+        /** CPU premultiplied RGBA8 blend matching vt::Renderer's Blend.frag (codes 0..10) + optional clipping to base alpha. */
+        private fun blendChannel(dc: Int, da: Int, sc: Int, sa: Int, code: Int): Int {
+            if (sa <= 0) return dc
+            if (code == 0 || code == 4 || da <= 0) {
+                return (sc + mul8(dc, 255 - sa)).coerceIn(0, 255)
+            }
+            val df = dc / da.toFloat()
+            val sf = sc / sa.toFloat()
+            val bf = when (code) {
+                1 -> df * sf // Multiply
+                2 -> df + sf - df * sf // Screen
+                3 -> if (df <= 0.5f) 2f * df * sf else 1f - 2f * (1f - df) * (1f - sf) // Overlay
+                5 -> if (sf <= 0.5f) df - (1f - 2f * sf) * df * (1f - df) else { // SoftLight
+                    val d = if (df <= 0.25f) ((16f * df - 12f) * df + 4f) * df else kotlin.math.sqrt(df.coerceAtLeast(0f))
+                    df + (2f * sf - 1f) * (d - df)
+                }
+                6 -> (df + sf).coerceIn(0f, 1f) // LinearDodge (Add)
+                7 -> minOf(df, sf) // Darken
+                8 -> maxOf(df, sf) // Lighten
+                9 -> if (sf >= 1f) 1f else (df / (1f - sf)).coerceIn(0f, 1f) // ColorDodge
+                10 -> if (sf <= 0f) 0f else (1f - (1f - df) / sf).coerceIn(0f, 1f) // ColorBurn
+                else -> sf
+            }.coerceIn(0f, 1f)
+            // Porter-Duff source-over with non-separable/separable blend:
+            // C_out = (1 - sa) * dc + (1 - da) * sc + sa * da * B(Cb, Cs)
+            val daf = da / 255f
+            val saf = sa / 255f
+            val out = (1f - saf) * dc + (1f - daf) * sc + saf * daf * bf * 255f
+            return out.roundToInt().coerceIn(0, 255)
         }
 
         fun applyPatchToRgba(buffer: ByteArray, layerWidth: Int, layerHeight: Int, patch: StrokePatchHistory.Patch) {
@@ -146,6 +187,7 @@ internal class EditableSessionModel(
 
     private val timelineUndo = ArrayDeque<TimelineSnapshotInternal>()
     private val timelineRedo = ArrayDeque<TimelineSnapshotInternal>()
+    private var timelineBytesUsed = 0L
 
     val layers: List<LayerEntry> get() = layerEntries.toList()
     val currentLayerInfos: List<LayerInfo> get() = layerEntries.map { it.info.copy(isVisible = it.visible) }
@@ -154,6 +196,8 @@ internal class EditableSessionModel(
     val activeFrame: FrameCell get() = frames[activeFrameIndex]
     val activeFramePosition: Int get() = activeFrameIndex
     val frameCount: Int get() = frames.size
+    val retainedPatchBytes: Int get() = patchBytesUsed
+    val retainedTimelineBytes: Long get() = timelineBytesUsed
 
     fun currentLayerPanelState(error: String? = null, unavailable: Boolean = false): LayerPanelState {
         val state = DesktopLayerState()
@@ -188,8 +232,13 @@ internal class EditableSessionModel(
         val entry = layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
         val expected = entry.info.width.toLong() * entry.info.height * 4L
         if (rgba.size.toLong() != expected) return false
+        var additionalBytes = expected
+        for (frame in frames) {
+            if (!frame.layerBuffers.containsKey(layerId)) additionalBytes += expected
+        }
+        val existingBase = baseLayerPixels[layerId]?.size ?: 0
+        if (workingBytesUsed() - existingBase + additionalBytes > MAX_WORKING_PIXEL_BYTES) return false
         val copy = rgba.copyOf()
-        if (workingBytesUsed() + copy.size > MAX_WORKING_PIXEL_BYTES) return false
         baseLayerPixels[layerId] = copy
         for (frame in frames) {
             if (!frame.layerBuffers.containsKey(layerId)) {
@@ -256,8 +305,10 @@ internal class EditableSessionModel(
         if (cost <= 0 || cost > MAX_PATCH_HISTORY_BYTES) return false
         if (before.x.toLong() + before.width > entry.info.width || before.y.toLong() + before.height > entry.info.height) return false
         val pixels = ensureMutableFrameLayerBuffer(activeFrameIndex, entry.info) ?: return false
-        applyPatchToRgba(pixels, entry.info.width, entry.info.height, after)
-        pushEdit(EditAction.Stroke(activeFrame.id, layerId, before, after))
+        val beforeCopy = StrokePatchHistory.Patch(before.x, before.y, before.width, before.height, before.rgba.copyOf())
+        val afterCopy = StrokePatchHistory.Patch(after.x, after.y, after.width, after.height, after.rgba.copyOf())
+        applyPatchToRgba(pixels, entry.info.width, entry.info.height, afterCopy)
+        pushEdit(EditAction.Stroke(activeFrame.id, layerId, beforeCopy, afterCopy))
         return true
     }
 
@@ -301,24 +352,42 @@ internal class EditableSessionModel(
     )
 
     fun undoEdit(): AppliedEdit? {
-        val action = undoStack.removeLastOrNull() ?: return null
-        val switched = applyEdit(action, redo = false)
-        redoStack.addLast(action)
-        return AppliedEdit(action, redo = false, switchedFrame = switched)
+        while (undoStack.isNotEmpty()) {
+            val action = undoStack.removeLast()
+            val outcome = applyEdit(action, redo = false)
+            if (!outcome.applied) {
+                patchBytesUsed -= actionBytes(action)
+                continue
+            }
+            redoStack.addLast(action)
+            return AppliedEdit(action, redo = false, switchedFrame = outcome.switchedFrame)
+        }
+        return null
     }
 
     fun redoEdit(): AppliedEdit? {
-        val action = redoStack.removeLastOrNull() ?: return null
-        val switched = applyEdit(action, redo = true)
-        undoStack.addLast(action)
-        return AppliedEdit(action, redo = true, switchedFrame = switched)
+        while (redoStack.isNotEmpty()) {
+            val action = redoStack.removeLast()
+            val outcome = applyEdit(action, redo = true)
+            if (!outcome.applied) {
+                patchBytesUsed -= actionBytes(action)
+                continue
+            }
+            undoStack.addLast(action)
+            return AppliedEdit(action, redo = true, switchedFrame = outcome.switchedFrame)
+        }
+        return null
     }
 
-    private fun applyEdit(action: EditAction, redo: Boolean): Boolean = when (action) {
+    private data class EditOutcome(val applied: Boolean, val switchedFrame: Boolean)
+
+    private fun applyEdit(action: EditAction, redo: Boolean): EditOutcome = when (action) {
         is EditAction.ToggleVisibility -> {
             val idx = layerEntries.indexOfFirst { it.info.id == action.layerId }
-            if (idx >= 0) layerEntries[idx] = layerEntries[idx].copy(visible = if (redo) action.after else action.before)
-            false
+            if (idx >= 0) {
+                layerEntries[idx] = layerEntries[idx].copy(visible = if (redo) action.after else action.before)
+                EditOutcome(applied = true, switchedFrame = false)
+            } else EditOutcome(applied = false, switchedFrame = false)
         }
         is EditAction.ReorderLayers -> {
             val order = if (redo) action.afterOrder else action.beforeOrder
@@ -326,28 +395,27 @@ internal class EditableSessionModel(
             if (order.size == layerEntries.size && order.all { byId.containsKey(it) }) {
                 layerEntries.clear()
                 order.forEach { layerEntries.add(checkNotNull(byId[it])) }
-            }
-            false
+                EditOutcome(applied = true, switchedFrame = false)
+            } else EditOutcome(applied = false, switchedFrame = false)
         }
         is EditAction.Stroke -> {
             val frameIdx = frames.indexOfFirst { it.id == action.frameId }
-            var switched = false
-            if (frameIdx >= 0) {
-                if (activeFrameIndex != frameIdx) {
+            val entry = layerEntries.firstOrNull { it.info.id == action.layerId }
+            if (frameIdx < 0 || entry == null) {
+                EditOutcome(applied = false, switchedFrame = false)
+            } else {
+                val buf = ensureMutableFrameLayerBuffer(frameIdx, entry.info)
+                if (buf == null) {
+                    EditOutcome(applied = false, switchedFrame = false)
+                } else {
+                    val switched = activeFrameIndex != frameIdx
                     activeFrameIndex = frameIdx
-                    switched = true
-                }
-                val entry = layerEntries.firstOrNull { it.info.id == action.layerId }
-                if (entry != null) {
-                    val buf = ensureMutableFrameLayerBuffer(frameIdx, entry.info)
-                    if (buf != null) {
-                        val patch = if (redo) action.after else action.before
-                        applyPatchToRgba(buf, entry.info.width, entry.info.height, patch)
-                    }
+                    val patch = if (redo) action.after else action.before
+                    applyPatchToRgba(buf, entry.info.width, entry.info.height, patch)
                     selectedLayerId = action.layerId
+                    EditOutcome(applied = true, switchedFrame = switched)
                 }
             }
-            switched
         }
     }
 
@@ -373,10 +441,49 @@ internal class EditableSessionModel(
         nextFrameId = nextFrameId,
     )
 
+    private fun clearTimelineRedo() {
+        while (timelineRedo.isNotEmpty()) {
+            timelineBytesUsed -= timelineRedo.removeLast().estimatedBytes()
+        }
+    }
+
+    private fun pruneEvictedFrameEdits() {
+        val liveFrameIds = frames.mapTo(hashSetOf()) { it.id }
+        val retainedUndo = ArrayList<EditAction>(undoStack.size)
+        for (act in undoStack) {
+            if (act is EditAction.Stroke && act.frameId !in liveFrameIds) {
+                patchBytesUsed -= actionBytes(act)
+            } else retainedUndo.add(act)
+        }
+        undoStack.clear()
+        undoStack.addAll(retainedUndo)
+
+        val retainedRedo = ArrayList<EditAction>(redoStack.size)
+        for (act in redoStack) {
+            if (act is EditAction.Stroke && act.frameId !in liveFrameIds) {
+                patchBytesUsed -= actionBytes(act)
+            } else retainedRedo.add(act)
+        }
+        redoStack.clear()
+        redoStack.addAll(retainedRedo)
+    }
+
     private fun pushTimelineUndo() {
-        timelineRedo.clear()
-        if (timelineUndo.size >= 32) timelineUndo.removeFirst()
-        timelineUndo.addLast(captureTimeline())
+        clearTimelineRedo()
+        val snap = captureTimeline()
+        val cost = snap.estimatedBytes()
+        if (cost > MAX_TIMELINE_HISTORY_BYTES) {
+            while (timelineUndo.isNotEmpty()) {
+                timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
+            }
+            return
+        }
+        while (timelineUndo.isNotEmpty() &&
+            (timelineUndo.size >= MAX_TIMELINE_HISTORY_ENTRIES || timelineBytesUsed + cost > MAX_TIMELINE_HISTORY_BYTES)) {
+            timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
+        }
+        timelineUndo.addLast(snap)
+        timelineBytesUsed += cost
     }
 
     fun seekFrame(index: Int): Boolean {
@@ -450,19 +557,57 @@ internal class EditableSessionModel(
         pushTimelineUndo()
         frames.removeAt(activeFrameIndex)
         if (activeFrameIndex >= frames.size) activeFrameIndex = frames.lastIndex
+        // If timeline undo could not retain this snapshot (e.g. >32 MiB), prune stale stroke edits immediately.
+        if (timelineUndo.isEmpty()) pruneEvictedFrameEdits()
         return true
     }
 
     fun undoTimeline(): Boolean {
         val snap = timelineUndo.removeLastOrNull() ?: return false
-        timelineRedo.addLast(captureTimeline())
+        timelineBytesUsed -= snap.estimatedBytes()
+        val current = captureTimeline()
+        val currentCost = current.estimatedBytes()
+        var targetBytes = 0L
+        for (f in snap.frames) for (b in f.layerBuffers.values) targetBytes += b.size
+        var baseOnlyBytes = 0L
+        for (b in baseLayerPixels.values) baseOnlyBytes += b.size
+        if (baseOnlyBytes + targetBytes > MAX_WORKING_PIXEL_BYTES) {
+            timelineUndo.addLast(snap)
+            timelineBytesUsed += snap.estimatedBytes()
+            return false
+        }
+        if (currentCost <= MAX_TIMELINE_HISTORY_BYTES) {
+            while (timelineUndo.isNotEmpty() && timelineBytesUsed + currentCost > MAX_TIMELINE_HISTORY_BYTES) {
+                timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
+            }
+            timelineRedo.addLast(current)
+            timelineBytesUsed += currentCost
+        }
         restoreTimeline(snap)
         return true
     }
 
     fun redoTimeline(): Boolean {
         val snap = timelineRedo.removeLastOrNull() ?: return false
-        timelineUndo.addLast(captureTimeline())
+        timelineBytesUsed -= snap.estimatedBytes()
+        val current = captureTimeline()
+        val currentCost = current.estimatedBytes()
+        var targetBytes = 0L
+        for (f in snap.frames) for (b in f.layerBuffers.values) targetBytes += b.size
+        var baseOnlyBytes = 0L
+        for (b in baseLayerPixels.values) baseOnlyBytes += b.size
+        if (baseOnlyBytes + targetBytes > MAX_WORKING_PIXEL_BYTES) {
+            timelineRedo.addLast(snap)
+            timelineBytesUsed += snap.estimatedBytes()
+            return false
+        }
+        if (currentCost <= MAX_TIMELINE_HISTORY_BYTES) {
+            while (timelineRedo.isNotEmpty() && timelineBytesUsed + currentCost > MAX_TIMELINE_HISTORY_BYTES) {
+                timelineBytesUsed -= timelineRedo.removeFirst().estimatedBytes()
+            }
+            timelineUndo.addLast(current)
+            timelineBytesUsed += currentCost
+        }
         restoreTimeline(snap)
         return true
     }
@@ -579,13 +724,20 @@ internal class EditableSessionModel(
         require(canvasWidth in 1..4096 && canvasHeight in 1..4096 && canvasWidth.toLong() * canvasHeight <= 16_000_000L) {
             "Canvas dimensions ${canvasWidth}x${canvasHeight} exceed interactive export limit"
         }
-        val compLayers = ArrayList<FlatRgbaCompositor.Layer>()
+        val visibleEntries = ArrayList<Triple<LayerEntry, ByteArray, Int>>()
+        var allNormalUnclipped = true
         for (entry in layerEntries) {
             if (!entry.previewable || !entry.visible) continue
             val rgba = layerPixelsForFrame(entry.info.id, frameIndex) ?: continue
             val opacity = if (entry.info.opacity.isFinite()) (entry.info.opacity.coerceIn(0f, 1f) * 255f).roundToInt() else 255
             if (opacity <= 0) continue
-            compLayers.add(
+            val sanitized = sanitizePremultiplied(rgba)
+            visibleEntries.add(Triple(entry, sanitized, opacity))
+            val code = blendCodeForPsd(entry.info.blendMode)
+            if ((code != 0 && code != 4) || entry.info.isClipped) allNormalUnclipped = false
+        }
+        val composed = if (allNormalUnclipped) {
+            val compLayers = visibleEntries.map { (entry, sanitized, opacity) ->
                 FlatRgbaCompositor.Layer(
                     x = entry.info.x,
                     y = entry.info.y,
@@ -593,11 +745,73 @@ internal class EditableSessionModel(
                     height = entry.info.height,
                     opacity = opacity,
                     visible = true,
-                    rgba = sanitizePremultiplied(rgba),
-                ),
-            )
+                    rgba = sanitized,
+                )
+            }
+            FlatRgbaCompositor.compose(canvasWidth, canvasHeight, compLayers)
+        } else {
+            val budget = FlatRgbaCompositor.Budget(canvasWidth, canvasHeight)
+            for ((entry, sanitized, opacity) in visibleEntries) {
+                budget.addLayer(entry.info.width, entry.info.height, sanitized.size.toLong(), opacity)
+            }
+            val out = ByteArray(budget.canvasBytes.toInt())
+            var clipBaseAlpha: ByteArray? = null
+            for ((entry, srcRgba, opacity) in visibleEntries) {
+                val info = entry.info
+                val code = blendCodeForPsd(info.blendMode)
+                if (!info.isClipped) {
+                    // Record potential clip base alpha lazily only if next visible layer is clipped, or clear previous clip base
+                    clipBaseAlpha = null
+                }
+                // Check if any subsequent visible layer is clipped to this unclipped base
+                val idxInVisible = visibleEntries.indexOfFirst { it.first.info.id == info.id }
+                val needsClipCapture = !info.isClipped && idxInVisible + 1 < visibleEntries.size && visibleEntries[idxInVisible + 1].first.info.isClipped
+                val baseAlphaForThisClip = if (info.isClipped) clipBaseAlpha else null
+                if (info.isClipped && baseAlphaForThisClip == null) {
+                    // Clipped layer without a visible base contributes nothing
+                    continue
+                }
+                val capturedAlpha = if (needsClipCapture) ByteArray(canvasWidth * canvasHeight) else null
+                val x0 = maxOf(0L, info.x.toLong())
+                val y0 = maxOf(0L, info.y.toLong())
+                val x1 = minOf(canvasWidth.toLong(), info.x.toLong() + info.width)
+                val y1 = minOf(canvasHeight.toLong(), info.y.toLong() + info.height)
+                if (x1 > x0 && y1 > y0) {
+                    for (y in y0 until y1) {
+                        val cy = y.toInt()
+                        for (x in x0 until x1) {
+                            val cx = x.toInt()
+                            val src = (((y - info.y) * info.width + (x - info.x)) * 4).toInt()
+                            val pixelIdx = cy * canvasWidth + cx
+                            val dst = pixelIdx * 4
+                            val maskA = baseAlphaForThisClip?.let { it[pixelIdx].toInt() and 255 } ?: 255
+                            if (maskA <= 0) continue
+                            val effWeight = mul8(opacity, maskA)
+                            if (effWeight <= 0) continue
+                            val sr = mul8(srcRgba[src].toInt() and 255, effWeight)
+                            val sg = mul8(srcRgba[src + 1].toInt() and 255, effWeight)
+                            val sb = mul8(srcRgba[src + 2].toInt() and 255, effWeight)
+                            val sa = mul8(srcRgba[src + 3].toInt() and 255, effWeight)
+                            if (capturedAlpha != null) {
+                                capturedAlpha[pixelIdx] = mul8(srcRgba[src + 3].toInt() and 255, opacity).toByte()
+                            }
+                            if (sa <= 0) continue
+                            val dr = out[dst].toInt() and 255
+                            val dg = out[dst + 1].toInt() and 255
+                            val db = out[dst + 2].toInt() and 255
+                            val da = out[dst + 3].toInt() and 255
+                            val outA = (sa + mul8(da, 255 - sa)).coerceIn(0, 255)
+                            out[dst] = blendChannel(dr, da, sr, sa, code).coerceAtMost(outA).toByte()
+                            out[dst + 1] = blendChannel(dg, da, sg, sa, code).coerceAtMost(outA).toByte()
+                            out[dst + 2] = blendChannel(db, da, sb, sa, code).coerceAtMost(outA).toByte()
+                            out[dst + 3] = outA.toByte()
+                        }
+                    }
+                }
+                if (needsClipCapture) clipBaseAlpha = capturedAlpha
+            }
+            out
         }
-        val composed = FlatRgbaCompositor.compose(canvasWidth, canvasHeight, compLayers)
         val image = BufferedImage(canvasWidth, canvasHeight, BufferedImage.TYPE_INT_ARGB_PRE)
         writePremultipliedToImage(composed, image)
         return image

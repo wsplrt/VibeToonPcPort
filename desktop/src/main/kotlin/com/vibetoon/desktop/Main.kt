@@ -551,9 +551,11 @@ fun main(args: Array<String>) {
                             return if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
                         }
                         val toolbarEnabled = interactiveReady && layerPanel.loaded
+                        val workspaceEnabled = preview != null && !triangle && !metadataBusy && !timelinePlaying && !layerPanel.unavailable && !layerPanel.selecting
                         EditorToolbar(
                             tool = tool,
                             enabled = toolbarEnabled,
+                            workspaceEnabled = workspaceEnabled,
                             metadataEnabled = toolbarEnabled && layerPanel.error == null && inputPreviewLayer(layerPanel) != null,
                             canUndoTool = canUndoTool,
                             canRedoTool = canRedoTool,

@@ -111,10 +111,10 @@ class RendererPreview(
     private val timer = Timer(16) { invalidateFrame() }.apply { isRepeats = false }
 
     val currentDocumentId: String?
-        get() = activePsdPath ?: if (enableStarterCanvas && !triangle) EditableSessionModel.STARTER_DOCUMENT_ID else null
+        get() = activePsdPath ?: if ((enableStarterCanvas || latestTimelineSnapshot != null) && !triangle) EditableSessionModel.STARTER_DOCUMENT_ID else null
 
     val isInteractiveSession: Boolean
-        get() = !triangle && (activePsdPath != null || enableStarterCanvas)
+        get() = !triangle && (activePsdPath != null || enableStarterCanvas || latestTimelineSnapshot != null)
 
     init {
         background = awtColor("BackgroundNormal")
@@ -768,7 +768,7 @@ class RendererPreview(
                 }
                 session = reloaded
                 syncSessionToHost(reloaded, reloadAllTextures = true)
-            } else if (enableStarterCanvas && !triangle) {
+            } else if ((enableStarterCanvas || session != null) && !triangle) {
                 val fresh = EditableSessionModel.starter()
                 session = fresh
                 syncSessionToHost(fresh, reloadAllTextures = true)

@@ -31,6 +31,7 @@ internal fun TablerIcon(path: String, description: String? = null) {
 internal fun EditorToolbar(
     tool: StrokeTool,
     enabled: Boolean,
+    workspaceEnabled: Boolean,
     metadataEnabled: Boolean,
     canUndoTool: Boolean,
     canRedoTool: Boolean,
@@ -49,8 +50,8 @@ internal fun EditorToolbar(
     Surface(color = MaterialTheme.colors.surface) {
         Column(Modifier.width(155.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(4.dp)) {
             Text("Tools · workspace")
-            Button(onClick = onOpenPsd, enabled = enabled) { Text("Open PSD…") }
-            Button(onClick = onNewCanvas, enabled = enabled) { Text("New canvas") }
+            Button(onClick = onOpenPsd, enabled = workspaceEnabled) { Text("Open PSD…") }
+            Button(onClick = onNewCanvas, enabled = workspaceEnabled) { Text("New canvas") }
             Spacer(Modifier.height(4.dp))
             listOf(
                 StrokeTool.BRUSH to EditorIcons.BRUSH,
@@ -209,7 +210,7 @@ internal fun TimelinePanel(
                     fun usable(condition: Boolean) = enabled && timeline != null && condition
                     Button(
                         onClick = onToggleTimelinePlay,
-                        enabled = timeline != null && timeline.frameCount > 1 && !panel.unavailable,
+                        enabled = timelinePlaying || (enabled && timeline != null && timeline.frameCount > 1),
                     ) {
                         Image(
                             painterResource(if (timelinePlaying) EditorIcons.PAUSE else EditorIcons.PLAY),
@@ -223,7 +224,7 @@ internal fun TimelinePanel(
                     for (choice in INTERACTIVE_FPS_PRESETS) {
                         Button(
                             onClick = { onSelectFps(choice) },
-                            enabled = timeline != null && fps != choice,
+                            enabled = timeline != null && fps != choice && !panel.unavailable,
                         ) { Text("${choice}fps") }
                     }
                     Button(onClick = { onAction(RendererPreview.WorkingTimelineAction.PREVIOUS) }, enabled = usable(timeline != null && timeline.activeIndex > 0)) { Text("Prev") }
