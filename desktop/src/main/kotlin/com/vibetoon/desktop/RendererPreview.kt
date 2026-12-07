@@ -1111,7 +1111,11 @@ class RendererPreview(
                     hostWidth = pixelWidth; hostHeight = pixelHeight
                 }
                 if (cameraDirty) {
-                    NativeSmoke.setCameraView(host, cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY)
+                    // The triangle diagnostic host has no scene renderer, so camera sync only applies to
+                    // the interactive preview.
+                    if (!triangle) {
+                        NativeSmoke.setCameraView(host, cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY)
+                    }
                     cameraDirty = false
                 }
                 val data = if (triangle) NativeSmoke.renderTriangleHost(host, angle) else NativeSmoke.renderHost(host)

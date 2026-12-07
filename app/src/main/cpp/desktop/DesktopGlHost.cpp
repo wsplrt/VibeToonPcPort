@@ -233,7 +233,8 @@ bool DesktopGlHost::readLayerPixels(int layerId, std::vector<uint8_t>& out, int&
 }
 
 bool DesktopGlHost::setPaintStyle(float r, float g, float b, float opacity, bool alphaLock, std::string& error) {
-    if (!rendererInitialized_ || !makeCurrent(error)) return false;
+    if (!rendererInitialized_) { error = "Renderer is not initialized"; return false; }
+    if (!makeCurrent(error)) return false;
     if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) || !std::isfinite(opacity)) {
         error = "Non-finite paint style"; return false;
     }
@@ -246,7 +247,8 @@ bool DesktopGlHost::setPaintStyle(float r, float g, float b, float opacity, bool
 }
 
 bool DesktopGlHost::setCameraView(float zoom, float panX, float panY, float rotDeg, bool flipX, bool flipY, std::string& error) {
-    if (!rendererInitialized_ || !makeCurrent(error)) return false;
+    if (!rendererInitialized_) { error = "Renderer is not initialized"; return false; }
+    if (!makeCurrent(error)) return false;
     if (strokeActive_) { error = "Cannot update camera during stroke"; return false; }
     if (!std::isfinite(zoom) || zoom <= 0.02f || zoom > 64.f ||
         !std::isfinite(panX) || !std::isfinite(panY) || !std::isfinite(rotDeg) ||
@@ -258,7 +260,8 @@ bool DesktopGlHost::setCameraView(float zoom, float panX, float panY, float rotD
 }
 
 bool DesktopGlHost::setCanvasBackground(float r, float g, float b, float a, std::string& error) {
-    if (!rendererInitialized_ || !makeCurrent(error)) return false;
+    if (!rendererInitialized_) { error = "Renderer is not initialized"; return false; }
+    if (!makeCurrent(error)) return false;
     if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) || !std::isfinite(a)) {
         error = "Invalid background color"; return false;
     }
@@ -271,7 +274,8 @@ bool DesktopGlHost::setCanvasBackground(float r, float g, float b, float a, std:
 }
 
 int DesktopGlHost::sampleScreenPixel(int x, int y, std::string& error) {
-    if (!rendererInitialized_ || !makeCurrent(error)) return 0;
+    if (!rendererInitialized_) { error = "Renderer is not initialized"; return 0; }
+    if (!makeCurrent(error)) return 0;
     return renderer_->readPixel(x, y);
 }
 
