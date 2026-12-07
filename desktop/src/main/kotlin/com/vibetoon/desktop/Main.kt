@@ -87,9 +87,13 @@ fun main(args: Array<String>) {
                 java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
             }.getOrNull()
         }
+        // Windows keeps a few invisible resize pixels around a frameless frame, so leave a margin
+        // instead of filling the work area exactly.
+        val maxWindowWidth = ((workArea?.width?.takeIf { it > 0 } ?: 1328) - 48).coerceAtLeast(960)
+        val maxWindowHeight = ((workArea?.height?.takeIf { it > 0 } ?: 868) - 48).coerceAtLeast(640)
         val state = rememberWindowState(
-            width = minOf(1280, workArea?.width?.takeIf { it > 0 } ?: 1280).dp,
-            height = minOf(820, workArea?.height?.takeIf { it > 0 } ?: 820).dp,
+            width = minOf(1280, maxWindowWidth).dp,
+            height = minOf(820, maxWindowHeight).dp,
         )
         var timelinePlaying by remember { mutableStateOf(false) }
         var exportFps by remember { mutableIntStateOf(10) }
