@@ -338,7 +338,10 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
 
     private fun publishLayers(snapshot: LayerPanelState) {
         SwingUtilities.invokeLater {
-            if (!closed && !failed) { latestLayerPanel = snapshot; onLayersChanged?.invoke(snapshot) }
+            if (!closed && !failed) {
+                if (latestLayerPanel.selecting && !snapshot.selecting) operationEpoch++
+                latestLayerPanel = snapshot; onLayersChanged?.invoke(snapshot)
+            }
         }
     }
 
@@ -365,6 +368,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         check(SwingUtilities.isEventDispatchThread())
         if (closed || failed || recovering || operationLocked || psdPath == null || strokePending()) return false
         if (planSelectionRequest(latestLayerPanel, index) != SelectionRequest.START) return false
+        operationEpoch++ // invalidate callbacks racing with the selection start
         latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
         onLayersChanged?.invoke(latestLayerPanel)
         worker.execute {

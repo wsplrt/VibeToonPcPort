@@ -498,9 +498,10 @@ fun main(args: Array<String>) {
                                 val state = timeline.snapshot()
                                 val panel = p.latestLayerPanel
                                 val out = chooser.selectedFile.toPath()
-                                if (state != null && !panel.selecting && !panel.unavailable && panel.error == null && p.lockOperations()) {
-                                    val source = java.nio.file.Path.of(psdPath)
-                                    val records = panel.layers.toList()
+                                val source = try { java.nio.file.Path.of(psdPath) }
+                                catch (e: Exception) { metadataMessage = "Invalid source path: ${diagnosticDetail(e)}"; null }
+                                val records = panel.layers.toList()
+                                if (source != null && state != null && !panel.selecting && !panel.unavailable && panel.error == null && p.lockOperations()) {
                                     metadataBusy = true
                                     sessionScope.launch {
                                         try {
