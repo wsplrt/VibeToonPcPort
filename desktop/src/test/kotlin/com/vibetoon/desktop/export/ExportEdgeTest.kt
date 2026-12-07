@@ -7,6 +7,7 @@ import javax.imageio.ImageIO
 import org.jcodec.common.io.NIOUtils
 import org.jcodec.containers.mp4.demuxer.MP4Demuxer
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -103,6 +104,52 @@ class ExportEdgeTest {
         assertTrue(result.details.any { it.contains("Temporary export cleanup failed; file may remain") && it.contains("delete failed") })
         assertEquals(1, primary.suppressed.size)
         assertEquals(emptyList(), exportFailure(IllegalStateException("only")) {}.details)
+    }
+
+    @Test fun concurrentTargetCreationCannotReplaceExistingFile() {
+        val dir = Files.createTempDirectory("export publication race with spaces ")
+        try {
+            for (format in ExportFormat.entries) {
+                val target = dir.resolve("race.${format.name.lowercase()}")
+                val sentinel = byteArrayOf(4, 2, 19, 87)
+                val files = ExportFileOperations(createTemp = { parent ->
+                    val temp = Files.createTempFile(parent, ".vibetoon-export-", ".tmp")
+                    // Deterministically create a competitor after preflight and before publication.
+                    Files.write(target, sentinel)
+                    temp
+                })
+                val result = FrameExporter.exportWithFileOperations(listOf(frame(0xff4488cc.toInt())), 10, format, target, files)
+                assertIs<ExportResult.Failure>(result)
+                assertContentEquals(sentinel, Files.readAllBytes(target))
+                assertEquals(1L, Files.list(dir).use { it.count() })
+                Files.delete(target)
+            }
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
+    @Test fun simultaneousWritersPublishAtMostOneCompleteFile() {
+        val dir = Files.createTempDirectory("export concurrent writers ")
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            for (format in ExportFormat.entries) {
+                val target = dir.resolve("race.${format.name.lowercase()}")
+                val gate = java.util.concurrent.CyclicBarrier(2)
+                val files = ExportFileOperations(createTemp = { parent ->
+                    val temp = Files.createTempFile(parent, ".vibetoon-export-", ".tmp")
+                    gate.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                    temp
+                })
+                val tasks = listOf(0xffff0000.toInt(), 0xff00ff00.toInt()).map { color ->
+                    executor.submit<ExportResult> { FrameExporter.exportWithFileOperations(listOf(frame(color)), 10, format, target, files) }
+                }
+                val results = tasks.map { it.get(30, java.util.concurrent.TimeUnit.SECONDS) }
+                assertEquals(1, results.count { it is ExportResult.Success })
+                assertEquals(1, results.count { it is ExportResult.Failure })
+                assertTrue(Files.size(target) > 0)
+                assertEquals(1L, Files.list(dir).use { it.count() })
+                Files.delete(target)
+            }
+        } finally { executor.shutdownNow(); dir.toFile().deleteRecursively() }
     }
 
     @Test fun simulatedMoveAndDeleteFailuresRetainEncodedTempForEveryFormat() {
