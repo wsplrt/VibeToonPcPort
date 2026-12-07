@@ -17,7 +17,7 @@ internal interface IsolatedPsdReader {
     fun close(handle: Long)
 }
 
-private object JniIsolatedPsdReader : IsolatedPsdReader {
+internal object JniIsolatedPsdReader : IsolatedPsdReader {
     override fun open(path: String) = PsdNative.nativeOpen(path)
     override fun count(handle: Long) = PsdNative.nativeGetLayerCount(handle)
     override fun info(handle: Long, index: Int) = PsdNative.nativeGetLayerInfo(handle, index)

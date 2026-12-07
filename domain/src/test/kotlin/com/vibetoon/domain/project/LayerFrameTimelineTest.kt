@@ -111,6 +111,15 @@ class LayerFrameTimelineTest {
         }
     }
 
+    @Test fun draftDoesNotChangeOriginalOrItsRedoChain() {
+        val t = LayerFrameTimeline(listOf(1, 2), 1)
+        assertTrue(t.insertAfter(true)); assertTrue(t.expose(2)); assertTrue(t.undo())
+        val before = t.snapshot(); val draft = t.fork()
+        assertTrue(draft.redo()); assertEquals(listOf(1, 2), draft.snapshot().frames)
+        assertEquals(before, t.snapshot()); assertTrue(t.canRedo)
+        assertTrue(draft.expose(null)); assertFalse(draft.canRedo); assertTrue(t.canRedo)
+    }
+
     @Test fun blankDocumentAndInvalidChangesPreserveRedo() {
         val t = LayerFrameTimeline(emptyList())
         assertEquals(listOf(null), t.snapshot().frames)

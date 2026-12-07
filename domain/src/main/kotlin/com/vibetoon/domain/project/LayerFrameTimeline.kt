@@ -37,6 +37,14 @@ class LayerFrameTimeline(layerIds: List<Int>, initialLayer: Int? = null) {
 
     /** Returned list cannot mutate the live model. Navigation itself is not an edit. */
     fun snapshot(): Snapshot = Snapshot(frames, position)
+
+    /** Transactional draft for an asynchronous preview switch; snapshots share only immutable lists. */
+    fun fork(): LayerFrameTimeline {
+        val copy = LayerFrameTimeline(layers.toList())
+        copy.frames = frames; copy.position = position
+        copy.undo.addAll(undo); copy.redo.addAll(redo)
+        return copy
+    }
     val canUndo: Boolean get() = undo.isNotEmpty()
     val canRedo: Boolean get() = redo.isNotEmpty()
 

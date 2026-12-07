@@ -3,6 +3,9 @@ package com.vibetoon.desktop
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import com.vibetoon.domain.project.LayerFrameTimeline
+import com.vibetoon.desktop.export.ExportFormat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -52,7 +55,7 @@ internal fun EditorToolbar(tool: StrokeTool, enabled: Boolean, metadataEnabled: 
 }
 
 @Composable
-internal fun LayerPanel(panel: LayerPanelState, hasPsd: Boolean, onSelect: (Int) -> Unit) {
+internal fun LayerPanel(panel: LayerPanelState, hasPsd: Boolean, enabled: Boolean, onSelect: (Int) -> Unit) {
     Surface(color = MaterialTheme.colors.surface) {
         Column(Modifier.width(195.dp).fillMaxHeight().padding(6.dp)) {
             Row { TablerIcon(EditorIcons.LAYERS); Spacer(Modifier.width(5.dp)); Text("Layers · isolated") }
@@ -71,18 +74,18 @@ internal fun LayerPanel(panel: LayerPanelState, hasPsd: Boolean, onSelect: (Int)
             val previous = panelNavigationTarget(hasPsd, panel, -1)
             val next = panelNavigationTarget(hasPsd, panel, 1)
             Row {
-                Button(onClick = { previous?.let(onSelect) }, enabled = hasPsd && !panel.unavailable && previous != null && !panel.selecting) { Text("Previous") }
-                Button(onClick = { next?.let(onSelect) }, enabled = hasPsd && !panel.unavailable && next != null && !panel.selecting) { Text("Next") }
+                Button(onClick = { previous?.let(onSelect) }, enabled = enabled && hasPsd && !panel.unavailable && previous != null && !panel.selecting) { Text("Previous") }
+                Button(onClick = { next?.let(onSelect) }, enabled = enabled && hasPsd && !panel.unavailable && next != null && !panel.selecting) { Text("Next") }
             }
             if (hasPsd) selectedLayerMetadata(panel).forEach { Text(it) }
             val selectedIndex = if (hasPsd) selectedLayerRecord(panel)?.index else null
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 panel.layers.forEachIndexed { index, layer ->
                     val selected = selectedIndex == index
-                    val enabled = hasPsd && panel.loaded && !panel.unavailable && isPreviewable(layer) && !panel.selecting && !selected
+                    val rowEnabled = enabled && hasPsd && panel.loaded && !panel.unavailable && isPreviewable(layer) && !panel.selecting && !selected
                     val background = if (selected) MaterialTheme.colors.primary else MaterialTheme.colors.surface
                     val foreground = if (selected) MaterialTheme.colors.onPrimary else MaterialTheme.colors.onSurface
-                    Row(Modifier.fillMaxWidth().background(background).clickable(enabled = enabled) { onSelect(index) }.padding(4.dp)) {
+                    Row(Modifier.fillMaxWidth().background(background).clickable(enabled = rowEnabled) { onSelect(index) }.padding(4.dp)) {
                         Image(painterResource(if (layer.isVisible) EditorIcons.VISIBLE else EditorIcons.HIDDEN),
                             contentDescription = if (layer.isVisible) "Visible in PSD" else "Hidden in PSD",
                             modifier = Modifier.size(16.dp), colorFilter = ColorFilter.tint(foreground))
@@ -96,18 +99,32 @@ internal fun LayerPanel(panel: LayerPanelState, hasPsd: Boolean, onSelect: (Int)
 }
 
 @Composable
-internal fun TimelinePanel(triangle: Boolean, playing: Boolean, hasPsd: Boolean, panel: LayerPanelState, onToggle: () -> Unit) {
+internal fun TimelinePanel(triangle: Boolean, playing: Boolean, hasPsd: Boolean, panel: LayerPanelState,
+                           frame: LayerFrameTimeline.Snapshot?, enabled: Boolean, canUndo: Boolean, canRedo: Boolean,
+                           onAction: (EditorTimelineController.Action) -> Unit, onExport: (ExportFormat) -> Unit,
+                           onToggle: () -> Unit) {
     Surface(color = MaterialTheme.colors.surface) {
-        Row(Modifier.fillMaxWidth().padding(6.dp)) {
-            Text("Timeline · placeholder ")
+        Column(Modifier.fillMaxWidth().padding(6.dp)) {
             if (triangle) Button(onClick = onToggle) {
                 Image(painterResource(if (playing) EditorIcons.PAUSE else EditorIcons.PLAY), contentDescription = null,
                     modifier = Modifier.size(16.dp), colorFilter = ColorFilter.tint(MaterialTheme.colors.onPrimary))
                 Text(if (playing) "Pause preview" else "Resume preview")
             } else {
-                TablerIcon(EditorIcons.PLAY, "Playback unavailable")
-                Spacer(Modifier.width(5.dp)); TablerIcon(EditorIcons.PAUSE, "Pause unavailable")
-                Text(" Playback unavailable · ${isolatedTimelineCaption(hasPsd, panel)}")
+                Text(if (frame == null) isolatedTimelineCaption(hasPsd, panel) else
+                    "Frames ${frame.position + 1}/${frame.frames.size} · original isolated layers · no playback or preview strokes in export")
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    fun usable(condition: Boolean) = enabled && frame != null && condition
+                    Button(onClick = { onAction(EditorTimelineController.Action.PREVIOUS) }, enabled = usable(frame != null && frame.position > 0)) { Text("Previous frame") }
+                    Button(onClick = { onAction(EditorTimelineController.Action.NEXT) }, enabled = usable(frame != null && frame.position < frame.frames.lastIndex)) { Text("Next frame") }
+                    Button(onClick = { onAction(EditorTimelineController.Action.ADD) }, enabled = usable(frame != null && frame.frames.size < 300)) { Text("Add frame") }
+                    Button(onClick = { onAction(EditorTimelineController.Action.DUPLICATE) }, enabled = usable(frame != null && frame.frames.size < 300)) { Text("Duplicate") }
+                    Button(onClick = { onAction(EditorTimelineController.Action.DELETE) }, enabled = usable(frame != null && frame.frames.size > 1)) { Text("Delete") }
+                    Button(onClick = { onAction(EditorTimelineController.Action.UNDO) }, enabled = usable(canUndo)) { Text("Undo frame") }
+                    Button(onClick = { onAction(EditorTimelineController.Action.REDO) }, enabled = usable(canRedo)) { Text("Redo frame") }
+                    for (format in listOf(ExportFormat.ZIP, ExportFormat.GIF, ExportFormat.MOV)) {
+                        Button(onClick = { onExport(format) }, enabled = usable(true)) { Text("Export ${format.name}") }
+                    }
+                }
             }
         }
     }

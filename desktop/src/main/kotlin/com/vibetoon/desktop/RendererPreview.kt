@@ -31,6 +31,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     private var failed = false
     private var playing = true
     private var tool = StrokeTool.BRUSH // EDT only
+    private var operationLocked = false // EDT: metadata/export must not race with input
     private var mouseDown = false // one active mouse, touch, or pen stroke (EDT)
     private var activeId = 0
     private var activeKind = PointerKind.MOUSE
@@ -96,7 +97,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         canvas.isFocusable = true
         val mouse = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
-                if (e.button != MouseEvent.BUTTON1 || closed || failed || recovering || triangle || psdPath == null ||
+                if (e.button != MouseEvent.BUTTON1 || closed || failed || recovering || operationLocked || triangle || psdPath == null ||
                     mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting) return
                 val point = pointForMouse(e) ?: return
                 val layer = inputPreviewLayer(latestLayerPanel) ?: return
@@ -167,7 +168,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     }
 
     private fun handleNativePointer(phase: Int, id: Int, kind: Int, eraser: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float) {
-        if (closed || failed || recovering || triangle || psdPath == null) return
+        if (closed || failed || recovering || operationLocked || triangle || psdPath == null) return
         val k = when (kind) { 0 -> PointerKind.PEN; 2 -> PointerKind.TOUCH; else -> return }
         if (!x.isFinite() || !y.isFinite() || !validPointerSample(phase, id, pressure, tiltX, tiltY, eraser)) {
             if (shouldCancelMalformedPointer(mouseDown, activeId, activeKind, id, k)) cancelMouseStroke()
@@ -192,6 +193,13 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         }
     }
 
+    internal fun lockOperations(): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed || recovering || operationLocked || strokePending() || latestLayerPanel.selecting) return false
+        operationLocked = true
+        return true
+    }
+    internal fun unlockOperations() { check(SwingUtilities.isEventDispatchThread()); operationLocked = false }
     internal fun strokePending(): Boolean = mouseDown || finishingStroke || historyBusy || queuedPenEvents != 0
     internal fun releasePointerForSmoke() = detachPointer()
     internal fun probePointer(): Boolean = pointerAdapter != 0L && NativeSmoke.probePointerAdapter(pointerAdapter)
@@ -346,10 +354,10 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     }
 
     /** Serialize PSD reopen/decode/upload with drawFrame; recoverable errors keep the prior selection. */
-    internal fun selectLayer(index: Int) {
+    internal fun selectLayer(index: Int): Boolean {
         check(SwingUtilities.isEventDispatchThread())
-        if (closed || failed || recovering || psdPath == null || strokePending()) return
-        if (planSelectionRequest(latestLayerPanel, index) != SelectionRequest.START) return
+        if (closed || failed || recovering || operationLocked || psdPath == null || strokePending()) return false
+        if (planSelectionRequest(latestLayerPanel, index) != SelectionRequest.START) return false
         latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
         onLayersChanged?.invoke(latestLayerPanel)
         worker.execute {
@@ -389,6 +397,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
                 }
             }
         }
+        return true
     }
 
     /** Worker only. Recovery reloads the original selected PSD layer, never pretends edits survived. */

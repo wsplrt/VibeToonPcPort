@@ -11,6 +11,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import com.vibetoon.desktop.theme.CatppuccinTheme
 import com.vibetoon.desktop.export.exportCli
+import com.vibetoon.desktop.export.exportTimeline
+import com.vibetoon.desktop.export.ExportResult
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -75,6 +77,45 @@ fun main(args: Array<String>) {
                     check(preview.latestLayerPanel.selectedIndex == target && preview.framesCompleted > beforeSelection && preview.latestLayerPanel.error == null) {
                         "Layer selection failed: ${preview.latestLayerPanel}"
                     }
+                    // Exercise the timeline coordinator against actual asynchronous selection/upload,
+                    // then decode and encode its two original exposures to a real ZIP.
+                    check(SwingUtilities.isEventDispatchThread())
+                    val timelineSmoke = EditorTimelineController()
+                    timelineSmoke.sync(psdPath, preview.latestLayerPanel)
+                    check(timelineSmoke.apply(EditorTimelineController.Action.ADD, preview.latestLayerPanel) { preview.selectLayer(it) })
+                    val originalIndex = checkNotNull(initial.selectedIndex)
+                    val beforeTimelineSelection = preview.framesCompleted
+                    check(preview.selectLayer(originalIndex))
+                    attempts = 0
+                    while ((preview.latestLayerPanel.selecting || preview.latestLayerPanel.selectedIndex != originalIndex ||
+                                preview.framesCompleted <= beforeTimelineSelection) && attempts++ < 100) delay(100)
+                    check(preview.latestLayerPanel.selectedIndex == originalIndex && preview.latestLayerPanel.error == null)
+                    timelineSmoke.sync(psdPath, preview.latestLayerPanel)
+                    val beforeTimelinePrevious = preview.framesCompleted
+                    check(timelineSmoke.apply(EditorTimelineController.Action.PREVIOUS, preview.latestLayerPanel) { preview.selectLayer(it) })
+                    attempts = 0
+                    while ((preview.latestLayerPanel.selecting || preview.latestLayerPanel.selectedIndex != target ||
+                                preview.framesCompleted <= beforeTimelinePrevious) && attempts++ < 100) delay(100)
+                    check(preview.latestLayerPanel.selectedIndex == target && preview.latestLayerPanel.error == null)
+                    timelineSmoke.sync(psdPath, preview.latestLayerPanel)
+                    check(!timelineSmoke.busy && timelineSmoke.snapshot()?.position == 0)
+                    val smokeState = checkNotNull(timelineSmoke.snapshot())
+                    val smokeRecords = preview.latestLayerPanel.layers.toList()
+                    withContext(Dispatchers.IO) {
+                        val dir = java.nio.file.Files.createTempDirectory("vibetoon timeline smoke ")
+                        val out = dir.resolve("frames.zip")
+                        try {
+                            val result = exportTimeline(java.nio.file.Path.of(psdPath), smokeRecords, smokeState,
+                                com.vibetoon.desktop.export.ExportFormat.ZIP, out)
+                            check(result is ExportResult.Success && result.frameCount == 2) { "Timeline ZIP failed: $result" }
+                            java.util.zip.ZipFile(out.toFile()).use { zip ->
+                                val entries = zip.entries().asSequence().toList()
+                                check(entries.size == 2)
+                                check(entries.all { javax.imageio.ImageIO.read(zip.getInputStream(it)) != null })
+                            }
+                        } finally { java.nio.file.Files.deleteIfExists(out); java.nio.file.Files.deleteIfExists(dir) }
+                    }
+                    println("Synthetic timeline controller, async PSD selection, drawFrame and ZIP decode smoke OK")
                     SwingUtilities.invokeLater { preview.selectLayer(-1) }
                     attempts = 0
                     while (preview.latestLayerPanel.error == null && attempts++ < 100) delay(100)
@@ -300,6 +341,8 @@ fun main(args: Array<String>) {
     Window(onCloseRequest = ::exitApplication, title = if (triangle) "ANGLE triangle S1 preview" else "VibeToon Windows renderer preview", state = state) {
         var tool by remember { mutableStateOf(StrokeTool.BRUSH) }
         val toolHistory = remember(preview) { ToolSessionHistory() }
+        val timeline = remember(preview) { EditorTimelineController() }
+        var timelineVersion by remember(preview) { mutableIntStateOf(0) }
         var historyVersion by remember(preview) { mutableIntStateOf(0) }
         var panelRevision by remember(preview) { mutableLongStateOf(0L) }
         var metadataMessage by remember(preview) { mutableStateOf<String?>(null) }
@@ -317,10 +360,14 @@ fun main(args: Array<String>) {
                 layerPanel = it
                 panelRevision++
                 toolHistory.sync(psdPath, it, tool)
+                timeline.sync(psdPath, it); timelineVersion++
                 historyVersion++
             }
-            preview?.let { layerPanel = it.latestLayerPanel; toolHistory.sync(psdPath, layerPanel, tool); historyVersion++ }
-            onDispose { toolHistory.clear(); preview?.onStrokeHistoryChanged = null; preview?.onLayersChanged = null; preview?.let { SwingUtilities.invokeLater { it.close() } } }
+            preview?.let {
+                layerPanel = it.latestLayerPanel; toolHistory.sync(psdPath, layerPanel, tool); historyVersion++
+                timeline.sync(psdPath, layerPanel); timelineVersion++
+            }
+            onDispose { toolHistory.clear(); timeline.clear(); preview?.onStrokeHistoryChanged = null; preview?.onLayersChanged = null; preview?.let { SwingUtilities.invokeLater { it.close() } } }
         }
         MaterialTheme(colors = CatppuccinTheme.colors) {
             Column(Modifier.fillMaxSize().background(MaterialTheme.colors.background)) {
@@ -355,6 +402,8 @@ fun main(args: Array<String>) {
                         onSaveMetadata = {
                             if (currentSessionReady()) chooseMetadata(true)?.let { path ->
                                 if (currentSessionReady()) toolHistory.snapshot()?.let { snapshot ->
+                                    val p = preview ?: return@let
+                                    if (!p.lockOperations()) return@let
                                     metadataBusy = true
                                     sessionScope.launch {
                                         try {
@@ -362,7 +411,7 @@ fun main(args: Array<String>) {
                                             metadataMessage = "Metadata saved (includes document path; no strokes or pixels)"
                                         } catch (e: CancellationException) { throw e }
                                         catch (e: Exception) { metadataMessage = "Metadata save failed: ${diagnosticDetail(e)}" }
-                                        finally { metadataBusy = false }
+                                        finally { p.unlockOperations(); metadataBusy = false }
                                     }
                                 }
                             }
@@ -370,6 +419,8 @@ fun main(args: Array<String>) {
                         onLoadMetadata = {
                             if (currentSessionReady()) chooseMetadata(false)?.let { path ->
                                 if (currentSessionReady()) toolHistory.snapshot()?.let { baseline ->
+                                    val p = preview ?: return@let
+                                    if (!p.lockOperations()) return@let
                                     val baselineRevision = panelRevision
                                     metadataBusy = true
                                     sessionScope.launch {
@@ -385,7 +436,7 @@ fun main(args: Array<String>) {
                                             }
                                         } catch (e: CancellationException) { throw e }
                                         catch (e: Exception) { metadataMessage = "Metadata load failed: ${diagnosticDetail(e)}" }
-                                        finally { metadataBusy = false }
+                                        finally { p.unlockOperations(); metadataBusy = false }
                                     }
                                 }
                             }
@@ -402,12 +453,52 @@ fun main(args: Array<String>) {
                     if (preview != null) {
                         SwingPanel(factory = { preview }, modifier = Modifier.weight(1f).fillMaxSize())
                     } else Text("Native startup failed: ${startup.exceptionOrNull()?.message}", modifier = Modifier.weight(1f))
-                    LayerPanel(layerPanel, psdPath != null) { preview?.selectLayer(it) }
+                    LayerPanel(layerPanel, psdPath != null, !metadataBusy && !timeline.busy) { preview?.selectLayer(it) }
                 }
-                TimelinePanel(triangle, playing, psdPath != null, layerPanel) {
-                    playing = !playing
-                    preview?.let { SwingUtilities.invokeLater { it.setPlaying(playing) } }
-                }
+                val frame = remember(timelineVersion) { timeline.snapshot() }
+                TimelinePanel(triangle, playing, psdPath != null, layerPanel, frame,
+                    enabled = preview != null && !metadataBusy && !layerPanel.selecting && !layerPanel.unavailable && !timeline.busy,
+                    canUndo = timeline.canUndo, canRedo = timeline.canRedo,
+                    onAction = { action ->
+                        val p = preview
+                        if (p != null && !metadataBusy && !p.strokePending()) {
+                            timeline.apply(action, p.latestLayerPanel) { index -> p.selectLayer(index) }
+                            timelineVersion++
+                        }
+                    },
+                    onExport = { format ->
+                        val p = preview
+                        if (p != null && psdPath != null && !metadataBusy && !p.strokePending() && !timeline.busy) {
+                            val chooser = JFileChooser().apply { dialogTitle = "Export original isolated frames as ${format.name} (no preview edits)" }
+                            if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION && !p.strokePending() && !timeline.busy) {
+                                val state = timeline.snapshot()
+                                val panel = p.latestLayerPanel
+                                val out = chooser.selectedFile.toPath()
+                                if (state != null && !panel.selecting && !panel.unavailable && panel.error == null && p.lockOperations()) {
+                                    val source = java.nio.file.Path.of(psdPath)
+                                    val records = panel.layers.toList()
+                                    metadataBusy = true
+                                    sessionScope.launch {
+                                        try {
+                                            require(source.toAbsolutePath().normalize() != out.toAbsolutePath().normalize()) { "Output must differ from input" }
+                                            val result = withContext(Dispatchers.IO) { exportTimeline(source, records, state, format, out) }
+                                            metadataMessage = when (result) {
+                                                is ExportResult.Success -> "Exported ${result.frameCount} original isolated frames; no preview strokes"
+                                                is ExportResult.Failure -> (listOf(result.message) + result.details).joinToString(" · ")
+                                            }
+                                        } catch (e: CancellationException) { throw e }
+                                        catch (e: Exception) { metadataMessage = "Timeline export failed: ${diagnosticDetail(e)}" }
+                                        catch (e: LinkageError) { metadataMessage = "Timeline native library unavailable: ${diagnosticText(e.message)}" }
+                                        finally { p.unlockOperations(); metadataBusy = false }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    onToggle = {
+                        playing = !playing
+                        preview?.let { SwingUtilities.invokeLater { it.setPlaying(playing) } }
+                    })
             }
         }
     }

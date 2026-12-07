@@ -1,0 +1,63 @@
+package com.vibetoon.desktop
+
+import com.vibetoon.nativebridge.LayerInfo
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class EditorTimelineControllerTest {
+    private fun layer(id: Int) = LayerInfo(id, "layer$id", 0, 0, 8, 8, 1f, true, 0, -1, "norm", false)
+    private fun panel(index: Int): LayerPanelState {
+        val state = DesktopLayerState(); check(state.open("doc", listOf(layer(4), layer(9))))
+        check(state.selectPhysicalIndex(index)); return LayerPanelState.from(state)
+    }
+    @Test fun layerSelectionBindsCurrentFrameAndNavigationCommitsOnlyAfterUpload() {
+        val c = EditorTimelineController(); val first = panel(0); val second = panel(1)
+        c.sync("doc", first); assertEquals(listOf(4), c.snapshot()?.frames)
+        assertTrue(c.apply(EditorTimelineController.Action.ADD, first) { error("same layer") })
+        c.sync("doc", second); assertEquals(listOf(4, 9), c.snapshot()?.frames)
+        var requested = -1
+        assertTrue(c.apply(EditorTimelineController.Action.PREVIOUS, second) { requested = it; true })
+        assertEquals(0, requested); assertTrue(c.busy); assertEquals(1, c.snapshot()?.position)
+        c.sync("doc", second.copy(selecting = true)); assertTrue(c.busy)
+        c.sync("doc", first); assertFalse(c.busy); assertEquals(0, c.snapshot()?.position)
+        assertTrue(c.apply(EditorTimelineController.Action.NEXT, first) { requested = it; true })
+        c.sync("doc", first.copy(error = "decode failed"))
+        assertFalse(c.busy); assertEquals(0, c.snapshot()?.position)
+        assertEquals(listOf(4, 9), c.snapshot()?.frames)
+    }
+    @Test fun undoRedoAndDeleteUseSameTransactionalSwitch() {
+        val c = EditorTimelineController(); val first = panel(0); val second = panel(1)
+        c.sync("doc", first); assertTrue(c.apply(EditorTimelineController.Action.DUPLICATE, first) { true })
+        c.sync("doc", second); assertTrue(c.canUndo)
+        assertTrue(c.apply(EditorTimelineController.Action.UNDO, second) { assertEquals(0, it); true })
+        assertTrue(c.busy); c.sync("doc", first)
+        assertEquals(listOf(4, 4), c.snapshot()?.frames); assertTrue(c.canRedo)
+        assertTrue(c.apply(EditorTimelineController.Action.REDO, first) { assertEquals(1, it); true })
+        c.sync("doc", second); assertEquals(listOf(4, 9), c.snapshot()?.frames)
+        assertTrue(c.apply(EditorTimelineController.Action.DELETE, second) { assertEquals(0, it); true })
+        c.sync("doc", first); assertEquals(listOf(4), c.snapshot()?.frames)
+    }
+    @Test fun unavailableOrChangedIdentityInvalidatesAndLimitsAreRespected() {
+        val c = EditorTimelineController(); val first = panel(0); c.sync("doc", first)
+        repeat(299) { assertTrue(c.apply(EditorTimelineController.Action.ADD, first) { error("same layer") }) }
+        assertFalse(c.apply(EditorTimelineController.Action.ADD, first) { true })
+        assertEquals(300, c.snapshot()?.frames?.size)
+        c.sync("doc", first.copy(unavailable = true)); assertNull(c.snapshot())
+        c.sync("other doc", first); assertEquals(listOf(4), c.snapshot()?.frames)
+    }
+    @Test fun refusedOrReentrantSelectionDoesNotStrandDraft() {
+        val c = EditorTimelineController(); val first = panel(0); val second = panel(1)
+        c.sync("doc", first); assertTrue(c.apply(EditorTimelineController.Action.ADD, first) { true })
+        c.sync("doc", second)
+        assertFalse(c.apply(EditorTimelineController.Action.PREVIOUS, second) { false })
+        assertFalse(c.busy); assertEquals(1, c.snapshot()?.position)
+        assertTrue(c.apply(EditorTimelineController.Action.PREVIOUS, second) {
+            c.sync("doc", second.copy(selecting = true)); true
+        })
+        assertTrue(c.busy); c.sync("doc", first)
+        assertFalse(c.busy); assertEquals(0, c.snapshot()?.position)
+    }
+}
