@@ -182,6 +182,60 @@ public final class PenHostSmoke {
             System.out.println("Synthetic sparse DOWN-to-UP segment and drawFrame undo/redo OK");
             long zero = brushAlpha(b, h, 0f), light = brushAlpha(b, h, .25f), firm = brushAlpha(b, h, 1f);
             check(zero == 0 && light > 0 && firm > light, "pressure did not change brush alpha: " + zero + ", " + light + ", " + firm);
+            // Mouse (pointerType == 1) with zero reported pressure must fall back to 1.0f and deposit non-zero alpha.
+            b.showLayer(h, 3, 64, 64, ByteBuffer.allocateDirect(64 * 64 * 4), 256);
+            b.penEvent(h, 0, 50, 1, 0, 32, 32, 0f, 0, 0, 9);
+            b.penEvent(h, 2, 50, 1, 0, 32, 32, 0f, 0, 0, 9);
+            byte[] mouseZeroPatch = b.takeStrokePatch(h);
+            check(mouseZeroPatch != null && mouseZeroPatch.length > 16, "zero-pressure mouse did not paint");
+            ByteBuffer mzh = ByteBuffer.wrap(mouseZeroPatch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            mzh.getInt(); mzh.getInt(); int mzw = mzh.getInt(), mzt = mzh.getInt(), mzn = mzw * mzt * 4;
+            long mouseZeroAlpha = 0;
+            for (int i = 16 + mzn + 3; i < mouseZeroPatch.length; i += 4) mouseZeroAlpha += mouseZeroPatch[i] & 255;
+            check(mouseZeroAlpha == firm, "zero-pressure mouse fallback mismatch: " + mouseZeroAlpha + " vs " + firm);
+            // Multi-layer host retention, scene composition, per-layer generation restore, and pixel readback.
+            ByteBuffer bottomClear = ByteBuffer.allocateDirect(32 * 32 * 4);
+            ByteBuffer topClear = ByteBuffer.allocateDirect(32 * 32 * 4);
+            b.clearLayers(h);
+            b.uploadLayer(h, 10, 32, 32, bottomClear, 128);
+            b.uploadLayer(h, 11, 32, 32, topClear, 128);
+            long gen10 = b.layerGeneration(h, 10), gen11 = b.layerGeneration(h, 11);
+            check(gen10 > 0 && gen11 > 0 && gen10 != gen11, "distinct layer generations expected");
+            int[] sceneOps = new int[] { 0, 10, 0, 0, 0, 11, 0, 0 };
+            float[] sceneParams = new float[] {
+                32f, 0f, 0f, 32f, 0f, 0f, 1f, 0f,
+                32f, 0f, 0f, 32f, 0f, 0f, 1f, 0f
+            };
+            b.configureScene(h, 32, 32, sceneOps, sceneParams, 2, 10, 32, 32);
+            int[] bothBlank = b.renderHost(h);
+            b.penEvent(h, 0, 61, 1, 0, 8, 8, 0f, 0, 0, 4);
+            b.penEvent(h, 2, 61, 1, 0, 8, 8, 0f, 0, 0, 4);
+            byte[] patch10 = b.takeStrokePatch(h);
+            check(patch10 != null && patch10.length > 16, "multi-layer stroke 10 patch missing");
+            int[] afterLayer10 = b.renderHost(h);
+            check(!Arrays.equals(bothBlank, afterLayer10), "multi-layer stroke 10 did not render");
+            // Switch active paint target to layer 11 without losing layer 10!
+            b.configureScene(h, 32, 32, sceneOps, sceneParams, 2, 11, 32, 32);
+            check(Arrays.equals(afterLayer10, b.renderHost(h)), "switching active layer lost layer 10 stroke");
+            b.penEvent(h, 0, 62, 1, 2, 24, 24, 0f, 0, 0, 4);
+            b.penEvent(h, 2, 62, 1, 2, 24, 24, 0f, 0, 0, 4);
+            byte[] patch11 = b.takeStrokePatch(h);
+            check(patch11 != null && patch11.length > 16, "multi-layer stroke 11 patch missing");
+            int[] afterBoth = b.renderHost(h);
+            check(!Arrays.equals(afterLayer10, afterBoth), "multi-layer stroke 11 did not render");
+            byte[] read10 = b.readLayerPixels(h, 10);
+            check(read10 != null && read10.length == 32 * 32 * 4 && (read10[(8 * 32 + 8) * 4 + 3] & 255) > 0,
+                  "readLayerPixels did not contain layer 10 stroke");
+            // Restore layer 10's before-patch even while layer 11 is active.
+            ByteBuffer p10h = ByteBuffer.wrap(patch10).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int p10x = p10h.getInt(), p10y = p10h.getInt(), p10w = p10h.getInt(), p10t = p10h.getInt(), p10n = p10w * p10t * 4;
+            b.restoreLayerStrokePatch(h, 10, gen10, p10x, p10y, p10w, p10t, Arrays.copyOfRange(patch10, 16, 16 + p10n));
+            int[] afterUndo10 = b.renderHost(h);
+            check(!Arrays.equals(afterBoth, afterUndo10) && !Arrays.equals(bothBlank, afterUndo10),
+                  "per-layer undo of layer 10 did not preserve layer 11");
+            b.dropLayers(h, new int[] { 10, 11 });
+            check(b.layerGeneration(h, 10) == 0 && b.layerGeneration(h, 11) == 0, "dropLayers left generation");
+            System.out.println("Zero-pressure mouse fallback, multi-layer retention, readLayerPixels and per-layer undo OK");
             rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, Float.POSITIVE_INFINITY, 0, 0, 9));
             rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, -.1f, 0, 0, 9));
             rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, 1, Float.NaN, 0, 9));

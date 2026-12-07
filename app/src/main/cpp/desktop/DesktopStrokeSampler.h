@@ -15,6 +15,13 @@ constexpr std::size_t kMaxDabs = 32768;
 // Experimental marker only: tilt increases the deposited opacity modestly.
 // Inputs are degrees in [-90,90], validated by the caller. An upright pen
 // and all mouse/touch events retain the original pressure response.
+// Mouse (pointerType == 1) and touch (pointerType == 2) fall back from 0 pressure to 1.0f.
+inline float effectiveStrokePressure(int pointerType, float rawPressure) {
+    if (!std::isfinite(rawPressure)) return 0.f;
+    if (pointerType != 0) return rawPressure > 0.f ? std::min(1.f, rawPressure) : 1.f;
+    return std::max(0.f, std::min(1.f, rawPressure));
+}
+
 inline float markerOpacity(float pressure, float tiltX, float tiltY) {
     const float tilt = std::min(1.f, std::hypot(tiltX, tiltY) / 90.f);
     return std::min(1.f, pressure * (1.f + 0.25f * tilt));

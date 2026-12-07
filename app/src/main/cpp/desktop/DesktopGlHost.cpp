@@ -115,31 +115,144 @@ bool DesktopGlHost::resize(int width, int height, std::string& error) {
 }
 
 bool DesktopGlHost::showLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error) {
-    if (!rendererInitialized_) { error = "Renderer is not initialized"; return false; }
-    if (!makeCurrent(error)) return false;
-    if (strokeActive_) { error = "Cannot replace layer during stroke"; return false; }
-    generation_ = freshGeneration(); pendingPatch_.clear();
-    const auto lossBefore = vt::observedGlContextLosses();
-    if (!renderer_->uploadHostLayer(layerId, width, height, rgba, stride)) {
-        if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
-        error = "Host layer upload failed (size, budget or GL error)"; return false;
-    }
+    if (!uploadLayer(layerId, width, height, rgba, stride, error)) return false;
     const int ops[] = {0, layerId, 0, 0};
     const float params[] = {float(width), 0.f, 0.f, float(height), 0.f, 0.f, 1.f, 0.f};
     renderer_->setCanvas(width, height);
     renderer_->setScene(ops, params, 1);
     previewLayer_ = layerId; previewWidth_ = width; previewHeight_ = height; hasPreviewLayer_ = true;
+    generation_ = layerGenerations_[layerId];
+    return true;
+}
+
+bool DesktopGlHost::uploadLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error) {
+    if (!rendererInitialized_) { error = "Renderer is not initialized"; return false; }
+    if (!makeCurrent(error)) return false;
+    if (strokeActive_) { error = "Cannot replace layer during stroke"; return false; }
+    if (layerId < 0) { error = "Invalid layer id"; return false; }
+    pendingPatch_.clear();
+    const auto lossBefore = vt::observedGlContextLosses();
+    if (!renderer_->uploadHostLayer(layerId, width, height, rgba, stride)) {
+        if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
+        error = "Host layer upload failed (size, budget or GL error)"; return false;
+    }
+    const int64_t gen = freshGeneration();
+    layerGenerations_[layerId] = gen;
+    layerDimensions_[layerId] = {width, height};
+    if (hasPreviewLayer_ && previewLayer_ == layerId) {
+        generation_ = gen;
+        previewWidth_ = width;
+        previewHeight_ = height;
+    }
+    return true;
+}
+
+bool DesktopGlHost::configureScene(int canvasWidth, int canvasHeight, const int* ops, const float* params, int itemCount,
+                                   int activeLayerId, int activeWidth, int activeHeight, std::string& error) {
+    if (!rendererInitialized_) { error = "Renderer is not initialized"; return false; }
+    if (!makeCurrent(error)) return false;
+    if (strokeActive_) { error = "Cannot configure scene during stroke"; return false; }
+    if (canvasWidth <= 0 || canvasHeight <= 0 || canvasWidth > maxTextureSize_ || canvasHeight > maxTextureSize_) {
+        error = "Invalid canvas dimensions"; return false;
+    }
+    if (itemCount < 0 || itemCount > 512 || (itemCount > 0 && (!ops || !params))) {
+        error = "Invalid scene arrays"; return false;
+    }
+    for (int i = 0; i < itemCount; ++i) {
+        for (int k = 0; k < 8; ++k) {
+            if (!std::isfinite(params[i * 8 + k])) { error = "Non-finite scene transform"; return false; }
+        }
+    }
+    pendingPatch_.clear();
+    if (activeLayerId >= 0) {
+        const auto genIt = layerGenerations_.find(activeLayerId);
+        const auto dimIt = layerDimensions_.find(activeLayerId);
+        if (genIt == layerGenerations_.end() || dimIt == layerDimensions_.end() ||
+            dimIt->second.first != activeWidth || dimIt->second.second != activeHeight ||
+            activeWidth <= 0 || activeHeight <= 0) {
+            error = "Active paint layer is not uploaded with matching dimensions"; return false;
+        }
+        previewLayer_ = activeLayerId;
+        previewWidth_ = activeWidth;
+        previewHeight_ = activeHeight;
+        hasPreviewLayer_ = true;
+        generation_ = genIt->second;
+    } else {
+        previewLayer_ = 0;
+        previewWidth_ = 0;
+        previewHeight_ = 0;
+        hasPreviewLayer_ = false;
+        generation_ = 0;
+    }
+    renderer_->setCanvas(canvasWidth, canvasHeight);
+    const int emptyOps[4] = {0, 0, 0, 0};
+    const float emptyParams[8] = {0.f};
+    renderer_->setScene(itemCount > 0 ? ops : emptyOps, itemCount > 0 ? params : emptyParams, itemCount);
+    return true;
+}
+
+bool DesktopGlHost::dropLayers(const int* ids, int count, std::string& error) {
+    if (!rendererInitialized_ || !makeCurrent(error)) return false;
+    if (strokeActive_) { error = "Cannot drop layers during stroke"; return false; }
+    if (count < 0 || (count > 0 && !ids)) { error = "Invalid layer ID list"; return false; }
+    if (count > 0) renderer_->dropTextures(ids, count);
+    for (int i = 0; i < count; ++i) {
+        layerGenerations_.erase(ids[i]);
+        layerDimensions_.erase(ids[i]);
+        if (hasPreviewLayer_ && previewLayer_ == ids[i]) {
+            hasPreviewLayer_ = false; previewWidth_ = previewHeight_ = 0; generation_ = 0;
+        }
+    }
+    pendingPatch_.clear();
+    return true;
+}
+
+bool DesktopGlHost::clearAllLayers(std::string& error) {
+    if (!rendererInitialized_ || !makeCurrent(error)) return false;
+    if (strokeActive_) { error = "Cannot clear layers during stroke"; return false; }
+    renderer_->clearTextures();
+    const int emptyOps[4] = {0, 0, 0, 0};
+    const float emptyParams[8] = {0.f};
+    renderer_->setScene(emptyOps, emptyParams, 0);
+    layerGenerations_.clear();
+    layerDimensions_.clear();
+    hasPreviewLayer_ = false; previewLayer_ = 0; previewWidth_ = previewHeight_ = 0;
+    generation_ = 0; pendingPatch_.clear();
+    return true;
+}
+
+bool DesktopGlHost::readLayerPixels(int layerId, std::vector<uint8_t>& out, int& w, int& h, std::string& error) {
+    if (!rendererInitialized_ || !makeCurrent(error)) return false;
+    if (strokeActive_) { error = "Cannot read layer pixels during stroke"; return false; }
+    const auto lossBefore = vt::observedGlContextLosses();
+    if (!renderer_->readLayerPixels(layerId, out, w, h)) {
+        if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
+        error = "Layer pixel readback failed"; return false;
+    }
     return true;
 }
 
 int DesktopGlHost::replaceLayerChecked(int id, int width, int height, const unsigned char* rgba, std::string& error) {
     if (!rendererInitialized_ || !makeCurrent(error)) return -99;
     const int result = renderer_->replaceTextureChecked(id, width, height, width, height, rgba);
-    if (!strokeActive_ && hasPreviewLayer_ && id == previewLayer_) {
-        generation_ = freshGeneration(); pendingPatch_.clear();
-        if (result == 0) { previewWidth_ = width; previewHeight_ = height; }
+    if (!strokeActive_ && result == 0) {
+        const int64_t gen = freshGeneration();
+        layerGenerations_[id] = gen;
+        layerDimensions_[id] = {width, height};
+        if (hasPreviewLayer_ && id == previewLayer_) {
+            generation_ = gen; pendingPatch_.clear();
+            previewWidth_ = width; previewHeight_ = height;
+        }
+    } else if (!strokeActive_ && hasPreviewLayer_ && id == previewLayer_) {
+        generation_ = freshGeneration(); layerGenerations_[id] = generation_; pendingPatch_.clear();
     }
     return result;
+}
+
+int64_t DesktopGlHost::layerGeneration(int layerId) const {
+    if (!onOwnerThread() || contextLost_) return 0;
+    const auto it = layerGenerations_.find(layerId);
+    return it == layerGenerations_.end() ? 0 : it->second;
 }
 
 bool DesktopGlHost::copyShaderVerified(std::string& error) {
@@ -177,8 +290,9 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
         }
         strokeActive_ = true; strokePointer_ = pointerId; strokeType_ = pointerType; strokeTool_ = tool;
     }
+    const float effectivePressure = vt::desktopstroke::effectiveStrokePressure(pointerType, pressure);
     const float opacity = tool == 2 && pointerType == 0
-        ? vt::desktopstroke::markerOpacity(pressure, tiltX, tiltY) : pressure;
+        ? vt::desktopstroke::markerOpacity(effectivePressure, tiltX, tiltY) : effectivePressure;
     const vt::desktopstroke::Sample sample{x, y, opacity};
     if (phase == 0) {
         previousStrokeSample_ = sample;
@@ -198,7 +312,8 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
         try { changed = renderer_->paintEnd(phase == 2, undo, 16u * 1024u * 1024u + 16u); }
         catch (...) {
             strokeActive_ = false; strokePointer_ = strokeType_ = strokeTool_ = -1;
-            generation_ = freshGeneration(); pendingPatch_.clear();
+            const int64_t inv = freshGeneration();
+            generation_ = inv; layerGenerations_[previewLayer_] = inv; pendingPatch_.clear();
             if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
             throw;
         }
@@ -212,7 +327,9 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
         if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
         if (strokeActive_) { std::vector<uint8_t> unused; renderer_->paintEnd(false, unused); }
         strokeActive_ = false; strokePointer_ = strokeType_ = strokeTool_ = -1;
-        generation_ = freshGeneration(); pendingPatch_.clear(); error = "GL error during pen event"; return false;
+        const int64_t inv = freshGeneration();
+        generation_ = inv; layerGenerations_[previewLayer_] = inv; pendingPatch_.clear();
+        error = "GL error during pen event"; return false;
     }
     return true;
 }
@@ -224,12 +341,25 @@ std::vector<uint8_t> DesktopGlHost::takeStrokePatch() {
 }
 
 bool DesktopGlHost::restoreStrokePatch(int64_t generation, int x, int y, int w, int h, const unsigned char* rgba, size_t size, std::string& error) {
+    if (!hasPreviewLayer_) { error = "Stale texture generation or active stroke"; return false; }
+    return restoreLayerStrokePatch(previewLayer_, generation, x, y, w, h, rgba, size, error);
+}
+
+bool DesktopGlHost::restoreLayerStrokePatch(int layerId, int64_t generation, int x, int y, int w, int h, const unsigned char* rgba, size_t size, std::string& error) {
     if (!rendererInitialized_ || !makeCurrent(error)) return false;
-    if (!hasPreviewLayer_ || strokeActive_ || generation == 0 || generation != generation_) { error = "Stale texture generation or active stroke"; return false; }
-    if (x < 0 || y < 0 || w <= 0 || h <= 0 || !rgba || (size % 4 != 0 || uint64_t(w) * uint64_t(h) != size / 4) || size > 8u * 1024u * 1024u) { error = "Invalid stroke patch"; return false; }
+    const auto genIt = layerGenerations_.find(layerId);
+    if (strokeActive_ || generation == 0 || genIt == layerGenerations_.end() || genIt->second != generation) {
+        error = "Stale texture generation or active stroke"; return false;
+    }
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || !rgba || (size % 4 != 0 || uint64_t(w) * uint64_t(h) != size / 4) || size > 8u * 1024u * 1024u) {
+        error = "Invalid stroke patch"; return false;
+    }
     const auto lossBefore = vt::observedGlContextLosses();
-    if (!renderer_->paintRestore(previewLayer_, x, y, w, h, rgba)) {
-        generation_ = freshGeneration(); pendingPatch_.clear();
+    if (!renderer_->paintRestore(layerId, x, y, w, h, rgba)) {
+        const int64_t inv = freshGeneration();
+        genIt->second = inv;
+        if (hasPreviewLayer_ && previewLayer_ == layerId) generation_ = inv;
+        pendingPatch_.clear();
         if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
         error = "Stroke restore failed; history invalidated"; return false;
     }

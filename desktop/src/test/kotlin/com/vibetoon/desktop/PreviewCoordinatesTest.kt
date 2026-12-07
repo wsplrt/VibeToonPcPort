@@ -34,4 +34,10 @@ class PreviewCoordinatesTest {
         assertNull(previewLayerPoint(0f, 0f, 0, 1, 1, 1, 1, 1))
         assertNull(previewLayerPoint(Float.NaN, 0f, 1, 1, 1, 1, 1, 1))
     }
+    @Test fun canvasOffsetLayerPointMapsDocumentToLayerPixels() {
+        // Canvas 100x100 fitted into 400x300 -> fit = 2.85, ox = 57.5, oy = 7.5
+        // Component 200x150 center (100, 75) -> canvas (50, 50); layer at (10, 20) -> layer-local (40, 30)
+        val point = previewCanvasLayerPoint(100f, 75f, 200, 150, 400, 300, 100, 100, 10, 20)!!
+        assertTrue(abs(point.first - 40f) < .001f && abs(point.second - 30f) < .001f)
+    }
 }

@@ -68,6 +68,77 @@ extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_showLaye
     try { std::string error; if (!host->showLayer(id, width, height, pixels, static_cast<size_t>(stride), error)) fail(env, error); }
     catch (const std::exception& e) { fail(env, e.what()); }
 }
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_uploadLayer(JNIEnv* env, jobject, jlong handle, jint id, jint width, jint height, jobject buffer, jint stride) {
+    auto* host = from(handle); if (!host) { fail(env, "null host"); return; }
+    const uint64_t row = width > 0 ? uint64_t(width) * 4 : 0;
+    const uint64_t need = height > 0 && stride > 0 ? uint64_t(height - 1) * uint64_t(stride) + row : 0;
+    const jlong capacity = buffer ? env->GetDirectBufferCapacity(buffer) : -1;
+    const auto* pixels = buffer ? static_cast<const unsigned char*>(env->GetDirectBufferAddress(buffer)) : nullptr;
+    if (!pixels || width <= 0 || height <= 0 || stride <= 0 || row > uint64_t(stride) || capacity < 0 || need > uint64_t(capacity)) { fail(env, "invalid direct RGBA buffer, dimensions or stride"); return; }
+    try { std::string error; if (!host->uploadLayer(id, width, height, pixels, static_cast<size_t>(stride), error)) fail(env, error); }
+    catch (const std::exception& e) { fail(env, e.what()); }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_configureScene(
+    JNIEnv* env, jobject, jlong handle, jint canvasWidth, jint canvasHeight,
+    jintArray opsArray, jfloatArray paramsArray, jint itemCount,
+    jint activeLayerId, jint activeWidth, jint activeHeight) {
+    auto* host = from(handle); if (!host) { fail(env, "null host"); return; }
+    if (itemCount < 0 || itemCount > 512) { fail(env, "invalid scene item count"); return; }
+    std::vector<jint> ops;
+    std::vector<jfloat> params;
+    if (itemCount > 0) {
+        if (!opsArray || !paramsArray ||
+            env->GetArrayLength(opsArray) < itemCount * 4 ||
+            env->GetArrayLength(paramsArray) < itemCount * 8) {
+            fail(env, "scene arrays shorter than itemCount"); return;
+        }
+        ops.resize(static_cast<size_t>(itemCount) * 4);
+        params.resize(static_cast<size_t>(itemCount) * 8);
+        env->GetIntArrayRegion(opsArray, 0, itemCount * 4, ops.data());
+        if (env->ExceptionCheck()) return;
+        env->GetFloatArrayRegion(paramsArray, 0, itemCount * 8, params.data());
+        if (env->ExceptionCheck()) return;
+    }
+    try {
+        std::string error;
+        if (!host->configureScene(canvasWidth, canvasHeight,
+                itemCount > 0 ? reinterpret_cast<const int*>(ops.data()) : nullptr,
+                itemCount > 0 ? params.data() : nullptr,
+                itemCount, activeLayerId, activeWidth, activeHeight, error)) {
+            fail(env, error);
+        }
+    } catch (const std::exception& e) { fail(env, e.what()); }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_dropLayers(JNIEnv* env, jobject, jlong handle, jintArray idsArray) {
+    auto* host = from(handle); if (!host) { fail(env, "null host"); return; }
+    if (!idsArray) { fail(env, "null layer ID array"); return; }
+    const jsize count = env->GetArrayLength(idsArray);
+    if (count < 0 || count > 4096) { fail(env, "invalid layer ID count"); return; }
+    std::vector<jint> ids(static_cast<size_t>(count));
+    if (count > 0) {
+        env->GetIntArrayRegion(idsArray, 0, count, ids.data());
+        if (env->ExceptionCheck()) return;
+    }
+    try {
+        std::string error;
+        if (!host->dropLayers(count > 0 ? reinterpret_cast<const int*>(ids.data()) : nullptr, count, error)) fail(env, error);
+    } catch (const std::exception& e) { fail(env, e.what()); }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_clearLayers(JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle); if (!host) { fail(env, "null host"); return; }
+    try { std::string error; if (!host->clearAllLayers(error)) fail(env, error); }
+    catch (const std::exception& e) { fail(env, e.what()); }
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_vibetoon_desktop_NativeSmoke_readLayerPixels(JNIEnv* env, jobject, jlong handle, jint layerId) {
+    auto* host = from(handle); if (!host) { fail(env, "null host"); return nullptr; }
+    try {
+        std::vector<uint8_t> pixels; int w = 0, h = 0; std::string error;
+        if (!host->readLayerPixels(layerId, pixels, w, h, error)) { fail(env, error); return nullptr; }
+        jbyteArray out = env->NewByteArray(static_cast<jsize>(pixels.size()));
+        if (out && !pixels.empty()) env->SetByteArrayRegion(out, 0, static_cast<jsize>(pixels.size()), reinterpret_cast<const jbyte*>(pixels.data()));
+        return out;
+    } catch (const std::exception& e) { fail(env, e.what()); return nullptr; }
+}
 extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_closeHost(JNIEnv* env, jobject, jlong handle) {
     auto* host = from(handle); if (!host) return;
     if (!host->onOwnerThread()) { fail(env, "GL host must close on its owning thread"); return; }
@@ -115,6 +186,10 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_texture
     auto* host = from(handle); if (!host || !host->onOwnerThread()) { fail(env, "invalid host or owner thread"); return 0; }
     return static_cast<jlong>(host->textureGeneration());
 }
+extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_layerGeneration(JNIEnv* env, jobject, jlong handle, jint layerId) {
+    auto* host = from(handle); if (!host || !host->onOwnerThread()) { fail(env, "invalid host or owner thread"); return 0; }
+    return static_cast<jlong>(host->layerGeneration(layerId));
+}
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_vibetoon_desktop_NativeSmoke_takeStrokePatch(JNIEnv* env, jobject, jlong handle) {
     auto* host = from(handle); if (!host || !host->onOwnerThread()) { fail(env, "invalid host or owner thread"); return nullptr; }
     try {
@@ -135,5 +210,17 @@ extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_restoreS
         if (env->ExceptionCheck()) return;
         std::string error;
         if (!host->restoreStrokePatch(generation, x, y, w, h, pixels.data(), pixels.size(), error)) fail(env, error);
+    } catch (const std::exception& e) { fail(env, e.what()); }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_restoreLayerStrokePatch(JNIEnv* env, jobject, jlong handle, jint layerId, jlong generation, jint x, jint y, jint w, jint h, jbyteArray bytes) {
+    auto* host = from(handle); if (!host || !bytes) { fail(env, "invalid stroke patch"); return; }
+    const jsize size = env->GetArrayLength(bytes);
+    if (size <= 0 || size > 8 * 1024 * 1024) { fail(env, "invalid stroke patch size"); return; }
+    try {
+        std::vector<unsigned char> pixels(static_cast<size_t>(size));
+        env->GetByteArrayRegion(bytes, 0, size, reinterpret_cast<jbyte*>(pixels.data()));
+        if (env->ExceptionCheck()) return;
+        std::string error;
+        if (!host->restoreLayerStrokePatch(layerId, generation, x, y, w, h, pixels.data(), pixels.size(), error)) fail(env, error);
     } catch (const std::exception& e) { fail(env, e.what()); }
 }

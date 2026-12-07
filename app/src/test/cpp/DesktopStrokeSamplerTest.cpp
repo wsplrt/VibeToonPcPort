@@ -8,6 +8,12 @@
 using namespace vt::desktopstroke;
 int main() {
     std::vector<float> out;
+    assert(effectiveStrokePressure(0, 0.f) == 0.f);
+    assert(effectiveStrokePressure(0, .25f) == .25f);
+    assert(effectiveStrokePressure(1, 0.f) == 1.f);
+    assert(effectiveStrokePressure(2, 0.f) == 1.f);
+    assert(effectiveStrokePressure(1, .6f) == .6f);
+    assert(effectiveStrokePressure(0, std::numeric_limits<float>::quiet_NaN()) == 0.f);
     assert(markerOpacity(0.f,90.f,90.f) == 0.f);
     assert(markerOpacity(.5f,0.f,0.f) == .5f);
     assert(markerOpacity(.5f,90.f,0.f) == .625f);

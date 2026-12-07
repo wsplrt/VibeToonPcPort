@@ -93,26 +93,27 @@ LRESULT CALLBACK subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id
             return DefSubclassProc(hwnd, msg, wp, lp);
         }
         // A changed or unsupported type for the active ID must cancel the transaction;
-        // unrelated mouse/unknown pointers must not cancel another pointer's stroke.
-        const int currentKind = type == PT_PEN ? 0 : type == PT_TOUCH ? 2 : -1;
+        // unrelated unknown pointers must not cancel another pointer's stroke.
+        const int currentKind = type == PT_PEN ? 0 : type == PT_MOUSE ? 1 : type == PT_TOUCH ? 2 : -1;
         if (vt::pointer::cancelOnTypeChange(a->hasActive, a->active, pid, a->kind, currentKind)) {
             emit(a.get(), 3); a->hasActive = false; return 0;
         }
-        // Mouse stays on the AWT mouse path. Touch and pen take the pointer path.
-        if (currentKind < 0) return DefSubclassProc(hwnd, msg, wp, lp);
+        // Only pen and touch use WM_POINTER; mouse stays on AWT (where real mouse messages are never suppressed).
+        if (currentKind < 0 || currentKind == 1) return DefSubclassProc(hwnd, msg, wp, lp);
         if (msg == WM_POINTERDOWN) {
             if (a->hasActive) return 0;
             a->active = pid; a->hasActive = true; a->kind = currentKind; a->eraser = 0;
+            SetCapture(hwnd);
         } else if (!a->hasActive || a->active != pid) return 0;
         POINT p = info.ptPixelLocation; RECT rect{};
         if (!ScreenToClient(hwnd, &p) || !GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0) {
-            emit(a.get(), 3); a->hasActive = false; return 0;
+            emit(a.get(), 3); a->hasActive = false; if (GetCapture() == hwnd) ReleaseCapture(); return 0;
         }
         a->x = static_cast<float>(p.x) / rect.right; a->y = static_cast<float>(p.y) / rect.bottom;
-        a->pressure = 1.f; a->tiltX = a->tiltY = 0.f;
+        a->pressure = vt::pointer::effectivePressure(currentKind, 0.f); a->tiltX = a->tiltY = 0.f;
         if (type == PT_PEN) {
             POINTER_PEN_INFO pen{};
-            if (!GetPointerPenInfo(pid, &pen)) { emit(a.get(), 3); a->hasActive = false; return 0; }
+            if (!GetPointerPenInfo(pid, &pen)) { emit(a.get(), 3); a->hasActive = false; if (GetCapture() == hwnd) ReleaseCapture(); return 0; }
             a->pressure = vt::pointer::pressure((pen.penMask & PEN_MASK_PRESSURE) != 0, pen.pressure);
             a->tiltX = vt::pointer::tilt((pen.penMask & PEN_MASK_TILT_X) != 0, pen.tiltX);
             a->tiltY = vt::pointer::tilt((pen.penMask & PEN_MASK_TILT_Y) != 0, pen.tiltY);
@@ -121,7 +122,7 @@ LRESULT CALLBACK subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id
         const bool cancel = (info.pointerFlags & POINTER_FLAG_CANCELED) != 0;
         const int phase = cancel ? 3 : msg == WM_POINTERDOWN ? 0 : msg == WM_POINTERUP ? 2 : 1;
         emit(a.get(), phase);
-        if (phase == 2 || phase == 3) a->hasActive = false;
+        if (phase == 2 || phase == 3) { a->hasActive = false; if (GetCapture() == hwnd) ReleaseCapture(); }
         return 0;
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
