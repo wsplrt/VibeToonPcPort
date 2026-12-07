@@ -133,6 +133,7 @@ private fun LayerRowView(
     selected: Boolean,
     enabled: Boolean,
     expanded: Boolean,
+    passThrough: Boolean,
     onSelect: () -> Unit,
     onToggleVisibility: () -> Unit,
     onToggleGroup: () -> Unit,
@@ -205,14 +206,20 @@ private fun LayerRowView(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                "${row.layer.width}×${row.layer.height}" + if (isPreviewable(row.layer)) "" else " · metadata only",
+                (if (row.isGroup) "folder" else "${row.layer.width}×${row.layer.height}") +
+                    (if (isPreviewable(row.layer)) "" else if (row.isGroup) "" else " · metadata only") +
+                    (if (passThrough) " · pass-through" else ""),
                 fontSize = 9.sp,
                 color = if (selected) StudioPalette.TextOnAccent else StudioPalette.TextDisabled,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (!isPreviewable(row.layer)) StudioBadge("N/A")
+        if (passThrough) {
+            StudioBadge("PT", 1)
+            Spacer(Modifier.width(3.dp))
+        }
+        if (!isPreviewable(row.layer) && !row.isGroup) StudioBadge("N/A")
         if (row.layer.isClipped) {
             Spacer(Modifier.width(3.dp))
             StudioBadge("clip", 1)
@@ -242,6 +249,11 @@ internal fun StudioLayersDock(
     onSelect: (Int) -> Unit,
     onToggleVisibility: (Int) -> Unit,
     onMove: (Int, Int) -> Unit,
+    onSetOpacity: (Int, Float) -> Unit,
+    onAddLayer: () -> Unit,
+    onAddGroup: () -> Unit,
+    onGroupSelection: () -> Unit,
+    onDeleteLayer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(panel.layers, collapsedGroups) { flattenLayerRows(panel.layers, collapsedGroups) }
@@ -265,8 +277,8 @@ internal fun StudioLayersDock(
                 "Opacity",
                 "${((selectedLayer?.opacity ?: 1f).coerceIn(0f, 1f) * 100f).toInt()}%",
                 (selectedLayer?.opacity ?: 1f).coerceIn(0f, 1f),
-                false,
-                {},
+                canInteract && selectedIndex != null,
+                { value -> selectedIndex?.let { onSetOpacity(it, value) } },
             )
         }
         when (val message = layerPanelMessage(hasSession, panel)) {
@@ -292,6 +304,7 @@ internal fun StudioLayersDock(
                     selected = row.index == selectedIndex,
                     enabled = canInteract,
                     expanded = row.layer.id !in collapsedGroups,
+                    passThrough = row.layer.id in panel.passThrough,
                     onSelect = { onSelect(row.index) },
                     onToggleVisibility = { onToggleVisibility(row.index) },
                     onToggleGroup = { onToggleGroup(row.layer.id) },
@@ -305,9 +318,10 @@ internal fun StudioLayersDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            StudioChip("+", false, false) {}
-            StudioChip("Group", false, false) {}
-            StudioChip("Delete", false, false) {}
+            StudioChip("+", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddLayer() }
+            StudioChip("Group", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddGroup() }
+            StudioChip("Grp Sel", false, canInteract && selectedIndex != null) { onGroupSelection() }
+            StudioChip("Del", false, canInteract && selectedIndex != null && panel.layers.size > 1) { onDeleteLayer() }
             Spacer(Modifier.weight(1f))
             StudioChip("Down", false, canInteract && selectedIndex != null && selectedIndex > 0) {
                 selectedIndex?.let { onMove(it, -1) }

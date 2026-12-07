@@ -90,10 +90,21 @@ private fun TransportButton(kind: String, enabled: Boolean, onClick: () -> Unit)
     ) { TransportGlyph(kind, if (enabled) StudioPalette.Text else StudioPalette.TextDisabled) }
 }
 
-/** Checkerboard cel preview; the active cel gets the cyan rounded border from the reference design. */
+/**
+ * Checkerboard cel preview for the frame that starts a cel; later frames of the same exposure draw a
+ * flat hold bar, so a drawing that is held across frames reads as one cel instead of separate ones.
+ * The active cel gets the cyan rounded border from the reference design.
+ */
 @Composable
-private fun CelThumb(activeCel: Boolean, hasArt: Boolean, seed: Int) {
+private fun CelThumb(activeCel: Boolean, hasArt: Boolean, seed: Int, hold: Boolean = false) {
     Canvas(Modifier.fillMaxSize()) {
+        if (hold) {
+            drawRect(Color(0xFF3A3A3A))
+            drawRect(Color(0xFF4A4A4A), topLeft = Offset(0f, size.height * 0.42f), size = Size(size.width, size.height * 0.16f))
+            drawLine(StudioPalette.BorderSoft, Offset(0f, 0f), Offset(0f, size.height), 1.5f)
+            if (activeCel) drawRect(StudioPalette.AccentCel, style = Stroke(2.dp.toPx()))
+            return@Canvas
+        }
         val cell = 8.dp.toPx()
         var y = 0f
         var rowIndex = 0
@@ -145,9 +156,9 @@ private fun TrackHeader(layer: LayerInfo, selected: Boolean, enabled: Boolean, o
 }
 
 /**
- * Multi-layer cel timeline: scene header, frame ruler, one track per layer and the cel row.
- * Frames are global in the working model (each frame stores every layer buffer), so every track
- * shows a cel for every frame and the selected layer's current cel carries the cyan highlight.
+ * Multi-layer cel timeline: scene header, frame ruler, one track per layer and its cels.
+ * Each layer owns independent cels with their own exposure length, so a track shows a drawing only
+ * on the frames where that drawing is exposed; held frames render as a hold bar and gaps stay empty.
  */
 @Composable
 internal fun StudioTimelineDock(
@@ -171,6 +182,10 @@ internal fun StudioTimelineDock(
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onExtend: () -> Unit,
+    onAddCel: () -> Unit,
+    onDuplicateCel: () -> Unit,
+    onExtendCel: () -> Unit,
+    onDeleteCel: () -> Unit,
     onUndoTimeline: () -> Unit,
     onRedoTimeline: () -> Unit,
     onExport: (ExportFormat) -> Unit,
@@ -179,7 +194,9 @@ internal fun StudioTimelineDock(
     val activeIndex = timeline?.activeIndex ?: 0
     val canEdit = enabled && timeline != null && !panel.unavailable
     val selectedLayerId = selectedLayerRecord(panel)?.layer?.id
-    val tracks = panel.layers.asReversed()
+    val cels = timeline?.cels ?: emptyMap()
+    // Folders own no cels of their own, so only drawable records get a track.
+    val tracks = panel.layers.asReversed().filter { isPreviewable(it) }
     val horizontal = rememberScrollState()
     val vertical = rememberScrollState()
     Column(Modifier.fillMaxWidth().background(StudioPalette.Sunken).border(1.dp, StudioPalette.Border)) {
@@ -258,19 +275,26 @@ internal fun StudioTimelineDock(
                     }
                     for (layer in tracks) {
                         val selected = layer.id == selectedLayerId
+                        val spans = cels[layer.id].orEmpty()
                         Row {
                             for (index in 0 until frameCount) {
+                                val span = spans.firstOrNull { index >= it.start && index < it.start + it.length }
                                 Box(
                                     Modifier.width(CEL_WIDTH.dp).height(CEL_HEIGHT.dp)
                                         .border(width = 1.dp, color = StudioPalette.Border)
                                         .padding(2.dp)
                                         .clickable(enabled = canEdit) { onSeek(index) },
                                 ) {
-                                    CelThumb(
-                                        activeCel = selected && index == activeIndex,
-                                        hasArt = layer.isVisible,
-                                        seed = layer.id + index,
-                                    )
+                                    if (span == null) {
+                                        Box(Modifier.fillMaxSize().background(StudioPalette.Sunken))
+                                    } else {
+                                        CelThumb(
+                                            activeCel = selected && index == activeIndex,
+                                            hasArt = span.hasArt,
+                                            seed = layer.id + span.start,
+                                            hold = index != span.start,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -284,11 +308,15 @@ internal fun StudioTimelineDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            StudioChip("+", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onAddBlank() }
-            StudioChip("Add Drawing", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onAddBlank() }
-            StudioChip("Duplicate", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicate() }
-            StudioChip("Extend", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onExtend() }
-            StudioChip("Delete Cel", false, canEdit && frameCount > 1) { onDelete() }
+            StudioChip("+ Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onAddBlank() }
+            StudioChip("Dup Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicate() }
+            StudioChip("Del Frame", false, canEdit && frameCount > 1) { onDelete() }
+            StudioChip("Hold Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onExtend() }
+            Spacer(Modifier.width(6.dp))
+            StudioChip("+ Cel", false, canEdit && selectedLayerId != null) { onAddCel() }
+            StudioChip("Dup Cel", false, canEdit && selectedLayerId != null && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicateCel() }
+            StudioChip("Hold Cel", false, canEdit && selectedLayerId != null) { onExtendCel() }
+            StudioChip("Del Cel", false, canEdit && selectedLayerId != null) { onDeleteCel() }
             Spacer(Modifier.width(8.dp))
             StudioChip("Undo", false, canEdit && timeline?.canUndoTimeline == true) { onUndoTimeline() }
             StudioChip("Redo", false, canEdit && timeline?.canRedoTimeline == true) { onRedoTimeline() }

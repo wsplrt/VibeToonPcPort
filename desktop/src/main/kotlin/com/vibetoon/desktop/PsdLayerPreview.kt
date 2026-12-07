@@ -52,6 +52,9 @@ private fun uploadLayer(host: Long, doc: Long, index: Int, state: DesktopLayerSt
 /** Multi-layer working session loader for interactive desktop editing.
  * Decodes PSD layers within the working memory budget if the canvas fits <= 4096x4096 (<=16M px),
  * or falls back to per-layer on-demand decoding while preserving strokes across layer switches. */
+/** Feature bit 16 of nativeGetLayerFeatures: the folder forwards its blend/clipping to children. */
+internal const val LAYER_FEATURE_PASS_THROUGH = 16
+
 internal fun loadPsdEditableSession(
     path: String,
     requestedIndex: Int?,
@@ -65,6 +68,9 @@ internal fun loadPsdEditableSession(
         val canvasH = document[1]
         System.err.println("PSD canvas metadata: ${canvasW}x${canvasH}, bits=${document[2]}, mode=${document[3]}")
         val records = (0 until PsdNative.nativeGetLayerCount(doc)).map { PsdNative.nativeGetLayerInfo(doc, it) }
+        val passThroughIds = records.indices
+            .filter { (PsdNative.nativeGetLayerFeatures(doc, it) and LAYER_FEATURE_PASS_THROUGH) != 0 }
+            .mapTo(LinkedHashSet()) { records[it].id }
         check(state.open(path, records)) { "Invalid PSD layer list: ${state.error}" }
         val initialIndex = requestedIndex ?: records.indexOfFirst(::isPreviewable).takeIf { it >= 0 }
             ?: error("PSD contains no supported non-empty pixel layer within the 64 MiB preview limit")
@@ -77,6 +83,7 @@ internal fun loadPsdEditableSession(
             canvasHeight = canvasH,
             compositeCanvas = canComposite,
             initialLayers = records.map { EditableSessionModel.LayerEntry(it, visible = it.isVisible, previewable = isPreviewable(it)) },
+            passThroughLayers = passThroughIds,
         )
         // Always decode the requested/initial selected layer first (guaranteed VT/Native: decode layer log for capture-preview.ps1).
         decodePsdLayerIntoSession(doc, initialIndex, initialInfo, model, required = true)
@@ -102,7 +109,7 @@ internal fun ensurePsdLayerDecodedInSession(
     model: EditableSessionModel,
     closeTracker: PsdCloseTracker = PsdCloseTracker(),
 ) {
-    if (model.hasLayerPixels(layerId)) return
+    if (model.hasLayerPixelsAnywhere(layerId)) return
     withPsdDocument({ PsdNative.nativeOpen(path) }, { PsdNative.nativeClose(it) }, closeTracker) { doc ->
         val count = PsdNative.nativeGetLayerCount(doc)
         require(count == originalBaseline.size && matchesPhysicalLayerSnapshot(originalBaseline, count) { PsdNative.nativeGetLayerInfo(doc, it) }) {

@@ -43,15 +43,15 @@ below are part of the change.
 
 ## Explicit limitations
 
-- Frames are global in the working model: every frame stores a buffer for every layer, so a cel
-  track shows a cel in every frame. True per-layer exposure sheets (blank holds, per-layer cels)
-  would require extending `EditableSessionModel` and are not part of this sprint.
-- Onion skin and layer opacity are UI toggles only where the model has no backing state; the onion
-  overlay is not composited and per-layer opacity is shown read-only from PSD metadata.
-- `Add Layer`, `Add Group` and `Delete` are visible but disabled: the working session model has no
-  layer creation/removal history yet.
-- Pass-through group detection exists in native (`isPassThrough`, feature bit 16) but is not yet
-  surfaced as a Layers badge because `LayerInfo` has no field for it.
+- ~~Frames are global in the working model.~~ Superseded by
+  [`sprint8-cels.md`](sprint8-cels.md): layers now own cels with their own exposure, and holds are
+  drawn as hold bars.
+- ~~Onion skin and layer opacity are UI toggles only.~~ Superseded by sprint 8: the onion overlay is
+  composited from the neighbouring frames and per-layer opacity is editable and undoable.
+- ~~`Add Layer`, `Add Group` and `Delete` are visible but disabled.~~ Superseded by sprint 8: layer
+  creation, grouping and deletion are real operations with pixel-preserving undo.
+- ~~Pass-through is not surfaced as a badge.~~ Superseded by sprint 8: the Layers dock shows a `PT`
+  badge, still without any `LayerInfo` field.
 - Recents and thumbnails are a convenience cache with no privacy guarantees beyond staying in the
   user's home directory; they are never uploaded.
 
@@ -64,9 +64,11 @@ below are part of the change.
 
 ## CI verification
 
-Sprint 1 Windows build run `47886679190` (commit `88b0f74`) is green end to end: policy binaries,
+Sprint 1 Windows build run `47894211935` (commit `9e8acd1`) is green end to end, including the
+screenshot capture step that the earlier run could not complete: policy binaries,
 PSD fixtures and `run_compare.py`, JNI smokes, `:desktop:assemble`, `:domain:test`, `:desktop:test`
 (including the new `StudioShellTest`), the `LayerInfo` `javap` descriptor check, the triangle /
 renderer / PSD compose smokes, `flatPsdPreviewSmoke` and the portable packaging plus export smokes.
-The CI screenshot step still reports the capture as unavailable on the 1024x768 virtual desktop; it
-is a best-effort artifact and not a pass/fail gate.
+The screenshot step writes `prototype-ui-screenshot-unverified` on the 1024x768 virtual desktop and
+stays a best-effort artifact rather than a pass/fail gate; sprint 8 work is documented in
+[`sprint8-cels.md`](sprint8-cels.md).

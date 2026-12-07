@@ -821,6 +821,8 @@ fun main(args: Array<String>) {
                 preview?.setPaintStyle(color, strokeOpacity, alphaLock)
             }
             LaunchedEffect(brushDiameter) { preview?.setBrushDiameter(brushDiameter) }
+            // Onion skin is a display overlay of the neighbouring frames; toggling it never edits pixels.
+            LaunchedEffect(onionSkin) { preview?.setOnionSkin(onionSkin) }
             LaunchedEffect(studioTool) { preview?.setStudioTool(studioTool) }
             LaunchedEffect(stabilizerEnabled, smoothingAmount) {
                 preview?.setStabilizer(stabilizerEnabled, smoothingAmount)
@@ -948,6 +950,13 @@ fun main(args: Array<String>) {
                                 StudioMenuEntry("Toggle Visibility", "", interactiveReady) {
                                     selectedLayerRecord(layerPanel)?.index?.let { preview?.toggleLayerVisibility(it) }
                                 },
+                                null,
+                                StudioMenuEntry("Add Layer", "", interactiveReady) { preview?.addLayer() },
+                                StudioMenuEntry("Add Group", "", interactiveReady) { preview?.addGroup() },
+                                StudioMenuEntry("Group Selection", "", interactiveReady) { preview?.groupSelectedLayer() },
+                                StudioMenuEntry("Delete Layer", "", interactiveReady && layerPanel.layers.size > 1) {
+                                    preview?.deleteSelectedLayer()
+                                },
                             ),
                         ),
                         StudioMenu(
@@ -956,18 +965,20 @@ fun main(args: Array<String>) {
                                 StudioMenuEntry("Previous Frame", "Left", interactiveReady) { stepFrame(-1) },
                                 StudioMenuEntry("Next Frame", "Right", interactiveReady) { stepFrame(1) },
                                 null,
-                                StudioMenuEntry("Add Drawing", "", interactiveReady) {
+                                StudioMenuEntry("New Frame", "", interactiveReady) {
                                     preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.ADD_BLANK)
                                 },
-                                StudioMenuEntry("Duplicate Cel", "", interactiveReady) {
+                                StudioMenuEntry("Duplicate Frame", "", interactiveReady) {
                                     preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DUPLICATE)
                                 },
-                                StudioMenuEntry("Extend Exposure", "", interactiveReady) {
-                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DUPLICATE)
-                                },
-                                StudioMenuEntry("Delete Cel", "", interactiveReady) {
+                                StudioMenuEntry("Delete Frame", "", interactiveReady) {
                                     preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DELETE)
                                 },
+                                null,
+                                StudioMenuEntry("New Drawing (cel)", "", interactiveReady) { preview?.addCelForSelectedLayer() },
+                                StudioMenuEntry("Duplicate Cel", "", interactiveReady) { preview?.duplicateCelForSelectedLayer() },
+                                StudioMenuEntry("Extend Exposure", "", interactiveReady) { preview?.extendCelForSelectedLayer() },
+                                StudioMenuEntry("Delete Cel", "", interactiveReady) { preview?.deleteCelForSelectedLayer() },
                                 null,
                                 StudioMenuEntry("Play / Pause", "Space", interactiveReady) { toggleTimelinePlay() },
                                 StudioMenuEntry("Loop Playback", "", interactiveReady) { loopPlayback = !loopPlayback },
@@ -1137,6 +1148,11 @@ fun main(args: Array<String>) {
                                         onSelect = { preview?.selectLayer(it) },
                                         onToggleVisibility = { preview?.toggleLayerVisibility(it) },
                                         onMove = { idx, delta -> preview?.reorderLayer(idx, delta) },
+                                        onSetOpacity = { idx, value -> preview?.setLayerOpacity(idx, value) },
+                                        onAddLayer = { preview?.addLayer() },
+                                        onAddGroup = { preview?.addGroup() },
+                                        onGroupSelection = { preview?.groupSelectedLayer() },
+                                        onDeleteLayer = { preview?.deleteSelectedLayer() },
                                         modifier = Modifier.weight(1f),
                                     )
                                     StudioHairline()
@@ -1198,6 +1214,10 @@ fun main(args: Array<String>) {
                                 onExtend = {
                                     preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DUPLICATE)
                                 },
+                                onAddCel = { preview?.addCelForSelectedLayer() },
+                                onDuplicateCel = { preview?.duplicateCelForSelectedLayer() },
+                                onExtendCel = { preview?.extendCelForSelectedLayer() },
+                                onDeleteCel = { preview?.deleteCelForSelectedLayer() },
                                 onUndoTimeline = {
                                     preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.UNDO)
                                 },

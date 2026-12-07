@@ -106,6 +106,13 @@ class RendererPreview(
     @Volatile internal var compositeSession = false
         private set
     @Volatile internal var latestTimelineSnapshot: EditableSessionModel.TimelineSnapshot? = null
+    /** Onion skin is a display overlay only; it never changes layer pixels or exported frames. */
+    @Volatile internal var onionSkinEnabled = false
+    private val onionRevision = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var onionBuiltRevision = -1
+    @Volatile private var onionPrevImage: BufferedImage? = null
+    @Volatile private var onionNextImage: BufferedImage? = null
+    @Volatile private var passThroughIds: Set<Int> = emptySet()
         private set
 
     private var finishingStroke = false
@@ -676,6 +683,7 @@ class RendererPreview(
             spec.activeLayerId, spec.activeWidth, spec.activeHeight,
         )
         compositeSession = model.compositeCanvas
+        passThroughIds = model.passThroughLayers()
         activeCanvasWidth = spec.canvasWidth
         activeCanvasHeight = spec.canvasHeight
         activeLayerOffsetX = spec.activeOffsetX
@@ -695,6 +703,7 @@ class RendererPreview(
         val target = StrokePatchHistory.Target(model.documentId, selected.info.id, expectedGen, selected.info.width, selected.info.height)
         val (before, after) = decodeNativeStrokePatch(blob, target)
         check(model.recordStroke(selected.info.id, before, after)) { "Stroke patch rejected by working session budget" }
+        onionRevision.incrementAndGet()
     }
 
     internal fun moveStrokeHistory(redo: Boolean) {
@@ -720,10 +729,16 @@ class RendererPreview(
                                 }
                             }
                             is EditableSessionModel.EditAction.ToggleVisibility,
-                            is EditableSessionModel.EditAction.ReorderLayers -> {
+                            is EditableSessionModel.EditAction.ReorderLayers,
+                            is EditableSessionModel.EditAction.LayerOpacity -> {
                                 applySceneConfiguration(model)
                             }
+                            is EditableSessionModel.EditAction.LayerStructure -> {
+                                // Layers (and their textures) appear or disappear: rebuild the whole scene.
+                                syncSessionToHost(model, reloadAllTextures = true)
+                            }
                         }
+                        onionRevision.incrementAndGet()
                         publishLayers(LayerPanelState.from(layerState))
                         publishStrokeAvailability()
                     }
@@ -746,10 +761,11 @@ class RendererPreview(
     }
 
     private fun publishLayers(snapshot: LayerPanelState) {
+        val merged = snapshot.copy(passThrough = passThroughIds)
         SwingUtilities.invokeLater {
             if (!closed && !failed) {
-                if (latestLayerPanel.selecting && !snapshot.selecting) operationEpoch++
-                latestLayerPanel = snapshot; onLayersChanged?.invoke(snapshot)
+                if (latestLayerPanel.selecting && !merged.selecting) operationEpoch++
+                latestLayerPanel = merged; onLayersChanged?.invoke(merged)
             }
         }
     }
@@ -927,6 +943,89 @@ class RendererPreview(
         return true
     }
 
+    /** Shared guard for the layer/cel/opacity mutations below. */
+    private fun canEditSession(): Boolean =
+        !closed && !failed && !recovering && !operationLocked && isInteractiveSession &&
+            !strokePending() && !latestLayerPanel.selecting
+
+    /**
+     * Runs a model mutation on the GL worker, then refreshes textures/scene and republishes the panel.
+     * [reloadTextures] rebuilds every layer texture (needed when layers or exposed cels change).
+     */
+    private fun mutateSession(reloadTextures: Boolean, mutation: (EditableSessionModel) -> Boolean): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!canEditSession()) return false
+        operationEpoch++
+        worker.execute {
+            if (workerTerminalFailure) return@execute
+            try {
+                val model = session ?: return@execute
+                if (mutation(model)) {
+                    if (reloadTextures) syncSessionToHost(model, reloadAllTextures = true)
+                    else applySceneConfiguration(model)
+                    onionRevision.incrementAndGet()
+                    publishLayers(LayerPanelState.from(layerState))
+                    publishStrokeAvailability()
+                    SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
+                }
+            } catch (e: Throwable) {
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) publishRendererFailure(diagnosticDetail(e))
+            }
+        }
+        return true
+    }
+
+    /** Editable per-layer opacity (0..1); composed by the renderer and by every export path. */
+    internal fun setLayerOpacity(index: Int, opacity: Float): Boolean =
+        mutateSession(reloadTextures = false) { it.setLayerOpacity(index, opacity) }
+
+    /** Add Layer: a new raster layer with an empty cel on the active frame. */
+    internal fun addLayer(): Boolean = mutateSession(reloadTextures = true) { it.addLayer() }
+
+    /** Add Group: an empty folder above the selection. */
+    internal fun addGroup(): Boolean = mutateSession(reloadTextures = true) { it.addGroup() }
+
+    /** Group the selected raster layer into a new folder that keeps it selected. */
+    internal fun groupSelectedLayer(): Boolean = mutateSession(reloadTextures = true) { it.groupSelectedLayer() }
+
+    /** Delete the selected layer (and its folder children); undo restores the pixels. */
+    internal fun deleteSelectedLayer(): Boolean {
+        val index = latestLayerPanel.selectedIndex ?: return false
+        return mutateSession(reloadTextures = true) { it.deleteLayer(index) }
+    }
+
+    /** Timeline: start an empty cel for the selected layer at the active frame. */
+    internal fun addCelForSelectedLayer(): Boolean = mutateSession(reloadTextures = true) {
+        it.selectedEntry?.let { entry -> it.addCel(entry.info.id) } ?: false
+    }
+
+    internal fun duplicateCelForSelectedLayer(): Boolean = mutateSession(reloadTextures = true) {
+        it.selectedEntry?.let { entry -> it.duplicateCel(entry.info.id) } ?: false
+    }
+
+    internal fun extendCelForSelectedLayer(): Boolean = mutateSession(reloadTextures = true) {
+        it.selectedEntry?.let { entry -> it.extendCel(entry.info.id) } ?: false
+    }
+
+    internal fun deleteCelForSelectedLayer(): Boolean = mutateSession(reloadTextures = true) {
+        it.selectedEntry?.let { entry -> it.deleteCel(entry.info.id) } ?: false
+    }
+
+    /** Turns the onion-skin overlay on/off and refreshes the cached previous/next frame images. */
+    internal fun setOnionSkin(enabled: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (onionSkinEnabled == enabled) return
+        onionSkinEnabled = enabled
+        onionBuiltRevision = -1
+        if (!enabled) {
+            onionPrevImage = null
+            onionNextImage = null
+            canvas.repaint()
+        } else {
+            invalidateFrame()
+        }
+    }
+
     enum class WorkingTimelineAction { PREVIOUS, NEXT, NEXT_WRAP, SEEK, ADD_BLANK, DUPLICATE, DELETE, UNDO, REDO }
 
     internal fun applyTimelineAction(action: WorkingTimelineAction, seekIndex: Int? = null): Boolean {
@@ -949,6 +1048,7 @@ class RendererPreview(
                     WorkingTimelineAction.REDO -> model.redoTimeline()
                 }
                 if (changed) {
+                    onionRevision.incrementAndGet()
                     syncSessionToHost(model, reloadAllTextures = true)
                     publishLayers(LayerPanelState.from(layerState))
                     publishStrokeAvailability()
@@ -1118,6 +1218,25 @@ class RendererPreview(
                     }
                     cameraDirty = false
                 }
+                if (onionSkinEnabled) {
+                    val revision = onionRevision.get()
+                    if (onionBuiltRevision != revision) {
+                        val active = session
+                        if (active != null && !triangle) {
+                            val activeIndex = active.activeFramePosition
+                            onionPrevImage = if (activeIndex > 0) renderOnionFrame(active, activeIndex - 1, ONION_PREV_TINT) else null
+                            onionNextImage = if (activeIndex < active.frameCount - 1) renderOnionFrame(active, activeIndex + 1, ONION_NEXT_TINT) else null
+                        } else {
+                            onionPrevImage = null
+                            onionNextImage = null
+                        }
+                        onionBuiltRevision = revision
+                    }
+                } else if (onionPrevImage != null || onionNextImage != null) {
+                    onionPrevImage = null
+                    onionNextImage = null
+                    onionBuiltRevision = onionRevision.get()
+                }
                 val data = if (triangle) NativeSmoke.renderTriangleHost(host, angle) else NativeSmoke.renderHost(host)
                 check(data.size == pixelWidth * pixelHeight + 1) { "Invalid JNI frame length" }
                 val needsMore = data.last() != 0
@@ -1155,12 +1274,21 @@ class RendererPreview(
         }
     }
 
+    /** Worker only: renders a neighbouring frame for the onion overlay, bounded by ONION_MAX_PIXELS. */
+    private fun renderOnionFrame(model: EditableSessionModel, index: Int, tint: Int): BufferedImage? =
+        if (!onionFrameFits(model.canvasWidth, model.canvasHeight)) null
+        else runCatching { tintOnionFrame(model.renderExportFrame(index), tint, ONION_ALPHA) }.getOrNull()
+
     private fun paintPreview(g: Graphics) {
         val image = frame
         val targetW = canvas.width.takeIf { it > 0 } ?: width
         val targetH = canvas.height.takeIf { it > 0 } ?: height
         if (image == null) { g.color = canvas.background; g.fillRect(0, 0, targetW, targetH) }
         else g.drawImage(image, 0, 0, targetW, targetH, null)
+        // Onion skin: transparent, tinted composites of the previous/next frame drawn over the
+        // current one. Display-only - the live frame and every exported frame stay untouched.
+        onionPrevImage?.let { g.drawImage(it, 0, 0, targetW, targetH, null) }
+        onionNextImage?.let { g.drawImage(it, 0, 0, targetW, targetH, null) }
         if (message.isNotEmpty()) { g.color = awtColor("ForegroundNormal"); g.drawString(message, 12, 24) }
     }
 

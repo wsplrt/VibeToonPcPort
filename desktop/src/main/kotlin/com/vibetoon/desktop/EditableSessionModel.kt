@@ -14,6 +14,8 @@ internal class EditableSessionModel(
     val canvasHeight: Int,
     val compositeCanvas: Boolean,
     initialLayers: List<LayerEntry>,
+    /** Layer ids the native PSD reader observed as pass-through folders (feature bit 16). */
+    passThroughLayers: Set<Int> = emptySet(),
 ) {
     data class LayerEntry(
         val info: LayerInfo,
@@ -21,12 +23,39 @@ internal class EditableSessionModel(
         val previewable: Boolean = isPreviewable(info),
     )
 
+    /**
+     * One timeline column. A layer owns a cel here only when [layerBuffers] contains its id; that
+     * cel starts at this frame and stays exposed for [celLengths] frames, so a drawing can be held
+     * across several frames without duplicating pixels and without filling every other track.
+     */
     data class FrameCell(
         val id: Int,
         val label: String,
         /** Per-layer working RGBA8 buffers (premultiplied top-down) keyed by LayerInfo.id. */
         val layerBuffers: MutableMap<Int, ByteArray> = linkedMapOf(),
+        /** Exposure length in frames of the cel that starts here, per layer (default: 1). */
+        val celLengths: MutableMap<Int, Int> = linkedMapOf(),
+        /** Layer ids whose cel in this frame already holds art (drawn here or decoded from PSD). */
+        val celArt: MutableSet<Int> = linkedSetOf(),
     )
+
+    /** One rendered cel span of a layer, used by the timeline dock. */
+    data class CelSpan(val layerId: Int, val start: Int, val length: Int, val hasArt: Boolean)
+
+    /** Pixels of a layer that a layer-structure action temporarily keeps out of the document. */
+    class DetachedLayer(
+        val base: ByteArray?,
+        val cels: Map<Int, ByteArray>,
+        val lengths: Map<Int, Int>,
+        val art: Set<Int>,
+    ) {
+        val bytes: Int
+            get() {
+                var sum = base?.size ?: 0
+                for (buffer in cels.values) sum += buffer.size
+                return sum
+            }
+    }
 
     sealed interface EditAction {
         data class Stroke(
@@ -37,6 +66,17 @@ internal class EditableSessionModel(
         ) : EditAction
         data class ToggleVisibility(val layerId: Int, val before: Boolean, val after: Boolean) : EditAction
         data class ReorderLayers(val beforeOrder: List<Int>, val afterOrder: List<Int>) : EditAction
+        data class LayerOpacity(val layerId: Int, val before: Float, val after: Float) : EditAction
+
+        /** Creation, grouping or deletion of layers; pixel data of removed layers rides along so undo restores it. */
+        class LayerStructure(
+            val beforeEntries: List<LayerEntry>,
+            val afterEntries: List<LayerEntry>,
+            val beforeSelectedId: Int?,
+            val afterSelectedId: Int?,
+        ) : EditAction {
+            val detached: MutableMap<Int, DetachedLayer> = LinkedHashMap()
+        }
     }
 
     data class TimelineSnapshot(
@@ -45,6 +85,8 @@ internal class EditableSessionModel(
         val labels: List<String>,
         val canUndoTimeline: Boolean,
         val canRedoTimeline: Boolean,
+        /** Cel spans per layer id, already ordered by start frame. */
+        val cels: Map<Int, List<CelSpan>> = emptyMap(),
     )
 
     private data class TimelineSnapshotInternal(
@@ -63,6 +105,8 @@ internal class EditableSessionModel(
         val id: Int,
         val label: String,
         val layerBuffers: Map<Int, ByteArray>,
+        val celLengths: Map<Int, Int> = emptyMap(),
+        val celArt: Set<Int> = emptySet(),
     )
 
     companion object {
@@ -73,6 +117,8 @@ internal class EditableSessionModel(
         const val MAX_WORKING_PIXEL_BYTES = 96L * 1024 * 1024 // 96 MiB bounded CPU layer/frame pixels
         const val MAX_TIMELINE_HISTORY_BYTES = 32L * 1024 * 1024 // 32 MiB bounded timeline frame snapshots
         const val MAX_TIMELINE_HISTORY_ENTRIES = 32
+        /** Native kind code for an open folder (see PsdLayerReader mapKind). */
+        const val GROUP_KIND = 1
         const val STARTER_DOCUMENT_ID = "starter://canvas"
         const val STARTER_WIDTH = 1024
         const val STARTER_HEIGHT = 768
@@ -178,8 +224,12 @@ internal class EditableSessionModel(
     private var selectedLayerId: Int? = initialLayers.firstOrNull { it.previewable }?.info?.id
     private val baseLayerPixels = linkedMapOf<Int, ByteArray>()
     private var nextFrameId = 2
+    private var nextLayerId = (initialLayers.maxOfOrNull { it.info.id } ?: 0) + 1
     private val frames = mutableListOf(FrameCell(1, "Frame 1"))
     private var activeFrameIndex = 0
+    private val passThroughLayerIds = LinkedHashSet(passThroughLayers)
+    /** Pixels parked in layer-structure undo/redo entries; counted against the working budget. */
+    private var detachedBytesUsed = 0
 
     private val undoStack = ArrayDeque<EditAction>()
     private val redoStack = ArrayDeque<EditAction>()
@@ -198,6 +248,15 @@ internal class EditableSessionModel(
     val frameCount: Int get() = frames.size
     val retainedPatchBytes: Int get() = patchBytesUsed
     val retainedTimelineBytes: Long get() = timelineBytesUsed
+    val retainedDetachedBytes: Int get() = detachedBytesUsed
+
+    /** Layer ids observed as pass-through folders; never part of LayerInfo so the JNI ABI stays fixed. */
+    fun passThroughLayers(): Set<Int> = passThroughLayerIds.toSet()
+
+    fun markPassThroughLayers(ids: Collection<Int>) {
+        passThroughLayerIds.clear()
+        passThroughLayerIds.addAll(ids)
+    }
 
     fun currentLayerPanelState(error: String? = null, unavailable: Boolean = false): LayerPanelState {
         val state = DesktopLayerState()
@@ -205,6 +264,7 @@ internal class EditableSessionModel(
         if (infos.isNotEmpty() && state.open(documentId, infos)) {
             selectedIndex?.let { state.selectPhysicalIndex(it) }
             return LayerPanelState.from(state, error = error, unavailable = unavailable)
+                .copy(passThrough = passThroughLayerIds.toSet())
         }
         return LayerPanelState(
             layers = infos,
@@ -212,6 +272,7 @@ internal class EditableSessionModel(
             error = error,
             loaded = true,
             unavailable = unavailable,
+            passThrough = passThroughLayerIds.toSet(),
         )
     }
 
@@ -221,7 +282,7 @@ internal class EditableSessionModel(
     val canRedoTimeline: Boolean get() = timelineRedo.isNotEmpty()
 
     fun workingBytesUsed(): Long {
-        var sum = 0L
+        var sum = detachedBytesUsed.toLong()
         val seen = java.util.IdentityHashMap<ByteArray, Boolean>()
         for (b in baseLayerPixels.values) if (seen.put(b, true) == null) sum += b.size
         for (f in frames) for (b in f.layerBuffers.values) if (seen.put(b, true) == null) sum += b.size
@@ -243,27 +304,54 @@ internal class EditableSessionModel(
         for (frame in frames) {
             if (!frame.layerBuffers.containsKey(layerId)) {
                 frame.layerBuffers[layerId] = copy.copyOf()
+                if (!frame.celLengths.containsKey(layerId)) frame.celLengths[layerId] = 1
+                frame.celArt.add(layerId)
             }
         }
         return true
     }
 
-    fun hasLayerPixels(layerId: Int, frameIndex: Int = activeFrameIndex): Boolean {
-        if (frameIndex !in frames.indices) return false
-        return frames[frameIndex].layerBuffers.containsKey(layerId) || baseLayerPixels.containsKey(layerId)
+    /** Index of the frame that starts the cel covering [frameIndex], or null when the layer is empty there. */
+    fun celStartFrame(layerId: Int, frameIndex: Int = activeFrameIndex): Int? = celStartIndex(layerId, frameIndex)
+
+    /** Exposure (frames) of the cel covering [frameIndex]; 0 when the layer holds nothing there. */
+    fun celExposure(layerId: Int, frameIndex: Int = activeFrameIndex): Int {
+        val start = celStartIndex(layerId, frameIndex) ?: return 0
+        return celLength(frames[start], layerId)
     }
 
-    fun layerPixelsForFrame(layerId: Int, frameIndex: Int = activeFrameIndex): ByteArray? {
+    fun celHasArt(layerId: Int, frameIndex: Int = activeFrameIndex): Boolean {
+        val start = celStartIndex(layerId, frameIndex) ?: return false
+        return frames[start].celArt.contains(layerId)
+    }
+
+    private fun celLength(cell: FrameCell, layerId: Int): Int =
+        (cell.celLengths[layerId] ?: 1).coerceIn(1, frames.size.coerceAtLeast(1))
+
+    private fun celStartIndex(layerId: Int, frameIndex: Int): Int? {
         if (frameIndex !in frames.indices) return null
-        val frame = frames[frameIndex]
-        frame.layerBuffers[layerId]?.let { return it }
-        val base = baseLayerPixels[layerId] ?: return null
-        val copy = base.copyOf()
-        if (workingBytesUsed() + copy.size <= MAX_WORKING_PIXEL_BYTES) {
-            frame.layerBuffers[layerId] = copy
-            return copy
+        var index = frameIndex
+        while (index >= 0) {
+            val cell = frames[index]
+            if (cell.layerBuffers.containsKey(layerId)) {
+                // The nearest cel start wins; it covers the requested frame only while its exposure lasts.
+                return if (index + celLength(cell, layerId) > frameIndex) index else null
+            }
+            index--
         }
-        return base
+        return null
+    }
+
+    /** Any stored pixels for this layer on any frame, independent of the active frame's exposure. */
+    fun hasLayerPixelsAnywhere(layerId: Int): Boolean =
+        baseLayerPixels.containsKey(layerId) || frames.any { it.layerBuffers.containsKey(layerId) }
+
+    fun hasLayerPixels(layerId: Int, frameIndex: Int = activeFrameIndex): Boolean =
+        celStartIndex(layerId, frameIndex) != null
+
+    fun layerPixelsForFrame(layerId: Int, frameIndex: Int = activeFrameIndex): ByteArray? {
+        val start = celStartIndex(layerId, frameIndex) ?: return null
+        return frames[start].layerBuffers[layerId]
     }
 
     fun selectLayerIndex(index: Int): Boolean {
@@ -299,27 +387,128 @@ internal class EditableSessionModel(
         return true
     }
 
+    /** Editable layer opacity in 0..1; drives scene composition and export, and is undoable. */
+    fun setLayerOpacity(index: Int, opacity: Float): Boolean {
+        if (!opacity.isFinite()) return false
+        val entry = layerEntries.getOrNull(index) ?: return false
+        val value = opacity.coerceIn(0f, 1f)
+        val before = entry.info.opacity
+        if (before == value) return false
+        layerEntries[index] = entry.copy(info = entry.info.copy(opacity = value))
+        pushEdit(EditAction.LayerOpacity(entry.info.id, before, value))
+        return true
+    }
+
+    /** Adds a raster layer above the selection (optionally inside [parentId] or the selected group). */
+    fun addLayer(name: String? = null, parentId: Int? = null): Boolean {
+        if (layerEntries.size >= MAX_LAYERS) return false
+        val width = canvasWidth.coerceIn(1, 4096)
+        val height = canvasHeight.coerceIn(1, 4096)
+        val size = Math.multiplyExact(Math.multiplyExact(width, height), 4)
+        if (workingBytesUsed() + size > MAX_WORKING_PIXEL_BYTES) return false
+        val id = nextLayerId++
+        val parent = parentId ?: selectedEntry?.info?.parentId ?: -1
+        val info = LayerInfo(id, name ?: "Layer $id", 0, 0, width, height, 1f, true, 0, parent, "norm", false, true)
+        val before = layerEntries.toList()
+        val beforeSelected = selectedLayerId
+        val insertAt = ((selectedIndex ?: (layerEntries.size - 1)) + 1).coerceIn(0, layerEntries.size)
+        layerEntries.add(insertAt, LayerEntry(info, visible = true, previewable = true))
+        val cell = frames[activeFrameIndex]
+        cell.layerBuffers[id] = ByteArray(size)
+        cell.celLengths[id] = 1
+        selectedLayerId = id
+        pushEdit(EditAction.LayerStructure(before, layerEntries.toList(), beforeSelected, id))
+        return true
+    }
+
+    /** Adds an empty group folder above the selection; the JNI LayerInfo layout is unchanged. */
+    fun addGroup(name: String? = null, parentId: Int = -1): Boolean {
+        if (layerEntries.size >= MAX_LAYERS) return false
+        val id = nextLayerId++
+        val info = LayerInfo(id, name ?: "Group $id", 0, 0, 0, 0, 1f, true, GROUP_KIND, parentId, "pass", false, false)
+        val before = layerEntries.toList()
+        val beforeSelected = selectedLayerId
+        val insertAt = ((selectedIndex ?: (layerEntries.size - 1)) + 1).coerceIn(0, layerEntries.size)
+        layerEntries.add(insertAt, LayerEntry(info, visible = true, previewable = false))
+        pushEdit(EditAction.LayerStructure(before, layerEntries.toList(), beforeSelected, selectedLayerId))
+        return true
+    }
+
+    /** Wraps the selected raster layer in a new group folder that keeps the current selection. */
+    fun groupSelectedLayer(name: String? = null): Boolean {
+        val index = selectedIndex ?: return false
+        val child = layerEntries[index]
+        if (child.info.kindCode != 0 || !child.previewable) return false
+        if (layerEntries.size >= MAX_LAYERS) return false
+        val id = nextLayerId++
+        val groupInfo = LayerInfo(id, name ?: "Group $id", 0, 0, 0, 0, 1f, true, GROUP_KIND,
+            child.info.parentId, "pass", false, false)
+        val before = layerEntries.toList()
+        layerEntries[index] = child.copy(info = child.info.copy(parentId = id))
+        layerEntries.add(index + 1, LayerEntry(groupInfo, visible = true, previewable = false))
+        selectedLayerId = child.info.id
+        pushEdit(EditAction.LayerStructure(before, layerEntries.toList(), child.info.id, child.info.id))
+        return true
+    }
+
+    /** Removes the layer at [index] and, for a folder, all of its descendants; undo restores every pixel. */
+    fun deleteLayer(index: Int): Boolean {
+        val entry = layerEntries.getOrNull(index) ?: return false
+        if (layerEntries.size <= 1) return false
+        val doomed = descendantIds(entry.info.id)
+        val remaining = layerEntries.filterNot { it.info.id in doomed }
+        if (remaining.isEmpty() || remaining.size > MAX_LAYERS) return false
+        val before = layerEntries.toList()
+        val beforeSelected = selectedLayerId
+        val fallback = remaining.getOrNull(index.coerceAtMost(remaining.lastIndex)) ?: remaining.last()
+        val nextSelected = if (selectedLayerId != null && selectedLayerId !in doomed) selectedLayerId
+        else (fallback.takeIf { it.previewable } ?: remaining.firstOrNull { it.previewable })?.info?.id
+        val action = EditAction.LayerStructure(before, remaining, beforeSelected, nextSelected)
+        // Detaches the removed pixels into the action (counted against the working budget) and swaps the list.
+        applyLayerStructure(remaining, nextSelected, action)
+        pushEdit(action)
+        return true
+    }
+
+    /** Ids of [rootId] and every descendant folder child recorded in the layer list. */
+    private fun descendantIds(rootId: Int): Set<Int> {
+        val out = LinkedHashSet<Int>()
+        val queue = ArrayDeque<Int>()
+        queue.addLast(rootId)
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            if (!out.add(id)) continue
+            for (candidate in layerEntries) if (candidate.info.parentId == id) queue.addLast(candidate.info.id)
+        }
+        return out
+    }
+
     fun recordStroke(layerId: Int, before: StrokePatchHistory.Patch, after: StrokePatchHistory.Patch): Boolean {
         val entry = layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
         val cost = patchPairBytes(before, after)
         if (cost <= 0 || cost > MAX_PATCH_HISTORY_BYTES) return false
         if (before.x.toLong() + before.width > entry.info.width || before.y.toLong() + before.height > entry.info.height) return false
         val pixels = ensureMutableFrameLayerBuffer(activeFrameIndex, entry.info) ?: return false
+        val celIndex = celStartIndex(layerId, activeFrameIndex) ?: activeFrameIndex
         val beforeCopy = StrokePatchHistory.Patch(before.x, before.y, before.width, before.height, before.rgba.copyOf())
         val afterCopy = StrokePatchHistory.Patch(after.x, after.y, after.width, after.height, after.rgba.copyOf())
         applyPatchToRgba(pixels, entry.info.width, entry.info.height, afterCopy)
-        pushEdit(EditAction.Stroke(activeFrame.id, layerId, beforeCopy, afterCopy))
+        frames[celIndex].celArt.add(layerId)
+        pushEdit(EditAction.Stroke(frames[celIndex].id, layerId, beforeCopy, afterCopy))
         return true
     }
 
+    /** Buffer of the cel covering [frameIndex]; a fresh empty cel is started when the layer is empty there. */
     private fun ensureMutableFrameLayerBuffer(frameIndex: Int, info: LayerInfo): ByteArray? {
-        val frame = frames.getOrNull(frameIndex) ?: return null
-        val existing = frame.layerBuffers[info.id]
-        if (existing != null) return existing
+        if (frameIndex !in frames.indices) return null
+        val start = celStartIndex(info.id, frameIndex)
+        if (start != null) return frames[start].layerBuffers[info.id]
         val size = Math.multiplyExact(Math.multiplyExact(info.width, info.height), 4)
-        val fresh = baseLayerPixels[info.id]?.copyOf() ?: ByteArray(size)
-        if (workingBytesUsed() + fresh.size > MAX_WORKING_PIXEL_BYTES) return null
+        if (workingBytesUsed() + size > MAX_WORKING_PIXEL_BYTES) return null
+        val fresh = ByteArray(size)
+        val frame = frames[frameIndex]
         frame.layerBuffers[info.id] = fresh
+        frame.celLengths[info.id] = 1
         return fresh
     }
 
@@ -328,9 +517,18 @@ internal class EditableSessionModel(
         else -> 0
     }
 
+    /** Releases any pixel data and patch budget an evicted history entry still held. */
+    private fun releaseAction(action: EditAction) {
+        patchBytesUsed -= actionBytes(action)
+        if (action is EditAction.LayerStructure) {
+            for (layer in action.detached.values) detachedBytesUsed -= layer.bytes
+            action.detached.clear()
+        }
+    }
+
     private fun clearRedoStack() {
         while (redoStack.isNotEmpty()) {
-            patchBytesUsed -= actionBytes(redoStack.removeLast())
+            releaseAction(redoStack.removeLast())
         }
     }
 
@@ -339,7 +537,7 @@ internal class EditableSessionModel(
         val cost = actionBytes(action)
         while (undoStack.isNotEmpty() &&
             (undoStack.size >= MAX_HISTORY_ENTRIES || patchBytesUsed + cost > MAX_PATCH_HISTORY_BYTES)) {
-            patchBytesUsed -= actionBytes(undoStack.removeFirst())
+            releaseAction(undoStack.removeFirst())
         }
         undoStack.addLast(action)
         patchBytesUsed += cost
@@ -356,7 +554,7 @@ internal class EditableSessionModel(
             val action = undoStack.removeLast()
             val outcome = applyEdit(action, redo = false)
             if (!outcome.applied) {
-                patchBytesUsed -= actionBytes(action)
+                releaseAction(action)
                 continue
             }
             redoStack.addLast(action)
@@ -370,7 +568,7 @@ internal class EditableSessionModel(
             val action = redoStack.removeLast()
             val outcome = applyEdit(action, redo = true)
             if (!outcome.applied) {
-                patchBytesUsed -= actionBytes(action)
+                releaseAction(action)
                 continue
             }
             undoStack.addLast(action)
@@ -412,11 +610,77 @@ internal class EditableSessionModel(
                     activeFrameIndex = frameIdx
                     val patch = if (redo) action.after else action.before
                     applyPatchToRgba(buf, entry.info.width, entry.info.height, patch)
+                    frames[celStartIndex(action.layerId, frameIdx) ?: frameIdx].celArt.add(action.layerId)
                     selectedLayerId = action.layerId
                     EditOutcome(applied = true, switchedFrame = switched)
                 }
             }
         }
+        is EditAction.LayerOpacity -> {
+            val idx = layerEntries.indexOfFirst { it.info.id == action.layerId }
+            if (idx < 0) {
+                EditOutcome(applied = false, switchedFrame = false)
+            } else {
+                val value = if (redo) action.after else action.before
+                val entry = layerEntries[idx]
+                layerEntries[idx] = entry.copy(info = entry.info.copy(opacity = value))
+                EditOutcome(applied = true, switchedFrame = false)
+            }
+        }
+        is EditAction.LayerStructure -> applyLayerStructure(
+            target = if (redo) action.afterEntries else action.beforeEntries,
+            selectedTarget = if (redo) action.afterSelectedId else action.beforeSelectedId,
+            action = action,
+        )
+    }
+
+    /** Swaps the whole layer list, parking removed pixels in [action] so undo can restore them. */
+    private fun applyLayerStructure(
+        target: List<LayerEntry>,
+        selectedTarget: Int?,
+        action: EditAction.LayerStructure,
+    ): EditOutcome {
+        if (target.isEmpty() || target.size > MAX_LAYERS) return EditOutcome(applied = false, switchedFrame = false)
+        val currentIds = layerEntries.mapTo(LinkedHashSet()) { it.info.id }
+        val targetIds = target.mapTo(LinkedHashSet()) { it.info.id }
+        if (targetIds.size != target.size) return EditOutcome(applied = false, switchedFrame = false)
+        // Detach pixels of layers that leave the document.
+        for (id in currentIds) {
+            if (id in targetIds) continue
+            var base: ByteArray? = null
+            val cels = LinkedHashMap<Int, ByteArray>()
+            val lengths = LinkedHashMap<Int, Int>()
+            val art = LinkedHashSet<Int>()
+            baseLayerPixels.remove(id)?.let { base = it }
+            for (frame in frames) {
+                val buffer = frame.layerBuffers.remove(id) ?: continue
+                cels[frame.id] = buffer
+                frame.celLengths.remove(id)?.let { lengths[frame.id] = it }
+                if (frame.celArt.remove(id)) art.add(frame.id)
+            }
+            val detached = DetachedLayer(base, cels, lengths, art)
+            action.detached[id] = detached
+            detachedBytesUsed += detached.bytes
+        }
+        // Re-attach pixels of layers that return to the document.
+        for (id in targetIds) {
+            if (id in currentIds) continue
+            val detached = action.detached.remove(id) ?: continue
+            detachedBytesUsed -= detached.bytes
+            detached.base?.let { baseLayerPixels[id] = it }
+            for (frame in frames) {
+                val buffer = detached.cels[frame.id] ?: continue
+                frame.layerBuffers[id] = buffer
+                detached.lengths[frame.id]?.let { frame.celLengths[id] = it }
+                if (frame.id in detached.art) frame.celArt.add(id)
+            }
+        }
+        layerEntries.clear()
+        layerEntries.addAll(target)
+        val selected = selectedTarget?.takeIf { id -> layerEntries.any { it.info.id == id } }
+            ?: layerEntries.firstOrNull { it.previewable }?.info?.id
+        selectedLayerId = selected
+        return EditOutcome(applied = true, switchedFrame = false)
     }
 
     // --- Timeline operations ---
@@ -427,7 +691,57 @@ internal class EditableSessionModel(
         labels = frames.map { it.label },
         canUndoTimeline = timelineUndo.isNotEmpty(),
         canRedoTimeline = timelineRedo.isNotEmpty(),
+        cels = celSpansByLayer(),
     )
+
+    /** Exposure spans of every previewable layer, keyed by layer id and ordered by start frame. */
+    fun celSpansByLayer(): Map<Int, List<CelSpan>> {
+        val out = LinkedHashMap<Int, List<CelSpan>>()
+        for (entry in layerEntries) {
+            if (!entry.previewable) continue
+            val spans = ArrayList<CelSpan>()
+            frames.forEachIndexed { index, cell ->
+                if (!cell.layerBuffers.containsKey(entry.info.id)) return@forEachIndexed
+                val length = celLength(cell, entry.info.id).coerceAtMost(frames.size - index)
+                spans.add(CelSpan(entry.info.id, index, length, cell.celArt.contains(entry.info.id)))
+            }
+            if (spans.isNotEmpty()) out[entry.info.id] = spans
+        }
+        return out
+    }
+
+    private fun layerBufferSize(info: LayerInfo): Int =
+        Math.multiplyExact(Math.multiplyExact(info.width, info.height), 4)
+
+    /** Next frame index after [from] that starts its own cel of this layer, or the timeline length. */
+    private fun nextCelStart(layerId: Int, from: Int): Int {
+        for (index in from + 1 until frames.size) {
+            if (frames[index].layerBuffers.containsKey(layerId)) return index
+        }
+        return frames.size
+    }
+
+    /**
+     * Keeps every exposure inside the timeline and inside the gap to the layer's next cel, so cels
+     * never overlap and a span always resolves to exactly one drawing. Lengths of gone buffers drop.
+     */
+    private fun clampCelLengths() {
+        frames.forEachIndexed { index, cell ->
+            for (layerId in cell.layerBuffers.keys.toList()) {
+                if (!cell.celLengths.containsKey(layerId)) cell.celLengths[layerId] = 1
+            }
+            val iterator = cell.celLengths.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (!cell.layerBuffers.containsKey(entry.key)) {
+                    iterator.remove()
+                    continue
+                }
+                val limit = (nextCelStart(entry.key, index) - index).coerceAtLeast(1)
+                entry.value = entry.value.coerceIn(1, limit)
+            }
+        }
+    }
 
     private fun captureTimeline(): TimelineSnapshotInternal = TimelineSnapshotInternal(
         frames = frames.map { cell ->
@@ -435,6 +749,8 @@ internal class EditableSessionModel(
                 id = cell.id,
                 label = cell.label,
                 layerBuffers = cell.layerBuffers.mapValues { (_, bytes) -> bytes.copyOf() },
+                celLengths = LinkedHashMap(cell.celLengths),
+                celArt = LinkedHashSet(cell.celArt),
             )
         },
         activeIndex = activeFrameIndex,
@@ -501,54 +817,52 @@ internal class EditableSessionModel(
         return true
     }
 
-    /** Adds a blank frame after the active frame (transparent pixel buffers for all previewable layers). */
+    /** Adds a blank frame after the active frame: every layer that owns pixels gets an empty cel there. */
     fun addBlankFrame(): Boolean {
         if (frames.size >= MAX_FRAMES) return false
-        val newBuffers = linkedMapOf<Int, ByteArray>()
+        val targets = layerEntries.filter { it.previewable && hasLayerPixelsAnywhere(it.info.id) }
         var extraBytes = 0L
-        for (entry in layerEntries) {
-            if (!entry.previewable) continue
-            if (!baseLayerPixels.containsKey(entry.info.id) && !activeFrame.layerBuffers.containsKey(entry.info.id)) continue
-            val len = Math.multiplyExact(Math.multiplyExact(entry.info.width, entry.info.height), 4)
-            extraBytes += len
-        }
+        for (entry in targets) extraBytes += layerBufferSize(entry.info)
         if (workingBytesUsed() + extraBytes > MAX_WORKING_PIXEL_BYTES) return false
         pushTimelineUndo()
-        for (entry in layerEntries) {
-            if (!entry.previewable) continue
-            if (!baseLayerPixels.containsKey(entry.info.id) && !activeFrame.layerBuffers.containsKey(entry.info.id)) continue
-            val len = entry.info.width * entry.info.height * 4
-            newBuffers[entry.info.id] = ByteArray(len) // clean transparent blank frame
+        val buffers = linkedMapOf<Int, ByteArray>()
+        val lengths = linkedMapOf<Int, Int>()
+        for (entry in targets) {
+            buffers[entry.info.id] = ByteArray(layerBufferSize(entry.info)) // clean transparent blank frame
+            lengths[entry.info.id] = 1
         }
         val id = nextFrameId++
         val insertAt = activeFrameIndex + 1
-        frames.add(insertAt, FrameCell(id, "Frame $id", newBuffers))
+        frames.add(insertAt, FrameCell(id, "Frame $id", buffers, lengths))
         activeFrameIndex = insertAt
+        clampCelLengths()
         return true
     }
 
-    /** Duplicates the active frame (including all drawn layer strokes on it). */
+    /** Duplicates the active frame (including every cel exposed on it) as a new one-frame drawing. */
     fun duplicateActiveFrame(): Boolean {
         if (frames.size >= MAX_FRAMES) return false
-        val source = activeFrame
-        var extraBytes = 0L
-        for (entry in layerEntries) {
-            if (!entry.previewable) continue
-            val srcBytes = source.layerBuffers[entry.info.id] ?: baseLayerPixels[entry.info.id] ?: continue
-            extraBytes += srcBytes.size
+        val source = activeFrameIndex
+        val copies = layerEntries.filter { it.previewable }.mapNotNull { entry ->
+            layerPixelsForFrame(entry.info.id, source)?.let { entry to it }
         }
+        var extraBytes = 0L
+        for ((_, pixels) in copies) extraBytes += pixels.size
         if (workingBytesUsed() + extraBytes > MAX_WORKING_PIXEL_BYTES) return false
         pushTimelineUndo()
-        val copied = linkedMapOf<Int, ByteArray>()
-        for (entry in layerEntries) {
-            if (!entry.previewable) continue
-            val srcBytes = source.layerBuffers[entry.info.id] ?: baseLayerPixels[entry.info.id] ?: continue
-            copied[entry.info.id] = srcBytes.copyOf()
+        val buffers = linkedMapOf<Int, ByteArray>()
+        val lengths = linkedMapOf<Int, Int>()
+        val art = linkedSetOf<Int>()
+        for ((entry, pixels) in copies) {
+            buffers[entry.info.id] = pixels.copyOf()
+            lengths[entry.info.id] = 1
+            if (celHasArt(entry.info.id, source)) art.add(entry.info.id)
         }
         val id = nextFrameId++
-        val insertAt = activeFrameIndex + 1
-        frames.add(insertAt, FrameCell(id, "Frame $id", copied))
+        val insertAt = source + 1
+        frames.add(insertAt, FrameCell(id, "Frame $id", buffers, lengths, art))
         activeFrameIndex = insertAt
+        clampCelLengths()
         return true
     }
 
@@ -557,9 +871,83 @@ internal class EditableSessionModel(
         pushTimelineUndo()
         frames.removeAt(activeFrameIndex)
         if (activeFrameIndex >= frames.size) activeFrameIndex = frames.lastIndex
+        clampCelLengths()
         // If timeline undo could not retain this snapshot (e.g. >32 MiB), prune stale stroke edits immediately.
         if (timelineUndo.isEmpty()) pruneEvictedFrameEdits()
         return true
+    }
+
+    // --- Per-layer cel (exposure sheet) operations ---
+
+    /** Starts a new empty drawing for one layer at [frameIndex]; other tracks are untouched. */
+    fun addCel(layerId: Int, frameIndex: Int = activeFrameIndex): Boolean {
+        if (frameIndex !in frames.indices) return false
+        val entry = layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
+        val cell = frames[frameIndex]
+        if (cell.layerBuffers.containsKey(layerId)) return false
+        val size = layerBufferSize(entry.info)
+        if (workingBytesUsed() + size > MAX_WORKING_PIXEL_BYTES) return false
+        pushTimelineUndo()
+        cell.layerBuffers[layerId] = ByteArray(size)
+        cell.celLengths[layerId] = 1
+        clampCelLengths()
+        return true
+    }
+
+    /**
+     * Inserts a frame right after [frameIndex] that holds a copy of this layer's drawing, leaving the
+     * source cel exposed for its own frame only. Other layers simply stay exposed across the new frame.
+     */
+    fun duplicateCel(layerId: Int, frameIndex: Int = activeFrameIndex): Boolean {
+        layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
+        val start = celStartIndex(layerId, frameIndex) ?: return false
+        val pixels = frames[start].layerBuffers[layerId] ?: return false
+        if (frames.size >= MAX_FRAMES) return false
+        if (workingBytesUsed() + pixels.size > MAX_WORKING_PIXEL_BYTES) return false
+        pushTimelineUndo()
+        val id = nextFrameId++
+        val cell = FrameCell(id, "Frame $id")
+        cell.layerBuffers[layerId] = pixels.copyOf()
+        cell.celLengths[layerId] = 1
+        if (frames[start].celArt.contains(layerId)) cell.celArt.add(layerId)
+        val insertAt = frameIndex + 1
+        frames.add(insertAt, cell)
+        frames[start].celLengths[layerId] = 1
+        activeFrameIndex = insertAt
+        clampCelLengths()
+        return true
+    }
+
+    /** Holds the cel covering [frameIndex] one more frame, never past the next cel of that layer. */
+    fun extendCel(layerId: Int, frameIndex: Int = activeFrameIndex): Boolean {
+        val start = celStartIndex(layerId, frameIndex) ?: return false
+        val cell = frames[start]
+        val current = celLength(cell, layerId)
+        val limit = nextCelStart(layerId, start) - start
+        if (current >= limit) return false
+        pushTimelineUndo()
+        cell.celLengths[layerId] = (current + 1).coerceAtMost(limit)
+        return true
+    }
+
+    /** Removes the cel covering [frameIndex] from the frame that starts it. */
+    fun deleteCel(layerId: Int, frameIndex: Int = activeFrameIndex): Boolean {
+        val start = celStartIndex(layerId, frameIndex) ?: return false
+        pushTimelineUndo()
+        val cell = frames[start]
+        cell.layerBuffers.remove(layerId)
+        cell.celLengths.remove(layerId)
+        cell.celArt.remove(layerId)
+        return true
+    }
+
+    /** Frame indices used as onion-skin references around the active frame (previous, next). */
+    fun onionReferenceFrames(): List<Int> {
+        if (frames.size <= 1) return emptyList()
+        val out = ArrayList<Int>(2)
+        if (activeFrameIndex > 0) out.add(activeFrameIndex - 1)
+        if (activeFrameIndex < frames.lastIndex) out.add(activeFrameIndex + 1)
+        return out
     }
 
     fun undoTimeline(): Boolean {
@@ -617,10 +1005,11 @@ internal class EditableSessionModel(
         for (f in snap.frames) {
             val map = linkedMapOf<Int, ByteArray>()
             f.layerBuffers.forEach { (k, v) -> map[k] = v.copyOf() }
-            frames.add(FrameCell(f.id, f.label, map))
+            frames.add(FrameCell(f.id, f.label, map, LinkedHashMap(f.celLengths), LinkedHashSet(f.celArt)))
         }
         activeFrameIndex = snap.activeIndex.coerceIn(frames.indices)
         nextFrameId = snap.nextFrameId
+        clampCelLengths()
     }
 
     // --- Scene & Export Composition ---

@@ -35,6 +35,11 @@ internal data class LayerPanelState(
     val loaded: Boolean = false,
     val unavailable: Boolean = false,
     val timelineMarker: StaticPreviewTimelineMarker? = null,
+    /**
+     * Layer ids the native PSD reader observed as pass-through folders (feature bit 16).
+     * Kept beside [layers] because the LayerInfo JNI constructor/descriptor is frozen.
+     */
+    val passThrough: Set<Int> = emptySet(),
 ) {
     companion object {
         fun from(state: DesktopLayerState, error: String? = null, unavailable: Boolean = false) =
