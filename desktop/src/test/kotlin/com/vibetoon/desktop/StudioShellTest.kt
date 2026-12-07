@@ -126,7 +126,9 @@ class StudioShellTest {
             RecentProjectsStore.clear(file)
             assertTrue(RecentProjectsStore.load(file).isEmpty())
         } finally {
-            Files.walk(dir).sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            Files.walk(dir).use { stream ->
+                stream.toList().sortedByDescending { it.toString() }.forEach { Files.deleteIfExists(it) }
+            }
         }
     }
 
@@ -139,7 +141,9 @@ class StudioShellTest {
             assertNotNull(RecentProjectsStore.encodeThumbnailBase64(java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_ARGB)))
             assertTrue(RecentProjectsStore.load(file.parent.resolve("missing.tsv")).isEmpty())
         } finally {
-            Files.walk(dir).sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            Files.walk(dir).use { stream ->
+                stream.toList().sortedByDescending { it.toString() }.forEach { Files.deleteIfExists(it) }
+            }
         }
     }
 

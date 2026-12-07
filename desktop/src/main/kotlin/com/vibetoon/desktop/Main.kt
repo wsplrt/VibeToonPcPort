@@ -742,8 +742,8 @@ fun main(args: Array<String>) {
             return when (event.key) {
                 Key.LeftBracket -> { brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true }
                 Key.RightBracket -> { brushDiameter = (brushDiameter * 1.15f).coerceAtMost(MAX_BRUSH_DIAMETER); true }
-                Key.Left -> { stepFrame(-1); true }
-                Key.Right -> { stepFrame(1); true }
+                Key.DirectionLeft -> { stepFrame(-1); true }
+                Key.DirectionRight -> { stepFrame(1); true }
                 Key.Spacebar -> { toggleTimelinePlay(); true }
                 Key.Equals, Key.Plus -> { p?.zoomBy(1.25f); true }
                 Key.Minus -> { p?.zoomBy(1f / 1.25f); true }
