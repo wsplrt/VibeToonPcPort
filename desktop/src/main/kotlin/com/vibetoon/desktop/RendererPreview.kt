@@ -643,6 +643,8 @@ class RendererPreview(
     /** Worker only: uploads all working layers of the active frame to GPU textures and configures scene. */
     private fun syncSessionToHost(model: EditableSessionModel, reloadAllTextures: Boolean) {
         if (reloadAllTextures) {
+            // A full reload can mean new contents (or a brand new session): drop cached onion frames.
+            onionRevision.incrementAndGet()
             NativeSmoke.clearLayers(host)
             uploadedLayerGenerations.clear()
         }

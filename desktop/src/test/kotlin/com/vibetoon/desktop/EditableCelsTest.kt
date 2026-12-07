@@ -173,13 +173,16 @@ class EditableCelsTest {
         assertTrue(model.recordStroke(1, solidPatch(0, 0, 4, 4, 0, 0, 0, 0), solidPatch(0, 0, 4, 4, 200, 0, 0, 255)))
         assertTrue(model.toggleVisibility(1))
         assertEquals(200, red(model.renderExportFrame(0), 2, 2))
+        assertEquals(255, alpha(model.renderExportFrame(0), 2, 2))
         assertTrue(model.setLayerOpacity(0, 0.5f))
         assertEquals(0.5f, model.layers[0].info.opacity, 0.0001f)
-        val dimmed = red(model.renderExportFrame(0), 2, 2)
-        assertTrue(dimmed in 90..110, "expected roughly half of 200, got $dimmed")
+        // Exported frames are premultiplied, so half opacity halves coverage and keeps the colour.
+        val dimmedAlpha = alpha(model.renderExportFrame(0), 2, 2)
+        assertTrue(dimmedAlpha in 120..135, "expected roughly half of 255 coverage, got $dimmedAlpha")
+        assertTrue(red(model.renderExportFrame(0), 2, 2) in 190..205, "colour must survive opacity")
         assertTrue(model.undoEdit() != null)
         assertEquals(1f, model.layers[0].info.opacity, 0.0001f)
-        assertEquals(200, red(model.renderExportFrame(0), 2, 2))
+        assertEquals(255, alpha(model.renderExportFrame(0), 2, 2))
     }
 
     @Test fun passThroughFlagStaysOutsideLayerInfo() {

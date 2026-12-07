@@ -16,9 +16,10 @@ internal const val ONION_ALPHA = 0.38f
 internal const val ONION_MAX_PIXELS = 4L * 1024 * 1024
 
 /**
- * Returns a premultiplied ARGB copy of [src] where every visible pixel is repainted with [tintRgb]
- * and its alpha scaled by [alpha]. Fully transparent pixels stay transparent, and an empty source
- * yields an empty image so callers can skip drawing it.
+ * Returns an ARGB copy of [src] where every visible pixel is repainted with [tintRgb] and its alpha
+ * scaled by [alpha]. Fully transparent pixels stay transparent, and an empty source yields an empty
+ * image so callers can skip drawing it. Pixels are written non-premultiplied; [BufferedImage.setRGB]
+ * premultiplies them for the ARGB_PRE buffer.
  */
 internal fun tintOnionFrame(src: BufferedImage, tintRgb: Int, alpha: Float): BufferedImage {
     val strength = if (alpha.isFinite()) alpha.coerceIn(0f, 1f) else 0f
@@ -36,10 +37,7 @@ internal fun tintOnionFrame(src: BufferedImage, tintRgb: Int, alpha: Float): Buf
         if (sourceAlpha == 0) continue
         val outAlpha = (sourceAlpha * strength).roundToInt().coerceIn(0, 255)
         if (outAlpha == 0) continue
-        target[index] = (outAlpha shl 24) or
-            ((red * outAlpha / 255) shl 16) or
-            ((green * outAlpha / 255) shl 8) or
-            (blue * outAlpha / 255)
+        target[index] = (outAlpha shl 24) or (red shl 16) or (green shl 8) or blue
     }
     out.setRGB(0, 0, width, height, target, 0, width)
     return out
