@@ -528,6 +528,7 @@ fun main(args: Array<String>) {
             }
             MaterialTheme(colors = CatppuccinTheme.colors) {
                 val hasSession = preview?.isInteractiveSession == true
+                val interactiveReady = preview != null && hasSession && !metadataBusy && !timelinePlaying && !layerPanel.unavailable && !layerPanel.selecting
                 val docLabel = preview?.activePsdPath ?: if (hasSession) "Starter canvas (1024×768)" else "Preview shell"
                 Column(Modifier.fillMaxSize().background(MaterialTheme.colors.background)) {
                     Text("VibeToon · $docLabel · Brush / Eraser / Marker · per-layer stroke retention")
@@ -549,7 +550,6 @@ fun main(args: Array<String>) {
                             val result = if (save) chooser.showSaveDialog(null) else chooser.showOpenDialog(null)
                             return if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
                         }
-                        val interactiveReady = preview != null && hasSession && !metadataBusy && !timelinePlaying && !layerPanel.unavailable && !layerPanel.selecting
                         val toolbarEnabled = interactiveReady && layerPanel.loaded
                         EditorToolbar(
                             tool = tool,

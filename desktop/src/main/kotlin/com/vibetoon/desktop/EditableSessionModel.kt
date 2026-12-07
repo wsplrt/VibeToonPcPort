@@ -243,8 +243,9 @@ internal class EditableSessionModel(
 
     fun recordStroke(layerId: Int, before: StrokePatchHistory.Patch, after: StrokePatchHistory.Patch): Boolean {
         val entry = layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
-        val cost = StrokePatchHistory.entryBytes(before, after)
+        val cost = patchPairBytes(before, after)
         if (cost <= 0 || cost > MAX_PATCH_HISTORY_BYTES) return false
+        if (before.x.toLong() + before.width > entry.info.width || before.y.toLong() + before.height > entry.info.height) return false
         val pixels = ensureMutableFrameLayerBuffer(activeFrameIndex, entry.info) ?: return false
         applyPatchToRgba(pixels, entry.info.width, entry.info.height, after)
         pushEdit(EditAction.Stroke(activeFrame.id, layerId, before, after))
@@ -263,7 +264,7 @@ internal class EditableSessionModel(
     }
 
     private fun actionBytes(action: EditAction): Int = when (action) {
-        is EditAction.Stroke -> StrokePatchHistory.entryBytes(action.before, action.after)
+        is EditAction.Stroke -> patchPairBytes(action.before, action.after).coerceAtLeast(0)
         else -> 0
     }
 
