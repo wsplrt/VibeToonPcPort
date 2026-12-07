@@ -83,7 +83,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_configur
     jintArray opsArray, jfloatArray paramsArray, jint itemCount,
     jint activeLayerId, jint activeWidth, jint activeHeight) {
     auto* host = from(handle); if (!host) { fail(env, "null host"); return; }
-    if (itemCount < 0 || itemCount > 512) { fail(env, "invalid scene item count"); return; }
+    if (itemCount < 0 || itemCount > 1024) { fail(env, "invalid scene item count"); return; }
     std::vector<jint> ops;
     std::vector<jfloat> params;
     if (itemCount > 0) {
@@ -138,6 +138,40 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_vibetoon_desktop_NativeSmoke_re
         if (out && !pixels.empty()) env->SetByteArrayRegion(out, 0, static_cast<jsize>(pixels.size()), reinterpret_cast<const jbyte*>(pixels.data()));
         return out;
     } catch (const std::exception& e) { fail(env, e.what()); return nullptr; }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setPaintStyle(
+    JNIEnv* env, jobject, jlong handle, jfloat r, jfloat g, jfloat b, jfloat opacity, jboolean alphaLock) {
+    auto* host = from(handle); if (!host) { fail(env, "null host"); return; }
+    try {
+        std::string error;
+        if (!host->setPaintStyle(r, g, b, opacity, alphaLock == JNI_TRUE, error)) fail(env, error);
+    } catch (const std::exception& e) { fail(env, e.what()); }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setCameraView(
+    JNIEnv* env, jobject, jlong handle, jfloat zoom, jfloat panX, jfloat panY, jfloat rotDeg, jboolean flipX, jboolean flipY) {
+    auto* host = from(handle); if (!host) { fail(env, "null host"); return; }
+    try {
+        std::string error;
+        if (!host->setCameraView(zoom, panX, panY, rotDeg, flipX == JNI_TRUE, flipY == JNI_TRUE, error)) fail(env, error);
+    } catch (const std::exception& e) { fail(env, e.what()); }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setCanvasBackground(
+    JNIEnv* env, jobject, jlong handle, jfloat r, jfloat g, jfloat b, jfloat a) {
+    auto* host = from(handle); if (!host) { fail(env, "null host"); return; }
+    try {
+        std::string error;
+        if (!host->setCanvasBackground(r, g, b, a, error)) fail(env, error);
+    } catch (const std::exception& e) { fail(env, e.what()); }
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_vibetoon_desktop_NativeSmoke_sampleScreenPixel(
+    JNIEnv* env, jobject, jlong handle, jint x, jint y) {
+    auto* host = from(handle); if (!host) { fail(env, "null host"); return 0; }
+    try {
+        std::string error;
+        const int color = host->sampleScreenPixel(x, y, error);
+        if (!error.empty()) fail(env, error);
+        return color;
+    } catch (const std::exception& e) { fail(env, e.what()); return 0; }
 }
 extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_closeHost(JNIEnv* env, jobject, jlong handle) {
     auto* host = from(handle); if (!host) return;

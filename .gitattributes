@@ -2,3 +2,5 @@
 /desktop/src/main/resources/assets/** -text
 # Keep copied upstream license/notice texts byte-identical as well.
 /desktop/src/main/resources/licenses/** -text
+# Keep application icon binaries byte-identical across platforms.
+/desktop/src/main/resources/icons/** binary

@@ -27,6 +27,19 @@ import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.math.ceil
 
+/** Immutable brush colour state handed to the native paint pipeline for each stroke. */
+internal data class PaintStyle(val r: Float, val g: Float, val b: Float, val opacity: Float, val alphaLock: Boolean)
+
+/** View transform mirrored between the native camera and the desktop input mapping. */
+internal data class CameraState(
+    val zoom: Float,
+    val panX: Float,
+    val panY: Float,
+    val rotationDeg: Float,
+    val flipX: Boolean,
+    val flipY: Boolean,
+)
+
 /** EGL is owned by a single worker. All scheduling and image presentation use the EDT. */
 class RendererPreview(
     private val triangle: Boolean = false,
@@ -44,6 +57,24 @@ class RendererPreview(
     @Volatile var activePsdPath: String? = initialPsdPath
         private set
     private var tool = StrokeTool.BRUSH // EDT only
+    private var studioTool = StudioTool.BRUSH // EDT only: pick/pan/zoom never open a stroke
+    @Volatile private var paintStyle = PaintStyle(0.10f, 0.10f, 0.12f, 1f, false)
+    @Volatile private var brushRadius = 5f
+    private val stabilizer = StrokeStabilizer() // EDT only
+    @Volatile private var stabilizerEnabled = false
+    @Volatile private var stabilizerStrength = 0.65f
+    @Volatile private var cameraZoom = 1f
+    @Volatile private var cameraPanX = 0f
+    @Volatile private var cameraPanY = 0f
+    @Volatile private var cameraRotationDeg = 0f
+    @Volatile private var cameraFlipX = false
+    @Volatile private var cameraFlipY = false
+    @Volatile private var cameraDirty = false
+    private var panAnchor: Pair<Int, Int>? = null
+    private var panStartX = 0f
+    private var panStartY = 0f
+    internal var onColorPicked: ((Int) -> Unit)? = null // EDT only
+    internal var onCameraChanged: ((CameraState) -> Unit)? = null // EDT only
     private var operationLocked = false // EDT: metadata/export must not race with input
     @Volatile private var operationEpoch = 0L // native callback producer may be off-EDT
     private var mouseDown = false // one active mouse, touch, or pen stroke (EDT)
@@ -117,7 +148,8 @@ class RendererPreview(
         get() = !triangle && (activePsdPath != null || enableStarterCanvas || latestTimelineSnapshot != null)
 
     init {
-        background = awtColor("BackgroundNormal")
+        // Neutral graphite behind the GL framebuffer so the canvas never shows a tinted window.
+        background = Color(0x23, 0x23, 0x23)
         layout = BorderLayout()
         canvas.background = background
         add(canvas, BorderLayout.CENTER)
@@ -132,7 +164,20 @@ class RendererPreview(
         val mouse = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 if (e.button != MouseEvent.BUTTON1 || closed || failed || recovering || operationLocked || !isInteractiveSession ||
-                    mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting || !activeLayerIsVisible) return
+                    mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting) return
+                when (studioTool) {
+                    StudioTool.EYEDROPPER -> { pickColorAt(e.x, e.y); return }
+                    StudioTool.ZOOM -> { zoomBy(if (e.isAltDown || e.isShiftDown) 1f / 1.25f else 1.25f); return }
+                    StudioTool.HAND -> {
+                        panAnchor = e.x to e.y
+                        panStartX = cameraPanX
+                        panStartY = cameraPanY
+                        canvas.cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.MOVE_CURSOR)
+                        return
+                    }
+                    else -> Unit
+                }
+                if (!activeLayerIsVisible) return
                 val point = pointForMouse(e) ?: return
                 val layer = inputPreviewLayer(latestLayerPanel) ?: return
                 if (point.first < 0f || point.second < 0f || point.first >= layer.width || point.second >= layer.height) return
@@ -142,12 +187,28 @@ class RendererPreview(
                 queueInput(PenPhase.DOWN, point)
             }
             override fun mouseDragged(e: MouseEvent) {
+                if (studioTool == StudioTool.HAND) {
+                    val anchor = panAnchor ?: return
+                    val image = frame ?: return
+                    val compW = canvas.width.takeIf { it > 0 } ?: width
+                    val compH = canvas.height.takeIf { it > 0 } ?: height
+                    if (compW <= 0 || compH <= 0) return
+                    val dx = (e.x - anchor.first).toFloat() * image.width / compW
+                    val dy = (e.y - anchor.second).toFloat() * image.height / compH
+                    setPan(panStartX + dx, panStartY + dy)
+                    return
+                }
                 if (!mouseDown || activeKind != PointerKind.MOUSE) return
                 val point = pointForMouse(e) ?: return cancelMouseStroke()
                 lastPoint = point
                 if (queuedPenEvents >= 128) cancelMouseStroke() else queueInput(PenPhase.MOVE, point)
             }
             override fun mouseReleased(e: MouseEvent) {
+                if (panAnchor != null) {
+                    panAnchor = null
+                    canvas.cursor = java.awt.Cursor.getDefaultCursor()
+                    return
+                }
                 if (!mouseDown || activeKind != PointerKind.MOUSE || e.button != MouseEvent.BUTTON1) return
                 mouseDown = false; finishingStroke = true
                 queueInput(PenPhase.UP, pointForMouse(e) ?: lastPoint)
@@ -259,24 +320,86 @@ class RendererPreview(
         }
     }
 
-    /** Compute screen client coordinates corresponding to the center of the currently selected layer. */
-    internal fun activeLayerScreenCenter(): Pair<Int, Int>? {
-        val info = inputPreviewLayer(latestLayerPanel) ?: return null
+    /** Canvas geometry shared by the input mapping and the on-screen cursor. */
+    private data class CanvasGeometry(
+        val imageWidth: Int,
+        val imageHeight: Int,
+        val canvasWidth: Int,
+        val canvasHeight: Int,
+        val layerOffsetX: Int,
+        val layerOffsetY: Int,
+        val componentWidth: Int,
+        val componentHeight: Int,
+    )
+
+    private fun canvasGeometry(info: LayerInfo): CanvasGeometry? {
         val image = frame ?: return null
         val compW = canvas.width.takeIf { it > 0 } ?: width
         val compH = canvas.height.takeIf { it > 0 } ?: height
         if (compW <= 0 || compH <= 0) return null
-        val cw = if (compositeSession) activeCanvasWidth else info.width
-        val ch = if (compositeSession) activeCanvasHeight else info.height
-        val fit = 0.95 * kotlin.math.min(image.width.toDouble() / cw, image.height.toDouble() / ch)
-        val ox = (image.width - cw * fit) * 0.5
-        val oy = (image.height - ch * fit) * 0.5
-        val lx = (if (compositeSession) activeLayerOffsetX else 0) + info.width * 0.5
-        val ly = (if (compositeSession) activeLayerOffsetY else 0) + info.height * 0.5
-        val frameX = ox + lx * fit
-        val frameY = oy + ly * fit
-        val sx = (frameX * compW / image.width).toInt().coerceIn(0, compW - 1)
-        val sy = (frameY * compH / image.height).toInt().coerceIn(0, compH - 1)
+        return CanvasGeometry(
+            imageWidth = image.width,
+            imageHeight = image.height,
+            canvasWidth = if (compositeSession) activeCanvasWidth else info.width,
+            canvasHeight = if (compositeSession) activeCanvasHeight else info.height,
+            layerOffsetX = if (compositeSession) activeLayerOffsetX else 0,
+            layerOffsetY = if (compositeSession) activeLayerOffsetY else 0,
+            componentWidth = compW,
+            componentHeight = compH,
+        )
+    }
+
+    /** Canvas point -> renderer pixels, mirroring Renderer::viewAffine including zoom/pan/rotation/flip. */
+    private fun canvasToFrame(geometry: CanvasGeometry, canvasX: Float, canvasY: Float): Pair<Float, Float> {
+        val fit = 0.95 * kotlin.math.min(
+            geometry.imageWidth.toDouble() / geometry.canvasWidth,
+            geometry.imageHeight.toDouble() / geometry.canvasHeight,
+        )
+        val originX = (geometry.imageWidth - geometry.canvasWidth * fit) * 0.5
+        val originY = (geometry.imageHeight - geometry.canvasHeight * fit) * 0.5
+        val centerX = geometry.imageWidth * 0.5
+        val centerY = geometry.imageHeight * 0.5
+        val theta = cameraRotationDeg.toDouble() * 0.017453292519943295
+        val c = kotlin.math.cos(theta)
+        val s = kotlin.math.sin(theta)
+        val sfx = if (cameraFlipX) -1.0 else 1.0
+        val sfy = if (cameraFlipY) -1.0 else 1.0
+        val a00 = c * sfx
+        val a01 = -s * sfy
+        val a10 = s * sfx
+        val a11 = c * sfy
+        val ex = originX - centerX
+        val ey = originY - centerY
+        val tx = centerX + cameraZoom.toDouble() * (a00 * ex + a01 * ey) + cameraPanX.toDouble()
+        val ty = centerY + cameraZoom.toDouble() * (a10 * ex + a11 * ey) + cameraPanY.toDouble()
+        val k = cameraZoom.toDouble() * fit
+        val frameX = k * (a00 * canvasX + a01 * canvasY) + tx
+        val frameY = k * (a10 * canvasX + a11 * canvasY) + ty
+        return frameX.toFloat() to frameY.toFloat()
+    }
+
+    /** Component (Swing) point -> layer-local pixels for the current camera and layer offsets. */
+    private fun componentToLayer(componentX: Float, componentY: Float, info: LayerInfo): Pair<Float, Float>? {
+        val geometry = canvasGeometry(info) ?: return null
+        return previewCameraLayerPoint(
+            componentX, componentY, geometry.componentWidth, geometry.componentHeight,
+            geometry.imageWidth, geometry.imageHeight,
+            geometry.canvasWidth, geometry.canvasHeight, geometry.layerOffsetX, geometry.layerOffsetY,
+            cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY,
+        )
+    }
+
+    /** Compute screen client coordinates corresponding to the center of the currently selected layer. */
+    internal fun activeLayerScreenCenter(): Pair<Int, Int>? {
+        val info = inputPreviewLayer(latestLayerPanel) ?: return null
+        val geometry = canvasGeometry(info) ?: return null
+        val canvasX = geometry.layerOffsetX + info.width * 0.5f
+        val canvasY = geometry.layerOffsetY + info.height * 0.5f
+        val (frameX, frameY) = canvasToFrame(geometry, canvasX, canvasY)
+        val sx = (frameX * geometry.componentWidth / geometry.imageWidth).toInt()
+            .coerceIn(0, geometry.componentWidth - 1)
+        val sy = (frameY * geometry.componentHeight / geometry.imageHeight).toInt()
+            .coerceIn(0, geometry.componentHeight - 1)
         return sx to sy
     }
 
@@ -286,27 +409,150 @@ class RendererPreview(
         tool = value
     }
 
-    private fun pointFromNormalized(nx: Float, ny: Float, info: LayerInfo): Pair<Float, Float>? {
-        val image = frame ?: return null
+    /** Painting/pick/pan/zoom mode chosen in the left tool dock. */
+    internal fun setStudioTool(value: StudioTool) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (mouseDown) cancelMouseStroke()
+        studioTool = value
+        value.strokeTool?.let { tool = it }
+        panAnchor = null
+        canvas.cursor = when (value) {
+            StudioTool.EYEDROPPER -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.CROSSHAIR_CURSOR)
+            StudioTool.ZOOM -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
+            StudioTool.HAND -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.MOVE_CURSOR)
+            else -> java.awt.Cursor.getDefaultCursor()
+        }
+    }
+
+    /** Colour/opacity/alpha-lock for the next stroke; applied on the GL thread before paintBegin. */
+    internal fun setPaintStyle(color: StudioColor, opacity: Float, alphaLock: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!color.redFloat.isFinite() || !color.greenFloat.isFinite() || !color.blueFloat.isFinite() || !opacity.isFinite()) return
+        paintStyle = PaintStyle(
+            color.redFloat.coerceIn(0f, 1f),
+            color.greenFloat.coerceIn(0f, 1f),
+            color.blueFloat.coerceIn(0f, 1f),
+            opacity.coerceIn(0.01f, 1f),
+            alphaLock,
+        )
+    }
+
+    /** Brush size in layer pixels (diameter); the stroke pipeline receives a radius. */
+    internal fun setBrushDiameter(diameter: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        brushRadius = brushRadiusForDiameter(diameter)
+    }
+
+    /** Live document canvas size, or null while no interactive session exists. */
+    internal fun canvasSize(): Pair<Int, Int>? =
+        if (isInteractiveSession && activeCanvasWidth > 0 && activeCanvasHeight > 0) {
+            activeCanvasWidth to activeCanvasHeight
+        } else null
+
+    /** Forward-only stroke stabilizer; committed stamps are never altered retroactively. */
+    internal fun setStabilizer(enabled: Boolean, strength: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        stabilizerEnabled = enabled
+        if (strength.isFinite()) stabilizerStrength = strength.coerceIn(0f, 1f)
+        if (!enabled) stabilizer.reset()
+    }
+
+    private fun stabilized(phase: PenPhase, point: Pair<Float, Float>): Pair<Float, Float> = when (phase) {
+        PenPhase.DOWN -> stabilizer.begin(point.first, point.second)
+        PenPhase.MOVE -> stabilizer.filterMove(point.first, point.second, stabilizerEnabled, stabilizerStrength)
+        PenPhase.UP -> stabilizer.finish(point.first, point.second, stabilizerEnabled, stabilizerStrength)
+        PenPhase.CANCEL -> { stabilizer.reset(); point }
+    }
+
+    internal fun cameraState(): CameraState =
+        CameraState(cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY)
+
+    private fun publishCamera() {
+        onCameraChanged?.invoke(cameraState())
+    }
+
+    internal fun setCameraZoom(zoom: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        cameraZoom = clampZoom(zoom)
+        cameraDirty = true
+        publishCamera()
+        if (!mouseDown) invalidateFrame()
+    }
+
+    internal fun zoomBy(factor: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!factor.isFinite() || factor <= 0f) return
+        setCameraZoom(cameraZoom * factor)
+    }
+
+    private fun setPan(panX: Float, panY: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!panX.isFinite() || !panY.isFinite()) return
+        cameraPanX = panX.coerceIn(-1_000_000f, 1_000_000f)
+        cameraPanY = panY.coerceIn(-1_000_000f, 1_000_000f)
+        cameraDirty = true
+        publishCamera()
+        invalidateFrame()
+    }
+
+    internal fun rotateCameraBy(deltaDegrees: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!deltaDegrees.isFinite()) return
+        cameraRotationDeg = ((cameraRotationDeg + deltaDegrees) % 360f + 360f) % 360f
+        cameraDirty = true
+        publishCamera()
+        if (!mouseDown) invalidateFrame()
+    }
+
+    internal fun setCameraFlip(flipX: Boolean, flipY: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        cameraFlipX = flipX
+        cameraFlipY = flipY
+        cameraDirty = true
+        publishCamera()
+        if (!mouseDown) invalidateFrame()
+    }
+
+    internal fun resetCamera() {
+        check(SwingUtilities.isEventDispatchThread())
+        cameraZoom = 1f
+        cameraPanX = 0f
+        cameraPanY = 0f
+        cameraRotationDeg = 0f
+        cameraFlipX = false
+        cameraFlipY = false
+        cameraDirty = true
+        publishCamera()
+        if (!mouseDown) invalidateFrame()
+    }
+
+    /** Eyedropper: reads one rendered pixel and reports 0xAARRGGBB back on the EDT. */
+    private fun pickColorAt(componentX: Int, componentY: Int) {
+        val image = frame ?: return
         val compW = canvas.width.takeIf { it > 0 } ?: width
         val compH = canvas.height.takeIf { it > 0 } ?: height
-        val cw = if (compositeSession) activeCanvasWidth else info.width
-        val ch = if (compositeSession) activeCanvasHeight else info.height
-        val ox = if (compositeSession) activeLayerOffsetX else 0
-        val oy = if (compositeSession) activeLayerOffsetY else 0
-        return previewCanvasLayerPoint(nx * compW, ny * compH, compW, compH, image.width, image.height, cw, ch, ox, oy)
+        if (compW <= 0 || compH <= 0) return
+        val px = (componentX.toLong() * image.width / compW).toInt().coerceIn(0, image.width - 1)
+        val py = (componentY.toLong() * image.height / compH).toInt().coerceIn(0, image.height - 1)
+        worker.execute {
+            try {
+                if (host == 0L) return@execute
+                val argb = NativeSmoke.sampleScreenPixel(host, px, py)
+                SwingUtilities.invokeLater { if (!closed) onColorPicked?.invoke(argb) }
+            } catch (_: Throwable) {
+                // Picking is best-effort: a lost context is reported by the render loop.
+            }
+        }
+    }
+
+    private fun pointFromNormalized(nx: Float, ny: Float, info: LayerInfo): Pair<Float, Float>? {
+        val geometry = canvasGeometry(info) ?: return null
+        return componentToLayer(nx * geometry.componentWidth, ny * geometry.componentHeight, info)
     }
 
     private fun pointForMouse(e: MouseEvent): Pair<Float, Float>? {
-        val image = frame ?: return null
         val info = inputPreviewLayer(latestLayerPanel) ?: return null
-        val compW = canvas.width.takeIf { it > 0 } ?: width
-        val compH = canvas.height.takeIf { it > 0 } ?: height
-        val cw = if (compositeSession) activeCanvasWidth else info.width
-        val ch = if (compositeSession) activeCanvasHeight else info.height
-        val ox = if (compositeSession) activeLayerOffsetX else 0
-        val oy = if (compositeSession) activeLayerOffsetY else 0
-        return previewCanvasLayerPoint(e.x.toFloat(), e.y.toFloat(), compW, compH, image.width, image.height, cw, ch, ox, oy)
+        return componentToLayer(e.x.toFloat(), e.y.toFloat(), info)
     }
 
     private fun cancelMouseStroke() {
@@ -315,12 +561,13 @@ class RendererPreview(
         queueInput(PenPhase.CANCEL, lastPoint)
     }
 
-    private fun queueInput(phase: PenPhase, point: Pair<Float, Float>) {
+    private fun queueInput(phase: PenPhase, rawPoint: Pair<Float, Float>) {
+        val point = stabilized(phase, rawPoint)
         val event = PenEvent(
             phase, activeId, activeKind, strokeTool,
             point.first.coerceIn(-1_000_000f, 1_000_000f),
             point.second.coerceIn(-1_000_000f, 1_000_000f),
-            lastPressure, lastTiltX, lastTiltY, 5f,
+            lastPressure, lastTiltX, lastTiltY, brushRadius,
         )
         queuedPenEvents++
         val epoch = recoveryEpoch
@@ -331,6 +578,10 @@ class RendererPreview(
                 if (!workerTerminalFailure && epoch == recoveryEpoch) {
                     if (phase == PenPhase.DOWN) workerStrokeFailed = false
                     if (!workerStrokeFailed) {
+                        if (phase == PenPhase.DOWN) {
+                            val style = paintStyle
+                            NativeSmoke.setPaintStyle(host, style.r, style.g, style.b, style.opacity, style.alphaLock)
+                        }
                         event.send(host)
                         if (phase == PenPhase.UP) { recordStrokePatch(); publishStrokeAvailability() }
                     }
@@ -854,9 +1105,14 @@ class RendererPreview(
                         publishLayers(LayerPanelState.from(layerState))
                         publishStrokeAvailability()
                     }
+                    cameraDirty = true
                 } else if (hostWidth != pixelWidth || hostHeight != pixelHeight) {
                     NativeSmoke.resizeHost(host, pixelWidth, pixelHeight)
                     hostWidth = pixelWidth; hostHeight = pixelHeight
+                }
+                if (cameraDirty) {
+                    NativeSmoke.setCameraView(host, cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY)
+                    cameraDirty = false
                 }
                 val data = if (triangle) NativeSmoke.renderTriangleHost(host, angle) else NativeSmoke.renderHost(host)
                 check(data.size == pixelWidth * pixelHeight + 1) { "Invalid JNI frame length" }

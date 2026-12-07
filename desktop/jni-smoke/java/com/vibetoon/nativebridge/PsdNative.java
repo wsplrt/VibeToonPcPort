@@ -7,5 +7,6 @@ public final class PsdNative {
     public native int nativeGetLayerFeatures(long handle, int index);
     public native LayerInfo nativeGetLayerInfo(long handle, int index);
     public native int nativeDecodeLayer(long handle, int index, ByteBuffer buffer, int stride);
+    public native int[] nativeDecodeLayerScaled(long handle, int index, float scale, int maxTex, ByteBuffer outRgba);
     public native void nativeClose(long handle);
 }

@@ -15,6 +15,10 @@ public final class NativeSmoke {
     public native void dropLayers(long host, int[] ids);
     public native void clearLayers(long host);
     public native byte[] readLayerPixels(long host, int layerId);
+    public native void setPaintStyle(long host, float r, float g, float b, float opacity, boolean alphaLock);
+    public native void setCameraView(long host, float zoom, float panX, float panY, float rotDeg, boolean flipX, boolean flipY);
+    public native void setCanvasBackground(long host, float r, float g, float b, float a);
+    public native int sampleScreenPixel(long host, int x, int y);
     public native void resizeHost(long host, int width, int height);
     public native int[] renderHost(long host);
     public native void penEvent(long host, int phase, int pointerId, int pointerType, int tool, float x, float y, float pressure, float tiltX, float tiltY, float radius);

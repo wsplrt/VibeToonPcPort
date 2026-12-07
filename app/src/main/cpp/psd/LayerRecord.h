@@ -22,6 +22,7 @@ struct LayerRecord {
     bool hasUserMask = false;
     bool hasVectorMask = false;
     bool hasSmartObject = false;
+    bool isPassThrough = false;
 };
 
 struct ReadResult {

@@ -33,6 +33,10 @@ object NativeSmoke {
     external fun dropLayers(host: Long, ids: IntArray)
     external fun clearLayers(host: Long)
     external fun readLayerPixels(host: Long, layerId: Int): ByteArray
+    external fun setPaintStyle(host: Long, r: Float, g: Float, b: Float, opacity: Float, alphaLock: Boolean)
+    external fun setCameraView(host: Long, zoom: Float, panX: Float, panY: Float, rotDeg: Float, flipX: Boolean, flipY: Boolean)
+    external fun setCanvasBackground(host: Long, r: Float, g: Float, b: Float, a: Float)
+    external fun sampleScreenPixel(host: Long, x: Int, y: Int): Int
     external fun resizeHost(host: Long, width: Int, height: Int)
     external fun renderHost(host: Long): IntArray
     external fun penEvent(host: Long, phase: Int, pointerId: Int, pointerType: Int, tool: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float, radius: Float)

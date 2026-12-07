@@ -1,15 +1,35 @@
 package com.vibetoon.desktop
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -17,7 +37,8 @@ import com.vibetoon.desktop.export.ExportFormat
 import com.vibetoon.desktop.export.ExportResult
 import com.vibetoon.desktop.export.exportCli
 import com.vibetoon.desktop.export.exportTimeline
-import com.vibetoon.desktop.theme.CatppuccinTheme
+import com.vibetoon.desktop.theme.StudioPalette
+import com.vibetoon.desktop.theme.StudioTheme
 import com.vibetoon.domain.project.SessionStateFile
 import java.nio.file.Files
 import java.nio.file.Path
@@ -59,10 +80,11 @@ fun main(args: Array<String>) {
             if (startup.isSuccess) RendererPreview(triangle, initialPsdPath, layerIndex, enableStarterCanvas = enableStarter)
             else null
         }
-        val state = rememberWindowState(width = 960.dp, height = 680.dp)
-        var playing by remember { mutableStateOf(true) }
+        val state = rememberWindowState(width = 1280.dp, height = 820.dp)
         var timelinePlaying by remember { mutableStateOf(false) }
         var exportFps by remember { mutableIntStateOf(10) }
+        // Playback options are declared before the playback effect that reads them.
+        var loopPlayback by remember { mutableStateOf(true) }
 
         if (smoke) {
             LaunchedEffect(preview) {
@@ -465,7 +487,7 @@ fun main(args: Array<String>) {
         }
 
         // Timeline preview playback loop
-        LaunchedEffect(preview, timelinePlaying, exportFps) {
+        LaunchedEffect(preview, timelinePlaying, exportFps, loopPlayback) {
             if (!timelinePlaying || preview == null || triangle) return@LaunchedEffect
             val delayMs = (1000L / exportFps.coerceIn(1, 60)).coerceAtLeast(16L)
             while (timelinePlaying) {
@@ -475,11 +497,266 @@ fun main(args: Array<String>) {
                     timelinePlaying = false
                     break
                 }
-                if (!preview.strokePending() && !preview.latestLayerPanel.selecting) {
-                    SwingUtilities.invokeLater {
-                        preview.applyTimelineAction(RendererPreview.WorkingTimelineAction.NEXT_WRAP)
-                    }
+                if (!loopPlayback && snap.activeIndex >= snap.frameCount - 1) {
+                    timelinePlaying = false
+                    break
                 }
+                if (!preview.strokePending() && !preview.latestLayerPanel.selecting) {
+                    val action = if (loopPlayback) RendererPreview.WorkingTimelineAction.NEXT_WRAP
+                    else RendererPreview.WorkingTimelineAction.NEXT
+                    SwingUtilities.invokeLater { preview.applyTimelineAction(action) }
+                }
+            }
+        }
+
+        // --- Studio UI state lives above the window so the global shortcut handler can see it ---
+        var tool by remember { mutableStateOf(StrokeTool.BRUSH) }
+        val toolHistory = remember(preview) { ToolSessionHistory() }
+        var timelineSnap by remember(preview) { mutableStateOf<EditableSessionModel.TimelineSnapshot?>(null) }
+        var historyVersion by remember(preview) { mutableIntStateOf(0) }
+        var panelRevision by remember(preview) { mutableLongStateOf(0L) }
+        var metadataMessage by remember(preview) { mutableStateOf<String?>(null) }
+        var metadataBusy by remember(preview) { mutableStateOf(false) }
+        var strokeUndo by remember(preview) { mutableStateOf(false) }
+        var strokeRedo by remember(preview) { mutableStateOf(false) }
+        var layerPanel by remember(preview) {
+            mutableStateOf(
+                if (preview == null) LayerPanelState(error = "Native startup failed", unavailable = true) else LayerPanelState()
+            )
+        }
+        val sessionScope = rememberCoroutineScope()
+
+        var studioTool by remember { mutableStateOf(StudioTool.BRUSH) }
+        var color by remember { mutableStateOf(StudioColor.DEFAULT_INK) }
+        var recentColors by remember { mutableStateOf(listOf(0xFF18181C.toInt(), 0xFFE63434.toInt())) }
+        var brushDiameter by remember { mutableStateOf(16f) }
+        var strokeOpacity by remember { mutableStateOf(1f) }
+        var alphaLock by remember { mutableStateOf(false) }
+        var stabilizerEnabled by remember { mutableStateOf(false) }
+        var smoothingAmount by remember { mutableStateOf(0.65f) }
+        var camera by remember { mutableStateOf(CameraState(1f, 0f, 0f, 0f, false, false)) }
+        var onionSkin by remember { mutableStateOf(true) }
+        var sceneName by remember { mutableStateOf("Scene 1") }
+        var collapsedGroups by remember { mutableStateOf(setOf<Int>()) }
+        var showStart by remember { mutableStateOf(!smoke && !triangle && initialPsdPath == null) }
+        var newProjectOpen by remember { mutableStateOf(false) }
+        var showShortcuts by remember { mutableStateOf(false) }
+        var textEditing by remember { mutableStateOf(false) }
+        var projectName by remember { mutableStateOf("Без названия") }
+        var projectConfig by remember { mutableStateOf(NewProjectConfig()) }
+        var recentProjects by remember {
+            mutableStateOf(runCatching { RecentProjectsStore.load() }.getOrDefault(emptyList<RecentProjectEntry>()))
+        }
+        var pendingProject by remember { mutableStateOf<NewProjectConfig?>(null) }
+        var pendingPsdOpen by remember { mutableStateOf<String?>(null) }
+        var pendingRecentPath by remember { mutableStateOf<String?>(null) }
+        var pendingRecentTitle by remember { mutableStateOf<String?>(null) }
+
+        fun editorReady(): Boolean {
+            val p = preview ?: return false
+            return p.isInteractiveSession && !p.strokePending() && !p.latestLayerPanel.selecting && !metadataBusy
+        }
+
+        fun selectTool(chosen: StudioTool) {
+            studioTool = chosen
+            preview?.setStudioTool(chosen)
+            chosen.strokeTool?.let { preview?.setTool(it); tool = it }
+        }
+
+        fun stepFrame(delta: Int) {
+            val p = preview ?: return
+            if (!editorReady() || timelinePlaying) return
+            p.applyTimelineAction(
+                if (delta < 0) RendererPreview.WorkingTimelineAction.PREVIOUS
+                else RendererPreview.WorkingTimelineAction.NEXT,
+            )
+        }
+
+        fun toggleTimelinePlay() {
+            val p = preview ?: return
+            if (timelinePlaying) timelinePlaying = false
+            else if (editorReady() && (p.latestTimelineSnapshot?.frameCount ?: 0) > 1) timelinePlaying = true
+        }
+
+        fun startNewProject(config: NewProjectConfig) {
+            val validated = config.validated()
+            projectConfig = validated
+            projectName = validated.name
+            newProjectOpen = false
+            showStart = false
+            pendingProject = validated
+            pendingPsdOpen = null
+        }
+
+        fun choosePsd() {
+            val p = preview ?: return
+            if (metadataBusy || p.strokePending()) return
+            timelinePlaying = false
+            val chooser = JFileChooser().apply {
+                dialogTitle = "Open PSD document"
+                fileFilter = FileNameExtensionFilter("Photoshop PSD (*.psd)", "psd")
+            }
+            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                pendingPsdOpen = chooser.selectedFile.absolutePath
+                pendingRecentPath = chooser.selectedFile.absolutePath
+                pendingRecentTitle = chooser.selectedFile.name
+                showStart = false
+            }
+        }
+
+        fun openRecent(entry: RecentProjectEntry) {
+            pendingPsdOpen = entry.path
+            pendingRecentPath = entry.path
+            pendingRecentTitle = entry.title
+            showStart = false
+        }
+
+        fun chooseMetadata(save: Boolean): Path? {
+            val chooser = JFileChooser().apply {
+                dialogTitle = if (save) "Save metadata to a private trusted folder (new file)"
+                else "Load metadata from a private trusted folder"
+            }
+            val result = if (save) chooser.showSaveDialog(null) else chooser.showOpenDialog(null)
+            return if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
+        }
+
+        fun currentSessionReady(): Boolean {
+            val p = preview ?: return false
+            if (p.strokePending() || timelinePlaying) return false
+            toolHistory.sync(p.currentDocumentId, p.latestLayerPanel, tool)
+            historyVersion++
+            return toolHistory.snapshot() != null
+        }
+
+        fun saveMetadata() {
+            if (!currentSessionReady()) return
+            val path = chooseMetadata(true) ?: return
+            if (!currentSessionReady()) return
+            val snapshot = toolHistory.snapshot() ?: return
+            val p = preview ?: return
+            if (!p.lockOperations()) return
+            metadataBusy = true
+            sessionScope.launch {
+                try {
+                    withContext(Dispatchers.IO) { SessionStateFile.saveAtomicNew(path, snapshot) }
+                    metadataMessage = "Metadata saved (new file; tool & layer metadata)"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    metadataMessage = "Metadata save failed: ${diagnosticDetail(e)}"
+                } finally {
+                    p.unlockOperations()
+                    metadataBusy = false
+                }
+            }
+        }
+
+        fun loadMetadata() {
+            if (!currentSessionReady()) return
+            val path = chooseMetadata(false) ?: return
+            if (!currentSessionReady()) return
+            val baseline = toolHistory.snapshot() ?: return
+            val p = preview ?: return
+            if (!p.lockOperations()) return
+            val baselineRevision = panelRevision
+            metadataBusy = true
+            sessionScope.launch {
+                try {
+                    val saved = withContext(Dispatchers.IO) { SessionStateFile.load(path) }
+                    if (panelRevision != baselineRevision || !currentSessionReady() || toolHistory.snapshot() != baseline) {
+                        metadataMessage = "Metadata not applied: preview state changed or stroke active"
+                    } else {
+                        val restored = toolHistory.restore(saved)
+                        if (restored == null) {
+                            metadataMessage = "Metadata not applied: document, layers or selection differ"
+                        } else {
+                            tool = restored
+                            preview?.setTool(restored)
+                            metadataMessage = "Tool restored"
+                        }
+                        historyVersion++
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    metadataMessage = "Metadata load failed: ${diagnosticDetail(e)}"
+                } finally {
+                    p.unlockOperations()
+                    metadataBusy = false
+                }
+            }
+        }
+
+        fun exportSession(format: ExportFormat) {
+            val p = preview ?: return
+            if (metadataBusy || timelinePlaying || p.strokePending()) return
+            val ext = format.name.lowercase()
+            val chooser = JFileChooser().apply {
+                dialogTitle = "Export ${format.name} (new file; includes working strokes & visibility)"
+                fileFilter = FileNameExtensionFilter("${format.name} (*.$ext)", ext)
+            }
+            if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION || p.strokePending()) return
+            var out = chooser.selectedFile.toPath()
+            if (!out.fileName.toString().lowercase().endsWith(".$ext")) {
+                out = out.resolveSibling("${out.fileName}.$ext")
+            }
+            metadataBusy = true
+            if (!p.exportWorkingSession(format, exportFps, out) { result ->
+                    metadataBusy = false
+                    metadataMessage = when (result) {
+                        is ExportResult.Success ->
+                            "Exported ${result.frameCount} frame(s) to ${result.path.fileName} (${format.name} @ $exportFps FPS)"
+                        is ExportResult.Failure -> (listOf(result.message) + result.details).joinToString(" · ")
+                    }
+                }) {
+                metadataBusy = false
+                metadataMessage = "Export could not start: preview is busy"
+            }
+        }
+
+        fun handleKey(event: KeyEvent): Boolean {
+            if (event.type != KeyEventType.KeyDown) return false
+            val p = preview
+            if (newProjectOpen || showShortcuts) {
+                if (event.key == Key.Escape) {
+                    newProjectOpen = false
+                    showShortcuts = false
+                    return true
+                }
+                return false
+            }
+            if (textEditing) return false
+            val ctrl = event.isCtrlPressed
+            val shift = event.isShiftPressed
+            if (ctrl) {
+                return when (event.key) {
+                    Key.N -> { newProjectOpen = true; true }
+                    Key.O -> { choosePsd(); true }
+                    Key.S -> { saveMetadata(); true }
+                    Key.Z -> { p?.moveStrokeHistory(shift); true }
+                    Key.Y -> { p?.moveStrokeHistory(true); true }
+                    Key.Zero -> { p?.resetCamera(); true }
+                    else -> false
+                }
+            }
+            return when (event.key) {
+                Key.LeftBracket -> { brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true }
+                Key.RightBracket -> { brushDiameter = (brushDiameter * 1.15f).coerceAtMost(MAX_BRUSH_DIAMETER); true }
+                Key.Left -> { stepFrame(-1); true }
+                Key.Right -> { stepFrame(1); true }
+                Key.Spacebar -> { toggleTimelinePlay(); true }
+                Key.Equals, Key.Plus -> { p?.zoomBy(1.25f); true }
+                Key.Minus -> { p?.zoomBy(1f / 1.25f); true }
+                Key.Zero -> { p?.setCameraZoom(1f); true }
+                Key.F1 -> { showShortcuts = true; true }
+                Key.Escape -> { selectTool(StudioTool.BRUSH); true }
+                Key.B -> { selectTool(StudioTool.BRUSH); true }
+                Key.M -> { selectTool(StudioTool.MARKER); true }
+                Key.E -> { selectTool(StudioTool.ERASER); true }
+                Key.I -> { selectTool(StudioTool.EYEDROPPER); true }
+                Key.H -> { selectTool(StudioTool.HAND); true }
+                Key.Z -> { selectTool(StudioTool.ZOOM); true }
+                else -> false
             }
         }
 
@@ -487,22 +764,11 @@ fun main(args: Array<String>) {
             onCloseRequest = ::exitApplication,
             title = if (triangle) "ANGLE triangle S1 preview" else "VibeToon Windows renderer preview",
             state = state,
+            undecorated = !triangle,
+            icon = painterResource("icons/vibetoon_icon.png"),
+            onPreviewKeyEvent = { event -> handleKey(event) },
         ) {
-            var tool by remember { mutableStateOf(StrokeTool.BRUSH) }
-            val toolHistory = remember(preview) { ToolSessionHistory() }
-            var timelineSnap by remember(preview) { mutableStateOf<EditableSessionModel.TimelineSnapshot?>(null) }
-            var historyVersion by remember(preview) { mutableIntStateOf(0) }
-            var panelRevision by remember(preview) { mutableLongStateOf(0L) }
-            var metadataMessage by remember(preview) { mutableStateOf<String?>(null) }
-            var metadataBusy by remember(preview) { mutableStateOf(false) }
-            var strokeUndo by remember(preview) { mutableStateOf(false) }
-            var strokeRedo by remember(preview) { mutableStateOf(false) }
-            val sessionScope = rememberCoroutineScope()
-            var layerPanel by remember(preview) {
-                mutableStateOf(
-                    if (preview == null) LayerPanelState(error = "Native startup failed", unavailable = true) else LayerPanelState()
-                )
-            }
+            val awtWindow = window
             DisposableEffect(preview) {
                 preview?.onStrokeHistoryChanged = { undo, redo -> strokeUndo = undo; strokeRedo = redo }
                 preview?.onTimelineChanged = { snap -> timelineSnap = snap }
@@ -512,210 +778,433 @@ fun main(args: Array<String>) {
                     toolHistory.sync(preview.currentDocumentId, it, tool)
                     historyVersion++
                 }
+                preview?.onColorPicked = { argb ->
+                    color = StudioColor.fromArgb(argb)
+                    recentColors = (listOf(argb) + recentColors).distinct().take(10)
+                }
+                preview?.onCameraChanged = { next -> camera = next }
                 preview?.let {
                     layerPanel = it.latestLayerPanel
                     timelineSnap = it.latestTimelineSnapshot
                     toolHistory.sync(it.currentDocumentId, layerPanel, tool)
                     historyVersion++
+                    it.setStudioTool(studioTool)
+                    it.setBrushDiameter(brushDiameter)
+                    it.setPaintStyle(color, strokeOpacity, alphaLock)
                 }
                 onDispose {
                     toolHistory.clear()
                     preview?.onStrokeHistoryChanged = null
                     preview?.onTimelineChanged = null
                     preview?.onLayersChanged = null
+                    preview?.onColorPicked = null
+                    preview?.onCameraChanged = null
                     preview?.let { SwingUtilities.invokeLater { it.close() } }
                 }
             }
-            MaterialTheme(colors = CatppuccinTheme.colors) {
-                val hasSession = preview?.isInteractiveSession == true
-                val interactiveReady = preview != null && hasSession && !metadataBusy && !timelinePlaying && !layerPanel.unavailable && !layerPanel.selecting
-                val docLabel = preview?.activePsdPath ?: if (hasSession) "Starter canvas (1024×768)" else "Preview shell"
-                Column(Modifier.fillMaxSize().background(MaterialTheme.colors.background)) {
-                    Text("VibeToon · $docLabel · Brush / Eraser / Marker · per-layer stroke retention")
-                    metadataMessage?.let { Text(it) }
-                    Row(Modifier.weight(1f).fillMaxSize()) {
-                        val canUndoTool = remember(historyVersion) { toolHistory.canUndo }
-                        val canRedoTool = remember(historyVersion) { toolHistory.canRedo }
-                        fun currentSessionReady(): Boolean {
-                            val p = preview ?: return false
-                            if (p.strokePending() || timelinePlaying) return false
-                            toolHistory.sync(p.currentDocumentId, p.latestLayerPanel, tool)
-                            historyVersion++
-                            return toolHistory.snapshot() != null
-                        }
-                        fun chooseMetadata(save: Boolean): Path? {
-                            val chooser = JFileChooser().apply {
-                                dialogTitle = if (save) "Save metadata to a private trusted folder (new file)" else "Load metadata from a private trusted folder"
-                            }
-                            val result = if (save) chooser.showSaveDialog(null) else chooser.showOpenDialog(null)
-                            return if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
-                        }
-                        val toolbarEnabled = interactiveReady && layerPanel.loaded
-                        val workspaceEnabled = preview != null && !triangle && !metadataBusy && !timelinePlaying && !layerPanel.unavailable && !layerPanel.selecting
-                        EditorToolbar(
-                            tool = tool,
-                            enabled = toolbarEnabled,
-                            workspaceEnabled = workspaceEnabled,
-                            metadataEnabled = toolbarEnabled && layerPanel.error == null && inputPreviewLayer(layerPanel) != null,
-                            canUndoTool = canUndoTool,
-                            canRedoTool = canRedoTool,
-                            canUndoStroke = strokeUndo,
-                            canRedoStroke = strokeRedo,
-                            onOpenPsd = {
-                                val p = preview ?: return@EditorToolbar
-                                if (!p.strokePending() && !metadataBusy) {
+            // Brush colour / size / opacity reach the stroke pipeline on the next paintBegin.
+            LaunchedEffect(color, strokeOpacity, alphaLock) {
+                preview?.setPaintStyle(color, strokeOpacity, alphaLock)
+            }
+            LaunchedEffect(brushDiameter) { preview?.setBrushDiameter(brushDiameter) }
+            LaunchedEffect(studioTool) { preview?.setStudioTool(studioTool) }
+            LaunchedEffect(stabilizerEnabled, smoothingAmount) {
+                preview?.setStabilizer(stabilizerEnabled, smoothingAmount)
+            }
+            // A project requested from the Start Screen needs a live renderer host first.
+            LaunchedEffect(preview, pendingProject, pendingPsdOpen) {
+                val p = preview ?: return@LaunchedEffect
+                val project = pendingProject
+                val psd = pendingPsdOpen
+                if (project == null && psd == null) return@LaunchedEffect
+                var attempts = 0
+                while (attempts < 600 && p.framesCompleted == 0) {
+                    delay(50)
+                    attempts++
+                }
+                if (project != null) {
+                    p.newStarterDocument(project.width, project.height)
+                    pendingProject = null
+                } else if (psd != null) {
+                    p.openPsdDocument(psd)
+                    pendingPsdOpen = null
+                }
+            }
+            // Record the document geometry in the recent list once the session is actually loaded.
+            LaunchedEffect(layerPanel, pendingRecentPath) {
+                val path = pendingRecentPath ?: return@LaunchedEffect
+                if (!layerPanel.loaded) return@LaunchedEffect
+                val size = preview?.canvasSize() ?: return@LaunchedEffect
+                val title = pendingRecentTitle ?: Path.of(path).fileName.toString()
+                recentProjects = runCatching {
+                    RecentProjectsStore.record(path, title, size.first, size.second)
+                }.getOrDefault(recentProjects)
+                pendingRecentPath = null
+                pendingRecentTitle = null
+            }
+
+            MaterialTheme(colors = StudioTheme.colors) {
+                Box(Modifier.fillMaxSize()) {
+                    val hasSession = preview?.isInteractiveSession == true
+                    val interactiveReady = preview != null && hasSession && !metadataBusy && !timelinePlaying &&
+                        !layerPanel.unavailable && !layerPanel.selecting
+                    val canvasSize = preview?.canvasSize()
+                    val documentLabel =
+                        preview?.activePsdPath?.let { runCatching { Path.of(it).fileName.toString() }.getOrNull() }
+                            ?: if (showStart) "VibeToon Studio" else projectName
+                    val geometryText = canvasSize?.let { "${it.first} × ${it.second}" } ?: "No document"
+                    val menus = listOf(
+                        StudioMenu(
+                            "File",
+                            listOf(
+                                StudioMenuEntry("New Project…", "Ctrl+N") { newProjectOpen = true },
+                                StudioMenuEntry("Open Image…", "Ctrl+O", preview != null) { choosePsd() },
+                                StudioMenuEntry("Save Session Metadata…", "Ctrl+S", interactiveReady) { saveMetadata() },
+                                StudioMenuEntry("Load Session Metadata…", "", interactiveReady) { loadMetadata() },
+                                null,
+                                StudioMenuEntry("Export PNG…", "", interactiveReady) { exportSession(ExportFormat.PNG) },
+                                StudioMenuEntry("Export ZIP…", "", interactiveReady) { exportSession(ExportFormat.ZIP) },
+                                StudioMenuEntry("Export GIF…", "", interactiveReady) { exportSession(ExportFormat.GIF) },
+                                StudioMenuEntry("Export MOV…", "", interactiveReady) { exportSession(ExportFormat.MOV) },
+                                null,
+                                StudioMenuEntry("Close Document", "", interactiveReady) {
                                     timelinePlaying = false
-                                    val chooser = JFileChooser().apply {
-                                        dialogTitle = "Open PSD document"
-                                        fileFilter = FileNameExtensionFilter("Photoshop PSD (*.psd)", "psd")
-                                    }
-                                    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                        metadataMessage = null
-                                        p.openPsdDocument(chooser.selectedFile.absolutePath)
-                                    }
-                                }
-                            },
-                            onNewCanvas = {
-                                val p = preview ?: return@EditorToolbar
-                                if (!p.strokePending() && !metadataBusy) {
-                                    timelinePlaying = false
-                                    metadataMessage = null
-                                    p.newStarterDocument()
-                                }
-                            },
-                            onUndoTool = {
-                                if (currentSessionReady()) toolHistory.undo()?.let { tool = it; preview?.setTool(it) }
-                                historyVersion++
-                            },
-                            onRedoTool = {
-                                if (currentSessionReady()) toolHistory.redo()?.let { tool = it; preview?.setTool(it) }
-                                historyVersion++
-                            },
-                            onSaveMetadata = {
-                                if (currentSessionReady()) chooseMetadata(true)?.let { path ->
-                                    if (currentSessionReady()) toolHistory.snapshot()?.let { snapshot ->
-                                        val p = preview ?: return@let
-                                        if (!p.lockOperations()) return@let
-                                        metadataBusy = true
-                                        sessionScope.launch {
-                                            try {
-                                                withContext(Dispatchers.IO) { SessionStateFile.saveAtomicNew(path, snapshot) }
-                                                metadataMessage = "Metadata saved (new file; tool & layer metadata)"
-                                            } catch (e: CancellationException) { throw e }
-                                            catch (e: Exception) { metadataMessage = "Metadata save failed: ${diagnosticDetail(e)}" }
-                                            finally { p.unlockOperations(); metadataBusy = false }
-                                        }
-                                    }
-                                }
-                            },
-                            onLoadMetadata = {
-                                if (currentSessionReady()) chooseMetadata(false)?.let { path ->
-                                    if (currentSessionReady()) toolHistory.snapshot()?.let { baseline ->
-                                        val p = preview ?: return@let
-                                        if (!p.lockOperations()) return@let
-                                        val baselineRevision = panelRevision
-                                        metadataBusy = true
-                                        sessionScope.launch {
-                                            try {
-                                                val saved = withContext(Dispatchers.IO) { SessionStateFile.load(path) }
-                                                if (panelRevision != baselineRevision || !currentSessionReady() || toolHistory.snapshot() != baseline)
-                                                    metadataMessage = "Metadata not applied: preview state changed or stroke active"
-                                                else {
-                                                    val restored = toolHistory.restore(saved)
-                                                    if (restored == null) metadataMessage = "Metadata not applied: document, layers or selection differ"
-                                                    else { tool = restored; preview?.setTool(restored); metadataMessage = "Tool restored" }
-                                                    historyVersion++
-                                                }
-                                            } catch (e: CancellationException) { throw e }
-                                            catch (e: Exception) { metadataMessage = "Metadata load failed: ${diagnosticDetail(e)}" }
-                                            finally { p.unlockOperations(); metadataBusy = false }
-                                        }
-                                    }
-                                }
-                            },
-                            onUndoStroke = { preview?.moveStrokeHistory(false) },
-                            onRedoStroke = { preview?.moveStrokeHistory(true) },
-                            onTool = { chosen ->
-                                val p = preview
-                                toolHistory.sync(p?.currentDocumentId, p?.latestLayerPanel ?: LayerPanelState(), tool)
-                                toolHistory.change(chosen); historyVersion++
-                                tool = chosen
-                                p?.setTool(chosen)
-                            },
+                                    showStart = !smoke
+                                },
+                                StudioMenuEntry("Exit", "Alt+F4") { exitApplication() },
+                            ),
+                        ),
+                        StudioMenu(
+                            "Edit",
+                            listOf(
+                                StudioMenuEntry("Undo Edit", "Ctrl+Z", interactiveReady && strokeUndo) {
+                                    preview?.moveStrokeHistory(false)
+                                },
+                                StudioMenuEntry("Redo Edit", "Ctrl+Shift+Z", interactiveReady && strokeRedo) {
+                                    preview?.moveStrokeHistory(true)
+                                },
+                                null,
+                                StudioMenuEntry("Undo Tool", "", interactiveReady) {
+                                    if (currentSessionReady()) toolHistory.undo()?.let { tool = it; preview?.setTool(it) }
+                                    historyVersion++
+                                },
+                                StudioMenuEntry("Redo Tool", "", interactiveReady) {
+                                    if (currentSessionReady()) toolHistory.redo()?.let { tool = it; preview?.setTool(it) }
+                                    historyVersion++
+                                },
+                            ),
+                        ),
+                        StudioMenu(
+                            "View",
+                            listOf(
+                                StudioMenuEntry("Zoom In", "+", preview != null) { preview?.zoomBy(1.25f) },
+                                StudioMenuEntry("Zoom Out", "-", preview != null) { preview?.zoomBy(1f / 1.25f) },
+                                StudioMenuEntry("Reset View", "Ctrl+0", preview != null) { preview?.resetCamera() },
+                                null,
+                                StudioMenuEntry("Rotate 90°", "", preview != null) { preview?.rotateCameraBy(90f) },
+                                StudioMenuEntry("Flip Horizontal", "", preview != null) {
+                                    preview?.setCameraFlip(!camera.flipX, camera.flipY)
+                                },
+                                StudioMenuEntry("Flip Vertical", "", preview != null) {
+                                    preview?.setCameraFlip(camera.flipX, !camera.flipY)
+                                },
+                                null,
+                                StudioMenuEntry("Onion Skin", "", interactiveReady) { onionSkin = !onionSkin },
+                            ),
+                        ),
+                        StudioMenu(
+                            "Layer",
+                            listOf(
+                                StudioMenuEntry(
+                                    "Select Layer Below", "",
+                                    panelNavigationTarget(hasSession, layerPanel, -1) != null,
+                                ) { panelNavigationTarget(hasSession, layerPanel, -1)?.let { preview?.selectLayer(it) } },
+                                StudioMenuEntry(
+                                    "Select Layer Above", "",
+                                    panelNavigationTarget(hasSession, layerPanel, 1) != null,
+                                ) { panelNavigationTarget(hasSession, layerPanel, 1)?.let { preview?.selectLayer(it) } },
+                                null,
+                                StudioMenuEntry("Move Layer Up", "", interactiveReady) {
+                                    selectedLayerRecord(layerPanel)?.index?.let { preview?.reorderLayer(it, 1) }
+                                },
+                                StudioMenuEntry("Move Layer Down", "", interactiveReady) {
+                                    selectedLayerRecord(layerPanel)?.index?.let { preview?.reorderLayer(it, -1) }
+                                },
+                                null,
+                                StudioMenuEntry("Toggle Visibility", "", interactiveReady) {
+                                    selectedLayerRecord(layerPanel)?.index?.let { preview?.toggleLayerVisibility(it) }
+                                },
+                            ),
+                        ),
+                        StudioMenu(
+                            "Animation",
+                            listOf(
+                                StudioMenuEntry("Previous Frame", "Left", interactiveReady) { stepFrame(-1) },
+                                StudioMenuEntry("Next Frame", "Right", interactiveReady) { stepFrame(1) },
+                                null,
+                                StudioMenuEntry("Add Drawing", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.ADD_BLANK)
+                                },
+                                StudioMenuEntry("Duplicate Cel", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DUPLICATE)
+                                },
+                                StudioMenuEntry("Extend Exposure", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DUPLICATE)
+                                },
+                                StudioMenuEntry("Delete Cel", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DELETE)
+                                },
+                                null,
+                                StudioMenuEntry("Play / Pause", "Space", interactiveReady) { toggleTimelinePlay() },
+                                StudioMenuEntry("Loop Playback", "", interactiveReady) { loopPlayback = !loopPlayback },
+                                StudioMenuEntry("Timeline Undo", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.UNDO)
+                                },
+                                StudioMenuEntry("Timeline Redo", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.REDO)
+                                },
+                            ),
+                        ),
+                        StudioMenu(
+                            "Help",
+                            listOf(
+                                StudioMenuEntry("Keyboard Shortcuts", "F1") { showShortcuts = true },
+                                StudioMenuEntry("About VibeToon", "") { metadataMessage = "VibeToon desktop preview · ANGLE/EGL renderer" },
+                            ),
+                        ),
+                    )
+                    Column(Modifier.fillMaxSize().background(StudioPalette.Window)) {
+                        StudioTitleBar(
+                            window = awtWindow,
+                            documentLabel = documentLabel,
+                            subtitle = if (showStart) "" else geometryText,
+                            onClose = { exitApplication() },
                         )
-                        if (preview != null) {
-                            SwingPanel(factory = { preview }, modifier = Modifier.weight(1f).fillMaxSize())
-                        } else Text("Native startup failed: ${startup.exceptionOrNull()?.message}", modifier = Modifier.weight(1f))
-                        LayerPanel(
-                            panel = layerPanel,
-                            hasSession = hasSession,
-                            compositeMode = preview?.compositeSession == true,
-                            enabled = interactiveReady,
-                            onSelect = { preview?.selectLayer(it) },
-                            onToggleVisibility = { preview?.toggleLayerVisibility(it) },
-                            onMoveLayer = { idx, delta -> preview?.reorderLayer(idx, delta) },
+                        StudioMenuBar(menus)
+                        StudioHairline()
+                        if (showStart) {
+                            StartScreen(
+                                recent = recentProjects,
+                                enabled = preview != null,
+                                onNewProject = { newProjectOpen = true },
+                                onOpenImage = { choosePsd() },
+                                onOpenRecent = { openRecent(it) },
+                                onClearRecent = {
+                                    recentProjects = runCatching { RecentProjectsStore.clear() }
+                                        .getOrDefault(emptyList<RecentProjectEntry>())
+                                },
+                            )
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth().height(StudioOptionsHeight).background(StudioPalette.Panel)
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                StudioChip("New", false, preview != null) { newProjectOpen = true }
+                                StudioChip("Open", false, preview != null) { choosePsd() }
+                                StudioChip("Save", false, interactiveReady) { saveMetadata() }
+                                Spacer(Modifier.width(6.dp))
+                                StudioChip("Undo", false, interactiveReady && strokeUndo) { preview?.moveStrokeHistory(false) }
+                                StudioChip("Redo", false, interactiveReady && strokeRedo) { preview?.moveStrokeHistory(true) }
+                                Spacer(Modifier.width(6.dp))
+                                Text(studioTool.label, fontSize = 11.sp, color = StudioPalette.TextOnAccent,
+                                    modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(StudioPalette.Accent)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp))
+                                StudioChip("Eraser", false, interactiveReady) { selectTool(StudioTool.ERASER) }
+                                StudioChip("Pick", false, interactiveReady) { selectTool(StudioTool.EYEDROPPER) }
+                                Spacer(Modifier.width(8.dp))
+                                StudioSliderBar(
+                                    "Opacity",
+                                    "${(strokeOpacity * 100f).toInt()}%",
+                                    strokeOpacity,
+                                    interactiveReady,
+                                    { strokeOpacity = it.coerceIn(0.01f, 1f) },
+                                )
+                                StudioSliderBar(
+                                    "Size",
+                                    "${brushDiameter.toInt()} px",
+                                    (brushDiameter - MIN_BRUSH_DIAMETER) / (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER),
+                                    interactiveReady,
+                                    {
+                                        brushDiameter = (MIN_BRUSH_DIAMETER + it * (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER))
+                                            .coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
+                                    },
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    layerPanel.layers.getOrNull(selectedLayerRecord(layerPanel)?.index ?: -1)?.blendMode
+                                        ?.takeIf { it.isNotBlank() } ?: "Normal",
+                                    fontSize = 11.sp,
+                                    color = StudioPalette.TextDim,
+                                )
+                            }
+                            Row(Modifier.weight(1f).fillMaxWidth()) {
+                                StudioToolBox(
+                                    tool = studioTool,
+                                    enabled = interactiveReady,
+                                    color = color,
+                                    recentColors = recentColors,
+                                    brushDiameter = brushDiameter,
+                                    opacity = strokeOpacity,
+                                    alphaLock = alphaLock,
+                                    stabilizer = stabilizerEnabled,
+                                    smoothing = smoothingAmount,
+                                    onTool = ::selectTool,
+                                    onColor = { color = it },
+                                    onBrushDiameter = { brushDiameter = it },
+                                    onOpacity = { strokeOpacity = it.coerceIn(0.01f, 1f) },
+                                    onAlphaLock = { alphaLock = it },
+                                    onStabilizer = { stabilizerEnabled = it },
+                                    onSmoothing = { smoothingAmount = it },
+                                    onTextFocus = { textEditing = it },
+                                )
+                                StudioVHairline()
+                                Column(Modifier.weight(1f).fillMaxHeight()) {
+                                    Row(
+                                        Modifier.fillMaxWidth().height(28.dp).background(StudioPalette.Surface)
+                                            .padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            Modifier.clip(RoundedCornerShape(3.dp)).background(StudioPalette.PanelRaised)
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(
+                                                "$documentLabel  ($geometryText)",
+                                                fontSize = 11.sp,
+                                                color = StudioPalette.Text,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        StudioChip("×", false, interactiveReady) {
+                                            timelinePlaying = false
+                                            showStart = true
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        val notice = metadataMessage
+                                        if (notice != null) {
+                                            Text(notice, fontSize = 10.sp, color = StudioPalette.TextDim, maxLines = 1)
+                                        }
+                                    }
+                                    StudioHairline()
+                                    Box(Modifier.weight(1f).fillMaxWidth().background(StudioPalette.CanvasBackdrop)) {
+                                        if (preview != null) {
+                                            SwingPanel(factory = { preview }, modifier = Modifier.fillMaxSize())
+                                        } else {
+                                            Text(
+                                                "Native startup failed: ${startup.exceptionOrNull()?.message}",
+                                                color = StudioPalette.Danger,
+                                                modifier = Modifier.padding(16.dp),
+                                            )
+                                        }
+                                    }
+                                    StudioStatusBar(
+                                        geometry = geometryText,
+                                        rotationText = "Rotation ${"%.2f".format(camera.rotationDeg)}°",
+                                        zoomText = zoomLabel(camera.zoom),
+                                        message = metadataMessage,
+                                        samplesText = if (metadataBusy) "Working…" else "",
+                                    )
+                                }
+                                StudioVHairline()
+                                Column(Modifier.width(268.dp).fillMaxHeight()) {
+                                    StudioLayersDock(
+                                        panel = layerPanel,
+                                        hasSession = hasSession,
+                                        compositeMode = preview?.compositeSession == true,
+                                        enabled = interactiveReady,
+                                        collapsedGroups = collapsedGroups,
+                                        onToggleGroup = { id ->
+                                            collapsedGroups = if (id in collapsedGroups) collapsedGroups - id
+                                            else collapsedGroups + id
+                                        },
+                                        onSelect = { preview?.selectLayer(it) },
+                                        onToggleVisibility = { preview?.toggleLayerVisibility(it) },
+                                        onMove = { idx, delta -> preview?.reorderLayer(idx, delta) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    StudioHairline()
+                                    Column(Modifier.fillMaxWidth().height(132.dp).background(StudioPalette.Panel)) {
+                                        StudioDockHeader("Tool Options")
+                                        Column(Modifier.padding(horizontal = 8.dp)) {
+                                            StudioSliderBar(
+                                                "Smoothing",
+                                                "${(smoothingAmount * 100f).toInt()}%",
+                                                smoothingAmount,
+                                                interactiveReady,
+                                                { smoothingAmount = it },
+                                            )
+                                            StudioSliderBar("Samples", "2", 0.2f, false, {})
+                                            StudioSliderBar("Delay", "0 ms", 0f, false, {})
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                StudioChip("Stabilizer", stabilizerEnabled, interactiveReady) {
+                                                    stabilizerEnabled = !stabilizerEnabled
+                                                }
+                                                StudioChip("Alpha lock", alphaLock, interactiveReady) {
+                                                    alphaLock = !alphaLock
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            StudioTimelineDock(
+                                sceneName = sceneName,
+                                timeline = timelineSnap,
+                                panel = layerPanel,
+                                hasSession = hasSession,
+                                enabled = interactiveReady,
+                                playing = timelinePlaying,
+                                onionSkin = onionSkin,
+                                loop = loopPlayback,
+                                fps = exportFps,
+                                onSeek = { index ->
+                                    val p = preview
+                                    if (p != null && editorReady() && !timelinePlaying) {
+                                        p.applyTimelineAction(RendererPreview.WorkingTimelineAction.SEEK, index)
+                                    }
+                                },
+                                onStep = { stepFrame(it) },
+                                onTogglePlay = { toggleTimelinePlay() },
+                                onToggleOnion = { onionSkin = !onionSkin },
+                                onToggleLoop = { loopPlayback = !loopPlayback },
+                                onSelectFps = { exportFps = it },
+                                onSelectLayer = { preview?.selectLayer(it) },
+                                onAddBlank = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.ADD_BLANK)
+                                },
+                                onDuplicate = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DUPLICATE)
+                                },
+                                onDelete = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DELETE)
+                                },
+                                onExtend = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DUPLICATE)
+                                },
+                                onUndoTimeline = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.UNDO)
+                                },
+                                onRedoTimeline = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.REDO)
+                                },
+                                onExport = { format -> exportSession(format) },
+                            )
+                        }
+                    }
+                    if (newProjectOpen) {
+                        NewProjectDialog(
+                            initial = projectConfig,
+                            onCreate = { startNewProject(it) },
+                            onDismiss = { newProjectOpen = false },
+                            onTextFocus = { textEditing = it },
                         )
                     }
-                    TimelinePanel(
-                        triangle = triangle,
-                        playing = playing,
-                        timelinePlaying = timelinePlaying,
-                        fps = exportFps,
-                        hasSession = hasSession,
-                        panel = layerPanel,
-                        timeline = timelineSnap,
-                        enabled = interactiveReady && layerPanel.error == null,
-                        onAction = { action ->
-                            val p = preview
-                            if (p != null && !metadataBusy && !timelinePlaying && !p.strokePending()) {
-                                p.applyTimelineAction(action)
-                            }
-                        },
-                        onSeek = { index ->
-                            val p = preview
-                            if (p != null && !metadataBusy && !timelinePlaying && !p.strokePending()) {
-                                p.applyTimelineAction(RendererPreview.WorkingTimelineAction.SEEK, index)
-                            }
-                        },
-                        onToggleTimelinePlay = {
-                            if (timelinePlaying) timelinePlaying = false
-                            else if (preview != null && !metadataBusy && !preview.strokePending() && (timelineSnap?.frameCount ?: 0) > 1) {
-                                timelinePlaying = true
-                            }
-                        },
-                        onSelectFps = { chosen -> exportFps = chosen },
-                        onExport = { format ->
-                            val p = preview
-                            if (p != null && !metadataBusy && !timelinePlaying && !p.strokePending()) {
-                                val ext = format.name.lowercase()
-                                val chooser = JFileChooser().apply {
-                                    dialogTitle = "Export ${format.name} (new file; includes working strokes & visibility)"
-                                    fileFilter = FileNameExtensionFilter("${format.name} (*.$ext)", ext)
-                                }
-                                if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION && !p.strokePending()) {
-                                    var out = chooser.selectedFile.toPath()
-                                    if (!out.fileName.toString().lowercase().endsWith(".$ext")) {
-                                        out = out.resolveSibling("${out.fileName}.$ext")
-                                    }
-                                    metadataBusy = true
-                                    if (!p.exportWorkingSession(format, exportFps, out) { result ->
-                                        metadataBusy = false
-                                        metadataMessage = when (result) {
-                                            is ExportResult.Success -> "Exported ${result.frameCount} frame(s) to ${result.path.fileName} (${format.name} @ ${exportFps} FPS)"
-                                            is ExportResult.Failure -> (listOf(result.message) + result.details).joinToString(" · ")
-                                        }
-                                    }) {
-                                        metadataBusy = false
-                                        metadataMessage = "Export could not start: preview is busy"
-                                    }
-                                }
-                            }
-                        },
-                        onToggleTriangle = {
-                            playing = !playing
-                            preview?.let { SwingUtilities.invokeLater { it.setPlaying(playing) } }
-                        },
-                    )
+                    if (showShortcuts) {
+                        ShortcutsOverlay(onDismiss = { showShortcuts = false })
+                    }
                 }
             }
         }

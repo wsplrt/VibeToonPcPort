@@ -155,7 +155,7 @@ bool DesktopGlHost::configureScene(int canvasWidth, int canvasHeight, const int*
     if (canvasWidth <= 0 || canvasHeight <= 0 || canvasWidth > maxTextureSize_ || canvasHeight > maxTextureSize_) {
         error = "Invalid canvas dimensions"; return false;
     }
-    if (itemCount < 0 || itemCount > 512 || (itemCount > 0 && (!ops || !params))) {
+    if (itemCount < 0 || itemCount > 1024 || (itemCount > 0 && (!ops || !params))) {
         error = "Invalid scene arrays"; return false;
     }
     for (int i = 0; i < itemCount; ++i) {
@@ -232,6 +232,49 @@ bool DesktopGlHost::readLayerPixels(int layerId, std::vector<uint8_t>& out, int&
     return true;
 }
 
+bool DesktopGlHost::setPaintStyle(float r, float g, float b, float opacity, bool alphaLock, std::string& error) {
+    if (!rendererInitialized_ || !makeCurrent(error)) return false;
+    if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) || !std::isfinite(opacity)) {
+        error = "Non-finite paint style"; return false;
+    }
+    paintR_ = std::max(0.f, std::min(1.f, r));
+    paintG_ = std::max(0.f, std::min(1.f, g));
+    paintB_ = std::max(0.f, std::min(1.f, b));
+    paintOpacity_ = std::max(0.01f, std::min(1.f, opacity));
+    paintAlphaLock_ = alphaLock;
+    return true;
+}
+
+bool DesktopGlHost::setCameraView(float zoom, float panX, float panY, float rotDeg, bool flipX, bool flipY, std::string& error) {
+    if (!rendererInitialized_ || !makeCurrent(error)) return false;
+    if (strokeActive_) { error = "Cannot update camera during stroke"; return false; }
+    if (!std::isfinite(zoom) || zoom <= 0.02f || zoom > 64.f ||
+        !std::isfinite(panX) || !std::isfinite(panY) || !std::isfinite(rotDeg) ||
+        std::abs(panX) > 1000000.f || std::abs(panY) > 1000000.f) {
+        error = "Invalid camera parameters"; return false;
+    }
+    renderer_->setCamera(zoom, panX, panY, rotDeg, flipX, flipY);
+    return true;
+}
+
+bool DesktopGlHost::setCanvasBackground(float r, float g, float b, float a, std::string& error) {
+    if (!rendererInitialized_ || !makeCurrent(error)) return false;
+    if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) || !std::isfinite(a)) {
+        error = "Invalid background color"; return false;
+    }
+    renderer_->setBackground(
+        std::max(0.f, std::min(1.f, r)),
+        std::max(0.f, std::min(1.f, g)),
+        std::max(0.f, std::min(1.f, b)),
+        std::max(0.f, std::min(1.f, a)));
+    return true;
+}
+
+int DesktopGlHost::sampleScreenPixel(int x, int y, std::string& error) {
+    if (!rendererInitialized_ || !makeCurrent(error)) return 0;
+    return renderer_->readPixel(x, y);
+}
+
 int DesktopGlHost::replaceLayerChecked(int id, int width, int height, const unsigned char* rgba, std::string& error) {
     if (!rendererInitialized_ || !makeCurrent(error)) return -99;
     const int result = renderer_->replaceTextureChecked(id, width, height, width, height, rgba);
@@ -284,7 +327,9 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
         vt::Renderer::BrushPreset preset;
         // Axis-aligned chisel; pen tilt modestly changes opacity, not orientation.
         if (tool == 2) { preset.shape = 1; preset.roundness = 0.4f; }
-        if (!renderer_->paintBegin(previewLayer_, tool == 1 ? 2 : 0, 1.f, false, 0.9f, 0.2f, 0.2f, preset, nullptr)) {
+        const int mode = tool == 1 ? 2 : 0;
+        const bool alphaLock = tool == 1 ? false : paintAlphaLock_;
+        if (!renderer_->paintBegin(previewLayer_, mode, paintOpacity_, alphaLock, paintR_, paintG_, paintB_, preset, nullptr)) {
             if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
             error = "paintBegin failed"; return false;
         }

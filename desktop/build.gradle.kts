@@ -17,7 +17,10 @@ compose.desktop { application {
         packageName = "VibeToonPreview"
         packageVersion = "0.1.0"
         includeAllModules = true
-        windows { console = true }
+        windows {
+            console = true
+            iconFile.set(project.file("src/main/resources/icons/vibetoon_icon.ico"))
+        }
         appResourcesRootDir.set(project.layout.buildDirectory.dir("package-resources"))
     }
 } }

@@ -27,6 +27,10 @@ public:
     bool dropLayers(const int* ids, int count, std::string& error);
     bool clearAllLayers(std::string& error);
     bool readLayerPixels(int layerId, std::vector<uint8_t>& out, int& w, int& h, std::string& error);
+    bool setPaintStyle(float r, float g, float b, float opacity, bool alphaLock, std::string& error);
+    bool setCameraView(float zoom, float panX, float panY, float rotDeg, bool flipX, bool flipY, std::string& error);
+    bool setCanvasBackground(float r, float g, float b, float a, std::string& error);
+    int sampleScreenPixel(int x, int y, std::string& error);
     // Coordinates are already layer pixels; WM_POINTER and synthetic input share this validated path.
     bool penEvent(int phase, int pointerId, int pointerType, int tool, float x, float y, float pressure,
                   float tiltX, float tiltY, float radius, std::string& error);
@@ -61,6 +65,8 @@ private:
     bool strokeActive_ = false;
     int strokePointer_ = -1, strokeType_ = -1, strokeTool_ = -1, previewLayer_ = 0;
     int previewWidth_ = 0, previewHeight_ = 0;
+    float paintR_ = 0.9f, paintG_ = 0.2f, paintB_ = 0.2f, paintOpacity_ = 1.f;
+    bool paintAlphaLock_ = false;
     vt::desktopstroke::Sample previousStrokeSample_{};
     bool hasPreviewLayer_ = false;
     int64_t generation_ = 0;

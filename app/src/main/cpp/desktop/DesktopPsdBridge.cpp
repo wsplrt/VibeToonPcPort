@@ -68,7 +68,7 @@ extern "C" JNIEXPORT jint JNICALL Java_com_vibetoon_nativebridge_PsdNative_nativ
         error(e, "java/lang/IndexOutOfBoundsException", "PSD layer index"); return -1;
     }
     const auto& l = d->meta.layers[index];
-    return (l.hasUserMask ? 1 : 0) | (l.hasVectorMask ? 2 : 0) | (l.hasSmartObject ? 4 : 0);
+    return (l.hasUserMask ? 1 : 0) | (l.hasVectorMask ? 2 : 0) | (l.hasSmartObject ? 4 : 0) | (l.isPassThrough ? 16 : 0);
 }
 extern "C" JNIEXPORT jobject JNICALL Java_com_vibetoon_nativebridge_PsdNative_nativeGetLayerInfo(JNIEnv* e, jobject, jlong id, jint index) {
     auto d = get(e,id); if (!d) return nullptr;
@@ -99,6 +99,33 @@ extern "C" JNIEXPORT jint JNICALL Java_com_vibetoon_nativebridge_PsdNative_nativ
         for (int y=0; y<l.height; ++y) std::memcpy(dst+size_t(y)*stride, decoded.rgba.data()+size_t(y)*row, size_t(row));
         return stride;
     } catch (const std::exception& ex) { error(e,"java/io/IOException",ex.what()); return -1; }
+}
+extern "C" JNIEXPORT jintArray JNICALL Java_com_vibetoon_nativebridge_PsdNative_nativeDecodeLayerScaled(
+    JNIEnv* e, jobject, jlong id, jint index, jfloat scale, jint maxTex, jobject buffer) {
+    try {
+        auto d = get(e, id); if (!d) return nullptr;
+        if (index < 0 || static_cast<size_t>(index) >= d->meta.layers.size()) {
+            error(e, "java/lang/IndexOutOfBoundsException", "PSD layer index"); return nullptr;
+        }
+        const auto& l = d->meta.layers[index];
+        if (l.width <= 0 || l.height <= 0 || !std::isfinite(scale) || scale <= 0.f || maxTex <= 0) return nullptr;
+        void* out = buffer ? e->GetDirectBufferAddress(buffer) : nullptr;
+        jlong capacity = buffer ? e->GetDirectBufferCapacity(buffer) : -1;
+        if (!out || capacity <= 0) {
+            error(e, "java/lang/IllegalArgumentException", "Direct buffer required"); return nullptr;
+        }
+        vt::DecodedLayer decoded;
+        if (!d->session->decode(index, scale, maxTex, decoded) || decoded.width <= 0 || decoded.height <= 0) return nullptr;
+        const size_t bytes = decoded.rgba.size();
+        if (bytes > static_cast<size_t>(capacity)) {
+            error(e, "java/lang/IllegalArgumentException", "Direct buffer too small for scaled decode"); return nullptr;
+        }
+        std::memcpy(out, decoded.rgba.data(), bytes);
+        const jint dims[2] = {static_cast<jint>(decoded.width), static_cast<jint>(decoded.height)};
+        jintArray res = e->NewIntArray(2);
+        if (res) e->SetIntArrayRegion(res, 0, 2, dims);
+        return res;
+    } catch (const std::exception& ex) { error(e, "java/io/IOException", ex.what()); return nullptr; }
 }
 extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_nativebridge_PsdNative_nativeClose(JNIEnv* e, jobject, jlong id) {
     std::shared_ptr<Document> old;

@@ -15,5 +15,7 @@ object PsdNative {
     external fun nativeGetLayerInfo(handle: Long, index: Int): LayerInfo
     /** Full-resolution, top-down premultiplied RGBA8; returns stride. */
     external fun nativeDecodeLayer(handle: Long, index: Int, buffer: ByteBuffer, stride: Int): Int
+    /** Scaled decode (scale in (0, 1], maxTex >= 1), returns [decodedWidth, decodedHeight] or null on empty/unsupported layer. */
+    external fun nativeDecodeLayerScaled(handle: Long, index: Int, scale: Float, maxTex: Int, outRgba: ByteBuffer): IntArray?
     external fun nativeClose(handle: Long)
 }
