@@ -7,7 +7,7 @@ import com.vibetoon.nativebridge.LayerInfo
  * not GPU pixels. A draft is committed only after the asynchronous layer upload
  * has completed successfully. Never drive it from the GL worker. */
 internal class EditorTimelineController {
-    enum class Action { PREVIOUS, NEXT, ADD, DUPLICATE, DELETE, UNDO, REDO }
+    enum class Action { PREVIOUS, NEXT, SEEK, ADD, DUPLICATE, DELETE, UNDO, REDO }
     private data class Pending(val model: LayerFrameTimeline, val target: Int)
     private var document: String? = null
     private var records: List<LayerInfo> = emptyList()
@@ -49,7 +49,7 @@ internal class EditorTimelineController {
      * selection, metadata operation or export is active. Blank exposures cannot
      * yet be previewed and are rejected rather than displayed as a different layer.
      */
-    fun apply(action: Action, panel: LayerPanelState, select: (Int) -> Boolean): Boolean {
+    fun apply(action: Action, panel: LayerPanelState, position: Int? = null, select: (Int) -> Boolean): Boolean {
         if (busy || panel.selecting || panel.unavailable || panel.error != null) return false
         val current = timeline ?: return false
         val selected = selectedLayerRecord(panel)?.layer ?: return false
@@ -57,6 +57,7 @@ internal class EditorTimelineController {
         val changed = when (action) {
             Action.PREVIOUS -> draft.step(-1)
             Action.NEXT -> draft.step(1)
+            Action.SEEK -> if (position != null && position in draft.snapshot().frames.indices) draft.seek(position) else false
             // A new frame initially references the active layer, not a fabricated blank image.
             Action.ADD, Action.DUPLICATE -> draft.insertAfter(true)
             Action.DELETE -> draft.deleteCurrent()

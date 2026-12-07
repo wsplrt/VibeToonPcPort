@@ -466,6 +466,13 @@ fun main(args: Array<String>) {
                             timelineVersion++
                         }
                     },
+                    onSeek = { index ->
+                        val p = preview
+                        if (p != null && !metadataBusy && !p.strokePending()) {
+                            timeline.apply(EditorTimelineController.Action.SEEK, p.latestLayerPanel, index) { p.selectLayer(it) }
+                            timelineVersion++
+                        }
+                    },
                     onExport = { format ->
                         val p = preview
                         if (p != null && psdPath != null && !metadataBusy && !p.strokePending() && !timeline.busy) {

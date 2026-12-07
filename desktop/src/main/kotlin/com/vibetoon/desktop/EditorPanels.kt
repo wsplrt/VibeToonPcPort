@@ -4,6 +4,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import com.vibetoon.domain.project.LayerFrameTimeline
 import com.vibetoon.desktop.export.ExportFormat
 import androidx.compose.foundation.layout.*
@@ -101,7 +103,7 @@ internal fun LayerPanel(panel: LayerPanelState, hasPsd: Boolean, enabled: Boolea
 @Composable
 internal fun TimelinePanel(triangle: Boolean, playing: Boolean, hasPsd: Boolean, panel: LayerPanelState,
                            frame: LayerFrameTimeline.Snapshot?, enabled: Boolean, canUndo: Boolean, canRedo: Boolean,
-                           onAction: (EditorTimelineController.Action) -> Unit, onExport: (ExportFormat) -> Unit,
+                           onAction: (EditorTimelineController.Action) -> Unit, onSeek: (Int) -> Unit, onExport: (ExportFormat) -> Unit,
                            onToggle: () -> Unit) {
     Surface(color = MaterialTheme.colors.surface) {
         Column(Modifier.fillMaxWidth().padding(6.dp)) {
@@ -123,6 +125,11 @@ internal fun TimelinePanel(triangle: Boolean, playing: Boolean, hasPsd: Boolean,
                     Button(onClick = { onAction(EditorTimelineController.Action.REDO) }, enabled = usable(canRedo)) { Text("Redo frame") }
                     for (format in listOf(ExportFormat.ZIP, ExportFormat.GIF, ExportFormat.MOV)) {
                         Button(onClick = { onExport(format) }, enabled = usable(true)) { Text("Export ${format.name}") }
+                    }
+                }
+                if (frame != null) LazyRow {
+                    itemsIndexed(frame.frames) { index, _ ->
+                        Button(onClick = { onSeek(index) }, enabled = enabled && index != frame.position) { Text("${index + 1}") }
                     }
                 }
             }

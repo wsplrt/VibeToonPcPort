@@ -48,6 +48,18 @@ class EditorTimelineControllerTest {
         c.sync("doc", first.copy(unavailable = true)); assertNull(c.snapshot())
         c.sync("other doc", first); assertEquals(listOf(4), c.snapshot()?.frames)
     }
+    @Test fun directSeekRejectsInvalidIndexAndCommitsAfterUpload() {
+        val c = EditorTimelineController(); val first = panel(0); val second = panel(1)
+        c.sync("doc", first); repeat(2) { assertTrue(c.apply(EditorTimelineController.Action.ADD, first) { true }) }
+        c.sync("doc", second)
+        assertFalse(c.apply(EditorTimelineController.Action.SEEK, second, -1) { true })
+        assertFalse(c.apply(EditorTimelineController.Action.SEEK, second, 3) { true })
+        assertTrue(c.apply(EditorTimelineController.Action.SEEK, second, 0) { assertEquals(0, it); true })
+        assertTrue(c.busy); assertEquals(2, c.snapshot()?.position)
+        c.sync("doc", first); assertEquals(0, c.snapshot()?.position); assertFalse(c.busy)
+        assertTrue(c.apply(EditorTimelineController.Action.SEEK, first, 1) { error("same exposure must not reload") })
+        assertEquals(1, c.snapshot()?.position)
+    }
     @Test fun refusedOrReentrantSelectionDoesNotStrandDraft() {
         val c = EditorTimelineController(); val first = panel(0); val second = panel(1)
         c.sync("doc", first); assertTrue(c.apply(EditorTimelineController.Action.ADD, first) { true })
