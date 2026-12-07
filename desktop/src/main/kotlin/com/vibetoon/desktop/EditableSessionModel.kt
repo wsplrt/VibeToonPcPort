@@ -115,6 +115,15 @@ internal class EditableSessionModel(
                 System.arraycopy(patch.rgba, srcOffset, buffer, dstOffset, rowBytes)
             }
         }
+
+        private fun patchPairBytes(before: StrokePatchHistory.Patch, after: StrokePatchHistory.Patch): Int {
+            if (before.x < 0 || before.y < 0 || before.width <= 0 || before.height <= 0) return -1
+            if (before.x != after.x || before.y != after.y || before.width != after.width || before.height != after.height) return -1
+            if (before.rgba.size != after.rgba.size || before.rgba.size % 4 != 0) return -1
+            if (before.width.toLong() * before.height * 4L != before.rgba.size.toLong()) return -1
+            val total = before.rgba.size.toLong() + after.rgba.size.toLong()
+            return if (total in 1L..Int.MAX_VALUE.toLong()) total.toInt() else -1
+        }
     }
 
     init {
@@ -567,7 +576,7 @@ internal class EditableSessionModel(
             }
             return image
         }
-        require(canvasWidth in 1..4096 && canvasHeight in 1..4096 && canvasWidth.toLong() * canvasHeight < FlatRgbaCompositor.MAX_PIXELS) {
+        require(canvasWidth in 1..4096 && canvasHeight in 1..4096 && canvasWidth.toLong() * canvasHeight <= 16_000_000L) {
             "Canvas dimensions ${canvasWidth}x${canvasHeight} exceed interactive export limit"
         }
         val compLayers = ArrayList<FlatRgbaCompositor.Layer>()
