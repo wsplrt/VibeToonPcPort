@@ -77,9 +77,23 @@ fun main(args: Array<String>) {
                     check(preview.latestLayerPanel.selectedIndex == target && preview.framesCompleted > beforeSelection && preview.latestLayerPanel.error == null) {
                         "Layer selection failed: ${preview.latestLayerPanel}"
                     }
+                    // During asynchronous metadata/export work the canvas and selection must not mutate.
+                    check(SwingUtilities.isEventDispatchThread())
+                    val lockedSignature = preview.frameSignature
+                    check(preview.lockOperations())
+                    try {
+                        preview.syntheticMouse(preview.width / 2, preview.height / 2)
+                        check(!preview.strokePending() && preview.frameSignature == lockedSignature)
+                        check(!preview.selectLayer(checkNotNull(initial.selectedIndex)))
+                        // Enqueued callbacks deliberately run after unlock; epoch must reject them.
+                        preview.onNativePointer(0, 904, 0, 0, .5f, .5f, 1f, 0f, 0f)
+                        preview.onNativePointer(2, 904, 0, 0, .5f, .5f, 1f, 0f, 0f)
+                    } finally { preview.unlockOperations() }
+                    withContext(Dispatchers.IO) { SwingUtilities.invokeAndWait { } }
+                    check(!preview.strokePending() && preview.frameSignature == lockedSignature)
+                    println("Synthetic operation lock blocks input, delayed pointer and selection")
                     // Exercise the timeline coordinator against actual asynchronous selection/upload,
                     // then decode and encode its two original exposures to a real ZIP.
-                    check(SwingUtilities.isEventDispatchThread())
                     val timelineSmoke = EditorTimelineController()
                     timelineSmoke.sync(psdPath, preview.latestLayerPanel)
                     check(timelineSmoke.apply(EditorTimelineController.Action.ADD, preview.latestLayerPanel) { preview.selectLayer(it) })

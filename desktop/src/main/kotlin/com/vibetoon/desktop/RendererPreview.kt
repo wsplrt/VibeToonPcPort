@@ -32,6 +32,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     private var playing = true
     private var tool = StrokeTool.BRUSH // EDT only
     private var operationLocked = false // EDT: metadata/export must not race with input
+    @Volatile private var operationEpoch = 0L // native callback producer may be off-EDT
     private var mouseDown = false // one active mouse, touch, or pen stroke (EDT)
     private var activeId = 0
     private var activeKind = PointerKind.MOUSE
@@ -154,6 +155,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         }
     }
     fun onNativePointer(phase: Int, id: Int, kind: Int, eraser: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float) {
+        val epoch = operationEpoch
         if (pointerCallbacks.incrementAndGet() > 128) {
             pointerCallbacks.decrementAndGet()
             if (pointerOverflow.compareAndSet(false, true)) SwingUtilities.invokeLater {
@@ -163,7 +165,7 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         }
         SwingUtilities.invokeLater {
             pointerCallbacks.decrementAndGet()
-            if (!closed) handleNativePointer(phase, id, kind, eraser, x, y, pressure, tiltX, tiltY)
+            if (!closed && epoch == operationEpoch) handleNativePointer(phase, id, kind, eraser, x, y, pressure, tiltX, tiltY)
         }
     }
 
@@ -196,11 +198,16 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
     internal fun lockOperations(): Boolean {
         check(SwingUtilities.isEventDispatchThread())
         if (closed || failed || recovering || operationLocked || strokePending() || latestLayerPanel.selecting) return false
+        operationEpoch++
         operationLocked = true
         return true
     }
-    internal fun unlockOperations() { check(SwingUtilities.isEventDispatchThread()); operationLocked = false }
-    internal fun strokePending(): Boolean = mouseDown || finishingStroke || historyBusy || queuedPenEvents != 0
+    internal fun unlockOperations() {
+        check(SwingUtilities.isEventDispatchThread())
+        operationEpoch++ // discard native callbacks enqueued while locked, even if processed later
+        operationLocked = false
+    }
+    internal fun strokePending(): Boolean = mouseDown || finishingStroke || historyBusy || queuedPenEvents != 0 || pointerCallbacks.get() != 0
     internal fun releasePointerForSmoke() = detachPointer()
     internal fun probePointer(): Boolean = pointerAdapter != 0L && NativeSmoke.probePointerAdapter(pointerAdapter)
     internal fun syntheticMouse(x: Int, y: Int) {
