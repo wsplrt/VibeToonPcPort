@@ -17,7 +17,8 @@ internal fun loadPsdLayer(host: Long, path: String, requestedIndex: Int?, state:
     }
 }
 
-internal fun selectPsdLayer(host: Long, path: String, index: Int, state: DesktopLayerState, closeTracker: PsdCloseTracker = PsdCloseTracker()) {
+internal fun selectPsdLayer(host: Long, path: String, index: Int, state: DesktopLayerState,
+                            closeTracker: PsdCloseTracker = PsdCloseTracker(), beforeUpload: () -> Unit = {}) {
     guardSelectionUpload { markUploadAttempt ->
         withPsdDocument({ PsdNative.nativeOpen(path) }, { PsdNative.nativeClose(it) }, closeTracker) { doc ->
             // Compare the full physical metadata list. This is not a pixel/file identity check.
@@ -26,7 +27,7 @@ internal fun selectPsdLayer(host: Long, path: String, index: Int, state: Desktop
             require(matchesPhysicalLayerSnapshot(state.layers, count) { PsdNative.nativeGetLayerInfo(doc, it) }) {
                 "PSD layer metadata changed; reopen the preview"
             }
-            uploadLayer(host, doc, index, state, markUploadAttempt)
+            uploadLayer(host, doc, index, state) { beforeUpload(); markUploadAttempt() }
         }
     }
 }

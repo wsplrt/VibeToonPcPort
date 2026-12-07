@@ -133,6 +133,21 @@ fun main(args: Array<String>) {
                     check(preview.framesCompleted > beforeInvalidRedraw && preview.frameSignature == afterMouse) {
                         "Invalid selection changed the preview after redraw"
                     }
+                    val undoAfterInvalid = preview.framesCompleted
+                    SwingUtilities.invokeLater { preview.moveStrokeHistory(false) }
+                    attempts = 0
+                    while ((preview.framesCompleted <= undoAfterInvalid || preview.strokePending()) && attempts++ < 100) delay(100)
+                    check(preview.framesCompleted > undoAfterInvalid && preview.frameSignature == signature) {
+                        "Pre-upload selection failure lost stroke undo"
+                    }
+                    val redoAfterInvalid = preview.framesCompleted
+                    SwingUtilities.invokeLater { preview.moveStrokeHistory(true) }
+                    attempts = 0
+                    while ((preview.framesCompleted <= redoAfterInvalid || preview.strokePending()) && attempts++ < 100) delay(100)
+                    check(preview.framesCompleted > redoAfterInvalid && preview.frameSignature == afterMouse) {
+                        "Pre-upload selection failure lost stroke redo"
+                    }
+                    println("Synthetic invalid selection preserves stroke undo/redo drawFrame OK")
                     preview.onNativePointer(0, 17, 0, 1, .5f, .5f, 1f, 20f, -20f)
                     preview.onNativePointer(2, 17, 0, 1, .5f, .5f, 1f, 20f, -20f)
                     attempts = 0

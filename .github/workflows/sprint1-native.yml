@@ -264,7 +264,7 @@ jobs:
           $focus = @(($text -split "`n") | Where-Object { $_ -match 'StagedZipTest >|ZIP_SYMLINK_|EXIT Domain JVM tests' })
           $focusText = ($focus -join "`n")
           if ($focusText.Length -gt 6000) { $focusText = $focusText.Substring(0, 6000) + "`n[Focused results truncated]" }
-          $nativeFocus = @(($text -split "`n") | Where-Object { $_ -match 'EXIT (stroke undo budget policy|pointer normalization policy|desktop stroke sampler policy|synthetic pen host stroke smoke|Compose triangle and renderer smoke|Archived portable SHA-256 inventory|Archived portable flat PNG pixel smoke)|Stroke patch undo/redo|Oversize stroke rolled back|Synthetic JNI pressure|Synthetic mouse stroke history|Synthetic marker|Synthetic sparse|Synthetic pointer adapter loss' })
+          $nativeFocus = @(($text -split "`n") | Where-Object { $_ -match 'EXIT (stroke undo budget policy|pointer normalization policy|desktop stroke sampler policy|synthetic pen host stroke smoke|Compose triangle and renderer smoke|Archived portable SHA-256 inventory|Archived portable flat PNG pixel smoke)|Stroke patch undo/redo|Oversize stroke rolled back|Synthetic JNI pressure|Synthetic mouse stroke history|Synthetic marker|Synthetic sparse|Synthetic pointer adapter loss|Synthetic invalid selection preserves' })
           $nativeText = ($nativeFocus -join "`n")
           if ($nativeText.Length -gt 4000) { $nativeText = $nativeText.Substring(0, 4000) + "`n[Native focused results truncated]" }
           if ($text.Length -gt 40000) { $text = "[Earlier output truncated; see artifact]`n" + $text.Substring($text.Length - 40000) }

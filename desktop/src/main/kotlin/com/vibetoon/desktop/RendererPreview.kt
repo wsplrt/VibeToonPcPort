@@ -355,10 +355,15 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         worker.execute {
             if (workerTerminalFailure) return@execute
             val closeTracker = PsdCloseTracker()
+            var historyCleared = false
             try {
                 check(host != 0L) { "Preview is still starting" }
-                clearStrokeHistory()
-                selectPsdLayer(host, psdPath, index, layerState, closeTracker)
+                selectPsdLayer(host, psdPath, index, layerState, closeTracker) {
+                    // Retain undo for validation/decode failures, but invalidate before
+                    // attempting an upload that can replace the active texture.
+                    historyCleared = true
+                    clearStrokeHistory()
+                }
                 resetStrokeHistoryForSelection()
                 publishLayers(LayerPanelState.from(layerState))
                 SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
@@ -372,10 +377,10 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
                     val detail = diagnosticDetail(e)
                     if (selectionNeedsShutdown(e)) publishRendererFailure(detail)
                     else {
-                        // Pre-upload failure leaves the old texture in place. History was cleared
-                        // before the attempt, but future strokes need a fresh baseline for it.
+                        // Pre-upload failure leaves the old texture and its history intact.
+                        // If clearing itself failed, rebind only after successful recovery.
                         try {
-                            resetStrokeHistoryForSelection()
+                            if (historyCleared) resetStrokeHistoryForSelection()
                             publishLayers(LayerPanelState.from(layerState, detail))
                         } catch (resetError: Throwable) {
                             publishRendererFailure("Cannot rebind stroke history: ${diagnosticDetail(resetError)}")
