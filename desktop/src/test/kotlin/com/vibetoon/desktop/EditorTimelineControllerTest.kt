@@ -48,6 +48,35 @@ class EditorTimelineControllerTest {
         c.sync("doc", first.copy(unavailable = true)); assertNull(c.snapshot())
         c.sync("other doc", first); assertEquals(listOf(4), c.snapshot()?.frames)
     }
+    @Test fun seededMixedSelectionAndHistoryKeepsFrameAndPreviewAligned() {
+        val random = kotlin.random.Random(72811)
+        val c = EditorTimelineController(); var panel = panel(0); c.sync("doc", panel)
+        val choices = EditorTimelineController.Action.entries
+        repeat(5000) {
+            if (random.nextInt(5) == 0) {
+                panel = panel(random.nextInt(2)); c.sync("doc", panel)
+            } else {
+                val before = c.snapshot()!!
+                val action = choices[random.nextInt(choices.size)]
+                var requested: Int? = null
+                val result = c.apply(action, panel, random.nextInt(before.frames.size)) { requested = it; true }
+                if (c.busy) {
+                    assertTrue(result); assertEquals(before, c.snapshot())
+                    c.sync("doc", panel.copy(selecting = true))
+                    if (random.nextInt(4) == 0) {
+                        c.sync("doc", panel.copy(error = "decode failed"))
+                        assertEquals(before, c.snapshot())
+                    } else {
+                        panel = panel(checkNotNull(requested)); c.sync("doc", panel)
+                    }
+                }
+            }
+            assertFalse(c.busy)
+            val state = c.snapshot()!!
+            assertTrue(state.frames.size in 1..300)
+            assertEquals(selectedLayerRecord(panel)!!.layer.id, state.frames[state.position])
+        }
+    }
     @Test fun directSeekRejectsInvalidIndexAndCommitsAfterUpload() {
         val c = EditorTimelineController(); val first = panel(0); val second = panel(1)
         c.sync("doc", first); repeat(2) { assertTrue(c.apply(EditorTimelineController.Action.ADD, first) { true }) }

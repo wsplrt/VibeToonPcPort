@@ -84,19 +84,22 @@ fun main(args: Array<String>) {
                     timelineSmoke.sync(psdPath, preview.latestLayerPanel)
                     check(timelineSmoke.apply(EditorTimelineController.Action.ADD, preview.latestLayerPanel) { preview.selectLayer(it) })
                     val originalIndex = checkNotNull(initial.selectedIndex)
+                    val timelineTargetSignature = preview.frameSignature
                     val beforeTimelineSelection = preview.framesCompleted
                     check(preview.selectLayer(originalIndex))
                     attempts = 0
                     while ((preview.latestLayerPanel.selecting || preview.latestLayerPanel.selectedIndex != originalIndex ||
                                 preview.framesCompleted <= beforeTimelineSelection) && attempts++ < 100) delay(100)
-                    check(preview.latestLayerPanel.selectedIndex == originalIndex && preview.latestLayerPanel.error == null)
+                    check(preview.latestLayerPanel.selectedIndex == originalIndex && preview.latestLayerPanel.error == null &&
+                        preview.frameSignature != timelineTargetSignature) { "Timeline source drawFrame did not change" }
                     timelineSmoke.sync(psdPath, preview.latestLayerPanel)
                     val beforeTimelinePrevious = preview.framesCompleted
                     check(timelineSmoke.apply(EditorTimelineController.Action.PREVIOUS, preview.latestLayerPanel) { preview.selectLayer(it) })
                     attempts = 0
                     while ((preview.latestLayerPanel.selecting || preview.latestLayerPanel.selectedIndex != target ||
                                 preview.framesCompleted <= beforeTimelinePrevious) && attempts++ < 100) delay(100)
-                    check(preview.latestLayerPanel.selectedIndex == target && preview.latestLayerPanel.error == null)
+                    check(preview.latestLayerPanel.selectedIndex == target && preview.latestLayerPanel.error == null &&
+                        preview.frameSignature == timelineTargetSignature) { "Timeline previous drawFrame did not restore the target" }
                     timelineSmoke.sync(psdPath, preview.latestLayerPanel)
                     check(!timelineSmoke.busy && timelineSmoke.snapshot()?.position == 0)
                     val smokeState = checkNotNull(timelineSmoke.snapshot())
@@ -457,7 +460,7 @@ fun main(args: Array<String>) {
                 }
                 val frame = remember(timelineVersion) { timeline.snapshot() }
                 TimelinePanel(triangle, playing, psdPath != null, layerPanel, frame,
-                    enabled = preview != null && !metadataBusy && !layerPanel.selecting && !layerPanel.unavailable && !timeline.busy,
+                    enabled = preview != null && !metadataBusy && !layerPanel.selecting && !layerPanel.unavailable && layerPanel.error == null && !timeline.busy,
                     canUndo = timeline.canUndo, canRedo = timeline.canRedo,
                     onAction = { action ->
                         val p = preview
@@ -494,7 +497,10 @@ fun main(args: Array<String>) {
                                                 is ExportResult.Failure -> (listOf(result.message) + result.details).joinToString(" · ")
                                             }
                                         } catch (e: CancellationException) { throw e }
-                                        catch (e: Exception) { metadataMessage = "Timeline export failed: ${diagnosticDetail(e)}" }
+                                        catch (e: Exception) {
+                                            metadataMessage = (listOf("Timeline export failed: ${diagnosticDetail(e)}") +
+                                                relatedErrorLines(e, "Export accompanying error")).joinToString(" · ")
+                                        }
                                         catch (e: LinkageError) { metadataMessage = "Timeline native library unavailable: ${diagnosticText(e.message)}" }
                                         finally { p.unlockOperations(); metadataBusy = false }
                                     }
