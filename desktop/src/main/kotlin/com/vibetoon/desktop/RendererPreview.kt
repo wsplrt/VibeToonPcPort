@@ -278,17 +278,9 @@ class RendererPreview(private val triangle: Boolean = false, private val psdPath
         val target = checkNotNull(historyTarget) { "No stroke history target for committed preview" }
         val blob = NativeSmoke.takeStrokePatch(host)
         check(NativeSmoke.textureGeneration(host) == target.generation) { "Stroke texture generation changed during commit" }
-        if (blob == null || blob.size < 16) { strokeHistory.reset(target); return }
-        val header = java.nio.ByteBuffer.wrap(blob).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        val x = header.int; val y = header.int; val w = header.int; val h = header.int
-        val bytes = if (w > 0 && h > 0) w.toLong() * h else -1L
-        if (bytes <= 0 || bytes > (blob.size - 16L) / 8 || 16L + bytes * 8 != blob.size.toLong()) {
-            strokeHistory.reset(target); return
-        }
-        val size = (bytes * 4).toInt()
-        val before = StrokePatchHistory.Patch(x, y, w, h, blob.copyOfRange(16, 16 + size))
-        val after = StrokePatchHistory.Patch(x, y, w, h, blob.copyOfRange(16 + size, blob.size))
-        strokeHistory.record(target, before, after)
+        if (blob == null) { strokeHistory.reset(target); return } // no change or native budget rollback
+        val (before, after) = decodeNativeStrokePatch(blob, target)
+        check(strokeHistory.record(target, before, after)) { "Native stroke patch rejected by history" }
     }
     internal fun moveStrokeHistory(redo: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
