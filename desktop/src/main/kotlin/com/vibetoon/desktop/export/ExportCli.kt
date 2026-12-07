@@ -28,6 +28,10 @@ internal fun exportCli(
     err: PrintStream = System.err,
 ): Int {
     return try {
+        // Unknown arguments are not silently ignored: a typo in an export option
+        // must not produce a plausible but unintended file. Validate before JNI.
+        val allowed = listOf("--export-isolated=", "--export-flat-psd=", "--psd=", "--out=", "--layer=")
+        require(args.all { arg -> allowed.any(arg::startsWith) }) { "Unknown or malformed export argument" }
         fun value(key: String): String = args.singleOrNull { it.startsWith("--$key=") }?.substringAfter('=')?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("Expected exactly one --$key=<value>")
         require(args.none { it in setOf("--preview-flat-psd", "--flat-preview-smoke", "--triangle", "--triangle-smoke", "--renderer-smoke", "--psd-smoke") }) { "Export and preview are separate modes" }

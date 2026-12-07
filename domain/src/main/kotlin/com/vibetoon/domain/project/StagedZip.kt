@@ -15,8 +15,9 @@ import java.util.Locale
 /** Bounded staging only, not a project importer or a publication operation. */
 object StagedZip {
     data class Limits(val entries: Int = 50_000, val bytes: Long = 4L * 1024 * 1024 * 1024,
-                      val compressionRatio: Int = 200) {
-        init { require(entries > 0 && bytes >= 0 && compressionRatio > 0) }
+                      val compressionRatio: Int = 200, val depth: Int = 64,
+                      val pathKeyChars: Long = 4L * 1024 * 1024) {
+        init { require(entries > 0 && bytes >= 0 && compressionRatio > 0 && depth in 1..1024 && pathKeyChars >= 0) }
     }
 
     /** Compare without overflow; zero-length payloads are allowed even with zero compressed bytes. */
@@ -45,6 +46,7 @@ object StagedZip {
             val seen = HashMap<String, EntryName>()
             var entries = 0
             var bytes = 0L
+            var pathKeyChars = 0L
             ZipFile.builder().setPath(archive).get().use { zip ->
                 val all = zip.entries
                 while (all.hasMoreElements()) {
@@ -60,8 +62,9 @@ object StagedZip {
                             throw IOException("ZIP compression ratio limit exceeded")
                     }
                     val path = DesktopArchivePath.normalize(entry.name, directory) ?: throw IOException("Invalid ZIP path")
-                    register(path, directory, seen)
                     val parts = path.split('/')
+                    if (parts.size > limits.depth) throw IOException("ZIP path depth limit exceeded")
+                    pathKeyChars = register(parts, directory, seen, pathKeyChars, limits.pathKeyChars)
                     var current = root
                     for (part in parts.dropLast(1)) {
                         current = current.resolve(part)
@@ -107,20 +110,28 @@ object StagedZip {
 
     private data class EntryName(val original: String, val directory: Boolean, var explicit: Boolean)
     private fun key(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC).uppercase(Locale.ROOT)
-    private fun register(path: String, directory: Boolean, seen: MutableMap<String, EntryName>) {
-        val parts = path.split('/')
+    // Bound retained original + folded prefix characters, including implicit directories.
+    // This is not an upper bound on ZIP library metadata, object overhead or total RSS.
+    private fun register(parts: List<String>, directory: Boolean, seen: MutableMap<String, EntryName>,
+                         used: Long, limit: Long): Long {
+        var retained = used
         for (i in parts.indices) {
             val prefix = parts.take(i + 1).joinToString("/")
             val dir = i != parts.lastIndex || directory
             val explicit = i == parts.lastIndex
             val k = key(prefix)
             val old = seen[k]
-            if (old == null) seen[k] = EntryName(prefix, dir, explicit)
-            else {
+            if (old == null) {
+                val cost = prefix.length.toLong() + k.length.toLong()
+                if (cost > limit - retained) throw IOException("ZIP path metadata limit exceeded")
+                retained += cost
+                seen[k] = EntryName(prefix, dir, explicit)
+            } else {
                 if (old.original != prefix || old.directory != dir || (old.explicit && explicit)) throw IOException("ZIP path collision")
                 if (explicit) old.explicit = true
             }
         }
+        return retained
     }
 
     private fun validateType(entry: ZipArchiveEntry) {

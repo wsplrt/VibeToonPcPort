@@ -13,7 +13,7 @@ class FlatPreviewArgsTest {
     }
     @Test fun rejectsMixedDuplicateAndMissingModesBeforeOpen() {
         val base = arrayOf("--preview-flat-psd", "--psd=x")
-        for (extra in listOf("--layer=0", "--triangle", "--triangle-smoke", "--renderer-smoke", "--psd-smoke", "--export-flat-psd=png", "--export-isolated=png", "--psd=y", "--preview-flat-psd", "--flat-preview-smoke"))
+        for (extra in listOf("--layer=0", "--triangle", "--triangle-smoke", "--renderer-smoke", "--psd-smoke", "--export-flat-psd=png", "--export-isolated=png", "--psd=y", "--preview-flat-psd", "--flat-preview-smoke", "--unknown=1", "--psd"))
             assertFailsWith<IllegalArgumentException> { flatPreviewRequest(base + extra) }
         assertFailsWith<IllegalArgumentException> { flatPreviewRequest(arrayOf("--preview-flat-psd")) }
         assertFailsWith<IllegalArgumentException> { flatPreviewRequest(arrayOf("--preview-flat-psd", "--psd= ")) }

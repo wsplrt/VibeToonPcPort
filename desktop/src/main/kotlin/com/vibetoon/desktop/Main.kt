@@ -26,8 +26,8 @@ import javax.swing.SwingUtilities
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
-    if (args.any { it.startsWith("--export-isolated=") || it.startsWith("--export-flat-psd=") }) {
-        require(args.none { it == "--preview-flat-psd" || it == "--flat-preview-smoke" }) { "Preview and export are separate modes" }
+    if (args.any { it == "--export-isolated" || it == "--export-flat-psd" ||
+            it.startsWith("--export-isolated=") || it.startsWith("--export-flat-psd=") }) {
         exitProcess(exportCli(args))
     }
     val flatRequest = flatPreviewRequest(args)

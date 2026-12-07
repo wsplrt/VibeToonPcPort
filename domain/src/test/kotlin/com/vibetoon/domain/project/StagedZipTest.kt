@@ -152,6 +152,24 @@ class StagedZipTest {
         assertEquals("ZIP size or CRC mismatch", error.message)
         assertTrue(isEmpty(staging))
     }
+    @Test fun pathDepthAndImplicitPrefixMetadataLimits() = temp { root, staging ->
+        val zip = root.resolve("bounded names.zip")
+        // Retained ASCII keys: original/folded "a" = 2, "a/b" = 6.
+        archive(zip, Item("a/b"), Item("a/", mode = 0x41ED))
+        StagedZip.extract(zip, staging, StagedZip.Limits(depth = 2, pathKeyChars = 8)).use {
+            assertTrue(Files.exists(it.root.resolve("a/b")))
+        }
+        assertTrue(isEmpty(staging))
+        val tooDeep = assertFailsWith<IOException> { StagedZip.extract(zip, staging, StagedZip.Limits(depth = 1)) }
+        assertEquals("ZIP path depth limit exceeded", tooDeep.message); assertTrue(isEmpty(staging))
+        val tooLarge = assertFailsWith<IOException> { StagedZip.extract(zip, staging, StagedZip.Limits(pathKeyChars = 7)) }
+        assertEquals("ZIP path metadata limit exceeded", tooLarge.message); assertTrue(isEmpty(staging))
+        assertFails { StagedZip.Limits(depth = 0) }; assertFails { StagedZip.Limits(pathKeyChars = -1) }
+        archive(zip, Item("é")) // NFC case-folded key is separately counted.
+        StagedZip.extract(zip, staging, StagedZip.Limits(pathKeyChars = 2)).use { assertTrue(Files.exists(it.root.resolve("é"))) }
+        assertFailsWith<IOException> { StagedZip.extract(zip, staging, StagedZip.Limits(pathKeyChars = 1)) }
+        assertTrue(isEmpty(staging))
+    }
     @Test fun collisionsAndCorruptArchivesCleanup() = temp { root, staging ->
         rejected(root, staging, Item("a.txt"), Item("A.txt"))
         rejected(root, staging, Item("é.txt"), Item("e\u0301.txt"))
