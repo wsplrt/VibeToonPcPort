@@ -4,7 +4,7 @@ package com.vibetoon.desktop
 internal enum class PenPhase(val wire: Int) { DOWN(0), MOVE(1), UP(2), CANCEL(3) }
 internal enum class PointerKind(val wire: Int) { PEN(0), MOUSE(1), TOUCH(2) }
 
-internal enum class StrokeTool(val wire: Int) { BRUSH(0), ERASER(1) }
+internal enum class StrokeTool(val wire: Int) { BRUSH(0), ERASER(1), MARKER(2) }
 
 /** Reject malformed native callbacks before mutating EDT stroke state. */
 internal fun validPointerSample(phase: Int, id: Int, pressure: Float, tiltX: Float, tiltY: Float, eraser: Int = 0): Boolean =

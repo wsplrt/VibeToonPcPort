@@ -25,6 +25,14 @@ class ToolSessionHistoryTest {
         h.change(StrokeTool.BRUSH); h.sync("doc", panel(1).copy(error = "error"), StrokeTool.BRUSH)
         assertNull(h.snapshot())
     }
+    @Test fun markerToolUndoRedoAndMetadataRestore() {
+        val h = ToolSessionHistory(); h.sync("doc", panel(), StrokeTool.BRUSH)
+        h.change(StrokeTool.MARKER)
+        val saved = checkNotNull(h.snapshot()); assertEquals(SessionTool.MARKER, saved.tool)
+        assertEquals(StrokeTool.BRUSH, h.undo()); assertEquals(StrokeTool.MARKER, h.redo())
+        assertEquals(StrokeTool.BRUSH, h.undo()); assertEquals(StrokeTool.MARKER, h.restore(saved))
+        assertEquals(StrokeTool.BRUSH, h.undo())
+    }
     @Test fun restoreRejectsStaleDocumentLayersOrSelection() {
         val h = ToolSessionHistory(); h.sync("doc", panel(), StrokeTool.BRUSH)
         val saved = checkNotNull(h.snapshot()).copy(tool = SessionTool.ERASER)

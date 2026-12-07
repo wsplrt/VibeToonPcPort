@@ -13,7 +13,7 @@ class PenEventTest {
         event(-1_000_000f, 0f, -90f, 2048f, 0); event(1_000_000f, 1f, 90f)
         assertEquals(listOf(0,1,2,3), PenPhase.entries.map { it.wire })
         assertEquals(listOf(0,1,2), PointerKind.entries.map { it.wire })
-        assertEquals(listOf(0,1), StrokeTool.entries.map { it.wire })
+        assertEquals(listOf(0,1,2), StrokeTool.entries.map { it.wire })
     }
     @Test fun nativeCallbackValidationRejectsMalformedSamplesBeforeStrokeStateChanges() {
         assertTrue(validPointerSample(0, 0, 0f, -90f, 90f))

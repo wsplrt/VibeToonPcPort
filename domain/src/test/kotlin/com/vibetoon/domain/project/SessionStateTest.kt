@@ -59,6 +59,14 @@ class SessionStateTest {
         history.clearHistory(); assertFalse(history.canUndo); assertFalse(history.canRedo)
         assertEquals(SessionStateCodec.encode(history.state()).size, history.retainedBytes)
     }
+    @Test fun markerRoundTripsWithoutChangingOldToolCodes() {
+        val base = SessionState("x", emptyList(), null, SessionTool.BRUSH)
+        for ((tool, code) in listOf(SessionTool.BRUSH to 0, SessionTool.ERASER to 1, SessionTool.MARKER to 2)) {
+            val bytes = SessionStateCodec.encode(base.copy(tool = tool))
+            assertEquals(code, bytes.last().toInt())
+            assertEquals(tool, SessionStateCodec.decode(bytes).tool)
+        }
+    }
     @Test fun historyBudgetEvictsAndRejectsAtomically() {
         val a = SessionState("doc", emptyList(), null, SessionTool.BRUSH)
         val b = a.copy(tool = SessionTool.ERASER)
@@ -92,7 +100,7 @@ class SessionStateTest {
         val bytes = SessionStateCodec.encode(empty)
         val flag = bytes.copyOf(); flag[17] = 2
         assertFailsWith<IOException> { SessionStateCodec.decode(flag) }
-        val tool = bytes.copyOf(); tool[18] = 2
+        val tool = bytes.copyOf(); tool[18] = 3
         assertFailsWith<IOException> { SessionStateCodec.decode(tool) }
         val utf = bytes.copyOf(); utf[12] = 0xff.toByte()
         assertFailsWith<IOException> { SessionStateCodec.decode(utf) }

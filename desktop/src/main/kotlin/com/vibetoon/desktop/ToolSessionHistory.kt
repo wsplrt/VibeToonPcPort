@@ -11,8 +11,8 @@ internal class ToolSessionHistory {
     val canUndo: Boolean get() = history?.canUndo == true
     val canRedo: Boolean get() = history?.canRedo == true
     fun clear() { history = null }
-    private fun toSessionTool(tool: StrokeTool) = if (tool == StrokeTool.BRUSH) SessionTool.BRUSH else SessionTool.ERASER
-    private fun toStrokeTool(tool: SessionTool) = if (tool == SessionTool.BRUSH) StrokeTool.BRUSH else StrokeTool.ERASER
+    private fun toSessionTool(tool: StrokeTool) = when (tool) { StrokeTool.BRUSH -> SessionTool.BRUSH; StrokeTool.ERASER -> SessionTool.ERASER; StrokeTool.MARKER -> SessionTool.MARKER }
+    private fun toStrokeTool(tool: SessionTool) = when (tool) { SessionTool.BRUSH -> StrokeTool.BRUSH; SessionTool.ERASER -> StrokeTool.ERASER; SessionTool.MARKER -> StrokeTool.MARKER }
 
     /** Any pending selection, error, document/layer change or invalid snapshot resets history. */
     fun sync(document: String?, panel: LayerPanelState, tool: StrokeTool) {

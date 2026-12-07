@@ -19,7 +19,7 @@ import java.nio.file.StandardOpenOption.WRITE
  * Callers must not mutate the layer list during encoding. */
 data class SessionLayer(val id: Int, val name: String)
 data class SessionState(val documentId: String, val layers: List<SessionLayer>, val selectedId: Int?, val tool: SessionTool)
-enum class SessionTool { BRUSH, ERASER }
+enum class SessionTool { BRUSH, ERASER, MARKER }
 
 /** Versioned, bounded format. A session never opens its documentId as a path. */
 object SessionStateCodec {
@@ -41,7 +41,7 @@ object SessionStateCodec {
             for (layer in state.layers) { out.writeInt(layer.id); writeText(out, layer.name) }
             out.writeBoolean(state.selectedId != null)
             if (state.selectedId != null) out.writeInt(state.selectedId)
-            out.writeByte(state.tool.ordinal)
+            out.writeByte(when (state.tool) { SessionTool.BRUSH -> 0; SessionTool.ERASER -> 1; SessionTool.MARKER -> 2 })
         }
         return bytes.toByteArray().also { require(it.size <= MAX_BYTES) }
     }
@@ -58,7 +58,7 @@ object SessionStateCodec {
             val layers = ArrayList<SessionLayer>(count)
             repeat(count) { layers.add(SessionLayer(input.readInt(), readText(input))) }
             val selected = when (input.readUnsignedByte()) { 0 -> null; 1 -> input.readInt(); else -> throw IOException("Invalid selection flag") }
-            val tool = when (input.readUnsignedByte()) { 0 -> SessionTool.BRUSH; 1 -> SessionTool.ERASER; else -> throw IOException("Invalid tool") }
+            val tool = when (input.readUnsignedByte()) { 0 -> SessionTool.BRUSH; 1 -> SessionTool.ERASER; 2 -> SessionTool.MARKER; else -> throw IOException("Invalid tool") }
             if (input.available() != 0) throw IOException("Trailing session bytes")
             val state = SessionState(doc, java.util.Collections.unmodifiableList(layers), selected, tool)
             // Reuse semantic validation; no caller-visible partial state.

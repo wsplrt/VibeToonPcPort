@@ -147,7 +147,7 @@ bool DesktopGlHost::copyShaderVerified(std::string& error) {
 bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool, float x, float y, float pressure,
                              float tiltX, float tiltY, float radius, std::string& error) {
     if (!rendererInitialized_ || !makeCurrent(error)) return false;
-    if (phase < 0 || phase > 3 || pointerId < 0 || pointerType < 0 || pointerType > 2 || tool < 0 || tool > 1 ||
+    if (phase < 0 || phase > 3 || pointerId < 0 || pointerType < 0 || pointerType > 2 || tool < 0 || tool > 2 ||
         !std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1000000.f || std::abs(y) > 1000000.f ||
         !std::isfinite(pressure) || pressure < 0.f || pressure > 1.f ||
         !std::isfinite(tiltX) || !std::isfinite(tiltY) || std::abs(tiltX) > 90.f || std::abs(tiltY) > 90.f ||
@@ -166,6 +166,9 @@ bool DesktopGlHost::penEvent(int phase, int pointerId, int pointerType, int tool
     if (phase == 0) {
         pendingPatch_.clear();
         vt::Renderer::BrushPreset preset;
+        // Fixed, axis-aligned chisel marker; no new UI or texture assets.
+        // Pointer tilt is validated but does not control this preset.
+        if (tool == 2) { preset.shape = 1; preset.roundness = 0.4f; }
         if (!renderer_->paintBegin(previewLayer_, tool == 1 ? 2 : 0, 1.f, false, 0.9f, 0.2f, 0.2f, preset, nullptr)) {
             if (vt::observedGlContextLosses() != lossBefore) return lostFailure(error);
             error = "paintBegin failed"; return false;

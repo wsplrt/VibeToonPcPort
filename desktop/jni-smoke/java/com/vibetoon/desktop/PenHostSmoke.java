@@ -114,6 +114,30 @@ public final class PenHostSmoke {
             check(b.takeStrokePatch(h) == null, "oversize stroke returned an undo patch");
             check(Arrays.equals(largeBlank, b.renderHost(h)), "oversize stroke failed to roll back drawFrame");
             System.out.println("Oversize stroke rolled back before undo allocation OK");
+            // A fixed chisel marker uses the existing square/roundness shader preset.
+            ByteBuffer markerClear = ByteBuffer.allocateDirect(64 * 64 * 4);
+            b.showLayer(h, 5, 64, 64, markerClear, 256);
+            int[] markerBlank = b.renderHost(h);
+            b.penEvent(h, 0, 33, 0, 2, 32, 32, 1, 0, 0, 9);
+            b.penEvent(h, 2, 33, 0, 2, 32, 32, 1, 0, 0, 9);
+            int[] markerDrawn = b.renderHost(h);
+            check(!Arrays.equals(markerBlank, markerDrawn), "marker did not change drawFrame");
+            byte[] markerPatch = b.takeStrokePatch(h);
+            check(markerPatch != null && markerPatch.length > 16, "marker patch missing");
+            ByteBuffer mh = ByteBuffer.wrap(markerPatch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int mx = mh.getInt(), my = mh.getInt(), mw = mh.getInt(), mt = mh.getInt(), mn = mw * mt * 4;
+            check(mn > 0 && markerPatch.length == 16 + 2 * mn && mx <= 32 && my <= 32 &&
+                  mx + mw > 38 && my + mt > 38, "invalid marker patch rectangle");
+            int horizontalAlpha = markerPatch[16 + mn + ((32 - my) * mw + 38 - mx) * 4 + 3] & 255;
+            int verticalAlpha = markerPatch[16 + mn + ((38 - my) * mw + 32 - mx) * 4 + 3] & 255;
+            check(horizontalAlpha > 0 && verticalAlpha == 0, "marker is not a chisel: " + horizontalAlpha + "/" + verticalAlpha);
+            long markerGen = b.textureGeneration(h);
+            b.restoreStrokePatch(h, markerGen, mx, my, mw, mt, Arrays.copyOfRange(markerPatch, 16, 16 + mn));
+            check(Arrays.equals(markerBlank, b.renderHost(h)), "marker undo failed");
+            b.restoreStrokePatch(h, markerGen, mx, my, mw, mt, Arrays.copyOfRange(markerPatch, 16 + mn, markerPatch.length));
+            check(Arrays.equals(markerDrawn, b.renderHost(h)), "marker redo failed");
+            rejected(() -> b.penEvent(h, 0, 34, 0, 3, 32, 32, 1, 0, 0, 9));
+            System.out.println("Synthetic marker chisel shape and generation-checked drawFrame undo/redo OK");
             long zero = brushAlpha(b, h, 0f), light = brushAlpha(b, h, .25f), firm = brushAlpha(b, h, 1f);
             check(zero == 0 && light > 0 && firm > light, "pressure did not change brush alpha: " + zero + ", " + light + ", " + firm);
             rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, Float.POSITIVE_INFINITY, 0, 0, 9));

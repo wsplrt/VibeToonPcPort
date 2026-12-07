@@ -30,14 +30,14 @@ internal fun EditorToolbar(tool: StrokeTool, enabled: Boolean, metadataEnabled: 
     Surface(color = MaterialTheme.colors.surface) {
         Column(Modifier.width(145.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(4.dp)) {
             Text("Tools · preview")
-            Text("Experimental · fixed brush")
-            listOf(StrokeTool.BRUSH to EditorIcons.BRUSH, StrokeTool.ERASER to EditorIcons.ERASER).forEach { (choice, icon) ->
+            Text("Experimental · fixed presets")
+            listOf(StrokeTool.BRUSH to EditorIcons.BRUSH, StrokeTool.ERASER to EditorIcons.ERASER, StrokeTool.MARKER to EditorIcons.BRUSH).forEach { (choice, icon) ->
                 val selected = tool == choice
                 val background = if (selected) MaterialTheme.colors.primary else MaterialTheme.colors.surface
                 val foreground = if (selected) MaterialTheme.colors.onPrimary else MaterialTheme.colors.onSurface
                 Row(Modifier.fillMaxWidth().background(background).clickable(enabled = enabled) { onTool(choice) }.padding(4.dp)) {
                     Image(painterResource(icon), contentDescription = null, modifier = Modifier.size(16.dp), colorFilter = ColorFilter.tint(foreground))
-                    Spacer(Modifier.width(5.dp)); Text(if (choice == StrokeTool.BRUSH) "Brush" else "Eraser", color = foreground)
+                    Spacer(Modifier.width(5.dp)); Text(when (choice) { StrokeTool.BRUSH -> "Brush"; StrokeTool.ERASER -> "Eraser"; StrokeTool.MARKER -> "Marker" }, color = foreground)
                 }
             }
             Button(onClick = onUndoStroke, enabled = enabled && canUndoStroke) { Text("Undo stroke") }
