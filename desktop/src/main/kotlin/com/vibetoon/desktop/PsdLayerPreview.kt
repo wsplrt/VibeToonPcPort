@@ -49,12 +49,12 @@ private fun uploadLayer(host: Long, doc: Long, index: Int, state: DesktopLayerSt
     check(state.selectPhysicalIndex(index)) { "Invalid PSD record index: $index" }
 }
 
-/** Multi-layer working session loader for interactive desktop editing.
- * Decodes PSD layers within the working memory budget if the canvas fits <= 4096x4096 (<=16M px),
- * or falls back to per-layer on-demand decoding while preserving strokes across layer switches. */
 /** Feature bit 16 of nativeGetLayerFeatures: the folder forwards its blend/clipping to children. */
 internal const val LAYER_FEATURE_PASS_THROUGH = 16
 
+/** Multi-layer working session loader for interactive desktop editing.
+ * Decodes PSD layers within the working memory budget if the canvas fits <= 4096x4096 (<=16M px),
+ * or falls back to per-layer on-demand decoding while preserving strokes across layer switches. */
 internal fun loadPsdEditableSession(
     path: String,
     requestedIndex: Int?,

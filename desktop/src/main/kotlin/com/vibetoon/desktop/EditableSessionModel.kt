@@ -730,15 +730,13 @@ internal class EditableSessionModel(
             for (layerId in cell.layerBuffers.keys.toList()) {
                 if (!cell.celLengths.containsKey(layerId)) cell.celLengths[layerId] = 1
             }
-            val iterator = cell.celLengths.entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                if (!cell.layerBuffers.containsKey(entry.key)) {
-                    iterator.remove()
+            for (layerId in cell.celLengths.keys.toList()) {
+                if (!cell.layerBuffers.containsKey(layerId)) {
+                    cell.celLengths.remove(layerId)
                     continue
                 }
-                val limit = (nextCelStart(entry.key, index) - index).coerceAtLeast(1)
-                entry.value = entry.value.coerceIn(1, limit)
+                val limit = (nextCelStart(layerId, index) - index).coerceAtLeast(1)
+                cell.celLengths[layerId] = (cell.celLengths[layerId] ?: 1).coerceIn(1, limit)
             }
         }
     }
