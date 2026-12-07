@@ -60,6 +60,17 @@ internal fun flattenLayerRows(layers: List<LayerInfo>, collapsed: Set<Int>): Lis
     val ids = layers.mapTo(HashSet()) { it.id }
     val byParent = layers.groupBy { if (it.parentId >= 0 && it.parentId in ids) it.parentId else null }
     val rows = ArrayList<LayerRow>(layers.size)
+    // Reachability ignores the collapse state: a folded folder still owns its children, so they
+    // must not resurface as root-level rows in the orphan pass below.
+    val reachable = HashSet<Int>()
+    fun mark(parent: Int?) {
+        val children = byParent[parent] ?: return
+        for (layer in children) {
+            reachable.add(layer.id)
+            mark(layer.id)
+        }
+    }
+    mark(null)
     fun walk(parent: Int?, depth: Int) {
         val children = byParent[parent] ?: return
         // Physical order is bottom-to-top, so the display stack is reversed.
@@ -74,9 +85,8 @@ internal fun flattenLayerRows(layers: List<LayerInfo>, collapsed: Set<Int>): Lis
     }
     walk(null, 0)
     // Records whose parent chain is broken (e.g. filtered by the PSD reader) stay reachable.
-    val seen = rows.mapTo(HashSet()) { it.layer.id }
     for (layer in layers.asReversed()) {
-        if (layer.id in seen) continue
+        if (layer.id in reachable) continue
         val index = layers.indexOfFirst { it.id == layer.id }
         if (index >= 0) rows.add(LayerRow(index, layer, 0, false, false))
     }
