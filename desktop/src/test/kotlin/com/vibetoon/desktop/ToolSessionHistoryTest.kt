@@ -20,10 +20,14 @@ class ToolSessionHistoryTest {
         assertTrue(h.canUndo); assertEquals(StrokeTool.BRUSH, h.undo()); assertTrue(h.canRedo)
         assertEquals(StrokeTool.ERASER, h.redo())
         h.sync("doc", a.copy(selecting = true), StrokeTool.ERASER)
-        assertFalse(h.canUndo); assertNull(h.snapshot())
+        assertFalse(h.canUndo); assertNull(h.snapshot()); assertNull(h.undo())
+        h.change(StrokeTool.MARKER) // pending edits are ignored
+        h.sync("doc", a.copy(error = "invalid selection"), StrokeTool.ERASER)
+        assertTrue(h.canUndo); assertEquals(StrokeTool.BRUSH, h.undo()); assertEquals(StrokeTool.ERASER, h.redo())
         h.sync("doc", panel(1), StrokeTool.ERASER); assertFalse(h.canUndo)
-        h.change(StrokeTool.BRUSH); h.sync("doc", panel(1).copy(error = "error"), StrokeTool.BRUSH)
-        assertNull(h.snapshot())
+        h.change(StrokeTool.BRUSH); h.sync("doc", panel(1).copy(error = "recoverable error"), StrokeTool.BRUSH)
+        assertTrue(h.canUndo); assertEquals(StrokeTool.ERASER, h.undo())
+        h.sync("doc", panel(1).copy(unavailable = true), StrokeTool.ERASER); assertNull(h.snapshot())
     }
     @Test fun markerToolUndoRedoAndMetadataRestore() {
         val h = ToolSessionHistory(); h.sync("doc", panel(), StrokeTool.BRUSH)
