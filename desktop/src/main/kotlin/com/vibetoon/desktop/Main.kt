@@ -182,6 +182,24 @@ fun main(args: Array<String>) {
                         preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
                         "Malformed eraser flag cancellation changed preview or selection"
                     }
+                    // Existing toolbar tool route and the ordinary history path, not native test-only paint.
+                    val beforeMarker = preview.frameSignature
+                    SwingUtilities.invokeLater { preview.setTool(StrokeTool.MARKER); preview.syntheticMouse(preview.width / 2, preview.height / 2) }
+                    attempts = 0
+                    while ((preview.frameSignature == beforeMarker || preview.strokePending()) && attempts++ < 100) delay(100)
+                    check(!preview.strokePending() && preview.frameSignature != beforeMarker) { "Synthetic marker did not paint: ${preview.lastError}" }
+                    val afterMarker = preview.frameSignature
+                    val beforeMarkerUndo = preview.framesCompleted
+                    SwingUtilities.invokeLater { preview.moveStrokeHistory(false) }
+                    attempts = 0
+                    while ((preview.framesCompleted <= beforeMarkerUndo || preview.strokePending()) && attempts++ < 100) delay(100)
+                    check(preview.framesCompleted > beforeMarkerUndo && preview.frameSignature == beforeMarker) { "Marker undo did not restore drawFrame" }
+                    val beforeMarkerRedo = preview.framesCompleted
+                    SwingUtilities.invokeLater { preview.moveStrokeHistory(true) }
+                    attempts = 0
+                    while ((preview.framesCompleted <= beforeMarkerRedo || preview.strokePending()) && attempts++ < 100) delay(100)
+                    check(preview.framesCompleted > beforeMarkerRedo && preview.frameSignature == afterMarker) { "Marker redo did not restore drawFrame" }
+                    println("Synthetic marker mouse route and drawFrame undo/redo OK")
                     val beforeLoss = preview.recoveryCount
                     val beforeLossFrames = preview.framesCompleted
                     val selectedBeforeLoss = preview.latestLayerPanel.selectedIndex
