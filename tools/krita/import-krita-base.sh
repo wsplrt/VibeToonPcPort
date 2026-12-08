@@ -152,6 +152,10 @@ for f in "$BRAND_DIR/branding.qrc" "$BRAND_DIR/CMakeLists.txt" "$BRAND_DIR/icon.
 done
 # альтернативные брендинги Krita (Beta/Next/Plus) — это иконки Krita, у VibeToon их быть не должно
 run rm -rf krita/pics/branding/Beta krita/pics/branding/Next krita/pics/branding/Plus
+# «осиротевшая» копия krita.ico в корне branding (сборка генерирует свой) — убрать
+run bash -c 'rm -f krita/pics/branding/krita.ico'
+# имя генерируемой иконки Windows
+run sed -i 's#\${CMAKE_CURRENT_BINARY_DIR}/krita\.ico#${CMAKE_CURRENT_BINARY_DIR}/vibetoon.ico#' krita/CMakeLists.txt
 # CMake-сборка ищет иконки по именам NN-apps-krita.png — переписать ссылки в сборочных файлах
 run bash -c 'grep -rl "apps-krita\.png" --include="*.txt" --include="*.cmake" --include="*.in" . \
     | xargs -r sed -i "s/\([0-9]\+\)-apps-krita\.png/\1-apps-vibetoon.png/g; s/\*-apps-krita\.png/*-apps-vibetoon.png/g"'
@@ -225,6 +229,7 @@ if [ -f krita/org.kde.krita.appdata.xml ]; then
         -e 's#<url type="homepage">[^<]*</url>#<url type="homepage">https://github.com/wsplrt/VibeToonPcPort</url>#' \
         -e 's#<url type="bugtracker">[^<]*</url>#<url type="bugtracker">https://github.com/wsplrt/VibeToonPcPort/issues</url>#' \
         -e '/<url type="donation">/d' \
+        -e '/<update_contact>/d' \
         "$AD"
     # переводы и скриншоты Krita
     run sed -i -E '/xml:lang=/d' "$AD"
@@ -271,6 +276,14 @@ XMLCHECK
     fi
     if grep -rq "krita-branding\.svgz" libs krita 2>/dev/null; then
         die "остались ссылки на krita-branding.svgz"
+    fi
+    if grep -rq "apps-krita\.png" --include="*.txt" --include="*.cmake" --include="*.in" . 2>/dev/null; then
+        die "сборочные файлы всё ещё ищут *-apps-krita.png"
+    fi
+    brand_leftovers="$(find krita/pics/branding -maxdepth 2 \( -name '*-apps-krita.png' -o -name 'krita.ico' -o -name 'sc-apps-krita.svgz' \) -print 2>/dev/null || true)"
+    [ -z "$brand_leftovers" ] || die "остались файлы брендинга Krita: $brand_leftovers"
+    if [ -f "$AD" ] && grep -q "Krita\|krita\.org" "$AD"; then
+        die "в AppStream остались упоминания Krita"
     fi
 fi
 
