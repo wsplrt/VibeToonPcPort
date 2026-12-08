@@ -168,77 +168,47 @@ jobs:
           $code = $LASTEXITCODE
           Write-Host "setup-env exit: $code"
 
-          $rep = "$env:RUNNER_TEMP\deps-report.log"
+          $rep = "$env:RUNNER_TEMP\deps-facts.log"
           $r = @()
           $r += "setup-env exit: $code"
-          $r += "==> workspace top-level"
-          Get-ChildItem $env:GITHUB_WORKSPACE -Force | ForEach-Object {
-            $sz = if ($_.PSIsContainer) { (Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } else { $_.Length }
-            $r += ("{0} {1} MB" -f $_.Name, [math]::Round($sz/1MB,1))
-          }
-          $r += "==> BUILD_ROOT top-level"
-          Get-ChildItem $env:BUILD_ROOT -Force | ForEach-Object {
-            $sz = if ($_.PSIsContainer) { (Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } else { $_.Length }
-            $r += ("{0} {1} MB" -f $_.Name, [math]::Round($sz/1MB,1))
-          }
-          $r += "==> qmake search"
-          Get-ChildItem $env:GITHUB_WORKSPACE, $env:BUILD_ROOT -Filter 'qmake.exe' -Recurse -Depth 5 -ErrorAction SilentlyContinue |
-            Select-Object -First 5 | ForEach-Object { $r += "qmake: $($_.FullName)" }
-          $r += "==> env scripts"
-          Get-ChildItem $env:GITHUB_WORKSPACE, $env:BUILD_ROOT -Filter '*.bat' -Recurse -Depth 4 -ErrorAction SilentlyContinue |
-            Select-Object -First 10 | ForEach-Object { $r += "bat: $($_.FullName)" }
-          $r += "==> deps.log interesting lines"
-          if (Test-Path $log) {
-            Select-String -Path $log -Pattern 'download|install|package|error|fetched|extract|prefix|_install|ECM' |
-              Where-Object { $_.Line -notmatch '^##\s' -and $_.Line -notmatch 'PATH=' } | Select-Object -First 60 |
-              ForEach-Object { $r += $_.Line.Trim() }
-          }
           $r += "==> workspace root entries"
-          Get-ChildItem $env:GITHUB_WORKSPACE -Force -Name | ForEach-Object { $r += $_ }
+          Get-ChildItem $env:GITHUB_WORKSPACE -Force -Name | ForEach-Object { $r += "  $_" }
+          $r += "==> .kde-ci.yml"
+          if (Test-Path "$env:GITHUB_WORKSPACE\.kde-ci.yml") { Get-Content "$env:GITHUB_WORKSPACE\.kde-ci.yml" | Select-Object -First 60 | ForEach-Object { $r += $_ } }
+          else { $r += "  (missing)" }
+          $r += "==> env scripts / dirs"
+          Get-ChildItem $env:GITHUB_WORKSPACE -Filter '*env*' -Force -ErrorAction SilentlyContinue | ForEach-Object { $r += "  $($_.Name)" }
+          Get-ChildItem $env:GITHUB_WORKSPACE, $env:BUILD_ROOT -Filter '*.bat' -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+            Select-Object -First 10 | ForEach-Object { $r += "  bat: $($_.FullName)" }
           $r += "==> run-ci-build.py --help"
           & "$env:BUILD_ROOT\venv\Scripts\python.exe" -u "$env:BUILD_ROOT\krita-deps-management\ci-utilities\run-ci-build.py" --help *>&1 |
             ForEach-Object { $r += "$_" }
-          $r += "==> setup-env.py source (whole file)"
-          Get-Content "$env:BUILD_ROOT\krita-deps-management\tools\setup-env.py" | ForEach-Object { $r += $_ }
+          $r += "==> ci-utilities requirements / key modules"
+          Get-ChildItem "$env:BUILD_ROOT\krita-deps-management\ci-utilities" -Name | ForEach-Object { $r += "  $_" }
           $r | Out-File -Encoding utf8 $rep
-          $r | Select-Object -First 60 | ForEach-Object { Write-Host $_ }
+          Write-Host "facts written to $rep"
           exit $code
 
       # ------------------------------------------------------------------ configure + build
-      - name: Configure (CMake + Ninja + clang-mingw)
+      - name: Build VibeToon from the rebranded tree (Krita CI machinery)
         shell: pwsh
+        timeout-minutes: 240
         run: |
-          $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
-          $env:CC = "$llvm\bin\x86_64-w64-mingw32-clang.exe"
-          $env:CXX = "$llvm\bin\x86_64-w64-mingw32-clang++.exe"
-          $env:PATH = "$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
-          Write-Host "CC=$env:CC"
-
-          Get-ChildItem "$llvm\bin" -Filter '*clang*' | Select-Object -First 8 | ForEach-Object { Write-Host "tc: $($_.Name)" }
-          $envBat = Get-ChildItem $env:BUILD_ROOT, $env:GITHUB_WORKSPACE -Filter 'base-env.bat' -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Select-Object -First 1
-          Write-Host "env script: $($envBat.FullName)"
-          $prefixArgs = ''
-          foreach ($cand in @("$env:GITHUB_WORKSPACE\_install", "$env:GITHUB_WORKSPACE\usr", "$env:BUILD_ROOT\_install", "$env:BUILD_ROOT\usr")) {
-            if (Test-Path $cand) { $prefixArgs = "-DCMAKE_PREFIX_PATH=$cand"; Write-Host "deps prefix: $cand" }
-          }
-          $cmakeArgs = '-S . -B C:\krita-build\build -G Ninja ' + "$prefixArgs " +
-                       '-DCMAKE_BUILD_TYPE=RelWithDebInfo ' +
-                       '-DCMAKE_INSTALL_PREFIX=C:\krita-build\install ' +
-                       '-DBUILD_TESTING=OFF -DHIDE_SAFE_ASSERTS=ON -DKRITA_ENABLE_PCH=OFF'
-          $cmd = if ($envBat) { "call `"$($envBat.FullName)`" && cmake $cmakeArgs" } else { "cmake $cmakeArgs" }
-          Write-Host "cmd: $cmd"
-          cmd.exe /c $cmd *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\configure.log"
-          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed with exit code $LASTEXITCODE" }
-
-      - name: Build VibeToon (ninja, clang, RelWithDebInfo)
-        shell: pwsh
-        run: |
+          $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
+          $runner = "$env:BUILD_ROOT\krita-deps-management\ci-utilities\run-ci-build.py"
           $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
           $env:PATH = "$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
-          $envBat = Get-ChildItem $env:BUILD_ROOT, $env:GITHUB_WORKSPACE -Filter 'base-env.bat' -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Select-Object -First 1
-          $cmd = if ($envBat) { "call `"$($envBat.FullName)`" && cmake --build C:\krita-build\build" } else { "cmake --build C:\krita-build\build" }
-          cmd.exe /c $cmd *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\build.log"
-          if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
+          $env:KDECI_PACKAGE_PROJECT = 'teams/ci-artifacts/krita-windows'
+          $env:KDECI_BUILD_TYPE = 'RelWithDebInfo'
+          $env:KDECI_REPO_METADATA_PATH = "$env:BUILD_ROOT\krita-deps-management\repo-metadata"
+          $env:PYTHONUTF8 = '1'
+          Push-Location $env:GITHUB_WORKSPACE
+          & $py -u $runner --project krita --branch $env:DEPS_BRANCH --platform Windows --skip-publishing *>&1 |
+            Tee-Object -FilePath "$env:RUNNER_TEMP\build.log"
+          $code = $LASTEXITCODE
+          Pop-Location
+          Write-Host "run-ci-build exit: $code"
+          if ($code -ne 0) { throw "build failed with exit code $code" }
 
       - name: Publish diagnostics
         if: always()   # TEMPORARY: experiment runs must always report their logs
@@ -247,14 +217,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $parts = @()
-          foreach ($name in @('toolchain','deps-report','import','configure','build')) {
+          $facts = "$env:RUNNER_TEMP\deps-facts.log"
+          if (Test-Path $facts) { $parts += "### deps-facts.log`n" + '```text' + "`n" + (Get-Content $facts -Raw) + "`n" + '```' }
+          foreach ($name in @('toolchain','import','build')) {
             $p = "$env:RUNNER_TEMP\$name.log"
             if (-not (Test-Path $p)) { continue }
             $lines = Get-Content $p
-            $head = ($lines | Select-Object -First 45) -join "`n"
-            $tail = ($lines | Select-Object -Last 45) -join "`n"
-            $parts += "### $name.log (head)`n" + '```text' + "`n" + $head + "`n" + '```'
-            $parts += "### $name.log (tail)`n" + '```text' + "`n" + $tail + "`n" + '```'
+            $parts += "### $name.log (head)`n" + '```text' + "`n" + (($lines | Select-Object -First 30) -join "`n") + "`n" + '```'
+            $parts += "### $name.log (tail)`n" + '```text' + "`n" + (($lines | Select-Object -Last 60) -join "`n") + "`n" + '```'
           }
           if (-not $parts) { $parts += "No logs were produced before the failure." }
           $body = "CI run $env:GITHUB_RUN_ID (conclusion may be success) on $env:GITHUB_SHA.`n`n" + ($parts -join "`n`n")
