@@ -24,3 +24,6 @@ __pycache__/
 # Generated alpha-channel metadata test fixture
 /fixtures/psd/alpha-metadata.psd
 /fixtures/psd/flat-composite.psd
+
+# local build/export artifacts (not for git)
+dist/
