@@ -28,6 +28,19 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 300
     steps:
+      # Git must be configured BEFORE checkout: windows-2022 ships core.autocrlf=true, so
+      # checkout would write CRLF into the worktree and every file would look modified.
+      - name: Configure git (LF worktree, long paths, identity)
+        shell: bash
+        run: |
+          git config --global user.email "ci@vibetoon.local"
+          git config --global user.name "VibeToon CI"
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.longpaths true
+          git config --global advice.detachedHead false
+          git config --global --list | grep -E 'autocrlf|core.eol|longpaths' || true
+
       - name: Checkout toolkit
         uses: actions/checkout@v4
         with:
@@ -38,14 +51,17 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Git identity and Windows-friendly git config
+      - name: Worktree must be clean before import
         shell: bash
         run: |
-          git config --global user.email "ci@vibetoon.local"
-          git config --global user.name "VibeToon CI"
-          git config --global core.longpaths true
           git config --global core.autocrlf false
-          git config --global advice.detachedHead false
+          dirty=$(git status --porcelain | head -20)
+          if [ -n "$dirty" ]; then
+            echo "::error::worktree is dirty right after checkout (line endings?)"
+            echo "$dirty"
+            exit 1
+          fi
+          echo "worktree clean"
 
       - name: Verify import prerequisites
         shell: bash
@@ -65,7 +81,9 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes 2>&1 | tee import.log
+          git status --porcelain | head -20 | tee -a import.log || true
+          git ls-files --eol | awk '$2 != "w/lf" && $2 != "w/-text" && $2 != "w/none" {print}' | head -10 | tee -a import.log || true
+          bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes 2>&1 | tee -a import.log
 
       - name: Rebrand gate
         shell: bash
