@@ -348,23 +348,15 @@ FIXUPS = [
         "krita/versioninfo.rc.in",
         [
             (
-                '#define VIBETOON_DESCRIPTION_STR "VibeToon digital painting application"',
+                r'#define VIBETOON_DESCRIPTION_STR "[^"]*"',
                 '#define VIBETOON_DESCRIPTION_STR "VibeToon digital painting and 2D animation studio"',
             ),
             (
-                '#define VIBETOON_FOUNDATION_STR "Krita Foundation"',
+                r'#define VIBETOON_FOUNDATION_STR "[^"]*"',
                 '#define VIBETOON_FOUNDATION_STR "VibeToon"',
             ),
             (
-                '#define VIBETOON_FOUNDATION_STR "VibeToon Foundation"',
-                '#define VIBETOON_FOUNDATION_STR "VibeToon"',
-            ),
-            (
-                'VALUE "LegalCopyright", VIBETOON_FOUNDATION_STR',
-                'VALUE "LegalCopyright", "GNU GPL v3; based on Krita (Krita Foundation, KDE e.V.)"',
-            ),
-            (
-                'VALUE "LegalCopyright", KRITA_FOUNDATION_STR',
+                r'VALUE "LegalCopyright", [^\n]*',
                 'VALUE "LegalCopyright", "GNU GPL v3; based on Krita (Krita Foundation, KDE e.V.)"',
             ),
         ],
@@ -372,22 +364,20 @@ FIXUPS = [
     (
         "packaging/windows/installer/installer_krita.nsi",
         [
-            (
-                '!define VIBETOON_PUBLISHER "VibeToon Foundation"',
-                '!define VIBETOON_PUBLISHER "VibeToon"',
-            ),
+            (r'!define VIBETOON_PUBLISHER "[^"]*"', '!define VIBETOON_PUBLISHER "VibeToon"'),
         ],
     ),
     (
         "libs/ui/dialogs/kis_about_application.cpp",
         [
             (
-                '"<p>The VibeToon Foundation and its projects on krita.org are <b>committed</b> '
-                'to preserving VibeToon as free software.</p>"',
+                # the sentence names a foundation that does not exist for this fork; the
+                # rename mangles it in two different ways depending on protection order
+                r'"<p>The (?:Krita|VibeToon) Foundation and its projects on [^"]*</p>"',
                 '"<p>VibeToon is free software under the GNU GPL v3. It is a derivative work '
-                'based on Krita (\u00a9 Krita Foundation, KDE e.V. and Krita contributors); '
-                'authors of this fork: Vladimir Meshcheryakov (wsplrt), Kvas.</p>"',
-            )
+                'based on Krita (\u00a9 Krita Foundation, KDE e.V. and Krita contributors). '
+                'Fork authors: Vladimir Meshcheryakov (wsplrt), Kvas.</p>"',
+            ),
         ],
     ),
 ]
@@ -401,12 +391,12 @@ def apply_fixups(root: Path, dry_run: bool) -> int:
             continue
         text = path.read_text(encoding="utf-8")
         updated = text
-        for old, new in replacements:
-            if old in updated:
-                updated = updated.replace(old, new)
-                applied += 1
-            elif new not in updated:
-                print(f"fixup skipped (pattern not found): {rel}", file=sys.stderr)
+        for pattern, replacement in replacements:
+            updated, count = re.subn(pattern, lambda _m: replacement, updated)
+            if count:
+                applied += count
+            elif replacement not in updated:
+                print(f"fixup warning: pattern did not match in {rel}: {pattern[:60]}", file=sys.stderr)
         if updated != text and not dry_run:
             path.write_text(updated, encoding="utf-8")
     return applied
