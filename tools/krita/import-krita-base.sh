@@ -237,6 +237,10 @@ if [ -f krita/org.kde.krita.appdata.xml ]; then
     run sed -i -E '/<screenshot[ >]/,/<\/screenshot>/d' "$AD"
     run sed -i -E '/<caption>/,/<\/caption>/d' "$AD"
     run sed -i -E '/<(image|video)[ >]/d' "$AD"
+    # KDE-принадлежность и ссылки на магазины Krita к форку не относятся
+    run sed -i -E '/<project_group>/,/<\/project_group>/d' "$AD"
+    run sed -i -E '/<custom>/,/<\/custom>/d' "$AD"
+    run sed -i -E 's#<id>org\.kde\.VibeToon\.desktop</id>#<id>org.vibetoon.vibetoon.desktop</id>#' "$AD"
     # текст описания: бренд заменить, но не в ссылках на документацию апстрима
     run sed -i -E '/krita\.org/!s/Krita/VibeToon/g; /krita\.org/!s/krita/VibeToon/g' "$AD"
 fi
