@@ -244,19 +244,10 @@ jobs:
             Tee-Object -FilePath "$env:RUNNER_TEMP\dryrun.log"
           & $py -u "$env:BUILD_ROOT\krita-deps-management\tools\generate-deps-file.py" -s "$env:GITHUB_WORKSPACE\branch-corrected-deps.yml" -o "$env:GITHUB_WORKSPACE\.kde-ci.yml" *>&1 |
             Tee-Object -Append -FilePath "$env:RUNNER_TEMP\dryrun.log"
-          # Production-shaped build: upstream's release job builds with -DBUILD_TESTING=OFF as well.
-          $yml = Get-Content "$env:GITHUB_WORKSPACE\.kde-ci.yml" -Raw
-          if ($yml -notmatch 'BUILD_TESTING') {
-            foreach ($marker in @("cmake-options: '", 'cmake-options: "')) {
-              $i = $yml.IndexOf($marker)
-              if ($i -ge 0) {
-                $yml = $yml.Insert($i + $marker.Length, '-DBUILD_TESTING=OFF -DCMAKE_AUTOUIC=ON ')
-                break
-              }
-            }
-            Set-Content -Path "$env:GITHUB_WORKSPACE\.kde-ci.yml" -Value $yml -NoNewline
-          }
-          Write-Host ("BUILD_TESTING in .kde-ci.yml: " + ($yml -match 'BUILD_TESTING'))
+          # Production-shaped build: upstream's release job builds with -DBUILD_TESTING=OFF.
+          # Flags go through run-ci-build.py's own hook instead of editing .kde-ci.yml.
+          $env:KDECI_EXTRA_CMAKE_ARGS = '-DBUILD_TESTING=OFF -DCMAKE_AUTOUIC=ON -DHIDE_SAFE_ASSERTS=ON'
+          Write-Host "KDECI_EXTRA_CMAKE_ARGS=$env:KDECI_EXTRA_CMAKE_ARGS"
           Write-Host "==> .kde-ci.yml"
           Get-Content "$env:GITHUB_WORKSPACE\.kde-ci.yml" | Tee-Object -Append -FilePath "$env:RUNNER_TEMP\dryrun.log"
 
@@ -344,6 +335,12 @@ jobs:
             if ($errs) {
               $parts += "### build.log (errors)`n" + '```text' + "`n" + (($errs | ForEach-Object { $_.Line.Trim() }) -join "`n") + "`n" + '```'
             }
+          }
+          if (Test-Path $bl) {
+            $cmdline = Select-String -Path $bl -Pattern 'RUNNING: cmake' | Select-Object -First 2
+            if ($cmdline) { $parts += "### configure command`n" + '```text' + "`n" + (($cmdline | ForEach-Object { $_.Line.Trim() }) -join "`n") + "`n" + '```' }
+            $uic = Select-String -Path $bl -Pattern 'uic|Automatic UIC|ui_[A-Za-z_]*\.h' | Select-Object -First 15
+            if ($uic) { $parts += "### uic lines`n" + '```text' + "`n" + (($uic | ForEach-Object { $_.Line.Trim() }) -join "`n") + "`n" + '```' }
           }
           $dr = "$env:RUNNER_TEMP\dryrun.log"
           if (Test-Path $dr) { $parts += "### dryrun.log`n" + '```text' + "`n" + ((Get-Content $dr | Select-Object -First 200) -join "`n") + "`n" + '```' }
