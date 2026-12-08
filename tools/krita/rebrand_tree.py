@@ -56,6 +56,8 @@ PROTECT_PATTERNS = [
     r"ApplicationPlugin|ColorSpace|Assistant|Shape|Importer|Exporter|Version|Shortcut)",
     r"kritaversion[A-Za-z0-9_.]*",
     r"kr[ai]ta_desktop_presence",
+    # Qt action/tool IDs used for persistence: "KritaShape/KisToolBrush", "KritaFill/KisToolFill"
+    r"Krita[A-Za-z]+/",
     r"Krita Foundation",
 ]
 
@@ -466,8 +468,8 @@ def main() -> int:
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
-        parts = set(path.relative_to(root).parts)
-        if parts & SKIP_DIRS:
+        rel = path.relative_to(root)
+        if rel.parts[0] in SKIP_DIRS or ".git" in rel.parts or "__pycache__" in rel.parts:
             continue
         if path.parent == root and path.name in SKIP_FILES:
             continue

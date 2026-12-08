@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rebrand_tree as R  # noqa: E402  (same directory, shared lexer/rules)
 
 ALLOWED_STRING_HITS = re.compile(
-    r"(?:Krita/|X-Krita-Version|application/x-krita|docs\.krita\.org|"
+    r"(?:Krita[A-Za-z]*/|X-Krita-Version|application/x-krita|docs\.krita\.org|"
     r"krita\.org|KritaFAQ|krita_default)"
 )
 CODE_EXTS = {".cpp", ".cxx", ".cc", ".c", ".h", ".hpp", ".hxx"}
@@ -44,7 +44,8 @@ SKIP_DIRS = {".git", "po", "3rdparty", "3rdparty_plugins", "3rdparty_vendor", "L
 
 def walk(root: Path):
     for path in sorted(root.rglob("*")):
-        if path.is_file() and not (set(path.relative_to(root).parts) & SKIP_DIRS):
+        rel = path.relative_to(root)
+        if path.is_file() and rel.parts[0] not in SKIP_DIRS and ".git" not in rel.parts:
             yield path
 
 
