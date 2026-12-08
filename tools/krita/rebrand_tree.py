@@ -388,13 +388,35 @@ FIXUPS = [
 ]
 
 
+def read_text_exact(path: Path) -> tuple[str, str]:
+    """Return UTF-8 text plus the file's dominant line ending.
+
+    Python's text mode would silently convert LF to os.linesep, which on Windows turns every
+    rewritten Krita file into CRLF. Keep the original endings so the rebrand is byte-identical
+    across Linux and Windows.
+    """
+    raw = path.read_bytes()
+    newline = "\r\n" if b"\r\n" in raw else "\n"
+    return raw.decode("utf-8"), newline
+
+
+def write_text_exact(path: Path, text: str, newline: str) -> None:
+    normalized = text.replace("\r\n", "\n")
+    data = normalized if newline == "\n" else normalized.replace("\n", newline)
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(data)
+
+
 def apply_fixups(root: Path, dry_run: bool) -> int:
     applied = 0
     for rel, replacements in FIXUPS:
         path = root / rel
         if not path.exists():
             continue
-        text = path.read_text(encoding="utf-8")
+        try:
+            text, newline = read_text_exact(path)
+        except (UnicodeDecodeError, OSError):
+            continue
         updated = text
         for pattern, replacement in replacements:
             updated, count = re.subn(pattern, lambda _m: replacement, updated)
@@ -403,7 +425,7 @@ def apply_fixups(root: Path, dry_run: bool) -> int:
             elif replacement not in updated:
                 print(f"fixup warning: pattern did not match in {rel}: {pattern[:60]}", file=sys.stderr)
         if updated != text and not dry_run:
-            path.write_text(updated, encoding="utf-8")
+            write_text_exact(path, updated, newline)
     return applied
 
 
@@ -413,7 +435,7 @@ def process_file(path: Path, root: Path, dry_run: bool, stats: dict) -> bool:
     if ext not in TEXT_EXTS:
         return False
     try:
-        original = path.read_text(encoding="utf-8")
+        original, newline = read_text_exact(path)
     except (UnicodeDecodeError, OSError):
         return False
     if not BRAND_WORD.search(original):
@@ -445,7 +467,7 @@ def process_file(path: Path, root: Path, dry_run: bool, stats: dict) -> bool:
         1 for a, b in zip(original.splitlines(), updated.splitlines()) if a != b
     )
     if not dry_run:
-        path.write_text(updated, encoding="utf-8")
+        write_text_exact(path, updated, newline)
     return True
 
 

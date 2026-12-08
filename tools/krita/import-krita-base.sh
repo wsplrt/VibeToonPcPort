@@ -179,7 +179,8 @@ p = pathlib.Path(sys.argv[1]); s = p.read_text()
 anchor = "KritaDarker.colors"
 s = s.replace(anchor, anchor + "\nVibeToonGraphiteBlue.colors", 1) if anchor in s else \
     s + "\ninstall(FILES VibeToonGraphiteBlue.colors DESTINATION ${KDE_INSTALL_DATADIR}/color-schemes)\n"
-p.write_text(s)
+with open(p, "w", encoding="utf-8", newline="") as handle:  # keep LF on Windows too
+    handle.write(s.replace("\r\n", "\n"))
 PY
 fi
 

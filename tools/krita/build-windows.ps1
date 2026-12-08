@@ -127,19 +127,21 @@ Write-Note "powershell: $($PSVersionTable.PSVersion)"
 # nothing to configure, so fail early with an actionable message instead of a CMake error.
 $sourceMarker = Join-Path (Join-Path $SourceDir 'krita') 'CMakeLists.txt'
 if (-not (Test-Path $sourceMarker)) {
+    # Keep this block ASCII-only: Windows PowerShell 5.1 reads BOM-less .ps1 as ANSI,
+    # and non-ASCII text here turns into a parse error on cp1251/cp866 systems.
     $hint = @(
-        "Не найден импортированный исходник Krita: $sourceMarker",
+        "Missing imported Krita source: $sourceMarker",
         '',
-        'Сборка идёт из уже ребрендированного дерева, а в репозитории его ещё нет.',
-        'Сначала выполните импорт (Git Bash, из корня репозитория):',
+        'This script builds the REBRANDED Krita tree, which a fresh checkout does not have.',
+        'Step 1 - import Krita v5.2.16 and rebrand it (one command):',
         '',
-        '    bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes',
+        '    pwsh -File tools/krita/import-krita-base.ps1 -Tag v5.2.16',
         '',
-        'Импорт склонирует KDE/krita на тег v5.2.16, применит ребрендинг, прогонит гейт',
-        'и создаст ветку feat/vibetoon-krita-base с деревом krita/ в корне. После этого',
-        'повторите эту сборку.',
+        '    (or, from Git Bash: bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes)',
         '',
-        "Если дерево уже есть, но лежит в другом каталоге: -SourceDir 'D:\path\to\repo'"
+        'Step 2 - run this build script again.',
+        '',
+        "Tree already somewhere else? Pass -SourceDir 'D:\path\to\repo'."
     ) -join [Environment]::NewLine
     if ($DryRun) {
         Write-Host ''

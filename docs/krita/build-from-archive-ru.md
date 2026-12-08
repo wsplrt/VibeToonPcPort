@@ -43,6 +43,18 @@ bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes --dry-run
 
 ## 3. Импорт Krita v5.2.16 + ребрендинг (реальный прогон)
 
+Импортёр — POSIX-скрипт, ему нужен **Git Bash** (MSYS2), а не WSL. Из PowerShell удобнее
+обёртка: она сама находит `bash.exe` (Git for Windows, user-scope, scoop/winget или через
+расположение `git.exe`), отсекает WSL-заглушку из `System32` и запускает импорт:
+
+```powershell
+pwsh -File tools\krita\import-krita-base.ps1 -Tag v5.2.16           # реальный прогон
+pwsh -File tools\krita\import-krita-base.ps1 -Tag v5.2.16 -DryRun   # только план
+```
+
+Если `bash.exe` не найден, обёртка печатает, что установить (`winget install --id Git.Git -e`),
+и подсказывает `-BashPath`. Из Git Bash напрямую:
+
 ```bash
 bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes
 ```
@@ -84,6 +96,9 @@ powershell -ExecutionPolicy Bypass -File tools\krita\build-windows.ps1          
 он не падает с ошибкой CMake, а печатает подсказку и выходит с кодом 2: `krita/CMakeLists.txt`
 ещё не существует (это нормально для чистого архива — дерево появляется на шаге 3).
 
+Сообщения во всех `.ps1` специально **ASCII**: Windows PowerShell 5.1 читает файл без BOM как
+ANSI, и русский текст в скрипте превращается в синтаксическую ошибку на кодовой странице 1251.
+
 ## 5. Что внутри уже отребренжено (и что осталось техническим id)
 
 Заменено: имя приложения и отображаемое имя, `setOrganizationDomain("vibetoon.org")`, пути
@@ -96,7 +111,15 @@ Windows manifest/VERSIONINFO/NSIS/MSIX, иконки и имя продукта.
 `.kra`, `X-Krita-Version`, сервис-типы `Krita/Dock|Tool|Filter`, id инструментов
 `KritaShape/KisToolBrush`, ссылки `docs.krita.org/*`, строки копирайта/SPDX.
 
-## 6. Честные ограничения
+## 6. Мелочи, которые уже учтены под Windows
+
+- `rebrand_tree.py` сохраняет исходные переводы строк: файлы с LF остаются с LF, файлы с CRLF —
+  с CRLF (иначе Python на Windows превратил бы все 2224 переписанных файла в CRLF).
+- `import-krita-base.ps1` проверяет, что каталог — git-репозиторий, и что в PATH есть Python 3.
+- `build-windows.ps1` заново определяет корень репозитория от своего расположения, поэтому
+  работает и из `powershell -File`, и из pwsh, и при вызове по относительному пути.
+
+## 7. Честные ограничения
 
 - Реальная компиляция MSVC, `windeployqt` и запуск GUI на Windows в песочнице не проверялись —
   проверен сам импорт/ребрендинг и корректность дерева (0 проблем гейта, 0 расхождений по
