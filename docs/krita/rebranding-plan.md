@@ -70,6 +70,49 @@ krita/
 └── packaging/{windows,linux,macos,android}
 ```
 
+## 3а. Карта UI-модулей и доков Krita
+
+Каждый док — самостоятельный плагин в `plugins/dockers/<name>/`; удаление ненужного докера =
+удаление его строки из `plugins/dockers/CMakeLists.txt` (+ `.rc`-запись в `krita/data/*.rc`),
+а не правка ядра.
+
+| Докер | Каталог | Назначение | Нужен VibeToon |
+|---|---|---|---|
+| Слои | `layerdocker` | основная работа со слоями/масками/группами | **да** |
+| История | `historydocker` | undo-стек | **да** |
+| Таймлайн анимации | `animation` | кадры, onion-skin, воспроизведение | **да** (наша основа) |
+| Палитра | `palettedocker` | палитры | да |
+| Пресеты кистей | `presetdocker` | наборы кистей | да |
+| Свойства кисти | `textproperties`/`brushhud` | параметры инструмента | да |
+| Продвинутый выбор цвета | `advancedcolorselector` | HSV-пикер | да (наш Studio-пикер) |
+| Холст-навигатор | `overview` | мини-карта | опционально |
+| Сетка/направляющие | `griddocker` | сетка | опционально |
+| Снапшоты | `snapshotdocker` | версии состояния | опционально |
+| Композиции | `compositiondocker` | слои-композиции | опционально |
+| Запись действий | `recorder` | макросы | скорее нет |
+| Цифровой миксер | `digitalmixer` | смешивание красок | нет |
+| Гамма-маска | `gamutmask` | ограничение палитры | нет |
+| Каналы | `channeldocker` | каналы | нет |
+| Гистограмма | `histogram` | анализ | нет |
+| LUT-менеджер | `lut`, `widegamutcolorselector` | цветокоррекция | нет |
+| Storyboard | `storyboarddocker` | раскадровка | нет |
+| Задачи | `tasksetdocker` | KDE-задачи | **удалить** |
+| Логи | `logdocker` | отладка | удалить из релиза |
+| Touch-докер | `touchdocker` | тач-жесты | по платформе |
+| Образцы/паттерны/градиенты | `patterndocker`, `svgcollectiondocker` | библиотеки ресурсов | да |
+| Мини/специфичный выбор цвета | `smallcolorselector`, `specificcolorselector`, `artisticcolorselector` | альтернативные пикеры | нет |
+| Раскладка доков | `arrangedocker` (`libs/libkis`) | сохранение раскладок | да |
+| Пресет-история | `presethistory` | история кистей | нет |
+
+Инструменты: `plugins/tools/{basictools,selectiontools,tool_transform2,tool_crop,tool_polygon,
+tool_polyline,tool_knife,tool_lazybrush,tool_enclose_and_fill,tool_smart_patch,tool_dyna,
+defaulttool,svgtexttool,karbonplugins}` — для VibeToon минимум: `basictools` (кисть/ластик/заливка),
+`selectiontools`, `tool_transform2`, `tool_crop`, `defaulttool`.
+
+Прочие группы плагинов: `assistants` (направляющие), `filters` (фильтры), `generators`,
+`impex` (форматы импорта/экспорта), `paintops` (движки кистей), `python` (Python-API),
+`color` (управление цветом), `extensions`, `flake`, `metadata`, `platforms`, `qt`.
+
 ## 4. Сборка под Windows (что реально требуется)
 
 Krita не собирается «просто CMake»: нужен **KDE Craft** (или вручную Qt 5.15 + KDE Frameworks 5 +
