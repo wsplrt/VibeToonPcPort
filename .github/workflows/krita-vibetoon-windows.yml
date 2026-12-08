@@ -247,7 +247,7 @@ jobs:
             Tee-Object -Append -FilePath "$env:RUNNER_TEMP\dryrun.log"
           # Production-shaped build: upstream's release job builds with -DBUILD_TESTING=OFF.
           # Flags go through run-ci-build.py's own hook instead of editing .kde-ci.yml.
-          $env:KDECI_EXTRA_CMAKE_ARGS = '-DBUILD_TESTING=OFF -DCMAKE_AUTOUIC=ON -DHIDE_SAFE_ASSERTS=ON'
+          $env:KDECI_EXTRA_CMAKE_ARGS = '-DBUILD_TESTING=OFF -DCMAKE_AUTOUIC=OFF -DHIDE_SAFE_ASSERTS=ON'
           Write-Host "KDECI_EXTRA_CMAKE_ARGS=$env:KDECI_EXTRA_CMAKE_ARGS"
           Write-Host "==> .kde-ci.yml"
           Get-Content "$env:GITHUB_WORKSPACE\.kde-ci.yml" | Tee-Object -Append -FilePath "$env:RUNNER_TEMP\dryrun.log"
