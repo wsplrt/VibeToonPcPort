@@ -105,8 +105,9 @@ public static class VibeToonCaptureWindow {
         if ($matches.Count -gt 1) { throw 'Multiple matching owned preview windows; refusing capture' }
         if ($matches.Count -eq 1) { $hwnd = $matches[0].Window; $ownerPid = $matches[0].Pid; $ownerStart = $matches[0].Start }
         else { $hwnd = [IntPtr]::Zero }
-        $logs = @($stdout, $stderr) | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-Content -LiteralPath $_ -Raw }
-        $decoded = [bool]($logs -match 'VT/Native: decode layer')
+        if (!$decoded -and (Test-Path -LiteralPath $stderr)) {
+            $decoded = Select-String -LiteralPath $stderr -SimpleMatch 'VT/Native: decode layer' -Quiet
+        }
         if ($hwnd -ne [IntPtr]::Zero -and $decoded) { break }
     }
     Write-Host "Capture observations: windowFound=$($hwnd -ne [IntPtr]::Zero); decoderMessageSeen=$decoded"
@@ -143,7 +144,7 @@ public static class VibeToonCaptureWindow {
     for ($y = 0; $y -lt $h; $y += 16) { for ($x = 0; $x -lt $w; $x += 16) { [void]$colors.Add($bitmap.GetPixel($x, $y).ToArgb()) } }
     if ($colors.Count -lt 4) { throw 'Desktop capture appears blank; image not saved' }
     $bitmap.Save($Output, [System.Drawing.Imaging.ImageFormat]::Png)
-    Write-Host "Captured foreground prototype window with decoded isolated layer: $Output; visual content requires human inspection."
+    Write-Host "Captured foreground prototype window with PSD decoder evidence: $Output; visual content requires human inspection."
     exit 0
 } catch {
     Write-Host "Screenshot unavailable: $($_.Exception.Message)"

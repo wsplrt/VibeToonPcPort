@@ -56,6 +56,16 @@ class ManifestTest(unittest.TestCase):
                 out.write(f'{self.digest}  bulk/{i}.txt\n')
         self.check(False, 'Manifest entry limit exceeded')
 
+    def test_shipped_runtime_notes_are_checked(self):
+        notes = self.root / 'README-RUNTIME.txt'
+        payload = Path(__file__).with_name(notes.name).read_bytes()
+        notes.write_bytes(payload)
+        with self.manifest.open('a', encoding='utf-8') as out:
+            out.write(f'{hashlib.sha256(payload).hexdigest()}  {notes.name}\n')
+        self.check(True, '2 files')
+        notes.write_bytes(payload + b'\n')
+        self.check(False, 'SHA-256 mismatch')
+
     def test_spaces_and_exact_bytes(self):
         self.check(True)
         self.data.write_bytes(b'upstream notice\r\nsecond line\r\n')

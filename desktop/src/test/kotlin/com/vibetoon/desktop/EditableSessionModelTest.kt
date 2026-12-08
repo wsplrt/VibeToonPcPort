@@ -248,4 +248,70 @@ class EditableSessionModelTest {
         val hiddenBaseExport = session.renderExportFrame(0)
         assertEquals(0, (hiddenBaseExport.getRGB(6, 8) ushr 24) and 255)
     }
+
+    @Test fun holdFrameExtendsExposureWithoutCopyingCelPixels() {
+        val session = EditableSessionModel.starter(8, 8)
+        assertTrue(session.recordStroke(1, solidPatch(1, 1, 2, 2, 0, 0, 0, 0), solidPatch(1, 1, 2, 2, 200, 0, 0, 255)))
+        val bytesBefore = session.workingBytesUsed()
+        val frameZero = session.renderExportFrame(0)
+
+        // Hold Frame adds one frame that shows the same drawing: exposure grows, no new pixel buffer appears.
+        assertTrue(session.holdFrame())
+        assertEquals(2, session.frameCount)
+        assertEquals(1, session.activeFramePosition)
+        assertEquals(bytesBefore, session.workingBytesUsed())
+        assertEquals(0, session.celStartFrame(1, 1))
+        assertEquals(2, session.celExposure(1, 1))
+        assertTrue(session.celHasArt(1, 1))
+        val spans = session.timelineSnapshot().cels.getValue(1)
+        assertEquals(1, spans.size)
+        assertEquals(0, spans[0].start)
+        assertEquals(2, spans[0].length)
+        assertEquals(frameZero.getRGB(2, 2), session.renderExportFrame(1).getRGB(2, 2))
+        assertEquals(255, (session.renderExportFrame(1).getRGB(2, 2) ushr 24) and 255)
+
+        // A hold is one shared cel, not two drawings: strokes applied while the held frame is active edit it.
+        assertEquals(0, session.celStartFrame(1, 1))
+        assertTrue(session.recordStroke(1, solidPatch(4, 4, 2, 2, 0, 0, 0, 0), solidPatch(4, 4, 2, 2, 0, 0, 200, 255)))
+        assertEquals(0, session.celStartFrame(1, 1))
+        assertEquals(255, (session.renderExportFrame(0).getRGB(4, 4) ushr 24) and 255)
+
+        // Undo restores the single-frame timeline, including exposure and playhead.
+        assertTrue(session.undoTimeline())
+        assertEquals(1, session.frameCount)
+        assertEquals(0, session.activeFramePosition)
+        assertEquals(1, session.celExposure(1, 0))
+    }
+
+    @Test fun holdFrameKeepsLaterCelsInPlaceAndStopsAtFrameCap() {
+        val session = EditableSessionModel.starter(8, 8)
+        assertTrue(session.recordStroke(1, solidPatch(1, 1, 2, 2, 0, 0, 0, 0), solidPatch(1, 1, 2, 2, 200, 0, 0, 255)))
+        // Frame 2 already owns its own cels for both layers.
+        assertTrue(session.addBlankFrame())
+        assertEquals(1, session.activeFramePosition)
+        assertTrue(session.selectLayerById(2))
+        assertTrue(session.recordStroke(2, solidPatch(2, 2, 2, 2, 0, 0, 0, 0), solidPatch(2, 2, 2, 2, 0, 0, 200, 255)))
+
+        // Holding frame 1 holds what was visible there and lets the later cels shift one frame right.
+        assertTrue(session.seekFrame(0))
+        assertTrue(session.holdFrame())
+        assertEquals(3, session.frameCount)
+        assertEquals(1, session.activeFramePosition)
+        assertEquals(0, session.celStartFrame(1, 1))
+        assertEquals(2, session.celExposure(1, 1))
+        assertEquals(0, session.celStartFrame(2, 1))
+        assertEquals(2, session.celExposure(2, 1))
+        assertEquals(2, session.celStartFrame(2, 2))
+        assertEquals(1, session.celExposure(2, 2))
+        // The held frame shows frame 1's composite, not frame 2's: layer 2's blue cel starts later.
+        assertEquals(0, session.renderExportFrame(1).getRGB(2, 2) and 255)
+        assertEquals(200, session.renderExportFrame(2).getRGB(2, 2) and 255)
+        assertEquals(200, (session.renderExportFrame(1).getRGB(1, 1) ushr 16) and 255)
+
+        // Frame cap: a full timeline rejects a hold cleanly without touching the model.
+        val capped = EditableSessionModel.starter(1, 1)
+        while (capped.frameCount < EditableSessionModel.MAX_FRAMES) assertTrue(capped.addBlankFrame())
+        assertFalse(capped.holdFrame())
+        assertEquals(EditableSessionModel.MAX_FRAMES, capped.frameCount)
+    }
 }

@@ -40,6 +40,11 @@ internal data class LayerPanelState(
      * Kept beside [layers] because the LayerInfo JNI constructor/descriptor is frozen.
      */
     val passThrough: Set<Int> = emptySet(),
+    /**
+     * Layer ids the artist locked in this session (item 5). Kept beside [layers] for the same reason as
+     * [passThrough]: the LayerInfo JNI layout is frozen, so the lock flag rides in the panel snapshot.
+     */
+    val locked: Set<Int> = emptySet(),
 ) {
     companion object {
         fun from(state: DesktopLayerState, error: String? = null, unavailable: Boolean = false) =

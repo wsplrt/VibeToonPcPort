@@ -49,12 +49,35 @@ private fun uploadLayer(host: Long, doc: Long, index: Int, state: DesktopLayerSt
     check(state.selectPhysicalIndex(index)) { "Invalid PSD record index: $index" }
 }
 
+/**
+ * Largest PSD canvas side composited in the live view. The scene canvas is a logical, fit-to-view
+ * coordinate space (each layer texture is still bounded by MAX_PREVIEW_PIXELS and GL_MAX_TEXTURE_SIZE),
+ * so canvases above 4096 px must not fall back to the selected-layer-only view.
+ */
+internal const val MAX_COMPOSITE_CANVAS_SIDE = 30000
+
+internal fun canCompositePsdCanvas(width: Int, height: Int): Boolean =
+    width in 1..MAX_COMPOSITE_CANVAS_SIDE && height in 1..MAX_COMPOSITE_CANVAS_SIDE
+
+/** Returns supported layer indices after the required initial layer, with visible artwork first. */
+internal fun prioritizedPsdLayerIndices(
+    records: List<LayerInfo>,
+    initialIndex: Int,
+    isEffectivelyVisible: (Int) -> Boolean,
+): List<Int> {
+    require(initialIndex in records.indices) { "Invalid initial layer index: $initialIndex" }
+    return records.indices.asSequence()
+        .filter { it != initialIndex && isPreviewable(records[it]) }
+        .sortedWith(compareByDescending<Int>(isEffectivelyVisible).thenBy { it })
+        .toList()
+}
+
 /** Feature bit 16 of nativeGetLayerFeatures: the folder forwards its blend/clipping to children. */
 internal const val LAYER_FEATURE_PASS_THROUGH = 16
 
 /** Multi-layer working session loader for interactive desktop editing.
- * Decodes PSD layers within the working memory budget if the canvas fits <= 4096x4096 (<=16M px),
- * or falls back to per-layer on-demand decoding while preserving strokes across layer switches. */
+ * Decodes PSD layers within the working memory budget and composites the whole canvas
+ * (see [canCompositePsdCanvas]); layers that do not fit the budget are decoded on demand when selected. */
 internal fun loadPsdEditableSession(
     path: String,
     requestedIndex: Int?,
@@ -72,11 +95,10 @@ internal fun loadPsdEditableSession(
             .filter { (PsdNative.nativeGetLayerFeatures(doc, it) and LAYER_FEATURE_PASS_THROUGH) != 0 }
             .mapTo(LinkedHashSet()) { records[it].id }
         check(state.open(path, records)) { "Invalid PSD layer list: ${state.error}" }
-        val initialIndex = requestedIndex ?: records.indexOfFirst(::isPreviewable).takeIf { it >= 0 }
-            ?: error("PSD contains no supported non-empty pixel layer within the 64 MiB preview limit")
-        val initialInfo = records.getOrNull(initialIndex) ?: error("Invalid PSD record index: $initialIndex")
-        require(isPreviewable(initialInfo)) { "Selected PSD record is not a supported non-empty pixel layer within the 64 MiB preview limit" }
-        val canComposite = canvasW in 1..4096 && canvasH in 1..4096 && canvasW.toLong() * canvasH <= MAX_PREVIEW_PIXELS
+        // Composite every PSD the renderer can address: the scene canvas is logical (fit-to-view) and layer
+        // textures stay bounded by MAX_PREVIEW_PIXELS each plus the working budget, so a large canvas must not
+        // fall back to the selected-layer-only view (which showed PSDs as scattered pieces).
+        val canComposite = canCompositePsdCanvas(canvasW, canvasH)
         val model = EditableSessionModel(
             documentId = path,
             canvasWidth = canvasW,
@@ -85,13 +107,25 @@ internal fun loadPsdEditableSession(
             initialLayers = records.map { EditableSessionModel.LayerEntry(it, visible = it.isVisible, previewable = isPreviewable(it)) },
             passThroughLayers = passThroughIds,
         )
+        // Prefer a visible supported layer for the initial selection; hidden large layers must not displace
+        // visible artwork from the bounded working-set budget.
+        val initialIndex = requestedIndex ?: records.indices.firstOrNull { index ->
+            isPreviewable(records[index]) && model.isEffectivelyVisible(records[index].id)
+        } ?: records.indices.firstOrNull { isPreviewable(records[it]) }
+            ?: error("PSD contains no supported non-empty pixel layer within the 64 MiB preview limit")
+        val initialInfo = records.getOrNull(initialIndex) ?: error("Invalid PSD record index: $initialIndex")
+        require(isPreviewable(initialInfo)) { "Selected PSD record is not a supported non-empty pixel layer within the 64 MiB preview limit" }
         // Always decode the requested/initial selected layer first (guaranteed VT/Native: decode layer log for capture-preview.ps1).
         decodePsdLayerIntoSession(doc, initialIndex, initialInfo, model, required = true)
         if (canComposite) {
-            for ((index, info) in records.withIndex()) {
-                if (index == initialIndex || !isPreviewable(info)) continue
+            for (index in prioritizedPsdLayerIndices(records, initialIndex) { layerIndex ->
+                model.isEffectivelyVisible(records[layerIndex].id)
+            }) {
+                val info = records[index]
+                if (!isPreviewable(info)) continue
                 val byteLen = info.width.toLong() * info.height * 4L
-                if (model.workingBytesUsed() + byteLen * 2L > EditableSessionModel.MAX_WORKING_PIXEL_BYTES) break
+                // Decode visible art before hidden records; skip rather than stop when a layer cannot fit.
+                if (model.workingBytesUsed() + byteLen * 2L > EditableSessionModel.MAX_WORKING_PIXEL_BYTES) continue
                 decodePsdLayerIntoSession(doc, index, info, model, required = false)
             }
         }

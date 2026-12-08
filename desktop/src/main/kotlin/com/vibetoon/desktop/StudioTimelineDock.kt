@@ -20,7 +20,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.DropdownMenu
+import androidx.compose.material.DropdownMenuItem
+import androidx.compose.material.Slider
+import androidx.compose.material.SliderDefaults
 import androidx.compose.material.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,15 +36,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.vibetoon.desktop.export.ExportFormat
 import com.vibetoon.desktop.theme.StudioPalette
 import com.vibetoon.nativebridge.LayerInfo
+import kotlin.math.roundToInt
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.ImageInfo
 
 internal const val CEL_WIDTH = 54
 internal const val CEL_HEIGHT = 44
@@ -45,6 +62,31 @@ internal const val TIMELINE_TRACKS_HEIGHT = 152
 
 /** Shared FPS choices; the original interactive presets stay available. */
 internal val STUDIO_FPS_PRESETS = listOf(2, 5, 10, 12, 20, 24, 25, 30)
+
+/**
+ * Keeps the skia images of the model's cel thumbnails across recompositions, keyed by the immutable
+ * [CelThumb] instance: a new thumbnail is a new instance, so a drawing that did not change reuses its
+ * uploaded image instead of being converted on every frame of the dock.
+ */
+internal class CelThumbImageCache(private val maxEntries: Int = 256) {
+    private val images = LinkedHashMap<CelThumb, ImageBitmap>()
+
+    fun image(thumb: CelThumb): ImageBitmap? {
+        images[thumb]?.let { return it }
+        val bitmap = runCatching {
+            Image.makeRaster(
+                ImageInfo(thumb.width, thumb.height, ColorType.RGBA_8888, ColorAlphaType.PREMUL),
+                thumb.premultipliedRgba,
+                thumb.width * 4,
+            ).toComposeImageBitmap()
+        }.getOrNull() ?: return null
+        if (images.size >= maxEntries) images.clear()
+        images[thumb] = bitmap
+        return bitmap
+    }
+
+    internal fun cachedCount(): Int = images.size
+}
 
 @Composable
 private fun TransportGlyph(kind: String, tint: Color) {
@@ -93,10 +135,16 @@ private fun TransportButton(kind: String, enabled: Boolean, onClick: () -> Unit)
 /**
  * Checkerboard cel preview for the frame that starts a cel; later frames of the same exposure draw a
  * flat hold bar, so a drawing that is held across frames reads as one cel instead of separate ones.
- * The active cel gets the cyan rounded border from the reference design.
+ * When the model has a cached thumbnail of the cel it is drawn over the checkerboard, so the sheet shows
+ * the real drawing instead of a uniform placeholder. The active cel gets the cyan border from the design.
  */
 @Composable
-private fun CelThumb(activeCel: Boolean, hasArt: Boolean, seed: Int, hold: Boolean = false) {
+private fun CelThumb(
+    activeCel: Boolean,
+    images: CelThumbImageCache,
+    hold: Boolean = false,
+    thumb: CelThumb? = null,
+) {
     Canvas(Modifier.fillMaxSize()) {
         if (hold) {
             drawRect(Color(0xFF3A3A3A))
@@ -124,12 +172,20 @@ private fun CelThumb(activeCel: Boolean, hasArt: Boolean, seed: Int, hold: Boole
             y += cell
             rowIndex++
         }
-        if (hasArt) {
-            val hue = ((seed * 47) % 360).toFloat()
-            val tint = Color.hsv(hue, 0.42f, 0.86f)
-            val w = size.width * 0.58f
-            val h = size.height * 0.54f
-            drawRect(tint, topLeft = Offset((size.width - w) / 2f, (size.height - h) / 2f), size = Size(w, h))
+        val image = thumb?.let(images::image)
+        if (image != null) {
+            // Fit the cel inside the cell without stretching: the drawing keeps its canvas aspect ratio.
+            val scale = minOf(size.width / image.width, size.height / image.height)
+            val drawWidth = image.width * scale
+            val drawHeight = image.height * scale
+            drawImage(
+                image,
+                srcOffset = IntOffset.Zero,
+                srcSize = IntSize(image.width, image.height),
+                dstOffset = IntOffset(((size.width - drawWidth) / 2f).roundToInt(), ((size.height - drawHeight) / 2f).roundToInt()),
+                dstSize = IntSize(drawWidth.roundToInt().coerceAtLeast(1), drawHeight.roundToInt().coerceAtLeast(1)),
+                filterQuality = FilterQuality.Low,
+            )
         }
         if (activeCel) drawRect(StudioPalette.AccentCel, style = Stroke(2.dp.toPx()))
     }
@@ -188,13 +244,15 @@ internal fun StudioTimelineDock(
     onDeleteCel: () -> Unit,
     onUndoTimeline: () -> Unit,
     onRedoTimeline: () -> Unit,
-    onExport: (ExportFormat) -> Unit,
 ) {
     val frameCount = timeline?.frameCount ?: 0
     val activeIndex = timeline?.activeIndex ?: 0
     val canEdit = enabled && timeline != null && !panel.unavailable
     val selectedLayerId = selectedLayerRecord(panel)?.layer?.id
     val cels = timeline?.cels ?: emptyMap()
+    val celThumbs = timeline?.thumbnails ?: emptyMap()
+    val thumbImages = remember { CelThumbImageCache() }
+    var fpsMenuOpen by remember { mutableStateOf(false) }
     // Folders own no cels of their own, so only drawable records get a track.
     val tracks = panel.layers.asReversed().filter { isPreviewable(it) }
     val horizontal = rememberScrollState()
@@ -209,16 +267,36 @@ internal fun StudioTimelineDock(
             StudioChip("Onion", onionSkin, canEdit) { onToggleOnion() }
             StudioChip("Loop", loop, canEdit) { onToggleLoop() }
             TransportButton("first", canEdit && activeIndex > 0) { onSeek(0) }
-            TransportButton(if (playing) "pause" else "play", canEdit && frameCount > 1) { onTogglePlay() }
+            TransportButton(if (playing) "pause" else "play", playing || (canEdit && frameCount > 1)) { onTogglePlay() }
             TransportButton("last", canEdit && activeIndex < frameCount - 1) { onSeek(frameCount - 1) }
             TransportButton("next", canEdit && activeIndex < frameCount - 1) { onStep(1) }
             Spacer(Modifier.width(6.dp))
             Text(sceneName, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = StudioPalette.Text)
             Spacer(Modifier.width(8.dp))
-            for (choice in STUDIO_FPS_PRESETS) {
-                StudioChip("$choice", fps == choice, canEdit) { onSelectFps(choice) }
+            Box {
+                StudioChip("$fps fps ▾", fpsMenuOpen, canEdit) { fpsMenuOpen = true }
+                DropdownMenu(expanded = fpsMenuOpen, onDismissRequest = { fpsMenuOpen = false }) {
+                    Column(Modifier.width(236.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text("Project frame rate · $fps fps", fontSize = 11.sp, color = StudioPalette.Text)
+                        Slider(
+                            value = fps.toFloat().coerceIn(1f, 60f),
+                            onValueChange = { onSelectFps(it.roundToInt().coerceIn(1, 60)) },
+                            valueRange = 1f..60f,
+                            steps = 58,
+                            enabled = canEdit,
+                            colors = SliderDefaults.colors(thumbColor = StudioPalette.Accent, activeTrackColor = StudioPalette.Accent),
+                        )
+                        // Presets wrap into rows so the menu keeps its width inside the dock.
+                        for (row in STUDIO_FPS_PRESETS.chunked(4)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for (choice in row) {
+                                    StudioChip("$choice", fps == choice, canEdit) { onSelectFps(choice) }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            Text("fps", fontSize = 10.sp, color = StudioPalette.TextDisabled)
             Spacer(Modifier.weight(1f))
             if (timeline == null) {
                 Text(
@@ -235,6 +313,25 @@ internal fun StudioTimelineDock(
                     color = StudioPalette.TextDim,
                 )
             }
+        }
+        Row(
+            Modifier.fillMaxWidth().height(30.dp).horizontalScroll(rememberScrollState())
+                .background(StudioPalette.Panel).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            StudioChip("+ Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onAddBlank() }
+            StudioChip("Dup Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicate() }
+            StudioChip("Del Frame", false, canEdit && frameCount > 1) { onDelete() }
+            StudioChip("Hold Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onExtend() }
+            Spacer(Modifier.width(6.dp))
+            StudioChip("+ Cel", false, canEdit && selectedLayerId != null) { onAddCel() }
+            StudioChip("Dup Cel", false, canEdit && selectedLayerId != null && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicateCel() }
+            StudioChip("Hold Cel", false, canEdit && selectedLayerId != null) { onExtendCel() }
+            StudioChip("Del Cel", false, canEdit && selectedLayerId != null) { onDeleteCel() }
+            Spacer(Modifier.width(8.dp))
+            StudioChip("Undo", false, canEdit && timeline?.canUndoTimeline == true) { onUndoTimeline() }
+            StudioChip("Redo", false, canEdit && timeline?.canRedoTimeline == true) { onRedoTimeline() }
         }
         Column(
             Modifier.fillMaxWidth().height(TIMELINE_TRACKS_HEIGHT.dp).verticalScroll(vertical),
@@ -290,9 +387,9 @@ internal fun StudioTimelineDock(
                                     } else {
                                         CelThumb(
                                             activeCel = selected && index == activeIndex,
-                                            hasArt = span.hasArt,
-                                            seed = layer.id + span.start,
+                                            images = thumbImages,
                                             hold = index != span.start,
+                                            thumb = if (index == span.start) celThumbs[layer.id]?.get(span.start) else null,
                                         )
                                     }
                                 }
@@ -301,28 +398,6 @@ internal fun StudioTimelineDock(
                     }
                     if (tracks.isEmpty()) StudioCaption("No layer tracks", Modifier.padding(8.dp))
                 }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().height(30.dp).background(StudioPalette.Panel).padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            StudioChip("+ Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onAddBlank() }
-            StudioChip("Dup Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicate() }
-            StudioChip("Del Frame", false, canEdit && frameCount > 1) { onDelete() }
-            StudioChip("Hold Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onExtend() }
-            Spacer(Modifier.width(6.dp))
-            StudioChip("+ Cel", false, canEdit && selectedLayerId != null) { onAddCel() }
-            StudioChip("Dup Cel", false, canEdit && selectedLayerId != null && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicateCel() }
-            StudioChip("Hold Cel", false, canEdit && selectedLayerId != null) { onExtendCel() }
-            StudioChip("Del Cel", false, canEdit && selectedLayerId != null) { onDeleteCel() }
-            Spacer(Modifier.width(8.dp))
-            StudioChip("Undo", false, canEdit && timeline?.canUndoTimeline == true) { onUndoTimeline() }
-            StudioChip("Redo", false, canEdit && timeline?.canRedoTimeline == true) { onRedoTimeline() }
-            Spacer(Modifier.weight(1f))
-            for (format in listOf(ExportFormat.PNG, ExportFormat.ZIP, ExportFormat.GIF, ExportFormat.MOV)) {
-                StudioChip(format.name, false, canEdit) { onExport(format) }
             }
         }
     }

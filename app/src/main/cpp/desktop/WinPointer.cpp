@@ -144,7 +144,7 @@ LRESULT CALLBACK installHook(int code, WPARAM wp, LPARAM lp) {
             a->installed = ok;
             HHOOK h = a->hook; a->hook = nullptr; if (h) UnhookWindowsHookEx(h);
             h = a->destroyHook; a->destroyHook = nullptr; if (h) UnhookWindowsHookEx(h);
-            std::fprintf(stderr, "Pointer adapter: subclass install %s (error %lu)\n", ok ? "ok" : "failed", GetLastError());
+            if (!ok) std::fprintf(stderr, "Pointer adapter: subclass installation failed\n");
             status(a.get(), ok);
             if (!ok) destroy(a);
         }
@@ -200,7 +200,6 @@ jlong scheduleAdapter(JNIEnv* env, HWND hwnd, jobject receiver, bool destroyForS
         env->DeleteGlobalRef(a->receiver); a->receiver = nullptr;
         fail(env, duplicate ? "Pointer adapter already installed" : "Unable to schedule pointer subclass on HWND thread"); return 0;
     }
-    std::fprintf(stderr, "Pointer adapter: scheduled on window thread %lu\n", thread);
     return static_cast<jlong>(cookie);
 }
 

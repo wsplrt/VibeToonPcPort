@@ -28,3 +28,13 @@ If the launcher or bundled JVM itself fails before the app starts, run the
 preflight separately; no in-app message can be guaranteed in that case. If
 JNI loading fails later, it can be ANGLE, zlib, JAWT, MSVC/UCRT, architecture,
 or another dependency; the runtime probe does not distinguish all causes.
+
+To start the editor, launch VibeToonPreview.exe. Use New Project for a blank
+canvas or Open File for a PSD. Pause timeline playback before drawing. Use
+File > Export to write a PNG, ZIP, GIF, or MOV. The Layer tab isolates the
+selected layer for editing in the shared project; edits stay synchronized, and
+exports always include the full project.
+
+SHA256SUMS.txt is generated from this exact portable image. Verify it against
+the extracted folder with the repository's tools/windows/check_package_manifest.py
+before replacing an existing installation.

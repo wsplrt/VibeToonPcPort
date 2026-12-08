@@ -51,9 +51,9 @@ import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.Window as AwtWindow
 
-internal val StudioTitleHeight = 34.dp
-internal val StudioMenuHeight = 26.dp
-internal val StudioOptionsHeight = 44.dp
+internal val StudioTitleHeight = 38.dp
+internal val StudioMenuHeight = 30.dp
+internal val StudioOptionsHeight = 48.dp
 internal val StudioStatusHeight = 24.dp
 
 /** One entry of a top-level studio menu; `null` entries render as separators. */
@@ -277,18 +277,26 @@ internal fun StudioSliderBar(
     onFraction: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 11.sp, color = StudioPalette.TextDim)
+    Row(modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, modifier = Modifier.widthIn(min = 48.dp), fontSize = 11.sp, color = StudioPalette.TextDim, maxLines = 1)
         Spacer(Modifier.width(6.dp))
         Box(
-            Modifier.width(124.dp).height(22.dp).clip(RoundedCornerShape(11.dp)).background(StudioPalette.Sunken),
+            Modifier.weight(1f).widthIn(min = 60.dp).height(22.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
+            // Material Slider positions the thumb centre one thumb-radius (10 dp) in from
+            // either edge. Draw the track over that same range so the fill meets the thumb.
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(StudioPalette.Sunken))
             Box(
-                Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).fillMaxHeight()
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(if (enabled) StudioPalette.Accent else StudioPalette.AccentSoft),
-            )
+                Modifier.fillMaxWidth().height(22.dp).padding(horizontal = 10.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (enabled) StudioPalette.Accent else StudioPalette.AccentSoft),
+                )
+            }
             Slider(
                 value = fraction.coerceIn(0f, 1f),
                 onValueChange = onFraction,
@@ -302,7 +310,7 @@ internal fun StudioSliderBar(
             )
         }
         Spacer(Modifier.width(6.dp))
-        Text(valueText, fontSize = 11.sp, color = if (enabled) StudioPalette.Text else StudioPalette.TextDisabled)
+        Text(valueText, fontSize = 11.sp, color = if (enabled) StudioPalette.Text else StudioPalette.TextDisabled, maxLines = 1)
     }
 }
 

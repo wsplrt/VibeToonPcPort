@@ -10,22 +10,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Button
 import androidx.compose.material.ButtonDefaults
 import androidx.compose.material.Text
-import androidx.compose.material.TextField
-import androidx.compose.material.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,14 +43,24 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibetoon.desktop.theme.StudioPalette
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val HUE_STOPS: List<Color> = listOf(
@@ -55,69 +68,148 @@ private val HUE_STOPS: List<Color> = listOf(
     Color(0xFF0000FF), Color(0xFFFF00FF), Color(0xFFFF0000),
 )
 
-/** Vector glyph for each studio tool — no raster icon dependency at runtime. */
+/** Largest value each numeric channel family accepts; also the clamp for typed input. */
+internal const val RGB_CHANNEL_MAX = 255
+internal const val HUE_CHANNEL_MAX = 360
+internal const val PERCENT_CHANNEL_MAX = 100
+
+/**
+ * Keeps only digits from what the user typed/pasted and caps the length at three characters, so a
+ * channel field never receives a stray letter or an overflow past 999.
+ */
+internal fun filterChannelInput(raw: String): String = raw.filter { it.isDigit() }.take(3)
+
+/** Clamps a typed channel value into its own range. */
+internal fun clampChannelValue(value: Int, max: Int): Int = value.coerceIn(0, max)
+
+/** Canonical field text for [value]; an out-of-range number is shown clamped, never raw. */
+internal fun channelText(value: Int, max: Int): String = clampChannelValue(value, max).toString()
+
+/** Hue channel read-out. 359.x stays 359 so the field never shows a 360 that would fold to 0°. */
+internal fun hueChannelValue(color: StudioColor): Int = color.hue.roundToInt().coerceIn(0, 359)
+
+/** Saturation / value channel read-out in whole percent. */
+internal fun percentChannelValue(fraction: Float): Int = (fraction * 100f).roundToInt().coerceIn(0, PERCENT_CHANNEL_MAX)
+
+/**
+ * Applies one edited RGB channel on top of the current colour. Going through RGB can turn a colour
+ * grey, so the picker hue is kept when that happens (see [StudioColor.withHueFallback]).
+ */
+internal fun withRgbChannel(color: StudioColor, channel: Int, value: Int, previousHue: Float = color.hue): StudioColor {
+    val rgb = color.rgb
+    val red = if (channel == 0) clampChannelValue(value, RGB_CHANNEL_MAX) else rgb.first
+    val green = if (channel == 1) clampChannelValue(value, RGB_CHANNEL_MAX) else rgb.second
+    val blue = if (channel == 2) clampChannelValue(value, RGB_CHANNEL_MAX) else rgb.third
+    return StudioColor.fromRgb(red, green, blue).withHueFallback(previousHue)
+}
+
+/** Applies one edited HSV channel. Hue is edited directly, so no RGB round trip can bend it. */
+internal fun withHsvChannel(color: StudioColor, channel: Int, value: Int): StudioColor = when (channel) {
+    0 -> color.copy(hue = clampChannelValue(value, HUE_CHANNEL_MAX).toFloat() % 360f)
+    1 -> color.copy(saturation = clampChannelValue(value, PERCENT_CHANNEL_MAX) / 100f)
+    else -> color.copy(value = clampChannelValue(value, PERCENT_CHANNEL_MAX) / 100f)
+}
+
+/** Compact caption under a tool glyph; the enum label stays the long, descriptive name. */
+internal fun toolShortLabel(tool: StudioTool): String = when (tool) {
+    StudioTool.BRUSH -> "Brush"
+    StudioTool.MARKER -> "Marker"
+    StudioTool.ERASER -> "Eraser"
+    StudioTool.EYEDROPPER -> "Pick"
+    StudioTool.HAND -> "Pan"
+    StudioTool.ZOOM -> "Zoom"
+}
+
+/**
+ * Vector glyph for each studio tool — no raster icon dependency at runtime. Every path is drawn
+ * inside the same 0.08..0.92 box with one stroke weight so the row reads as a single icon family.
+ */
 @Composable
 private fun ToolGlyph(tool: StudioTool, tint: Color) {
-    Canvas(Modifier.size(22.dp)) {
+    Canvas(Modifier.size(20.dp)) {
         val w = size.width
         val h = size.height
-        val stroke = 1.6.dp.toPx()
+        val stroke = 1.5.dp.toPx()
         when (tool) {
             StudioTool.BRUSH -> {
-                drawLine(tint, Offset(w * 0.18f, h * 0.82f), Offset(w * 0.46f, h * 0.54f), stroke)
-                val p = Path().apply {
-                    moveTo(w * 0.44f, h * 0.56f)
-                    lineTo(w * 0.62f, h * 0.18f)
-                    lineTo(w * 0.82f, h * 0.36f)
-                    lineTo(w * 0.54f, h * 0.66f)
+                // Angled handle plus a filled bristle tip pointing at the lower left.
+                drawLine(tint, Offset(w * 0.78f, h * 0.16f), Offset(w * 0.46f, h * 0.52f), stroke)
+                val bristles = Path().apply {
+                    moveTo(w * 0.50f, h * 0.46f)
+                    lineTo(w * 0.62f, h * 0.58f)
+                    lineTo(w * 0.20f, h * 0.88f)
+                    lineTo(w * 0.14f, h * 0.84f)
                     close()
                 }
-                drawPath(p, tint)
+                drawPath(bristles, tint)
+                drawCircle(tint, radius = w * 0.09f, center = Offset(w * 0.84f, h * 0.16f), style = Stroke(stroke))
             }
             StudioTool.MARKER -> {
-                val p = Path().apply {
-                    moveTo(w * 0.22f, h * 0.92f)
+                // Chisel tip marker: body, tip and a colour band near the tip.
+                val body = Path().apply {
+                    moveTo(w * 0.78f, h * 0.10f)
+                    lineTo(w * 0.92f, h * 0.24f)
+                    lineTo(w * 0.44f, h * 0.72f)
                     lineTo(w * 0.30f, h * 0.58f)
-                    lineTo(w * 0.74f, h * 0.10f)
-                    lineTo(w * 0.90f, h * 0.26f)
-                    lineTo(w * 0.44f, h * 0.70f)
                     close()
                 }
-                drawPath(p, tint)
+                drawPath(body, tint)
+                drawLine(tint, Offset(w * 0.32f, h * 0.62f), Offset(w * 0.14f, h * 0.90f), stroke * 1.6f)
+                drawLine(tint, Offset(w * 0.14f, h * 0.92f), Offset(w * 0.44f, h * 0.92f), stroke)
             }
             StudioTool.ERASER -> {
-                val p = Path().apply {
-                    moveTo(w * 0.16f, h * 0.68f)
-                    lineTo(w * 0.52f, h * 0.20f)
-                    lineTo(w * 0.86f, h * 0.46f)
-                    lineTo(w * 0.50f, h * 0.92f)
+                // Rounded eraser block split into the rubber and the sleeve.
+                val block = Path().apply {
+                    moveTo(w * 0.18f, h * 0.62f)
+                    lineTo(w * 0.50f, h * 0.20f)
+                    lineTo(w * 0.84f, h * 0.44f)
+                    lineTo(w * 0.52f, h * 0.86f)
                     close()
                 }
-                drawPath(p, tint, style = Stroke(stroke))
-                drawLine(tint, Offset(w * 0.14f, h * 0.94f), Offset(w * 0.86f, h * 0.94f), stroke)
+                drawPath(block, tint, style = Stroke(stroke))
+                drawLine(tint, Offset(w * 0.34f, h * 0.42f), Offset(w * 0.68f, h * 0.66f), stroke)
+                drawLine(tint, Offset(w * 0.12f, h * 0.92f), Offset(w * 0.88f, h * 0.92f), stroke)
             }
             StudioTool.EYEDROPPER -> {
-                drawLine(tint, Offset(w * 0.18f, h * 0.86f), Offset(w * 0.62f, h * 0.38f), stroke)
-                drawCircle(tint, radius = w * 0.16f, center = Offset(w * 0.72f, h * 0.26f), style = Stroke(stroke))
+                // Pipette: bulb, barrel, slanted tip and a sample drop.
+                drawCircle(tint, radius = w * 0.15f, center = Offset(w * 0.74f, h * 0.24f), style = Stroke(stroke))
+                drawLine(tint, Offset(w * 0.64f, h * 0.36f), Offset(w * 0.30f, h * 0.74f), stroke)
+                drawLine(tint, Offset(w * 0.22f, h * 0.66f), Offset(w * 0.36f, h * 0.82f), stroke * 1.4f)
+                val drop = Path().apply {
+                    moveTo(w * 0.14f, h * 0.90f)
+                    lineTo(w * 0.10f, h * 0.78f)
+                    lineTo(w * 0.22f, h * 0.84f)
+                    close()
+                }
+                drawPath(drop, tint)
             }
             StudioTool.HAND -> {
-                drawLine(tint, Offset(w * 0.30f, h * 0.86f), Offset(w * 0.30f, h * 0.40f), stroke)
-                drawLine(tint, Offset(w * 0.48f, h * 0.86f), Offset(w * 0.48f, h * 0.26f), stroke)
-                drawLine(tint, Offset(w * 0.66f, h * 0.86f), Offset(w * 0.66f, h * 0.34f), stroke)
-                drawLine(tint, Offset(w * 0.84f, h * 0.72f), Offset(w * 0.84f, h * 0.48f), stroke)
-                drawLine(tint, Offset(w * 0.20f, h * 0.72f), Offset(w * 0.20f, h * 0.52f), stroke)
-                drawLine(tint, Offset(w * 0.20f, h * 0.72f), Offset(w * 0.86f, h * 0.86f), stroke)
+                // Palm with three fingers and a thumb, centred in the glyph box.
+                val palm = Path().apply {
+                    moveTo(w * 0.30f, h * 0.86f)
+                    lineTo(w * 0.30f, h * 0.52f)
+                    lineTo(w * 0.70f, h * 0.52f)
+                    lineTo(w * 0.70f, h * 0.86f)
+                    close()
+                }
+                drawPath(palm, tint, style = Stroke(stroke))
+                drawLine(tint, Offset(w * 0.38f, h * 0.52f), Offset(w * 0.38f, h * 0.22f), stroke)
+                drawLine(tint, Offset(w * 0.50f, h * 0.52f), Offset(w * 0.50f, h * 0.14f), stroke)
+                drawLine(tint, Offset(w * 0.62f, h * 0.52f), Offset(w * 0.62f, h * 0.22f), stroke)
+                drawLine(tint, Offset(w * 0.30f, h * 0.74f), Offset(w * 0.16f, h * 0.62f), stroke)
             }
             StudioTool.ZOOM -> {
-                drawCircle(tint, radius = w * 0.28f, center = Offset(w * 0.44f, h * 0.44f), style = Stroke(stroke))
-                drawLine(tint, Offset(w * 0.64f, h * 0.64f), Offset(w * 0.88f, h * 0.88f), stroke)
-                drawLine(tint, Offset(w * 0.30f, h * 0.44f), Offset(w * 0.58f, h * 0.44f), stroke)
-                drawLine(tint, Offset(w * 0.44f, h * 0.30f), Offset(w * 0.44f, h * 0.58f), stroke)
+                // Magnifier with a plus, the handle touching the lens at 45°.
+                drawCircle(tint, radius = w * 0.26f, center = Offset(w * 0.42f, h * 0.42f), style = Stroke(stroke))
+                drawLine(tint, Offset(w * 0.61f, h * 0.61f), Offset(w * 0.86f, h * 0.86f), stroke * 1.4f)
+                drawLine(tint, Offset(w * 0.30f, h * 0.42f), Offset(w * 0.54f, h * 0.42f), stroke)
+                drawLine(tint, Offset(w * 0.42f, h * 0.30f), Offset(w * 0.42f, h * 0.54f), stroke)
             }
         }
     }
 }
 
+/** Glyph plus caption; the caption is what makes the icon row self-explanatory without hovering. */
 @Composable
 private fun ToolButton(tool: StudioTool, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val background = when {
@@ -129,13 +221,22 @@ private fun ToolButton(tool: StudioTool, selected: Boolean, enabled: Boolean, on
         selected -> StudioPalette.TextOnAccent
         else -> StudioPalette.Text
     }
-    Box(
-        Modifier.size(46.dp).clip(RoundedCornerShape(3.dp)).background(background)
+    Column(
+        Modifier.width(52.dp).height(48.dp).clip(RoundedCornerShape(3.dp)).background(background)
             .border(1.dp, if (selected) StudioPalette.AccentHover else StudioPalette.Border, RoundedCornerShape(3.dp))
-            .clickable(enabled = enabled) { onClick() },
-        contentAlignment = Alignment.Center,
+            .semantics { this.selected = selected }
+            .clickable(enabled = enabled, role = Role.Button, onClickLabel = tool.label, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         ToolGlyph(tool, tint)
+        Spacer(Modifier.height(1.dp))
+        Text(
+            toolShortLabel(tool),
+            fontSize = 8.sp,
+            color = tint,
+            maxLines = 1,
+        )
     }
 }
 
@@ -162,7 +263,7 @@ private fun AdvancedColorSelector(
     val hueColor = remember(color.hue) { StudioColor(color.hue, 1f, 1f).toAwtColor().let { Color(it.red, it.green, it.blue) } }
     val drag = remember { ColorPickerDrag() }
     Canvas(
-        Modifier.size(156.dp).pointerInput(enabled) {
+        Modifier.widthIn(max = 192.dp).fillMaxWidth().aspectRatio(1f).pointerInput(enabled) {
             if (!enabled) return@pointerInput
             fun apply(x: Float, y: Float) {
                 val width = size.width.toFloat()
@@ -193,7 +294,7 @@ private fun AdvancedColorSelector(
         val cy = size.height / 2f
         val radius = minOf(size.width, size.height) / 2f
         val center = Offset(cx, cy)
-        val ringWidth = radius * 0.15f
+        val ringWidth = radius * HUE_RING_WIDTH_FRACTION
         drawCircle(
             brush = Brush.sweepGradient(HUE_STOPS, center),
             radius = radius - ringWidth / 2f,
@@ -231,6 +332,114 @@ private fun AdvancedColorSelector(
     }
 }
 
+/** Unfocused fields display the live model; only the focused field keeps a draft. */
+@Composable
+private fun ColorTextField(
+    id: String,
+    label: String,
+    canonical: String,
+    hue: Float,
+    enabled: Boolean,
+    onFieldFocus: (String, Boolean) -> Unit,
+    filter: (String) -> String,
+    onValue: (String, Float) -> Unit,
+    modifier: Modifier = Modifier,
+    numeric: Boolean = false,
+) {
+    var focused by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(canonical) }
+    var hueAtFocus by remember { mutableStateOf(hue) }
+    val focusManager = LocalFocusManager.current
+    BasicTextField(
+        value = if (focused) draft else canonical,
+        onValueChange = { raw ->
+            val input = filter(raw)
+            draft = input
+            onValue(input, hueAtFocus)
+        },
+        singleLine = true,
+        enabled = enabled,
+        textStyle = TextStyle(
+            fontSize = 13.sp,
+            textAlign = if (numeric) TextAlign.End else TextAlign.Start,
+            color = if (enabled) StudioPalette.Text else StudioPalette.TextDisabled,
+        ),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text,
+            imeAction = ImeAction.Done,
+        ),
+        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+        cursorBrush = SolidColor(StudioPalette.AccentCel),
+        modifier = modifier.onFocusChanged {
+            if (it.isFocused != focused) {
+                if (it.isFocused) {
+                    draft = canonical
+                    hueAtFocus = hue
+                }
+                focused = it.isFocused
+                onFieldFocus(id, focused)
+            }
+        }.semantics { contentDescription = label },
+        decorationBox = { inner ->
+            val shape = RoundedCornerShape(3.dp)
+            Box(
+                Modifier.fillMaxSize().background(StudioPalette.Sunken, shape)
+                    .border(1.dp, if (focused) StudioPalette.Accent else StudioPalette.BorderSoft, shape)
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) { inner() }
+        },
+    )
+}
+
+/** "RGB" / "HSV" caption followed by three editable channel cells. */
+@Composable
+private fun ChannelRow(
+    title: String,
+    rowId: String,
+    labels: List<String>,
+    values: List<Int>,
+    maxima: List<Int>,
+    hue: Float,
+    enabled: Boolean,
+    onFieldFocus: (String, Boolean) -> Unit,
+    onValue: (Int, Int, Float) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = StudioPalette.TextDim,
+            modifier = Modifier.width(29.dp),
+            maxLines = 1,
+        )
+        for (index in labels.indices) {
+            val maximum = maxima[index]
+            val label = labels[index]
+            Text(label, fontSize = 11.sp, color = StudioPalette.TextDim, maxLines = 1)
+            ColorTextField(
+                id = "$rowId$index",
+                label = "$title $label (0–$maximum)",
+                canonical = channelText(values[index], maximum),
+                hue = hue,
+                enabled = enabled,
+                onFieldFocus = onFieldFocus,
+                filter = ::filterChannelInput,
+                onValue = { text, previousHue ->
+                    text.toIntOrNull()?.let { onValue(index, clampChannelValue(it, maximum), previousHue) }
+                },
+                modifier = Modifier.width(43.dp).height(28.dp),
+                numeric = true,
+            )
+        }
+    }
+}
+
 /** Left dock: multi-column tool grid, palette, advanced colour selector, brush settings. */
 @Composable
 internal fun StudioToolBox(
@@ -252,12 +461,25 @@ internal fun StudioToolBox(
     onSmoothing: (Float) -> Unit,
     onTextFocus: (Boolean) -> Unit = {},
 ) {
-    var hex by remember { mutableStateOf(color.toHex()) }
-    var hexFocused by remember { mutableStateOf(false) }
-    // Sync the field with swatches, the wheel and the eyedropper, but never rewrite the text the
-    // user is currently typing into.
-    LaunchedEffect(color, hexFocused) { if (!hexFocused) hex = color.toHex() }
-    Column(Modifier.width(238.dp).fillMaxSize().background(StudioPalette.Panel)) {
+    // Keep one focus signal for the window's shortcut dispatcher. Initial callbacks from newly
+    // composed, unfocused fields and disposal of an unfocused dock must not clear another input.
+    val latestOnTextFocus by rememberUpdatedState(onTextFocus)
+    val focusedFields = remember { mutableSetOf<String>() }
+    val onFieldFocus: (String, Boolean) -> Unit = { id, focused ->
+        val before = focusedFields.isNotEmpty()
+        if (focused) focusedFields.add(id) else focusedFields.remove(id)
+        val after = focusedFields.isNotEmpty()
+        if (before != after) latestOnTextFocus(after)
+    }
+    DisposableEffect(Unit) {
+        onDispose { if (focusedFields.isNotEmpty()) latestOnTextFocus(false) }
+    }
+
+    val rgb = remember(color) { color.rgb }
+    val hex = remember(color) { color.toHex() }
+    val colorArgb = remember(color) { color.argbInt }
+    val focusManager = LocalFocusManager.current
+    Column(Modifier.widthIn(min = 238.dp, max = 280.dp).fillMaxSize().background(StudioPalette.Panel)) {
         StudioDockHeader("Tools")
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (row in StudioTool.entries.chunked(3)) {
@@ -276,9 +498,12 @@ internal fun StudioToolBox(
                 for (row in StudioColor.DEFAULT_SWATCHES.chunked(10)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         for ((_, argb) in row) {
-                            val selected = (argb and 0xFFFFFF) == (color.argbInt and 0xFFFFFF)
+                            val selected = (argb and 0xFFFFFF) == (colorArgb and 0xFFFFFF)
                             StudioSwatch(argb or (0xFF shl 24), selected, 17) {
-                                onColor(StudioColor.fromArgb(argb, color.hue))
+                                if (enabled) {
+                                    focusManager.clearFocus()
+                                    onColor(StudioColor.fromArgb(argb, color.hue))
+                                }
                             }
                         }
                     }
@@ -287,45 +512,67 @@ internal fun StudioToolBox(
             Spacer(Modifier.height(12.dp))
             Text("ADVANCED COLOR SELECTOR", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
             Spacer(Modifier.height(6.dp))
-            AdvancedColorSelector(color, enabled, onColor)
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(30.dp).clip(RoundedCornerShape(3.dp))
-                        .background(Color(color.argbInt)).border(1.dp, StudioPalette.Border, RoundedCornerShape(3.dp)),
-                )
-                Spacer(Modifier.width(8.dp))
-                TextField(
-                    value = hex,
-                    onValueChange = { input ->
-                        hex = input.uppercase().take(7)
-                        // Grey input keeps the hue that is currently selected on the ring.
-                        StudioColor.parseHex(hex)?.let { parsed -> onColor(parsed.withHueFallback(color.hue)) }
-                    },
-                    singleLine = true,
-                    enabled = enabled,
-                    textStyle = TextStyle(fontSize = 12.sp, color = StudioPalette.Text),
-                    modifier = Modifier.width(96.dp).height(38.dp).onFocusChanged {
-                        hexFocused = it.isFocused
-                        onTextFocus(it.isFocused)
-                    },
-                    colors = TextFieldDefaults.textFieldColors(
-                        textColor = StudioPalette.Text,
-                        backgroundColor = StudioPalette.Sunken,
-                        cursorColor = StudioPalette.AccentCel,
-                        focusedIndicatorColor = StudioPalette.Accent,
-                        unfocusedIndicatorColor = StudioPalette.BorderSoft,
-                    ),
-                )
-                Spacer(Modifier.width(8.dp))
-                StudioCaption(rgbLabel(color))
+            AdvancedColorSelector(color, enabled) {
+                if (focusedFields.isNotEmpty()) focusManager.clearFocus()
+                onColor(it)
             }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("HEX", modifier = Modifier.width(34.dp), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
+                ColorTextField(
+                    id = "hex",
+                    label = "Hex colour",
+                    canonical = hex,
+                    hue = color.hue,
+                    enabled = enabled,
+                    onFieldFocus = onFieldFocus,
+                    filter = { it.uppercase().take(7) },
+                    onValue = { text, previousHue ->
+                        StudioColor.parseHex(text)?.let { onColor(it.withHueFallback(previousHue)) }
+                    },
+                    modifier = Modifier.width(122.dp).height(28.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier.size(28.dp).clip(RoundedCornerShape(3.dp))
+                        .background(Color(colorArgb)).border(1.dp, StudioPalette.Border, RoundedCornerShape(3.dp)),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            ChannelRow(
+                title = "RGB",
+                rowId = "rgb",
+                labels = listOf("R", "G", "B"),
+                values = listOf(rgb.first, rgb.second, rgb.third),
+                maxima = List(3) { RGB_CHANNEL_MAX },
+                hue = color.hue,
+                enabled = enabled,
+                onFieldFocus = onFieldFocus,
+                onValue = { channel, value, previousHue -> onColor(withRgbChannel(color, channel, value, previousHue)) },
+            )
+            Spacer(Modifier.height(4.dp))
+            ChannelRow(
+                title = "HSV",
+                rowId = "hsv",
+                labels = listOf("H", "S", "V"),
+                values = listOf(hueChannelValue(color), percentChannelValue(color.saturation), percentChannelValue(color.value)),
+                maxima = listOf(HUE_CHANNEL_MAX, PERCENT_CHANNEL_MAX, PERCENT_CHANNEL_MAX),
+                hue = color.hue,
+                enabled = enabled,
+                onFieldFocus = onFieldFocus,
+                onValue = { channel, value, _ -> onColor(withHsvChannel(color, channel, value)) },
+            )
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StudioCaption("Recent")
                 Spacer(Modifier.width(6.dp))
                 for (argb in recentColors.take(8)) {
-                    StudioSwatch(argb, false, 15) { onColor(StudioColor.fromArgb(argb, color.hue)) }
+                    StudioSwatch(argb, false, 15) {
+                        if (enabled) {
+                            focusManager.clearFocus()
+                            onColor(StudioColor.fromArgb(argb, color.hue))
+                        }
+                    }
                     Spacer(Modifier.width(3.dp))
                 }
             }

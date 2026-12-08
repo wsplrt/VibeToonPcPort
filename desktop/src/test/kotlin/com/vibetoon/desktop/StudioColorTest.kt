@@ -32,25 +32,28 @@ class StudioColorTest {
         assertTrue(StudioColor.fromArgb(0xFF00FF00.toInt(), hue).hue in 119f..121f)
     }
 
-    @Test fun squareWinsOverTheRingIncludingItsCorners() {
-        // 156 px canvas: centre (78, 78), ring radius 78, square half-width 59.28.
+    @Test fun svSquareFitsInsideHueRingWithVisibleCornerClearance() {
+        // A square's farthest point is a corner. Keep that corner safely inside the ring's
+        // inner radius so no part of the hue ring overlaps the SV surface.
+        assertTrue(SV_SQUARE_RING_MARGIN_FRACTION >= 0.08f)
+        assertTrue(SV_SQUARE_FRACTION < 1f - HUE_RING_WIDTH_FRACTION)
+        // 156 px canvas: centre (78, 78), square half-width about 42.1 px.
         assertEquals(ColorDragMode.SATURATION_VALUE, colorDragModeFor(78f, 78f, 156f, 156f))
-        // Square corners lie outside the ring radius; they must still edit saturation/value.
-        assertEquals(ColorDragMode.SATURATION_VALUE, colorDragModeFor(137f, 137f, 156f, 156f))
-        assertEquals(ColorDragMode.SATURATION_VALUE, colorDragModeFor(19f, 19f, 156f, 156f))
+        assertEquals(ColorDragMode.SATURATION_VALUE, colorDragModeFor(120.1f, 120.1f, 156f, 156f))
+        assertEquals(ColorDragMode.SATURATION_VALUE, colorDragModeFor(35.9f, 35.9f, 156f, 156f))
         // Inside the ring band, and outside the square.
         assertEquals(ColorDragMode.HUE, colorDragModeFor(78f, 5f, 156f, 156f))
-        assertEquals(ColorDragMode.HUE, colorDragModeFor(143f, 78f, 156f, 156f))
+        assertEquals(ColorDragMode.HUE, colorDragModeFor(145f, 78f, 156f, 156f))
     }
 
     @Test fun coordinatesMapToTheExpectedSaturationValueAndHue() {
-        val left = saturationValueForPoint(18.72f, 78f, 156f, 156f)
+        val left = saturationValueForPoint(35.88f, 78f, 156f, 156f)
         assertEquals(0f, left.first, 0.001f)
-        val right = saturationValueForPoint(137.28f, 78f, 156f, 156f)
+        val right = saturationValueForPoint(120.12f, 78f, 156f, 156f)
         assertEquals(1f, right.first, 0.001f)
-        val top = saturationValueForPoint(78f, 18.72f, 156f, 156f)
+        val top = saturationValueForPoint(78f, 35.88f, 156f, 156f)
         assertEquals(1f, top.second, 0.001f)
-        val bottom = saturationValueForPoint(78f, 137.28f, 156f, 156f)
+        val bottom = saturationValueForPoint(78f, 120.12f, 156f, 156f)
         assertEquals(0f, bottom.second, 0.001f)
         // Dragging beyond the square clamps instead of producing out-of-range colours.
         val outside = saturationValueForPoint(-500f, 900f, 156f, 156f)

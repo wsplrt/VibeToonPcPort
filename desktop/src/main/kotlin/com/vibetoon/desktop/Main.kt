@@ -1,5 +1,6 @@
 package com.vibetoon.desktop
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,10 +75,15 @@ fun main(args: Array<String>) {
         val layerIndex = args.firstOrNull { it.startsWith("--layer=") }?.substringAfter("=")?.toInt()
         require(!triangle || initialPsdPath == null) { "PSD preview and triangle mode are mutually exclusive" }
         require(!psdSmoke || initialPsdPath != null) { "--psd-smoke requires --psd=<path>" }
-        val startup = remember { runCatching { NativeSmoke.load(); check(NativeSmoke.ping() == 2026) { "JNI ping failed" } } }
+        var startup by remember { mutableStateOf<Result<Unit>?>(null) }
+        LaunchedEffect(Unit) {
+            startup = withContext(Dispatchers.IO) {
+                runCatching { NativeSmoke.load(); check(NativeSmoke.ping() == 2026) { "JNI ping failed" } }
+            }
+        }
         val enableStarter = !triangle && initialPsdPath == null
-        val preview = remember {
-            if (startup.isSuccess) RendererPreview(triangle, initialPsdPath, layerIndex, enableStarterCanvas = enableStarter)
+        val preview = remember(startup) {
+            if (startup?.isSuccess == true) RendererPreview(triangle, initialPsdPath, layerIndex, enableStarterCanvas = enableStarter)
             else null
         }
         // Studio default is 1280x820; clamp it to the desktop work area so small or virtual
@@ -96,14 +102,20 @@ fun main(args: Array<String>) {
             height = minOf(820, maxWindowHeight).dp,
         )
         var timelinePlaying by remember { mutableStateOf(false) }
+        fun setTimelinePlayback(active: Boolean) {
+            timelinePlaying = active
+            val apply: () -> Unit = { preview?.setTimelinePlaybackActive(active); Unit }
+            if (SwingUtilities.isEventDispatchThread()) apply() else SwingUtilities.invokeLater(apply)
+        }
         var exportFps by remember { mutableIntStateOf(10) }
         // Playback options are declared before the playback effect that reads them.
         var loopPlayback by remember { mutableStateOf(true) }
 
         if (smoke) {
-            LaunchedEffect(preview) {
+            LaunchedEffect(preview, startup) {
+                val startupResult = startup ?: return@LaunchedEffect
                 try {
-                    check(preview != null) { "Native startup: ${startup.exceptionOrNull()}" }
+                    check(preview != null) { "Native startup: ${startupResult.exceptionOrNull()}" }
                     delay(4000)
                     check(preview.lastError == null && preview.framesCompleted >= if (triangle) 2 else 1) { "Preview did not start: ${preview.lastError}" }
                     if (!triangle) {
@@ -272,6 +284,13 @@ fun main(args: Array<String>) {
                         attempts = 0
                         while (preview.latestLayerPanel.error == null && attempts++ < 100) delay(100)
                         check(preview.latestLayerPanel.selectedIndex == target && preview.latestLayerPanel.error != null) { "Invalid selection changed state" }
+                        // The composited PSD fixture fits a 4800x7000 canvas with 16x12 layers; zoom onto the
+                        // selected layer, otherwise its screen footprint is sub-pixel and synthetic input misses it.
+                        val beforeFocusFrames = preview.framesCompleted
+                        SwingUtilities.invokeLater { check(preview.focusActiveLayerForSmoke(40f)) { "Could not focus the active PSD layer" } }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeFocusFrames && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeFocusFrames) { "Preview did not redraw after focusing the layer" }
                         val signature = preview.frameSignature
                         check(preview.pointerInstalled) { "HWND pointer adapter did not install" }
                         val statusBefore = preview.pointerStatusCount
@@ -508,17 +527,15 @@ fun main(args: Array<String>) {
                 delay(delayMs)
                 val snap = preview.latestTimelineSnapshot
                 if (snap == null || snap.frameCount <= 1 || preview.latestLayerPanel.unavailable) {
-                    timelinePlaying = false
+                    setTimelinePlayback(false)
                     break
                 }
                 if (!loopPlayback && snap.activeIndex >= snap.frameCount - 1) {
-                    timelinePlaying = false
+                    setTimelinePlayback(false)
                     break
                 }
                 if (!preview.strokePending() && !preview.latestLayerPanel.selecting) {
-                    val action = if (loopPlayback) RendererPreview.WorkingTimelineAction.NEXT_WRAP
-                    else RendererPreview.WorkingTimelineAction.NEXT
-                    SwingUtilities.invokeLater { preview.applyTimelineAction(action) }
+                    SwingUtilities.invokeLater { preview.advancePlayback(loopPlayback) }
                 }
             }
         }
@@ -531,6 +548,7 @@ fun main(args: Array<String>) {
         var panelRevision by remember(preview) { mutableLongStateOf(0L) }
         var metadataMessage by remember(preview) { mutableStateOf<String?>(null) }
         var metadataBusy by remember(preview) { mutableStateOf(false) }
+        var isolatedLayerTab by remember(preview) { mutableStateOf(false) }
         var strokeUndo by remember(preview) { mutableStateOf(false) }
         var strokeRedo by remember(preview) { mutableStateOf(false) }
         var layerPanel by remember(preview) {
@@ -563,6 +581,8 @@ fun main(args: Array<String>) {
         }
         var pendingProject by remember { mutableStateOf<NewProjectConfig?>(null) }
         var pendingPsdOpen by remember { mutableStateOf<String?>(null) }
+        var documentLoading by remember { mutableStateOf(false) }
+        var waitingForFirstFrame by remember { mutableStateOf(false) }
         var pendingRecentPath by remember { mutableStateOf<String?>(null) }
         var pendingRecentTitle by remember { mutableStateOf<String?>(null) }
 
@@ -588,12 +608,14 @@ fun main(args: Array<String>) {
 
         fun toggleTimelinePlay() {
             val p = preview ?: return
-            if (timelinePlaying) timelinePlaying = false
-            else if (editorReady() && (p.latestTimelineSnapshot?.frameCount ?: 0) > 1) timelinePlaying = true
+            if (timelinePlaying) setTimelinePlayback(false)
+            else if (editorReady() && (p.latestTimelineSnapshot?.frameCount ?: 0) > 1) setTimelinePlayback(true)
         }
 
         fun startNewProject(config: NewProjectConfig) {
             val validated = config.validated()
+            setTimelinePlayback(false)
+            exportFps = validated.fps
             projectConfig = validated
             projectName = validated.name
             newProjectOpen = false
@@ -605,7 +627,7 @@ fun main(args: Array<String>) {
         fun choosePsd() {
             val p = preview ?: return
             if (metadataBusy || p.strokePending()) return
-            timelinePlaying = false
+            setTimelinePlayback(false)
             val chooser = JFileChooser().apply {
                 dialogTitle = "Open PSD document"
                 fileFilter = FileNameExtensionFilter("Photoshop PSD (*.psd)", "psd")
@@ -783,11 +805,28 @@ fun main(args: Array<String>) {
             onPreviewKeyEvent = { event -> handleKey(event) },
         ) {
             val awtWindow = window
+            val latestKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean>(::handleKey)
+            DisposableEffect(awtWindow, preview) {
+                val focusManager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                val dispatcher = java.awt.KeyEventDispatcher { event ->
+                    // A heavyweight AWT canvas receives keys outside Compose's preview route.
+                    val source = event.component
+                    event.id == java.awt.event.KeyEvent.KEY_PRESSED &&
+                        preview != null && source != null && SwingUtilities.isDescendingFrom(source, preview) &&
+                        SwingUtilities.getWindowAncestor(source) === awtWindow && latestKeyHandler(KeyEvent(event))
+                }
+                focusManager.addKeyEventDispatcher(dispatcher)
+                onDispose { focusManager.removeKeyEventDispatcher(dispatcher) }
+            }
             DisposableEffect(preview) {
                 preview?.onStrokeHistoryChanged = { undo, redo -> strokeUndo = undo; strokeRedo = redo }
                 preview?.onTimelineChanged = { snap -> timelineSnap = snap }
                 preview?.onLayersChanged = {
                     layerPanel = it
+                    if (!it.selecting) {
+                        documentLoading = false
+                        isolatedLayerTab = preview.isolateSelectedLayer
+                    }
                     panelRevision++
                     toolHistory.sync(preview.currentDocumentId, it, tool)
                     historyVersion++
@@ -828,6 +867,14 @@ fun main(args: Array<String>) {
             LaunchedEffect(stabilizerEnabled, smoothingAmount) {
                 preview?.setStabilizer(stabilizerEnabled, smoothingAmount)
             }
+            LaunchedEffect(preview, showStart) {
+                val p = preview
+                waitingForFirstFrame = p != null && !showStart && p.framesCompleted == 0 && p.lastError == null
+                if (waitingForFirstFrame && p != null) {
+                    while (p.framesCompleted == 0 && p.lastError == null) delay(40)
+                    waitingForFirstFrame = false
+                }
+            }
             // A project requested from the Start Screen needs a live renderer host first.
             LaunchedEffect(preview, pendingProject, pendingPsdOpen) {
                 val p = preview ?: return@LaunchedEffect
@@ -835,17 +882,18 @@ fun main(args: Array<String>) {
                 val psd = pendingPsdOpen
                 if (project == null && psd == null) return@LaunchedEffect
                 var attempts = 0
-                while (attempts < 600 && p.framesCompleted == 0) {
+                while (attempts < 600 && p.framesCompleted == 0 && p.lastError == null) {
                     delay(50)
                     attempts++
                 }
-                if (project != null) {
-                    p.newStarterDocument(project.width, project.height)
-                    pendingProject = null
-                } else if (psd != null) {
-                    p.openPsdDocument(psd)
-                    pendingPsdOpen = null
-                }
+                if (p.framesCompleted > 0 && p.lastError == null) {
+                    documentLoading = true
+                    if (project != null) p.newStarterDocument(project.width, project.height)
+                    else if (psd != null) p.openPsdDocument(psd)
+                    if (!p.latestLayerPanel.selecting) documentLoading = false
+                } else metadataMessage = p.lastError ?: "Renderer did not become ready"
+                pendingProject = null
+                pendingPsdOpen = null
             }
             // Record the document geometry in the recent list once the session is actually loaded.
             LaunchedEffect(layerPanel, pendingRecentPath) {
@@ -875,7 +923,7 @@ fun main(args: Array<String>) {
                             "File",
                             listOf(
                                 StudioMenuEntry("New Project…", "Ctrl+N") { newProjectOpen = true },
-                                StudioMenuEntry("Open Image…", "Ctrl+O", preview != null) { choosePsd() },
+                                StudioMenuEntry("Open File…", "Ctrl+O", preview != null) { choosePsd() },
                                 StudioMenuEntry("Save Session Metadata…", "Ctrl+S", interactiveReady) { saveMetadata() },
                                 StudioMenuEntry("Load Session Metadata…", "", interactiveReady) { loadMetadata() },
                                 null,
@@ -885,7 +933,7 @@ fun main(args: Array<String>) {
                                 StudioMenuEntry("Export MOV…", "", interactiveReady) { exportSession(ExportFormat.MOV) },
                                 null,
                                 StudioMenuEntry("Close Document", "", interactiveReady) {
-                                    timelinePlaying = false
+                                    setTimelinePlayback(false)
                                     showStart = !smoke
                                 },
                                 StudioMenuEntry("Exit", "Alt+F4") { exitApplication() },
@@ -981,7 +1029,7 @@ fun main(args: Array<String>) {
                                 StudioMenuEntry("Extend Exposure", "", interactiveReady) { preview?.extendCelForSelectedLayer() },
                                 StudioMenuEntry("Delete Cel", "", interactiveReady) { preview?.deleteCelForSelectedLayer() },
                                 null,
-                                StudioMenuEntry("Play / Pause", "Space", interactiveReady) { toggleTimelinePlay() },
+                                StudioMenuEntry("Play / Pause", "Space", timelinePlaying || interactiveReady) { toggleTimelinePlay() },
                                 StudioMenuEntry("Loop Playback", "", interactiveReady) { loopPlayback = !loopPlayback },
                                 StudioMenuEntry("Timeline Undo", "", interactiveReady) {
                                     preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.UNDO)
@@ -1008,6 +1056,26 @@ fun main(args: Array<String>) {
                         )
                         StudioMenuBar(menus)
                         StudioHairline()
+                        val loadingLabel = when {
+                            startup == null -> "Starting VibeToon…"
+                            documentLoading || pendingPsdOpen != null || pendingProject != null -> "Loading project…"
+                            waitingForFirstFrame -> if (initialPsdPath == null) "Starting renderer…" else "Loading project…"
+                            else -> null
+                        }
+                        if (loadingLabel != null) {
+                            Row(
+                                Modifier.fillMaxWidth().background(StudioPalette.PanelRaised)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Image(painterResource("icons/vibetoon_icon.png"), null, Modifier.width(20.dp).height(20.dp))
+                                androidx.compose.material.CircularProgressIndicator(Modifier.width(16.dp).height(16.dp), strokeWidth = 2.dp)
+                                Text(loadingLabel, color = StudioPalette.Text, fontSize = 12.sp)
+                            }
+                        } else if (showStart && startup?.isFailure == true) {
+                            StudioCaption("Native startup failed: ${startup?.exceptionOrNull()?.message}", Modifier.padding(8.dp))
+                        }
                         if (showStart) {
                             StartScreen(
                                 recent = recentProjects,
@@ -1027,8 +1095,8 @@ fun main(args: Array<String>) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                StudioChip("New", false, preview != null) { newProjectOpen = true }
-                                StudioChip("Open", false, preview != null) { choosePsd() }
+                                StudioChip("New Project", false, preview != null) { newProjectOpen = true }
+                                StudioChip("Open File", false, preview != null) { choosePsd() }
                                 StudioChip("Save", false, interactiveReady) { saveMetadata() }
                                 Spacer(Modifier.width(6.dp))
                                 StudioChip("Undo", false, interactiveReady && strokeUndo) { preview?.moveStrokeHistory(false) }
@@ -1092,20 +1160,25 @@ fun main(args: Array<String>) {
                                             .padding(horizontal = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Box(
-                                            Modifier.clip(RoundedCornerShape(3.dp)).background(StudioPalette.PanelRaised)
-                                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        StudioChip("Project", !isolatedLayerTab, interactiveReady) {
+                                            if (isolatedLayerTab && preview?.showSelectedLayerInIsolation(false) == true) {
+                                                isolatedLayerTab = false
+                                            }
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                        val selected = selectedLayerRecord(layerPanel)?.layer
+                                        StudioChip(
+                                            if (selected == null) "Isolated Layer" else "Layer: ${selected.name.take(16)}",
+                                            isolatedLayerTab,
+                                            interactiveReady && selected != null,
                                         ) {
-                                            Text(
-                                                "$documentLabel  ($geometryText)",
-                                                fontSize = 11.sp,
-                                                color = StudioPalette.Text,
-                                                maxLines = 1,
-                                            )
+                                            if (!isolatedLayerTab && preview?.showSelectedLayerInIsolation(true) == true) {
+                                                isolatedLayerTab = true
+                                            }
                                         }
                                         Spacer(Modifier.width(6.dp))
                                         StudioChip("×", false, interactiveReady) {
-                                            timelinePlaying = false
+                                            setTimelinePlayback(false)
                                             showStart = true
                                         }
                                         Spacer(Modifier.weight(1f))
@@ -1120,7 +1193,7 @@ fun main(args: Array<String>) {
                                             SwingPanel(factory = { preview }, modifier = Modifier.fillMaxSize())
                                         } else {
                                             Text(
-                                                "Native startup failed: ${startup.exceptionOrNull()?.message}",
+                                                "Native startup failed: ${startup?.exceptionOrNull()?.message}",
                                                 color = StudioPalette.Danger,
                                                 modifier = Modifier.padding(16.dp),
                                             )
@@ -1148,12 +1221,15 @@ fun main(args: Array<String>) {
                                         },
                                         onSelect = { preview?.selectLayer(it) },
                                         onToggleVisibility = { preview?.toggleLayerVisibility(it) },
+                                        onToggleLock = { id -> preview?.toggleLayerLock(id) },
                                         onMove = { idx, delta -> preview?.reorderLayer(idx, delta) },
+                                        onDrop = { id, target -> preview?.moveLayerByDrop(id, target) },
+                                        onMoveOut = { id -> preview?.moveLayerOutOfGroup(id) },
                                         onSetOpacity = { idx, value -> preview?.setLayerOpacity(idx, value) },
                                         onAddLayer = { preview?.addLayer() },
                                         onAddGroup = { preview?.addGroup() },
-                                        onGroupSelection = { preview?.groupSelectedLayer() },
-                                        onDeleteLayer = { preview?.deleteSelectedLayer() },
+                                        onGroupSelection = { ids -> preview?.groupLayers(ids) },
+                                        onDeleteLayer = { index -> preview?.deleteLayer(index) },
                                         modifier = Modifier.weight(1f),
                                     )
                                     StudioHairline()
@@ -1213,7 +1289,7 @@ fun main(args: Array<String>) {
                                     preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DELETE)
                                 },
                                 onExtend = {
-                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DUPLICATE)
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.HOLD)
                                 },
                                 onAddCel = { preview?.addCelForSelectedLayer() },
                                 onDuplicateCel = { preview?.duplicateCelForSelectedLayer() },
@@ -1225,7 +1301,6 @@ fun main(args: Array<String>) {
                                 onRedoTimeline = {
                                     preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.REDO)
                                 },
-                                onExport = { format -> exportSession(format) },
                             )
                         }
                     }
@@ -1240,6 +1315,7 @@ fun main(args: Array<String>) {
                     if (showShortcuts) {
                         ShortcutsOverlay(onDismiss = { showShortcuts = false })
                     }
+                    if (!triangle) StudioWindowResizeHandles(window = awtWindow)
                 }
             }
         }

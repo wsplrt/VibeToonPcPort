@@ -152,7 +152,9 @@ bool DesktopGlHost::configureScene(int canvasWidth, int canvasHeight, const int*
     if (!rendererInitialized_) { error = "Renderer is not initialized"; return false; }
     if (!makeCurrent(error)) return false;
     if (strokeActive_) { error = "Cannot configure scene during stroke"; return false; }
-    if (canvasWidth <= 0 || canvasHeight <= 0 || canvasWidth > maxTextureSize_ || canvasHeight > maxTextureSize_) {
+    // A scene's canvas is a logical coordinate space fitted to the viewport, not a texture.
+    // GL_MAX_TEXTURE_SIZE is still enforced by the renderer on actual layer uploads.
+    if (canvasWidth <= 0 || canvasHeight <= 0) {
         error = "Invalid canvas dimensions"; return false;
     }
     if (itemCount < 0 || itemCount > 1024 || (itemCount > 0 && (!ops || !params))) {

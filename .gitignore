@@ -1,8 +1,10 @@
 # CMake smoke build output
 /angle-smoke/out/
+/vcpkg_installed/
 
 # Gradle and native build products
 .gradle/
+.kotlin/
 **/build/
 /out/
 
@@ -21,3 +23,4 @@ __pycache__/
 
 # Generated alpha-channel metadata test fixture
 /fixtures/psd/alpha-metadata.psd
+/fixtures/psd/flat-composite.psd

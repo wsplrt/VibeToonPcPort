@@ -87,6 +87,12 @@ internal class EditableSessionModel(
         val canRedoTimeline: Boolean,
         /** Cel spans per layer id, already ordered by start frame. */
         val cels: Map<Int, List<CelSpan>> = emptyMap(),
+        /**
+         * Cached cel thumbnails: outer key is the layer id, inner key is the index of the frame that
+         * starts the cel. Rasterizing happens on the render worker while the snapshot is built, so the
+         * UI thread only ever sees immutable [CelThumb] pixel copies.
+         */
+        val thumbnails: Map<Int, Map<Int, CelThumb>> = emptyMap(),
     )
 
     private data class TimelineSnapshotInternal(
@@ -109,6 +115,9 @@ internal class EditableSessionModel(
         val celArt: Set<Int> = emptySet(),
     )
 
+    /** One cached timeline thumbnail together with the exact cel buffer it was rasterized from. */
+    private class CachedCelThumb(val buffer: ByteArray, val thumb: CelThumb)
+
     companion object {
         const val MAX_LAYERS = 128
         const val MAX_FRAMES = 300
@@ -117,6 +126,8 @@ internal class EditableSessionModel(
         const val MAX_WORKING_PIXEL_BYTES = 96L * 1024 * 1024 // 96 MiB bounded CPU layer/frame pixels
         const val MAX_TIMELINE_HISTORY_BYTES = 32L * 1024 * 1024 // 32 MiB bounded timeline frame snapshots
         const val MAX_TIMELINE_HISTORY_ENTRIES = 32
+        /** Timeline thumbnails kept alive at once; a full eviction just re-rasterizes on demand. */
+        const val MAX_THUMBNAIL_ENTRIES = 600
         /** Native kind code for an open folder (see PsdLayerReader mapKind). */
         const val GROUP_KIND = 1
         const val STARTER_DOCUMENT_ID = "starter://canvas"
@@ -228,6 +239,8 @@ internal class EditableSessionModel(
     private val frames = mutableListOf(FrameCell(1, "Frame 1"))
     private var activeFrameIndex = 0
     private val passThroughLayerIds = LinkedHashSet(passThroughLayers)
+    /** Artist-locked layer ids: still selectable, but painting is refused. Session-local, not a LayerInfo field. */
+    private val lockedLayerIds = LinkedHashSet<Int>()
     /** Pixels parked in layer-structure undo/redo entries; counted against the working budget. */
     private var detachedBytesUsed = 0
 
@@ -238,6 +251,18 @@ internal class EditableSessionModel(
     private val timelineUndo = ArrayDeque<TimelineSnapshotInternal>()
     private val timelineRedo = ArrayDeque<TimelineSnapshotInternal>()
     private var timelineBytesUsed = 0L
+
+    /**
+     * Cel thumbnail cache keyed by (frame id, layer id). An entry stays valid while the cel still owns
+     * the very same buffer object, so new, duplicated and restored cels miss the cache automatically;
+     * painting into a cel in place drops its entry explicitly. Entries are only created while a timeline
+     * snapshot is built on the render worker, which is also the thread that paints the buffers.
+     */
+    private val celThumbCache = HashMap<Long, CachedCelThumb>()
+    private var celThumbRasterizations = 0
+
+    /** Number of thumbnails rasterized so far; lets tests prove that repeated snapshots hit the cache. */
+    val celThumbnailRasterizations: Int get() = celThumbRasterizations
 
     val layers: List<LayerEntry> get() = layerEntries.toList()
     val currentLayerInfos: List<LayerInfo> get() = layerEntries.map { it.info.copy(isVisible = it.visible) }
@@ -258,13 +283,30 @@ internal class EditableSessionModel(
         passThroughLayerIds.addAll(ids)
     }
 
+    /** Layer ids the artist locked; painting is refused on them, selection and structure edits still work. */
+    fun lockedLayers(): Set<Int> = lockedLayerIds.toSet()
+
+    fun isLayerLocked(layerId: Int): Boolean = layerId in lockedLayerIds
+
+    /** Sets the lock flag. Like folder visibility this is a view-level guard, not an undoable pixel edit. */
+    fun setLayerLocked(layerId: Int, locked: Boolean): Boolean {
+        if (layerEntries.none { it.info.id == layerId }) return false
+        return if (locked) lockedLayerIds.add(layerId) else lockedLayerIds.remove(layerId)
+    }
+
+    fun toggleLayerLock(layerId: Int): Boolean = setLayerLocked(layerId, layerId !in lockedLayerIds)
+
+    /** A layer is paint-locked when it or any ancestor folder is locked (locking a folder locks its subtree). */
+    fun isLayerLockedEffective(layerId: Int): Boolean =
+        layerId in lockedLayerIds || ancestorIds(layerId).any { it in lockedLayerIds }
+
     fun currentLayerPanelState(error: String? = null, unavailable: Boolean = false): LayerPanelState {
         val state = DesktopLayerState()
         val infos = currentLayerInfos
         if (infos.isNotEmpty() && state.open(documentId, infos)) {
             selectedIndex?.let { state.selectPhysicalIndex(it) }
             return LayerPanelState.from(state, error = error, unavailable = unavailable)
-                .copy(passThrough = passThroughLayerIds.toSet())
+                .copy(passThrough = passThroughLayerIds.toSet(), locked = lockedLayerIds.toSet())
         }
         return LayerPanelState(
             layers = infos,
@@ -273,6 +315,7 @@ internal class EditableSessionModel(
             loaded = true,
             unavailable = unavailable,
             passThrough = passThroughLayerIds.toSet(),
+            locked = lockedLayerIds.toSet(),
         )
     }
 
@@ -308,6 +351,7 @@ internal class EditableSessionModel(
                 frame.celArt.add(layerId)
             }
         }
+        invalidateAllCelThumbnails()
         return true
     }
 
@@ -354,6 +398,32 @@ internal class EditableSessionModel(
         return frames[start].layerBuffers[layerId]
     }
 
+    /** True when the layer and every ancestor folder is visible (Krita/Photoshop group visibility). */
+    fun isEffectivelyVisible(layerId: Int): Boolean {
+        var id = layerId
+        var guard = 0
+        while (id >= 0 && guard++ <= layerEntries.size) {
+            val entry = layerEntries.firstOrNull { it.info.id == id } ?: return true
+            if (!entry.visible) return false
+            id = entry.info.parentId
+        }
+        return true
+    }
+
+    /** Flat pass-through compositing applies each ancestor's opacity to its descendant layers. */
+    fun effectiveLayerOpacity(layerId: Int): Float {
+        var id = layerId
+        var remaining = layerEntries.size
+        var alpha = 1f
+        while (id >= 0 && remaining-- > 0) {
+            val layer = layerEntries.firstOrNull { it.info.id == id }?.info ?: break
+            alpha *= layer.opacity.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
+            if (alpha == 0f) break
+            id = layer.parentId
+        }
+        return alpha
+    }
+
     fun selectLayerIndex(index: Int): Boolean {
         val entry = layerEntries.getOrNull(index) ?: return false
         if (!entry.previewable) return false
@@ -375,15 +445,132 @@ internal class EditableSessionModel(
         return true
     }
 
+    /**
+     * Moves one layer one sibling step up (+1, towards the top of the dock) or down (-1), carrying its
+     * whole subtree so a folder never leaves its children behind. Siblings share a parent folder.
+     */
     fun moveLayer(index: Int, delta: Int): Boolean {
         require(delta == -1 || delta == 1)
-        val target = index + delta
-        if (index !in layerEntries.indices || target !in layerEntries.indices) return false
-        val beforeOrder = layerEntries.map { it.info.id }
-        val item = layerEntries.removeAt(index)
-        layerEntries.add(target, item)
-        val afterOrder = layerEntries.map { it.info.id }
-        pushEdit(EditAction.ReorderLayers(beforeOrder, afterOrder))
+        val entry = layerEntries.getOrNull(index) ?: return false
+        // Physical order is bottom-to-top, so +1 walks up the stack.
+        val siblings = layerEntries.filter { it.info.parentId == entry.info.parentId }
+        val position = siblings.indexOfFirst { it.info.id == entry.info.id }
+        val neighbour = siblings.getOrNull(position + delta) ?: return false
+        return moveLayerRelativeTo(entry.info.id, neighbour.info.id, above = delta > 0)
+    }
+
+    /** True when the layer at [index] has a same-folder neighbour in [delta] (+1 = up). */
+    fun canMoveLayer(index: Int, delta: Int): Boolean {
+        if (delta != -1 && delta != 1) return false
+        val entry = layerEntries.getOrNull(index) ?: return false
+        val siblings = layerEntries.filter { it.info.parentId == entry.info.parentId }
+        val position = siblings.indexOfFirst { it.info.id == entry.info.id }
+        return siblings.getOrNull(position + delta) != null
+    }
+
+    /**
+     * Drops [layerId] (with its subtree) directly above or below [targetLayerId] inside the target's
+     * folder, which is what a separator line between two rows means. Undo restores order, hierarchy
+     * and selection, and pixel buffers stay attached because the ids survive the move.
+     */
+    fun moveLayerRelativeTo(layerId: Int, targetLayerId: Int, above: Boolean): Boolean {
+        if (layerId == targetLayerId) return false
+        val target = layerEntries.firstOrNull { it.info.id == targetLayerId } ?: return false
+        if (layerEntries.none { it.info.id == layerId }) return false
+        val subtree = descendantIds(layerId)
+        if (targetLayerId in subtree) return false
+        val rest = layerEntries.filterNot { it.info.id in subtree }
+        val targetSubtree = descendantIds(targetLayerId).subtract(subtree)
+        // Use edges of the entire target subtree, not the folder record itself. PSDs may put
+        // the header before or after its children; the canvas consumes this physical order.
+        val insertion = if (above) rest.indexOfLast { it.info.id in targetSubtree } + 1
+            else rest.indexOfFirst { it.info.id in targetSubtree }
+        val parent = target.info.parentId.takeIf { it >= 0 && isFolder(it) } ?: -1
+        return relocateSubtree(layerId, parent, insertion)
+    }
+
+    fun applyLayerDrop(layerId: Int, target: LayerDropTarget): Boolean = when (target) {
+        is LayerDropTarget.Before -> moveLayerRelativeTo(layerId, target.targetId, above = true)
+        is LayerDropTarget.After -> moveLayerRelativeTo(layerId, target.targetId, above = false)
+        is LayerDropTarget.Inside -> moveLayerIntoGroup(layerId, target.targetId)
+    }
+
+    /** Drops a layer (with its subtree) inside [groupId] as that folder's topmost child, Krita-style. */
+    fun moveLayerIntoGroup(layerId: Int, groupId: Int): Boolean {
+        if (groupId < 0) return moveLayerToRoot(layerId)
+        if (layerEntries.none { it.info.id == layerId }) return false
+        if (!isFolder(groupId)) return false
+        val moving = descendantIds(layerId)
+        if (groupId in moving) return false
+        val rest = layerEntries.filterNot { it.info.id in moving }
+        val targetChildren = descendantIds(groupId) - groupId
+        val lastChild = rest.indexOfLast { it.info.id in targetChildren }
+        val groupIndex = rest.indexOfFirst { it.info.id == groupId }
+        return relocateSubtree(layerId, groupId, maxOf(lastChild + 1, groupIndex))
+    }
+
+    /** Pulls a layer out of its folder, keeping it right above that folder so it does not jump around. */
+    fun moveLayerOutOfGroup(layerId: Int): Boolean {
+        val entry = layerEntries.firstOrNull { it.info.id == layerId } ?: return false
+        val parentId = entry.info.parentId
+        if (parentId < 0) return false
+        if (layerEntries.none { it.info.id == parentId }) return relocateSubtree(layerId, -1, layerEntries.size)
+        return moveLayerRelativeTo(layerId, parentId, above = true)
+    }
+
+    /** Sends a layer (with its subtree) to the canvas root, on top of every folder or at the very bottom. */
+    fun moveLayerToRoot(layerId: Int, toTop: Boolean = false): Boolean {
+        if (layerEntries.none { it.info.id == layerId }) return false
+        val rest = layerEntries.filterNot { it.info.id in descendantIds(layerId) }
+        return relocateSubtree(layerId, -1, if (toTop) rest.size else 0)
+    }
+
+    /** Includes PSD open/closed folders and records already used as a parent; excludes dividers. */
+    fun isFolder(id: Int): Boolean {
+        val entry = layerEntries.firstOrNull { it.info.id == id } ?: return false
+        return entry.info.kindCode in 1..2 || layerEntries.any { it.info.parentId == id }
+    }
+
+    /** Folder ids above [layerId], nearest first; stops on a broken chain or on a cycle. */
+    private fun ancestorIds(layerId: Int): List<Int> {
+        val out = ArrayList<Int>()
+        var id = layerEntries.firstOrNull { it.info.id == layerId }?.info?.parentId ?: -1
+        while (id >= 0 && out.size <= layerEntries.size) {
+            out.add(id)
+            id = layerEntries.firstOrNull { it.info.id == id }?.info?.parentId ?: -1
+        }
+        return out
+    }
+
+    /**
+     * Lifts [layerId] and its subtree out of the list and drops that block, still in its own order, at
+     * [insertBefore] of the remaining records under [parentId] (-1 = canvas root). Every structural drag
+     * and the move buttons funnel through here, so all of them share one undo entry and one validation.
+     */
+    private fun relocateSubtree(layerId: Int, parentId: Int, insertBefore: Int): Boolean {
+        val entry = layerEntries.firstOrNull { it.info.id == layerId } ?: return false
+        if (parentId >= 0 && !isFolder(parentId)) return false
+        val subtree = descendantIds(layerId)
+        if (parentId >= 0 && parentId in subtree) return false
+        val block = layerEntries.filter { it.info.id in subtree }
+        val rest = layerEntries.filterNot { it.info.id in subtree }
+        val at = insertBefore.coerceIn(0, rest.size)
+        val after = ArrayList<LayerEntry>(layerEntries.size)
+        after.addAll(rest.subList(0, at))
+        for (member in block) {
+            after.add(
+                if (member.info.id == layerId) member.copy(info = member.info.copy(parentId = parentId))
+                else member,
+            )
+        }
+        after.addAll(rest.subList(at, rest.size))
+        val before = layerEntries.toList()
+        if (before == after) return false
+        val selected = selectedLayerId?.takeIf { id -> after.any { it.info.id == id && it.previewable } }
+            ?: after.firstOrNull { it.previewable }?.info?.id
+        val action = EditAction.LayerStructure(before, after, selectedLayerId, selected)
+        if (!applyLayerStructure(after, selected, action).applied) return false
+        pushEdit(action)
         return true
     }
 
@@ -434,21 +621,63 @@ internal class EditableSessionModel(
         return true
     }
 
-    /** Wraps the selected raster layer in a new group folder that keeps the current selection. */
-    fun groupSelectedLayer(name: String? = null): Boolean {
-        val index = selectedIndex ?: return false
-        val child = layerEntries[index]
-        if (child.info.kindCode != 0 || !child.previewable) return false
-        if (layerEntries.size >= MAX_LAYERS) return false
+    /**
+     * Wraps [layerIds] (folders included, together with their whole subtree) in one new group folder.
+     * The folder inherits the shared parent of the wrapped layers; a mixed-level selection lands on the
+     * canvas root because there is no single folder that could hold all of it.
+     */
+    fun groupLayers(layerIds: Collection<Int>, name: String? = null): Boolean {
+        if (layerEntries.size + 1 > MAX_LAYERS) return false
+        val existing = LinkedHashSet(layerIds.filter { id -> layerEntries.any { it.info.id == id } })
+        if (existing.isEmpty()) return false
+        // A selected folder already carries its children, so selecting both must not nest them twice.
+        val roots = existing.filter { id -> ancestorIds(id).none { it in existing } }
+        if (roots.isEmpty()) return false
+        val covered = LinkedHashSet<Int>()
+        for (id in roots) covered.addAll(descendantIds(id))
+        val block = layerEntries.filter { it.info.id in covered }
+        if (block.isEmpty()) return false
+        val parents = roots.mapTo(HashSet()) { id -> layerEntries.first { it.info.id == id }.info.parentId }
+        val parent = parents.singleOrNull() ?: -1
         val id = nextLayerId++
         val groupInfo = LayerInfo(id, name ?: "Group $id", 0, 0, 0, 0, 1f, true, GROUP_KIND,
-            child.info.parentId, "pass", false, false)
+            parent, "pass", false, false)
         val before = layerEntries.toList()
-        layerEntries[index] = child.copy(info = child.info.copy(parentId = id))
-        layerEntries.add(index + 1, LayerEntry(groupInfo, visible = true, previewable = false))
-        selectedLayerId = child.info.id
-        pushEdit(EditAction.LayerStructure(before, layerEntries.toList(), child.info.id, child.info.id))
+        val beforeSelected = selectedLayerId
+        val members = roots.toSet()
+        // Photoshop and Krita put a new group where the top-most selected layer was, so unrelated
+        // layers keep their place instead of being pushed above a block parked at the lowest member.
+        val anchor = layerEntries.lastOrNull { it.info.id in covered }?.info?.id ?: return false
+        val after = ArrayList<LayerEntry>(layerEntries.size + 1)
+        var emitted = false
+        for (layer in layerEntries) {
+            if (layer.info.id in covered) {
+                if (emitted || layer.info.id != anchor) continue
+                emitted = true
+                for (member in block) {
+                    after.add(
+                        if (member.info.id in members) member.copy(info = member.info.copy(parentId = id))
+                        else member,
+                    )
+                }
+                after.add(LayerEntry(groupInfo, visible = true, previewable = false))
+            } else {
+                after.add(layer)
+            }
+        }
+        if (!emitted) return false
+        val selected = beforeSelected?.takeIf { sid -> after.any { it.info.id == sid && it.previewable } }
+            ?: after.firstOrNull { it.previewable }?.info?.id
+        val action = EditAction.LayerStructure(before, after, beforeSelected, selected)
+        if (!applyLayerStructure(after, selected, action).applied) return false
+        pushEdit(action)
         return true
+    }
+
+    /** Wraps the selected layer (with its subtree) in a new group folder that keeps the current selection. */
+    fun groupSelectedLayer(name: String? = null): Boolean {
+        val id = selectedLayerId ?: return false
+        return groupLayers(listOf(id), name)
     }
 
     /** Removes the layer at [index] and, for a folder, all of its descendants; undo restores every pixel. */
@@ -485,6 +714,7 @@ internal class EditableSessionModel(
 
     fun recordStroke(layerId: Int, before: StrokePatchHistory.Patch, after: StrokePatchHistory.Patch): Boolean {
         val entry = layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
+        if (isLayerLockedEffective(layerId)) return false
         val cost = patchPairBytes(before, after)
         if (cost <= 0 || cost > MAX_PATCH_HISTORY_BYTES) return false
         if (before.x.toLong() + before.width > entry.info.width || before.y.toLong() + before.height > entry.info.height) return false
@@ -494,6 +724,7 @@ internal class EditableSessionModel(
         val afterCopy = StrokePatchHistory.Patch(after.x, after.y, after.width, after.height, after.rgba.copyOf())
         applyPatchToRgba(pixels, entry.info.width, entry.info.height, afterCopy)
         frames[celIndex].celArt.add(layerId)
+        invalidateCelThumbnail(frames[celIndex].id, layerId)
         pushEdit(EditAction.Stroke(frames[celIndex].id, layerId, beforeCopy, afterCopy))
         return true
     }
@@ -610,7 +841,9 @@ internal class EditableSessionModel(
                     activeFrameIndex = frameIdx
                     val patch = if (redo) action.after else action.before
                     applyPatchToRgba(buf, entry.info.width, entry.info.height, patch)
-                    frames[celStartIndex(action.layerId, frameIdx) ?: frameIdx].celArt.add(action.layerId)
+                    val celIndex = celStartIndex(action.layerId, frameIdx) ?: frameIdx
+                    frames[celIndex].celArt.add(action.layerId)
+                    invalidateCelThumbnail(frames[celIndex].id, action.layerId)
                     selectedLayerId = action.layerId
                     EditOutcome(applied = true, switchedFrame = switched)
                 }
@@ -680,19 +913,76 @@ internal class EditableSessionModel(
         val selected = selectedTarget?.takeIf { id -> layerEntries.any { it.info.id == id } }
             ?: layerEntries.firstOrNull { it.previewable }?.info?.id
         selectedLayerId = selected
+        invalidateAllCelThumbnails()
         return EditOutcome(applied = true, switchedFrame = false)
     }
 
     // --- Timeline operations ---
 
-    fun timelineSnapshot(): TimelineSnapshot = TimelineSnapshot(
-        frameCount = frames.size,
-        activeIndex = activeFrameIndex,
-        labels = frames.map { it.label },
-        canUndoTimeline = timelineUndo.isNotEmpty(),
-        canRedoTimeline = timelineRedo.isNotEmpty(),
-        cels = celSpansByLayer(),
-    )
+    fun timelineSnapshot(): TimelineSnapshot {
+        val spans = celSpansByLayer()
+        return TimelineSnapshot(
+            frameCount = frames.size,
+            activeIndex = activeFrameIndex,
+            labels = frames.map { it.label },
+            canUndoTimeline = timelineUndo.isNotEmpty(),
+            canRedoTimeline = timelineRedo.isNotEmpty(),
+            cels = spans,
+            thumbnails = celThumbnails(spans),
+        )
+    }
+
+    private fun celThumbKey(frameId: Int, layerId: Int): Long =
+        (frameId.toLong() shl 32) or (layerId.toLong() and 0xFFFF_FFFFL)
+
+    /**
+     * Rasterizes (or reuses) the thumbnail of every cel that carries art, keyed by layer id and cel start
+     * frame so the dock can look it up straight from a [CelSpan]. Runs on the render worker, the same
+     * thread that paints the buffers, and hands back immutable pixel copies only.
+     */
+    private fun celThumbnails(spans: Map<Int, List<CelSpan>>): Map<Int, Map<Int, CelThumb>> {
+        if (spans.isEmpty()) return emptyMap()
+        val layersById = layerEntries.associateBy { it.info.id }
+        val live = HashSet<Long>(celThumbCache.size)
+        val out = LinkedHashMap<Int, Map<Int, CelThumb>>(spans.size)
+        for ((layerId, layerSpans) in spans) {
+            val info = layersById[layerId]?.takeIf { it.previewable }?.info ?: continue
+            val perLayer = LinkedHashMap<Int, CelThumb>(layerSpans.size)
+            for (span in layerSpans) {
+                if (!span.hasArt) continue
+                val cell = frames.getOrNull(span.start) ?: continue
+                val buffer = cell.layerBuffers[layerId] ?: continue
+                val key = celThumbKey(cell.id, layerId)
+                val cached = celThumbCache[key]
+                val thumb = if (cached != null && cached.buffer === buffer) {
+                    cached.thumb
+                } else {
+                    val fresh = CelThumbnailRasterizer.rasterize(buffer, info.width, info.height) ?: continue
+                    celThumbRasterizations++
+                    if (celThumbCache.size >= MAX_THUMBNAIL_ENTRIES) celThumbCache.clear()
+                    val entry = CachedCelThumb(buffer, fresh)
+                    celThumbCache[key] = entry
+                    fresh
+                }
+                live.add(key)
+                perLayer[span.start] = thumb
+            }
+            if (perLayer.isNotEmpty()) out[layerId] = perLayer
+        }
+        // Forget thumbnails of cels that were deleted, so a long editing session keeps a bounded cache.
+        if (celThumbCache.size > live.size) celThumbCache.keys.retainAll(live)
+        return out
+    }
+
+    /** Drops the cached thumbnail of one cel after its pixels changed in place (stroke, undo, redo). */
+    private fun invalidateCelThumbnail(frameId: Int, layerId: Int) {
+        celThumbCache.remove(celThumbKey(frameId, layerId))
+    }
+
+    /** Drops the whole thumbnail cache after a structural change that can move pixels between cels. */
+    private fun invalidateAllCelThumbnails() {
+        celThumbCache.clear()
+    }
 
     /** Exposure spans of every previewable layer, keyed by layer id and ordered by start frame. */
     fun celSpansByLayer(): Map<Int, List<CelSpan>> {
@@ -864,6 +1154,34 @@ internal class EditableSessionModel(
         return true
     }
 
+    /**
+     * Holds the active frame one frame longer: inserts an empty cell right after it and extends every
+     * cel exposed there by one frame, so the new frame shows the very same drawing without forking
+     * per-layer pixel buffers (unlike [duplicateActiveFrame], which starts a new drawing everywhere).
+     */
+    fun holdFrame(): Boolean {
+        if (frames.size >= MAX_FRAMES) return false
+        val source = activeFrameIndex
+        val exposures = ArrayList<Pair<Int, Int>>(layerEntries.size)
+        for (entry in layerEntries) {
+            if (!entry.previewable) continue
+            val start = celStartIndex(entry.info.id, source) ?: continue
+            exposures.add(start to entry.info.id)
+        }
+        pushTimelineUndo()
+        val id = nextFrameId++
+        val insertAt = source + 1
+        frames.add(insertAt, FrameCell(id, "Frame $id"))
+        // Every cel visible on the held frame keeps showing its pixels for one more frame.
+        for ((start, layerId) in exposures) {
+            val cell = frames[start]
+            cell.celLengths[layerId] = celLength(cell, layerId) + 1
+        }
+        activeFrameIndex = insertAt
+        clampCelLengths()
+        return true
+    }
+
     fun deleteActiveFrame(): Boolean {
         if (frames.size <= 1) return false
         pushTimelineUndo()
@@ -889,6 +1207,7 @@ internal class EditableSessionModel(
         cell.layerBuffers[layerId] = ByteArray(size)
         cell.celLengths[layerId] = 1
         clampCelLengths()
+        invalidateAllCelThumbnails()
         return true
     }
 
@@ -913,6 +1232,7 @@ internal class EditableSessionModel(
         frames[start].celLengths[layerId] = 1
         activeFrameIndex = insertAt
         clampCelLengths()
+        invalidateAllCelThumbnails()
         return true
     }
 
@@ -937,6 +1257,12 @@ internal class EditableSessionModel(
         cell.celLengths.remove(layerId)
         cell.celArt.remove(layerId)
         return true
+    }
+
+    /** Whether painting the active cel would also change a previous/next frame used for onion skin. */
+    fun activeCelIsSharedWithOnionNeighbor(layerId: Int): Boolean {
+        val activeStart = celStartIndex(layerId, activeFrameIndex) ?: return false
+        return onionReferenceFrames().any { celStartIndex(layerId, it) == activeStart }
     }
 
     /** Frame indices used as onion-skin references around the active frame (previous, next). */
@@ -1008,6 +1334,7 @@ internal class EditableSessionModel(
         activeFrameIndex = snap.activeIndex.coerceIn(frames.indices)
         nextFrameId = snap.nextFrameId
         clampCelLengths()
+        invalidateAllCelThumbnails()
     }
 
     // --- Scene & Export Composition ---
@@ -1028,8 +1355,19 @@ internal class EditableSessionModel(
     /** Builds the Renderer::setScene stream for the current layer stack and active selection.
      * In compositeCanvas mode, all visible loaded layers are composited bottom-to-top;
      * in isolated fallback mode (e.g. giant >4096 PSD canvas), only the selected layer is shown at (0,0) if visible. */
-    fun buildSceneSpec(uploadedLayerIds: Set<Int>): SceneSpec {
+    fun buildSceneSpec(uploadedLayerIds: Set<Int>, isolateSelectedLayer: Boolean = false): SceneSpec {
         val active = selectedEntry?.takeIf { it.previewable && uploadedLayerIds.contains(it.info.id) }
+        if (isolateSelectedLayer && compositeCanvas) {
+            val info = active?.info
+            if (info == null) return SceneSpec(canvasWidth, canvasHeight, IntArray(0), FloatArray(0), 0, -1, 0, 0, 0, 0)
+            // Preserve canvas coordinates. Solo is a view, so layer/group visibility, opacity,
+            // blend and clipping settings are neither applied in this view nor changed in the project.
+            return SceneSpec(
+                canvasWidth, canvasHeight, intArrayOf(0, info.id, 0, 0),
+                floatArrayOf(info.width.toFloat(), 0f, 0f, info.height.toFloat(), info.x.toFloat(), info.y.toFloat(), 1f, 0f),
+                1, info.id, info.width, info.height, info.x, info.y,
+            )
+        }
         if (!compositeCanvas) {
             val info = active?.info
             if (info == null) {
@@ -1047,14 +1385,15 @@ internal class EditableSessionModel(
                 info.id, info.width, info.height, 0, 0,
             )
         }
-        val visibleEntries = layerEntries.filter {
-            it.previewable && it.visible && uploadedLayerIds.contains(it.info.id) &&
-                (!it.info.opacity.isFinite() || it.info.opacity > 0f)
+        val visibleEntries = layerEntries.mapNotNull { entry ->
+            if (!entry.previewable || entry.info.id !in uploadedLayerIds || !isEffectivelyVisible(entry.info.id)) return@mapNotNull null
+            val opacity = effectiveLayerOpacity(entry.info.id)
+            if (opacity > 0f) entry to opacity else null
         }
         val count = visibleEntries.size
         val ops = IntArray(count * 4)
         val params = FloatArray(count * 8)
-        visibleEntries.forEachIndexed { idx, entry ->
+        visibleEntries.forEachIndexed { idx, (entry, opacity) ->
             val info = entry.info
             ops[idx * 4] = 0 // kLayer
             ops[idx * 4 + 1] = info.id
@@ -1066,7 +1405,7 @@ internal class EditableSessionModel(
             params[idx * 8 + 3] = info.height.toFloat()
             params[idx * 8 + 4] = info.x.toFloat()
             params[idx * 8 + 5] = info.y.toFloat()
-            params[idx * 8 + 6] = if (info.opacity.isFinite()) info.opacity.coerceIn(0f, 1f) else 1f
+            params[idx * 8 + 6] = opacity
             params[idx * 8 + 7] = 0f
         }
         return SceneSpec(
@@ -1114,9 +1453,9 @@ internal class EditableSessionModel(
         val visibleEntries = ArrayList<Triple<LayerEntry, ByteArray, Int>>()
         var allNormalUnclipped = true
         for (entry in layerEntries) {
-            if (!entry.previewable || !entry.visible) continue
+            if (!entry.previewable || !entry.visible || !isEffectivelyVisible(entry.info.id)) continue
             val rgba = layerPixelsForFrame(entry.info.id, frameIndex) ?: continue
-            val opacity = if (entry.info.opacity.isFinite()) (entry.info.opacity.coerceIn(0f, 1f) * 255f).roundToInt() else 255
+            val opacity = (effectiveLayerOpacity(entry.info.id) * 255f).roundToInt()
             if (opacity <= 0) continue
             val sanitized = sanitizePremultiplied(rgba)
             visibleEntries.add(Triple(entry, sanitized, opacity))
@@ -1143,7 +1482,8 @@ internal class EditableSessionModel(
             }
             val out = ByteArray(budget.canvasBytes.toInt())
             var clipBaseAlpha: ByteArray? = null
-            for ((entry, srcRgba, opacity) in visibleEntries) {
+            for (idxInVisible in visibleEntries.indices) {
+                val (entry, srcRgba, opacity) = visibleEntries[idxInVisible]
                 val info = entry.info
                 val code = blendCodeForPsd(info.blendMode)
                 if (!info.isClipped) {
@@ -1151,7 +1491,6 @@ internal class EditableSessionModel(
                     clipBaseAlpha = null
                 }
                 // Check if any subsequent visible layer is clipped to this unclipped base
-                val idxInVisible = visibleEntries.indexOfFirst { it.first.info.id == info.id }
                 val needsClipCapture = !info.isClipped && idxInVisible + 1 < visibleEntries.size && visibleEntries[idxInVisible + 1].first.info.isClipped
                 val baseAlphaForThisClip = if (info.isClipped) clipBaseAlpha else null
                 if (info.isClipped && baseAlphaForThisClip == null) {

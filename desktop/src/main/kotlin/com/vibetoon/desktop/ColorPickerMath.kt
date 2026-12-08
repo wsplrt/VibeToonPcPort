@@ -3,8 +3,17 @@ package com.vibetoon.desktop
 import kotlin.math.atan2
 import kotlin.math.min
 
-/** Fraction of the ring radius that the inner saturation/value square half-width occupies. */
-internal const val SV_SQUARE_FRACTION = 0.76f
+/** Fraction of the hue ring's outer radius occupied by its stroke width. */
+internal const val HUE_RING_WIDTH_FRACTION = 0.15f
+
+/** Fraction of the hue ring's outer radius occupied by the SV square half-width.
+ * The square's corners stay within the ring's inner edge with a visible margin.
+ */
+internal const val SV_SQUARE_FRACTION = 0.54f
+
+/** Radial clearance between the SV square's corner and the hue ring's inner edge. */
+internal const val SV_SQUARE_RING_MARGIN_FRACTION =
+    1f - HUE_RING_WIDTH_FRACTION - SV_SQUARE_FRACTION * 1.41421356f
 
 /** Which part of the picker a drag is editing; decided once per drag so it never switches mid-gesture. */
 internal enum class ColorDragMode { HUE, SATURATION_VALUE }

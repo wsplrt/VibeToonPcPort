@@ -4,7 +4,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,13 +26,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -39,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibetoon.desktop.theme.StudioPalette
 import com.vibetoon.nativebridge.LayerInfo
-import kotlin.math.abs
 
 /** One flattened, display-ordered row of the PSD layer tree. */
 internal data class LayerRow(
@@ -48,7 +56,26 @@ internal data class LayerRow(
     val depth: Int,
     val isGroup: Boolean,
     val hasChildren: Boolean,
+    val expanded: Boolean = true,
 )
+
+/** A drag destination in physical tree terms; Before/After mean explicit sibling separators. */
+internal sealed interface LayerDropTarget {
+    val targetId: Int
+    data class Before(override val targetId: Int) : LayerDropTarget
+    data class After(override val targetId: Int) : LayerDropTarget
+    data class Inside(override val targetId: Int) : LayerDropTarget
+}
+
+/** Resolve a row-local vertical hit into a distinct separator or group-interior drop affordance. */
+internal fun resolveLayerDropTarget(row: LayerRow, fractionY: Float): LayerDropTarget {
+    val fraction = fractionY.coerceIn(0f, 1f)
+    return when {
+        row.isGroup && fraction in 0.25f..0.75f -> LayerDropTarget.Inside(row.layer.id)
+        fraction < 0.5f -> LayerDropTarget.Before(row.layer.id)
+        else -> LayerDropTarget.After(row.layer.id)
+    }
+}
 
 /**
  * Flattens physical PSD records into a display tree: topmost layer first, nested group children
@@ -78,9 +105,10 @@ internal fun flattenLayerRows(layers: List<LayerInfo>, collapsed: Set<Int>): Lis
             val index = layers.indexOfFirst { it.id == layer.id }
             if (index < 0) continue
             val kids = byParent[layer.id].orEmpty()
-            val isGroup = kids.isNotEmpty()
-            rows.add(LayerRow(index, layer, depth, isGroup, isGroup))
-            if (isGroup && layer.id !in collapsed) walk(layer.id, depth + 1)
+            val hasChildren = kids.isNotEmpty()
+            val isGroup = layer.kindCode in 1..2 || hasChildren
+            rows.add(LayerRow(index, layer, depth, isGroup, hasChildren, layer.id !in collapsed))
+            if (hasChildren && layer.id !in collapsed) walk(layer.id, depth + 1)
         }
     }
     walk(null, 0)
@@ -91,6 +119,19 @@ internal fun flattenLayerRows(layers: List<LayerInfo>, collapsed: Set<Int>): Lis
         if (index >= 0) rows.add(LayerRow(index, layer, 0, false, false))
     }
     return rows
+}
+
+/**
+ * The row that should paint the drop feedback. A separator below a folder belongs under its whole
+ * visible block, so an expanded folder hands the line to its last visible descendant while the model
+ * still receives [LayerDropTarget.After] for the folder itself.
+ */
+internal fun resolveDropIndicator(rows: List<LayerRow>, target: LayerDropTarget?): LayerDropTarget? {
+    if (target !is LayerDropTarget.After) return target
+    val at = rows.indexOfFirst { it.layer.id == target.targetId }
+    if (at < 0) return target
+    val tail = rows.drop(at + 1).takeWhile { it.depth > rows[at].depth }.lastOrNull() ?: return target
+    return LayerDropTarget.After(tail.layer.id)
 }
 
 @Composable
@@ -131,17 +172,30 @@ private fun Chevron(expanded: Boolean, tint: Color) {
 private fun LayerRowView(
     row: LayerRow,
     selected: Boolean,
+    multiSelected: Boolean,
     enabled: Boolean,
     expanded: Boolean,
     passThrough: Boolean,
+    locked: Boolean,
+    dropTarget: LayerDropTarget?,
     onSelect: () -> Unit,
     onToggleVisibility: () -> Unit,
     onToggleGroup: () -> Unit,
-    onDragStep: (Int) -> Unit,
+    onToggleLock: () -> Unit,
+    onBounds: (Offset, Int) -> Unit,
+    onDragStart: (Int) -> Unit,
+    onDragOver: (Offset) -> Unit,
+    onDragFinish: (Boolean) -> Unit,
+    onMoveOut: () -> Unit,
 ) {
-    var dragAccumulator by remember(row.layer.id) { mutableStateOf(0f) }
-    val background = when {
+    val latestStart by rememberUpdatedState(onDragStart)
+    val latestOver by rememberUpdatedState(onDragOver)
+    val latestFinish by rememberUpdatedState(onDragFinish)
+    val latestSelect by rememberUpdatedState(onSelect)
+    val selectedBackground = when {
+        dropTarget is LayerDropTarget.Inside && dropTarget.targetId == row.layer.id -> StudioPalette.AccentCelSoft
         selected -> StudioPalette.Accent
+        multiSelected -> StudioPalette.AccentSoft
         row.isGroup -> StudioPalette.PanelRaised
         else -> Color.Transparent
     }
@@ -150,83 +204,107 @@ private fun LayerRowView(
         selected -> StudioPalette.TextOnAccent
         else -> StudioPalette.Text
     }
-    Row(
-        Modifier.fillMaxWidth().height(30.dp).background(background)
+    Box(
+        Modifier.fillMaxWidth().height(30.dp).background(selectedBackground)
+            .onGloballyPositioned { coordinates ->
+                onBounds(coordinates.positionInRoot(), coordinates.size.height)
+            }
+            // One gesture recognizer owns the row: a press that stays put selects it, a press that
+            // moves drags it. Splitting tap handling into a separate clickable would let the inner
+            // detector consume the down event and silently cancel every drag.
             .pointerInput(row.layer.id, enabled) {
                 if (!enabled) return@pointerInput
-                detectDragGestures(
-                    onDragStart = { dragAccumulator = 0f },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        dragAccumulator += dragAmount.y
-                        val step = 26f * density
-                        if (abs(dragAccumulator) >= step) {
-                            onDragStep(if (dragAccumulator < 0f) 1 else -1)
-                            dragAccumulator = 0f
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.isConsumed) return@awaitEachGesture // eye, chevron, lock or move-out handled it
+                    val slop = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
+                    if (slop == null) {
+                        if (currentEvent.changes.any { it.id == down.id && it.previousPressed && !it.pressed && !it.isConsumed }) {
+                            latestSelect()
                         }
-                    },
+                        return@awaitEachGesture
+                    }
+                    latestStart(row.layer.id)
+                    var dropped = false
+                    try {
+                        latestOver(slop.position)
+                        dropped = drag(slop.id) { change ->
+                            change.consume()
+                            latestOver(change.position)
+                        }
+                    } finally {
+                        latestFinish(dropped)
+                    }
+                }
+            },
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(start = 4.dp + (row.depth * 12).dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(18.dp).clickable(enabled = enabled) { onToggleVisibility() },
+                contentAlignment = Alignment.Center,
+            ) { EyeGlyph(row.layer.isVisible, foreground) }
+            Spacer(Modifier.width(4.dp))
+            if (row.isGroup) {
+                Box(Modifier.size(14.dp).clickable(enabled = enabled) { onToggleGroup() }, contentAlignment = Alignment.Center) {
+                    Chevron(expanded, foreground)
+                }
+            } else {
+                Spacer(Modifier.width(14.dp))
+            }
+            Spacer(Modifier.width(4.dp))
+            if (multiSelected) {
+                Box(Modifier.size(16.dp).clip(RoundedCornerShape(2.dp)).background(StudioPalette.Accent), contentAlignment = Alignment.Center) {
+                    Text("✓", fontSize = 10.sp, color = StudioPalette.TextOnAccent)
+                }
+            } else {
+                Box(
+                    Modifier.size(24.dp, 20.dp).clip(RoundedCornerShape(2.dp))
+                        .background(if (selected) StudioPalette.AccentSoft else StudioPalette.Sunken)
+                        .border(1.dp, StudioPalette.Border, RoundedCornerShape(2.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(layerInitial(row.layer.name), fontSize = 9.sp,
+                        color = if (selected) StudioPalette.Text else StudioPalette.TextDim)
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Column(Modifier.weight(1f)) {
+                Text(row.layer.name.ifBlank { "Layer ${row.layer.id}" }, fontSize = 11.sp, color = foreground,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    (if (row.isGroup) "folder" else "${row.layer.width}×${row.layer.height}") +
+                        (if (isPreviewable(row.layer)) "" else if (row.isGroup) "" else " · metadata only") +
+                        (if (passThrough) " · pass-through" else ""),
+                    fontSize = 9.sp,
+                    color = if (selected) StudioPalette.TextOnAccent else StudioPalette.TextDisabled,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            .clickable(enabled = enabled) { onSelect() }
-            .padding(start = 4.dp + (row.depth * 12).dp, end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.size(18.dp).clickable(enabled = enabled) { onToggleVisibility() },
-            contentAlignment = Alignment.Center,
-        ) { EyeGlyph(row.layer.isVisible, foreground) }
-        Spacer(Modifier.width(4.dp))
-        if (row.isGroup) {
-            Box(Modifier.size(14.dp).clickable(enabled = enabled) { onToggleGroup() }, contentAlignment = Alignment.Center) {
-                Chevron(expanded, foreground)
+            if (passThrough) { StudioBadge("PT", 1); Spacer(Modifier.width(3.dp)) }
+            if (!isPreviewable(row.layer) && !row.isGroup) StudioBadge("N/A")
+            if (row.layer.isClipped) { Spacer(Modifier.width(3.dp)); StudioBadge("clip", 1) }
+            if (row.layer.blendMode.isNotBlank() && row.layer.blendMode != "norm" && row.layer.blendMode != "pass") {
+                Spacer(Modifier.width(3.dp)); StudioBadge(row.layer.blendMode, 2)
             }
-        } else {
-            Spacer(Modifier.width(14.dp))
+            Text(if (locked) "🔒" else "🔓", fontSize = 10.sp, color = foreground,
+                modifier = Modifier.clickable(enabled = enabled) { onToggleLock() }.padding(start = 3.dp))
+            if (row.layer.parentId >= 0) {
+                Text("↗", fontSize = 12.sp, color = foreground,
+                    modifier = Modifier.clickable(enabled = enabled) { onMoveOut() }.padding(start = 4.dp))
+            }
         }
-        Spacer(Modifier.width(4.dp))
-        Box(
-            Modifier.size(24.dp, 20.dp).clip(RoundedCornerShape(2.dp))
-                .background(if (selected) StudioPalette.AccentSoft else StudioPalette.Sunken)
-                .border(1.dp, StudioPalette.Border, RoundedCornerShape(2.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                layerInitial(row.layer.name),
-                fontSize = 9.sp,
-                color = if (selected) StudioPalette.Text else StudioPalette.TextDim,
-            )
-        }
-        Spacer(Modifier.width(6.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                row.layer.name.ifBlank { "Layer ${row.layer.id}" },
-                fontSize = 11.sp,
-                color = foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                (if (row.isGroup) "folder" else "${row.layer.width}×${row.layer.height}") +
-                    (if (isPreviewable(row.layer)) "" else if (row.isGroup) "" else " · metadata only") +
-                    (if (passThrough) " · pass-through" else ""),
-                fontSize = 9.sp,
-                color = if (selected) StudioPalette.TextOnAccent else StudioPalette.TextDisabled,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (passThrough) {
-            StudioBadge("PT", 1)
-            Spacer(Modifier.width(3.dp))
-        }
-        if (!isPreviewable(row.layer) && !row.isGroup) StudioBadge("N/A")
-        if (row.layer.isClipped) {
-            Spacer(Modifier.width(3.dp))
-            StudioBadge("clip", 1)
-        }
-        if (row.layer.blendMode.isNotBlank() && row.layer.blendMode != "norm" && row.layer.blendMode != "pass") {
-            Spacer(Modifier.width(3.dp))
-            StudioBadge(row.layer.blendMode, 2)
+        when (dropTarget) {
+            is LayerDropTarget.Before -> if (dropTarget.targetId == row.layer.id) Box(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp).background(StudioPalette.AccentCel))
+            is LayerDropTarget.After -> if (dropTarget.targetId == row.layer.id) Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(StudioPalette.AccentCel))
+            is LayerDropTarget.Inside -> if (dropTarget.targetId == row.layer.id) Box(
+                Modifier.align(Alignment.Center).fillMaxSize().border(2.dp, StudioPalette.AccentCel, RoundedCornerShape(2.dp)))
+            null -> Unit
         }
     }
 }
@@ -248,25 +326,65 @@ internal fun StudioLayersDock(
     onToggleGroup: (Int) -> Unit,
     onSelect: (Int) -> Unit,
     onToggleVisibility: (Int) -> Unit,
+    onToggleLock: (Int) -> Unit,
     onMove: (Int, Int) -> Unit,
+    onDrop: (Int, LayerDropTarget) -> Unit,
+    onMoveOut: (Int) -> Unit,
     onSetOpacity: (Int, Float) -> Unit,
     onAddLayer: () -> Unit,
     onAddGroup: () -> Unit,
-    onGroupSelection: () -> Unit,
-    onDeleteLayer: () -> Unit,
+    onGroupSelection: (Set<Int>) -> Unit,
+    onDeleteLayer: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(panel.layers, collapsedGroups) { flattenLayerRows(panel.layers, collapsedGroups) }
     val selectedIndex = if (hasSession) selectedLayerRecord(panel)?.index else null
     val canInteract = enabled && hasSession && panel.loaded && !panel.unavailable && !panel.selecting
     val selectedLayer = selectedIndex?.let { panel.layers.getOrNull(it) }
+    var focusedFolderId by remember(selectedLayer?.id) { mutableStateOf<Int?>(null) }
+    val focusedIndex = panel.layers.indexOfFirst { it.id == focusedFolderId }.takeIf { it >= 0 } ?: selectedIndex
+    val focusedLayer = focusedIndex?.let { panel.layers[it] }
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var multiSelectedIds by remember { mutableStateOf(emptySet<Int>()) }
+    val groupedIds = if (multiSelectMode) multiSelectedIds.intersect(panel.layers.map { it.id }.toSet())
+        else setOfNotNull(focusedLayer?.id)
+    val rowBounds = remember { HashMap<Int, Pair<Offset, Int>>() }
+    var listBounds by remember { mutableStateOf(Rect.Zero) }
+    var draggingLayerId by remember { mutableStateOf<Int?>(null) }
+    var dropTarget by remember { mutableStateOf<LayerDropTarget?>(null) }
+    val byId = remember(panel.layers) { panel.layers.associateBy { it.id } }
+    val indicator = resolveDropIndicator(rows, dropTarget)
+    val siblings = panel.layers.filter { it.parentId == focusedLayer?.parentId }
+    val siblingIndex = siblings.indexOfFirst { it.id == focusedLayer?.id }
+
+    fun updateDropTarget(sourceId: Int, localPosition: Offset) {
+        val sourcePosition = rowBounds[sourceId]?.first ?: return
+        val point = sourcePosition + localPosition
+        dropTarget = if (!listBounds.contains(point)) null else rows.firstNotNullOfOrNull { row ->
+            val (origin, height) = rowBounds[row.layer.id] ?: return@firstNotNullOfOrNull null
+            if (point.y < origin.y || point.y >= origin.y + height || height <= 0) return@firstNotNullOfOrNull null
+            if (row.layer.id == sourceId) return@firstNotNullOfOrNull null
+            var parent = byId[row.layer.id]?.parentId ?: -1
+            var remaining = byId.size
+            while (parent >= 0 && remaining-- > 0) {
+                if (parent == sourceId) return@firstNotNullOfOrNull null
+                parent = byId[parent]?.parentId ?: -1
+            }
+            resolveLayerDropTarget(row, (point.y - origin.y) / height)
+        }
+    }
+
     Column(modifier.width(268.dp).fillMaxHeight().background(StudioPalette.Panel).border(1.dp, StudioPalette.Border)) {
         StudioDockHeader(if (compositeMode) "Layers · composited" else "Layers") {
             Text("${panel.layers.size}", fontSize = 10.sp, color = StudioPalette.TextDisabled)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                selectedLayer?.blendMode?.takeIf { it.isNotBlank() } ?: "Normal",
+                when (focusedLayer?.blendMode) {
+                    "pass" -> "Pass-through"
+                    null, "", "norm" -> "Normal"
+                    else -> focusedLayer.blendMode
+                },
                 fontSize = 11.sp,
                 color = StudioPalette.Text,
                 modifier = Modifier.width(108.dp).clip(RoundedCornerShape(3.dp)).background(StudioPalette.Sunken)
@@ -275,10 +393,10 @@ internal fun StudioLayersDock(
             Spacer(Modifier.width(8.dp))
             StudioSliderBar(
                 "Opacity",
-                "${((selectedLayer?.opacity ?: 1f).coerceIn(0f, 1f) * 100f).toInt()}%",
-                (selectedLayer?.opacity ?: 1f).coerceIn(0f, 1f),
-                canInteract && selectedIndex != null,
-                { value -> selectedIndex?.let { onSetOpacity(it, value) } },
+                "${((focusedLayer?.opacity ?: 1f).coerceIn(0f, 1f) * 100f).toInt()}%",
+                (focusedLayer?.opacity ?: 1f).coerceIn(0f, 1f),
+                canInteract && focusedIndex != null,
+                { value -> focusedIndex?.let { onSetOpacity(it, value) } },
             )
         }
         when (val message = layerPanelMessage(hasSession, panel)) {
@@ -294,40 +412,82 @@ internal fun StudioLayersDock(
         panel.error?.let {
             Text("Layer error: $it", fontSize = 10.sp, color = StudioPalette.Danger, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Column(Modifier.weight(1f).fillMaxWidth().background(StudioPalette.Sunken).verticalScroll(rememberScrollState())) {
+        Column(Modifier.weight(1f).fillMaxWidth().background(StudioPalette.Sunken)
+            .onGloballyPositioned { listBounds = it.boundsInRoot() }
+            .verticalScroll(rememberScrollState())) {
             if (rows.isEmpty() && hasSession && panel.loaded) {
                 StudioCaption("No layers", Modifier.padding(8.dp))
             }
-            for (row in rows) {
+            for (row in rows) key(row.layer.id) {
+                val id = row.layer.id
                 LayerRowView(
                     row = row,
-                    selected = row.index == selectedIndex,
+                    selected = !multiSelectMode && row.index == focusedIndex,
+                    multiSelected = multiSelectMode && id in groupedIds,
                     enabled = canInteract,
-                    expanded = row.layer.id !in collapsedGroups,
-                    passThrough = row.layer.id in panel.passThrough,
-                    onSelect = { onSelect(row.index) },
+                    expanded = row.expanded,
+                    passThrough = id in panel.passThrough || row.layer.blendMode == "pass",
+                    locked = id in panel.locked,
+                    dropTarget = indicator?.takeIf { it.targetId == id },
+                    onSelect = {
+                        if (multiSelectMode) {
+                            multiSelectedIds = if (id in groupedIds) groupedIds - id else groupedIds + id
+                        } else if (row.isGroup) {
+                            focusedFolderId = id
+                        } else if (isPreviewable(row.layer)) {
+                            focusedFolderId = null
+                            onSelect(row.index)
+                        }
+                    },
                     onToggleVisibility = { onToggleVisibility(row.index) },
-                    onToggleGroup = { onToggleGroup(row.layer.id) },
-                    onDragStep = { direction -> onMove(row.index, direction) },
+                    onToggleGroup = { onToggleGroup(id) },
+                    onToggleLock = { onToggleLock(id) },
+                    onBounds = { origin, height -> rowBounds[id] = origin to height },
+                    onDragStart = { source -> draggingLayerId = source; dropTarget = null },
+                    onDragOver = { local -> draggingLayerId?.let { updateDropTarget(it, local) } },
+                    onDragFinish = { commit ->
+                        val source = draggingLayerId
+                        val destination = dropTarget
+                        draggingLayerId = null
+                        dropTarget = null
+                        if (commit && source != null && destination != null) onDrop(source, destination)
+                    },
+                    onMoveOut = { onMoveOut(id) },
                 )
             }
         }
         StudioHairline()
         Row(
-            Modifier.fillMaxWidth().height(28.dp).background(StudioPalette.Panel).padding(horizontal = 6.dp),
+            Modifier.fillMaxWidth().height(34.dp).background(StudioPalette.Panel).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             StudioChip("+", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddLayer() }
             StudioChip("Group", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddGroup() }
-            StudioChip("Grp Sel", false, canInteract && selectedIndex != null) { onGroupSelection() }
-            StudioChip("Del", false, canInteract && selectedIndex != null && panel.layers.size > 1) { onDeleteLayer() }
-            Spacer(Modifier.weight(1f))
-            StudioChip("Down", false, canInteract && selectedIndex != null && selectedIndex > 0) {
-                selectedIndex?.let { onMove(it, -1) }
+            StudioChip("Multi", multiSelectMode, canInteract) {
+                multiSelectMode = !multiSelectMode
+                multiSelectedIds = setOfNotNull(focusedLayer?.id)
             }
-            StudioChip("Up", false, canInteract && selectedIndex != null && selectedIndex < panel.layers.lastIndex) {
-                selectedIndex?.let { onMove(it, 1) }
+            StudioChip("Group Sel", false, canInteract && groupedIds.isNotEmpty() && panel.layers.size < EditableSessionModel.MAX_LAYERS) {
+                onGroupSelection(groupedIds)
+                multiSelectMode = false
+            }
+            StudioChip("Del", false, canInteract && focusedIndex != null && panel.layers.size > 1) {
+                focusedIndex?.let(onDeleteLayer)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().height(30.dp).background(StudioPalette.Panel).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("Drop between rows to reorder; drop into folder to nest", fontSize = 9.sp,
+                color = StudioPalette.TextDisabled, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            StudioChip("Down", false, canInteract && siblingIndex > 0) {
+                focusedIndex?.let { onMove(it, -1) }
+            }
+            StudioChip("Up", false, canInteract && siblingIndex in 0 until siblings.lastIndex) {
+                focusedIndex?.let { onMove(it, 1) }
             }
         }
     }

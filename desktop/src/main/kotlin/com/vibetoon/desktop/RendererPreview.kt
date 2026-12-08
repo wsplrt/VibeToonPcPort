@@ -9,6 +9,9 @@ import java.awt.BorderLayout
 import java.awt.Canvas
 import java.awt.Color
 import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.geom.AffineTransform
+import java.awt.geom.Ellipse2D
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.FocusAdapter
@@ -54,6 +57,8 @@ class RendererPreview(
     private var dirty = false
     private var failed = false
     private var playing = true
+    @Volatile private var timelinePlaybackActive = false
+    @Volatile private var brushCursor: Pair<Int, Int>? = null
     @Volatile var activePsdPath: String? = initialPsdPath
         private set
     private var tool = StrokeTool.BRUSH // EDT only
@@ -98,11 +103,16 @@ class RendererPreview(
     private var session: EditableSessionModel? = null // GL worker only
     private var originalPsdBaseline: List<LayerInfo> = emptyList() // GL worker only
     private val uploadedLayerGenerations = linkedMapOf<Int, Long>() // GL worker only
+    private val uploadedCelBuffers = HashMap<Int, ByteArray>() // Identity; GL worker only
+    private var layerUploadBuffer: ByteBuffer? = null // Reused by synchronous JNI uploads
+    private var playbackTickPending = false // EDT only
     @Volatile private var activeCanvasWidth = EditableSessionModel.STARTER_WIDTH
     @Volatile private var activeCanvasHeight = EditableSessionModel.STARTER_HEIGHT
     @Volatile private var activeLayerOffsetX = 0
     @Volatile private var activeLayerOffsetY = 0
     @Volatile private var activeLayerIsVisible = true
+    @Volatile internal var isolateSelectedLayer = false // scene view only; worker writes
+        private set
     @Volatile internal var compositeSession = false
         private set
     @Volatile internal var latestTimelineSnapshot: EditableSessionModel.TimelineSnapshot? = null
@@ -110,8 +120,9 @@ class RendererPreview(
     @Volatile internal var onionSkinEnabled = false
     private val onionRevision = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var onionBuiltRevision = -1
-    @Volatile private var onionPrevImage: BufferedImage? = null
-    @Volatile private var onionNextImage: BufferedImage? = null
+    private data class OnionImages(val previous: BufferedImage?, val next: BufferedImage?)
+    private var onionImages = OnionImages(null, null) // GL worker cache
+    private var paintedOnionImages = OnionImages(null, null) // EDT; published with matching frame
     @Volatile private var passThroughIds: Set<Int> = emptySet()
         private set
 
@@ -170,8 +181,9 @@ class RendererPreview(
         canvas.isFocusable = true
         val mouse = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
+                brushCursor = e.x to e.y
                 if (e.button != MouseEvent.BUTTON1 || closed || failed || recovering || operationLocked || !isInteractiveSession ||
-                    mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting) return
+                    timelinePlaybackActive || mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting) return
                 when (studioTool) {
                     StudioTool.EYEDROPPER -> { pickColorAt(e.x, e.y); return }
                     StudioTool.ZOOM -> { zoomBy(if (e.isAltDown || e.isShiftDown) 1f / 1.25f else 1.25f); return }
@@ -193,7 +205,16 @@ class RendererPreview(
                 lastPressure = 1f; lastTiltX = 0f; lastTiltY = 0f
                 queueInput(PenPhase.DOWN, point)
             }
+            override fun mouseMoved(e: MouseEvent) {
+                brushCursor = e.x to e.y
+                canvas.repaint()
+            }
+            override fun mouseExited(e: MouseEvent) {
+                brushCursor = null
+                canvas.repaint()
+            }
             override fun mouseDragged(e: MouseEvent) {
+                brushCursor = e.x to e.y
                 if (studioTool == StudioTool.HAND) {
                     val anchor = panAnchor ?: return
                     val image = frame ?: return
@@ -250,7 +271,7 @@ class RendererPreview(
     fun onNativePointerStatus(ok: Boolean) {
         SwingUtilities.invokeLater {
             if (!closed) {
-                pointerInstalled = ok; pointerStatusCount++; System.err.println("Pointer adapter callback: $ok")
+                pointerInstalled = ok; pointerStatusCount++
                 if (!ok) {
                     if (shouldCancelOnPointerAdapterLoss(mouseDown, activeKind)) cancelMouseStroke()
                     message = "Windows pointer unavailable"; canvas.repaint()
@@ -282,7 +303,7 @@ class RendererPreview(
             return
         }
         if (phase == 0) {
-            if (mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting || !activeLayerIsVisible) return
+            if (timelinePlaybackActive || mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting || !activeLayerIsVisible) return
             val info = inputPreviewLayer(latestLayerPanel) ?: return
             val p = pointFromNormalized(x, y, info) ?: return
             if (p.first < 0f || p.second < 0f || p.first >= info.width || p.second >= info.height) return
@@ -410,6 +431,28 @@ class RendererPreview(
         return sx to sy
     }
 
+    /** Smoke-only: zooms and pans the camera so the selected layer covers the viewport centre.
+     * A composited giant PSD is fitted into a few hundred pixels, which leaves a 16-pixel layer smaller
+     * than a single screen pixel, so synthetic pointer input could never land inside the layer. */
+    internal fun focusActiveLayerForSmoke(zoom: Float): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!zoom.isFinite() || zoom <= 0f) return false
+        val info = inputPreviewLayer(latestLayerPanel) ?: return false
+        val geometry = canvasGeometry(info) ?: return false
+        cameraZoom = clampZoom(zoom)
+        cameraDirty = true
+        val canvasX = geometry.layerOffsetX + info.width * 0.5f
+        val canvasY = geometry.layerOffsetY + info.height * 0.5f
+        val (frameX, frameY) = canvasToFrame(geometry, canvasX, canvasY)
+        // Pan is additive in the view affine, so this recentres the layer centre on the image centre.
+        setPan(
+            geometry.imageWidth * 0.5f - (frameX - cameraPanX),
+            geometry.imageHeight * 0.5f - (frameY - cameraPanY),
+        )
+        publishCamera()
+        return true
+    }
+
     internal fun setTool(value: StrokeTool) {
         check(SwingUtilities.isEventDispatchThread())
         if (mouseDown) cancelMouseStroke()
@@ -423,6 +466,7 @@ class RendererPreview(
         studioTool = value
         value.strokeTool?.let { tool = it }
         panAnchor = null
+        canvas.repaint()
         canvas.cursor = when (value) {
             StudioTool.EYEDROPPER -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.CROSSHAIR_CURSOR)
             StudioTool.ZOOM -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
@@ -448,6 +492,20 @@ class RendererPreview(
     internal fun setBrushDiameter(diameter: Float) {
         check(SwingUtilities.isEventDispatchThread())
         brushRadius = brushRadiusForDiameter(diameter)
+        canvas.repaint()
+    }
+
+    /** Timeline playback is independent from the triangle-demo animation flag. */
+    internal fun setTimelinePlaybackActive(value: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (timelinePlaybackActive == value) return
+        timelinePlaybackActive = value
+        if (value) {
+            cancelMouseStroke()
+            canvas.repaint()
+        } else {
+            invalidateFrame()
+        }
     }
 
     /** Live document canvas size, or null while no interactive session exists. */
@@ -583,7 +641,7 @@ class RendererPreview(
             var recovered = false
             try {
                 if (!workerTerminalFailure && epoch == recoveryEpoch) {
-                    if (phase == PenPhase.DOWN) workerStrokeFailed = false
+                    if (phase == PenPhase.DOWN) workerStrokeFailed = !activeLayerIsVisible || timelinePlaybackActive
                     if (!workerStrokeFailed) {
                         if (phase == PenPhase.DOWN) {
                             val style = paintStyle
@@ -620,12 +678,19 @@ class RendererPreview(
         }
     }
 
+    private var workerTimelineSnapshot: EditableSessionModel.TimelineSnapshot? = null
+
     /** Worker snapshots are sent to the EDT in worker order. */
-    private fun publishStrokeAvailability() {
+    private fun publishStrokeAvailability(navigation: Boolean = false) {
         val s = session
         val undo = s?.canUndoEdit == true
         val redo = s?.canRedoEdit == true
-        val tlSnap = s?.timelineSnapshot()
+        val tlSnap = s?.let { model ->
+            if (navigation) {
+                workerTimelineSnapshot?.copy(activeIndex = model.activeFramePosition) ?: model.timelineSnapshot()
+            } else model.timelineSnapshot()
+        }
+        workerTimelineSnapshot = tlSnap
         SwingUtilities.invokeLater {
             if (!closed) {
                 latestTimelineSnapshot = tlSnap
@@ -637,47 +702,50 @@ class RendererPreview(
 
     private fun clearSessionHistoryOnWorker() {
         uploadedLayerGenerations.clear()
+        uploadedCelBuffers.clear()
+        layerUploadBuffer = null
         publishStrokeAvailability()
     }
 
-    /** Worker only: uploads all working layers of the active frame to GPU textures and configures scene. */
-    private fun syncSessionToHost(model: EditableSessionModel, reloadAllTextures: Boolean) {
+    /** Worker only. Pure navigation keeps textures for cels shared by the old and new frames. */
+    private fun syncSessionToHost(model: EditableSessionModel, reloadAllTextures: Boolean, navigation: Boolean = false) {
         if (reloadAllTextures) {
-            // A full reload can mean new contents (or a brand new session): drop cached onion frames.
             onionRevision.incrementAndGet()
             NativeSmoke.clearLayers(host)
             uploadedLayerGenerations.clear()
+            uploadedCelBuffers.clear()
         }
-        val activeEntry = model.selectedEntry
-        val layersToUpload = if (model.compositeCanvas) {
-            model.layers.filter { it.previewable && model.hasLayerPixels(it.info.id) }
-        } else {
-            // Isolated fallback (>4096 PSD): keep only active layer on GPU to avoid exceeding VRAM budget
-            val keepIds = if (activeEntry != null && activeEntry.previewable) setOf(activeEntry.info.id) else emptySet()
-            val stale = uploadedLayerGenerations.keys.filter { it !in keepIds }
+        val candidates = if (model.compositeCanvas) model.layers else listOfNotNull(model.selectedEntry)
+        val wanted = candidates.mapNotNull { entry ->
+            if (entry.previewable) model.layerPixelsForFrame(entry.info.id)?.let { entry.info to it } else null
+        }
+        if (!reloadAllTextures && (navigation || !model.compositeCanvas)) {
+            val keepIds = wanted.mapTo(HashSet(wanted.size)) { it.first.id }
+            val stale = uploadedLayerGenerations.keys.filterNot(keepIds::contains)
             if (stale.isNotEmpty()) {
                 NativeSmoke.dropLayers(host, stale.toIntArray())
-                stale.forEach { uploadedLayerGenerations.remove(it) }
+                stale.forEach { uploadedLayerGenerations.remove(it); uploadedCelBuffers.remove(it) }
             }
-            listOfNotNull(activeEntry?.takeIf { it.previewable && model.hasLayerPixels(it.info.id) })
         }
-        for (entry in layersToUpload) {
-            if (!reloadAllTextures && uploadedLayerGenerations.containsKey(entry.info.id)) continue
-            val bytes = model.layerPixelsForFrame(entry.info.id) ?: continue
-            val stride = Math.multiplyExact(entry.info.width, 4)
-            val direct = ByteBuffer.allocateDirect(bytes.size)
+        for ((info, bytes) in wanted) {
+            if (uploadedCelBuffers[info.id] === bytes && uploadedLayerGenerations.containsKey(info.id)) continue
+            val stride = Math.multiplyExact(info.width, 4)
+            val direct = layerUploadBuffer?.takeIf { it.capacity() >= bytes.size }
+                ?: ByteBuffer.allocateDirect(bytes.size).also { layerUploadBuffer = it }
+            direct.clear()
             direct.put(bytes)
             direct.flip()
-            NativeSmoke.uploadLayer(host, entry.info.id, entry.info.width, entry.info.height, direct, stride)
-            val gen = NativeSmoke.layerGeneration(host, entry.info.id)
+            NativeSmoke.uploadLayer(host, info.id, info.width, info.height, direct, stride)
+            val gen = NativeSmoke.layerGeneration(host, info.id)
             check(gen > 0) { "Missing native generation after layer upload" }
-            uploadedLayerGenerations[entry.info.id] = gen
+            uploadedLayerGenerations[info.id] = gen
+            uploadedCelBuffers[info.id] = bytes
         }
         applySceneConfiguration(model)
     }
 
     private fun applySceneConfiguration(model: EditableSessionModel) {
-        val spec = model.buildSceneSpec(uploadedLayerGenerations.keys)
+        val spec = model.buildSceneSpec(uploadedLayerGenerations.keys, isolateSelectedLayer)
         NativeSmoke.configureScene(
             host,
             spec.canvasWidth, spec.canvasHeight,
@@ -690,7 +758,9 @@ class RendererPreview(
         activeCanvasHeight = spec.canvasHeight
         activeLayerOffsetX = spec.activeOffsetX
         activeLayerOffsetY = spec.activeOffsetY
-        activeLayerIsVisible = model.selectedEntry?.visible == true
+        activeLayerIsVisible = spec.activeLayerId >= 0 &&
+            (isolateSelectedLayer || model.isEffectivelyVisible(spec.activeLayerId)) &&
+            !model.isLayerLockedEffective(spec.activeLayerId)
         check(layerState.open(model.documentId, model.currentLayerInfos)) { "Layer state sync failed: ${layerState.error}" }
         check(layerState.selectPhysicalIndex(model.selectedIndex)) { "Layer selection sync failed" }
     }
@@ -705,12 +775,13 @@ class RendererPreview(
         val target = StrokePatchHistory.Target(model.documentId, selected.info.id, expectedGen, selected.info.width, selected.info.height)
         val (before, after) = decodeNativeStrokePatch(blob, target)
         check(model.recordStroke(selected.info.id, before, after)) { "Stroke patch rejected by working session budget" }
-        onionRevision.incrementAndGet()
+        uploadedCelBuffers.remove(selected.info.id) // The patch changed this texture without a full upload.
+        if (model.activeCelIsSharedWithOnionNeighbor(selected.info.id)) onionRevision.incrementAndGet()
     }
 
     internal fun moveStrokeHistory(redo: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
-        if (closed || failed || recovering || operationLocked || latestLayerPanel.selecting || strokePending() || !isInteractiveSession) return
+        if (!canEditSession() || historyBusy) return
         historyBusy = true
         worker.execute {
             var failure: String? = null
@@ -727,6 +798,7 @@ class RendererPreview(
                                     val gen = checkNotNull(uploadedLayerGenerations[act.layerId])
                                     val patch = if (applied.redo) act.after else act.before
                                     NativeSmoke.restoreLayerStrokePatch(host, act.layerId, gen, patch.x, patch.y, patch.width, patch.height, patch.rgba)
+                                    uploadedCelBuffers.remove(act.layerId)
                                     applySceneConfiguration(model)
                                 }
                             }
@@ -740,7 +812,12 @@ class RendererPreview(
                                 syncSessionToHost(model, reloadAllTextures = true)
                             }
                         }
-                        onionRevision.incrementAndGet()
+                        val onionChanged = when (val action = applied.action) {
+                            is EditableSessionModel.EditAction.Stroke ->
+                                applied.switchedFrame || model.activeCelIsSharedWithOnionNeighbor(action.layerId)
+                            else -> true
+                        }
+                        if (onionChanged) onionRevision.incrementAndGet()
                         publishLayers(LayerPanelState.from(layerState))
                         publishStrokeAvailability()
                     }
@@ -763,7 +840,21 @@ class RendererPreview(
     }
 
     private fun publishLayers(snapshot: LayerPanelState) {
-        val merged = snapshot.copy(passThrough = passThroughIds)
+        val model = session
+        val missingVisiblePsdPixels = if (model != null && activePsdPath != null && snapshot.error == null) {
+            model.layers.count { entry ->
+                val info = entry.info
+                info.kindCode == 0 && info.width > 0 && info.height > 0 &&
+                    model.isEffectivelyVisible(info.id) && !model.hasLayerPixelsAnywhere(info.id)
+            }
+        } else 0
+        val merged = snapshot.copy(
+            passThrough = passThroughIds,
+            locked = model?.lockedLayers().orEmpty(),
+            error = snapshot.error ?: if (missingVisiblePsdPixels > 0) {
+                "PSD preview incomplete: $missingVisiblePsdPixels visible pixel layer(s) are not loaded."
+            } else null,
+        )
         SwingUtilities.invokeLater {
             if (!closed && !failed) {
                 if (latestLayerPanel.selecting && !merged.selecting) operationEpoch++
@@ -807,6 +898,7 @@ class RendererPreview(
                 activePsdPath = path
                 originalPsdBaseline = candidateState.layers.toList()
                 session = loaded
+                isolateSelectedLayer = false
                 syncSessionToHost(loaded, reloadAllTextures = true)
                 publishLayers(LayerPanelState.from(layerState))
                 publishStrokeAvailability()
@@ -841,6 +933,7 @@ class RendererPreview(
                 activePsdPath = null
                 originalPsdBaseline = emptyList()
                 session = fresh
+                isolateSelectedLayer = false
                 syncSessionToHost(fresh, reloadAllTextures = true)
                 publishLayers(LayerPanelState.from(layerState))
                 publishStrokeAvailability()
@@ -859,7 +952,7 @@ class RendererPreview(
     /** Switch active layer while retaining strokes drawn on all layers. */
     internal fun selectLayer(index: Int): Boolean {
         check(SwingUtilities.isEventDispatchThread())
-        if (closed || failed || recovering || operationLocked || !isInteractiveSession || strokePending()) return false
+        if (closed || failed || recovering || operationLocked || timelinePlaybackActive || !isInteractiveSession || strokePending()) return false
         if (planSelectionRequest(latestLayerPanel, index) != SelectionRequest.START) return false
         operationEpoch++ // invalidate callbacks racing with the selection start
         latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
@@ -902,53 +995,38 @@ class RendererPreview(
         return true
     }
 
-    internal fun toggleLayerVisibility(index: Int): Boolean {
-        check(SwingUtilities.isEventDispatchThread())
-        if (closed || failed || recovering || operationLocked || !isInteractiveSession || strokePending() || latestLayerPanel.selecting) return false
-        operationEpoch++
-        worker.execute {
-            if (workerTerminalFailure) return@execute
-            try {
-                val model = session ?: return@execute
-                if (model.toggleVisibility(index)) {
-                    applySceneConfiguration(model)
-                    publishLayers(LayerPanelState.from(layerState))
-                    publishStrokeAvailability()
-                    SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
-                }
-            } catch (e: Throwable) {
-                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) publishRendererFailure(diagnosticDetail(e))
-            }
-        }
-        return true
-    }
+    internal fun toggleLayerVisibility(index: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.toggleVisibility(index) }
 
-    internal fun reorderLayer(index: Int, delta: Int): Boolean {
-        check(SwingUtilities.isEventDispatchThread())
-        if (closed || failed || recovering || operationLocked || !isInteractiveSession || strokePending() || latestLayerPanel.selecting) return false
-        if (delta != -1 && delta != 1) return false
-        operationEpoch++
-        worker.execute {
-            if (workerTerminalFailure) return@execute
-            try {
-                val model = session ?: return@execute
-                if (model.moveLayer(index, delta)) {
-                    applySceneConfiguration(model)
-                    publishLayers(LayerPanelState.from(layerState))
-                    publishStrokeAvailability()
-                    SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
-                }
-            } catch (e: Throwable) {
-                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) publishRendererFailure(diagnosticDetail(e))
-            }
-        }
-        return true
-    }
+    internal fun reorderLayer(index: Int, delta: Int): Boolean =
+        (delta == -1 || delta == 1) && mutateSession(reloadTextures = false) { it.moveLayer(index, delta) }
 
     /** Shared guard for the layer/cel/opacity mutations below. */
     private fun canEditSession(): Boolean =
-        !closed && !failed && !recovering && !operationLocked && isInteractiveSession &&
+        !closed && !failed && !recovering && !operationLocked && !timelinePlaybackActive && isInteractiveSession &&
             !strokePending() && !latestLayerPanel.selecting
+
+    internal fun showSelectedLayerInIsolation(enabled: Boolean): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!canEditSession()) return false
+        historyBusy = true // keep input aligned with the framebuffer during the view switch
+        operationEpoch++
+        worker.execute {
+            try {
+                val model = session ?: return@execute
+                isolateSelectedLayer = enabled
+                applySceneConfiguration(model)
+            } catch (e: Throwable) {
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) publishRendererFailure(diagnosticDetail(e))
+            } finally {
+                SwingUtilities.invokeLater {
+                    historyBusy = false
+                    if (!closed) invalidateFrame()
+                }
+            }
+        }
+        return true
+    }
 
     /**
      * Runs a model mutation on the GL worker, then refreshes textures/scene and republishes the panel.
@@ -988,12 +1066,30 @@ class RendererPreview(
     internal fun addGroup(): Boolean = mutateSession(reloadTextures = true) { it.addGroup() }
 
     /** Group the selected raster layer into a new folder that keeps it selected. */
-    internal fun groupSelectedLayer(): Boolean = mutateSession(reloadTextures = true) { it.groupSelectedLayer() }
+    internal fun groupSelectedLayer(): Boolean = mutateSession(reloadTextures = false) { it.groupSelectedLayer() }
+
+    internal fun groupLayers(layerIds: Set<Int>): Boolean = mutateSession(reloadTextures = false) { it.groupLayers(layerIds) }
+
+    internal fun moveLayerByDrop(layerId: Int, target: LayerDropTarget): Boolean =
+        mutateSession(reloadTextures = false) { it.applyLayerDrop(layerId, target) }
+
+    internal fun moveLayerOutOfGroup(layerId: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.moveLayerOutOfGroup(layerId) }
+
+    internal fun toggleLayerLock(layerId: Int): Boolean = mutateSession(reloadTextures = false) { it.toggleLayerLock(layerId) }
 
     /** Delete the selected layer (and its folder children); undo restores the pixels. */
     internal fun deleteSelectedLayer(): Boolean {
         val index = latestLayerPanel.selectedIndex ?: return false
-        return mutateSession(reloadTextures = true) { it.deleteLayer(index) }
+        return deleteLayer(index)
+    }
+
+    internal fun deleteLayer(index: Int): Boolean {
+        val id = latestLayerPanel.layers.getOrNull(index)?.id ?: return false
+        return mutateSession(reloadTextures = true) { model ->
+            val currentIndex = model.layers.indexOfFirst { it.info.id == id }
+            currentIndex >= 0 && model.deleteLayer(currentIndex)
+        }
     }
 
     /** Timeline: start an empty cel for the selected layer at the active frame. */
@@ -1018,25 +1114,32 @@ class RendererPreview(
         check(SwingUtilities.isEventDispatchThread())
         if (onionSkinEnabled == enabled) return
         onionSkinEnabled = enabled
-        onionBuiltRevision = -1
+        onionRevision.incrementAndGet()
         if (!enabled) {
-            onionPrevImage = null
-            onionNextImage = null
+            paintedOnionImages = OnionImages(null, null)
             canvas.repaint()
         } else {
             invalidateFrame()
         }
     }
 
-    enum class WorkingTimelineAction { PREVIOUS, NEXT, NEXT_WRAP, SEEK, ADD_BLANK, DUPLICATE, DELETE, UNDO, REDO }
+    enum class WorkingTimelineAction { PREVIOUS, NEXT, NEXT_WRAP, SEEK, ADD_BLANK, DUPLICATE, HOLD, DELETE, UNDO, REDO }
 
-    internal fun applyTimelineAction(action: WorkingTimelineAction, seekIndex: Int? = null): Boolean {
+    internal fun applyTimelineAction(action: WorkingTimelineAction, seekIndex: Int? = null): Boolean =
+        runTimelineAction(action, seekIndex, playback = false)
+
+    internal fun advancePlayback(loop: Boolean): Boolean =
+        runTimelineAction(if (loop) WorkingTimelineAction.NEXT_WRAP else WorkingTimelineAction.NEXT, null, playback = true)
+
+    private fun runTimelineAction(action: WorkingTimelineAction, seekIndex: Int?, playback: Boolean): Boolean {
         check(SwingUtilities.isEventDispatchThread())
         if (closed || failed || recovering || operationLocked || !isInteractiveSession || strokePending() || latestLayerPanel.selecting) return false
+        if (playbackTickPending || playback != timelinePlaybackActive) return false
+        if (playback) playbackTickPending = true
         operationEpoch++
         worker.execute {
-            if (workerTerminalFailure) return@execute
             try {
+                if (workerTerminalFailure || (playback && !timelinePlaybackActive)) return@execute
                 val model = session ?: return@execute
                 val changed = when (action) {
                     WorkingTimelineAction.PREVIOUS -> model.stepFrame(-1, wrap = false)
@@ -1045,19 +1148,27 @@ class RendererPreview(
                     WorkingTimelineAction.SEEK -> if (seekIndex != null) model.seekFrame(seekIndex) else false
                     WorkingTimelineAction.ADD_BLANK -> model.addBlankFrame()
                     WorkingTimelineAction.DUPLICATE -> model.duplicateActiveFrame()
+                    WorkingTimelineAction.HOLD -> model.holdFrame()
                     WorkingTimelineAction.DELETE -> model.deleteActiveFrame()
                     WorkingTimelineAction.UNDO -> model.undoTimeline()
                     WorkingTimelineAction.REDO -> model.redoTimeline()
                 }
                 if (changed) {
+                    val navigation = when (action) {
+                        WorkingTimelineAction.PREVIOUS, WorkingTimelineAction.NEXT,
+                        WorkingTimelineAction.NEXT_WRAP, WorkingTimelineAction.SEEK -> true
+                        else -> false
+                    }
                     onionRevision.incrementAndGet()
-                    syncSessionToHost(model, reloadAllTextures = true)
-                    publishLayers(LayerPanelState.from(layerState))
-                    publishStrokeAvailability()
+                    syncSessionToHost(model, reloadAllTextures = !navigation, navigation = navigation)
+                    if (!navigation) publishLayers(LayerPanelState.from(layerState))
+                    publishStrokeAvailability(navigation = navigation)
                     SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
                 }
             } catch (e: Throwable) {
                 if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) publishRendererFailure(diagnosticDetail(e))
+            } finally {
+                if (playback) SwingUtilities.invokeLater { playbackTickPending = false }
             }
         }
         return true
@@ -1124,6 +1235,7 @@ class RendererPreview(
             } else if ((enableStarterCanvas || session != null) && !triangle) {
                 val fresh = EditableSessionModel.starter()
                 session = fresh
+                isolateSelectedLayer = false
                 syncSessionToHost(fresh, reloadAllTextures = true)
             }
             recoveryCount++
@@ -1220,43 +1332,51 @@ class RendererPreview(
                     }
                     cameraDirty = false
                 }
-                if (onionSkinEnabled) {
+                val drawOnion = onionSkinEnabled && !timelinePlaybackActive && !isolateSelectedLayer
+                if (drawOnion) {
                     val revision = onionRevision.get()
                     if (onionBuiltRevision != revision) {
                         val active = session
-                        if (active != null && !triangle) {
-                            val activeIndex = active.activeFramePosition
-                            onionPrevImage = if (activeIndex > 0) renderOnionFrame(active, activeIndex - 1, ONION_PREV_TINT) else null
-                            onionNextImage = if (activeIndex < active.frameCount - 1) renderOnionFrame(active, activeIndex + 1, ONION_NEXT_TINT) else null
-                        } else {
-                            onionPrevImage = null
-                            onionNextImage = null
+                        val rendered = runCatching {
+                            if (active != null && !triangle) {
+                                val activeIndex = active.activeFramePosition
+                                OnionImages(
+                                    if (activeIndex > 0) renderOnionFrame(active, activeIndex - 1, ONION_PREV_TINT) else null,
+                                    if (activeIndex < active.frameCount - 1) renderOnionFrame(active, activeIndex + 1, ONION_NEXT_TINT) else null,
+                                )
+                            } else OnionImages(null, null)
                         }
-                        onionBuiltRevision = revision
+                        // Publish both neighbours together. If composition fails transiently, retain the
+                        // last complete pair rather than flashing a missing onion on stroke/frame changes.
+                        rendered.getOrNull()?.let { onionImages = it; onionBuiltRevision = revision }
                     }
-                } else if (onionPrevImage != null || onionNextImage != null) {
-                    onionPrevImage = null
-                    onionNextImage = null
-                    onionBuiltRevision = onionRevision.get()
+                } else if (onionImages.previous != null || onionImages.next != null) {
+                    onionImages = OnionImages(null, null)
+                    onionBuiltRevision = -1 // Rebuild when playback ends or the project tab returns.
                 }
                 val data = if (triangle) NativeSmoke.renderTriangleHost(host, angle) else NativeSmoke.renderHost(host)
                 check(data.size == pixelWidth * pixelHeight + 1) { "Invalid JNI frame length" }
                 val needsMore = data.last() != 0
                 val signature = java.util.Arrays.hashCode(data)
                 val image = BufferedImage(pixelWidth, pixelHeight, BufferedImage.TYPE_INT_ARGB)
-                image.setRGB(0, 0, pixelWidth, pixelHeight, data, 0, pixelWidth)
+                val pixels = (image.raster.dataBuffer as java.awt.image.DataBufferInt).data
+                System.arraycopy(data, 0, pixels, 0, pixels.size)
+                val onionsForFrame = if (drawOnion) onionImages else OnionImages(null, null)
                 val elapsed = (System.nanoTime() - started) / 1_000_000.0
                 SwingUtilities.invokeLater {
                     if (!closed && !failed) {
                         busy = false
                         frame = image
+                        paintedOnionImages = onionsForFrame
                         frameSignature = signature
                         framesCompleted++
-                        samples.addLast(elapsed)
-                        if (samples.size > 120) samples.removeFirst()
-                        val sorted = samples.sorted()
-                        val p95 = sorted[((sorted.size * 95 + 99) / 100 - 1).coerceAtLeast(0)]
-                        message = if (triangle) "CPU frame/readback p95: ${"%.1f".format(p95)} ms (${samples.size} samples)" else ""
+                        message = if (triangle) {
+                            samples.addLast(elapsed)
+                            if (samples.size > 120) samples.removeFirst()
+                            val sorted = samples.sorted()
+                            val p95 = sorted[((sorted.size * 95 + 99) / 100 - 1).coerceAtLeast(0)]
+                            "CPU frame/readback p95: ${"%.1f".format(p95)} ms (${samples.size} samples)"
+                        } else ""
                         canvas.repaint()
                         if (dirty) requestFrame()
                         else if (needsMore || (triangle && playing)) timer.restart()
@@ -1279,7 +1399,36 @@ class RendererPreview(
     /** Worker only: renders a neighbouring frame for the onion overlay, bounded by ONION_MAX_PIXELS. */
     private fun renderOnionFrame(model: EditableSessionModel, index: Int, tint: Int): BufferedImage? =
         if (!onionFrameFits(model.canvasWidth, model.canvasHeight)) null
-        else runCatching { tintOnionFrame(model.renderExportFrame(index), tint, ONION_ALPHA) }.getOrNull()
+        else tintOnionFrame(model.renderExportFrame(index), tint, ONION_ALPHA)
+
+    private fun projectToComponentTransform(frameImage: BufferedImage, targetW: Int, targetH: Int): AffineTransform? {
+        val canvasW = activeCanvasWidth
+        val canvasH = activeCanvasHeight
+        if (canvasW <= 0 || canvasH <= 0 || frameImage.width <= 0 || frameImage.height <= 0 || targetW <= 0 || targetH <= 0) return null
+        val fit = 0.95 * kotlin.math.min(frameImage.width.toDouble() / canvasW, frameImage.height.toDouble() / canvasH)
+        val ox = (frameImage.width - canvasW * fit) * 0.5
+        val oy = (frameImage.height - canvasH * fit) * 0.5
+        val cx = frameImage.width * 0.5
+        val cy = frameImage.height * 0.5
+        val theta = cameraRotationDeg.toDouble() * 0.017453292519943295
+        val c = kotlin.math.cos(theta); val s = kotlin.math.sin(theta)
+        val sx = if (cameraFlipX) -1.0 else 1.0
+        val sy = if (cameraFlipY) -1.0 else 1.0
+        val a00 = c * sx; val a01 = -s * sy
+        val a10 = s * sx; val a11 = c * sy
+        val tx = cx + cameraZoom * (a00 * (ox - cx) + a01 * (oy - cy)) + cameraPanX
+        val ty = cy + cameraZoom * (a10 * (ox - cx) + a11 * (oy - cy)) + cameraPanY
+        val scaleX = targetW.toDouble() / frameImage.width
+        val scaleY = targetH.toDouble() / frameImage.height
+        return AffineTransform(
+            scaleX * cameraZoom * fit * a00,
+            scaleY * cameraZoom * fit * a10,
+            scaleX * cameraZoom * fit * a01,
+            scaleY * cameraZoom * fit * a11,
+            scaleX * tx,
+            scaleY * ty,
+        )
+    }
 
     private fun paintPreview(g: Graphics) {
         val image = frame
@@ -1287,10 +1436,38 @@ class RendererPreview(
         val targetH = canvas.height.takeIf { it > 0 } ?: height
         if (image == null) { g.color = canvas.background; g.fillRect(0, 0, targetW, targetH) }
         else g.drawImage(image, 0, 0, targetW, targetH, null)
-        // Onion skin: transparent, tinted composites of the previous/next frame drawn over the
-        // current one. Display-only - the live frame and every exported frame stay untouched.
-        onionPrevImage?.let { g.drawImage(it, 0, 0, targetW, targetH, null) }
-        onionNextImage?.let { g.drawImage(it, 0, 0, targetW, targetH, null) }
+        // Onion images are in project coordinates: use the same fit/camera affine as pointer input
+        // rather than stretching them across the entire Swing viewport.
+        if (image != null && onionSkinEnabled && !timelinePlaybackActive && !isolateSelectedLayer) {
+            val pair = paintedOnionImages
+            val transform = projectToComponentTransform(image, targetW, targetH)
+            if (transform != null && (pair.previous != null || pair.next != null)) {
+                val g2 = g.create() as Graphics2D
+                try {
+                    pair.previous?.let { g2.drawImage(it, transform, null) }
+                    pair.next?.let { g2.drawImage(it, transform, null) }
+                } finally { g2.dispose() }
+            }
+        }
+        val pointer = brushCursor
+        val layer = inputPreviewLayer(latestLayerPanel)
+        if (!timelinePlaybackActive && pointer != null && layer != null &&
+            studioTool.strokeTool != null && targetW > 0 && targetH > 0 && image != null) {
+            val radius = previewScreenBrushRadius(
+                brushRadius, targetW, targetH, image.width, image.height,
+                if (compositeSession) activeCanvasWidth else layer.width,
+                if (compositeSession) activeCanvasHeight else layer.height,
+                cameraZoom,
+            )
+            val r = radius.toDouble()
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.color = Color(0, 0, 0, 190)
+                g2.draw(Ellipse2D.Double(pointer.first - r - 1.0, pointer.second - r - 1.0, 2.0 * (r + 1.0), 2.0 * (r + 1.0)))
+                g2.color = Color(255, 255, 255, 230)
+                g2.draw(Ellipse2D.Double(pointer.first - r, pointer.second - r, 2.0 * r, 2.0 * r))
+            } finally { g2.dispose() }
+        }
         if (message.isNotEmpty()) { g.color = awtColor("ForegroundNormal"); g.drawString(message, 12, 24) }
     }
 

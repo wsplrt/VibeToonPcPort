@@ -70,6 +70,19 @@ class EditableCelsTest {
         assertFalse(model.hasLayerPixels(1, 2))
     }
 
+    @Test fun onionCacheOnlyDependsOnActiveCelWhenAnAdjacentFrameExposesIt() {
+        val model = EditableSessionModel.starter(16, 16)
+        assertFalse(model.activeCelIsSharedWithOnionNeighbor(1))
+        assertTrue(model.addBlankFrame())
+        assertFalse(model.activeCelIsSharedWithOnionNeighbor(1))
+        assertTrue(model.deleteCel(1, 1))
+        assertTrue(model.extendCel(1, 0))
+        assertTrue(model.activeCelIsSharedWithOnionNeighbor(1))
+        assertFalse(model.activeCelIsSharedWithOnionNeighbor(2))
+        assertTrue(model.seekFrame(0))
+        assertTrue(model.activeCelIsSharedWithOnionNeighbor(1))
+    }
+
     @Test fun addCelDuplicateCelAndDeleteCelKeepOtherTracksUntouched() {
         val model = EditableSessionModel.starter(16, 16)
         assertTrue(model.addBlankFrame())
