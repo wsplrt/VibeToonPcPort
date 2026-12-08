@@ -487,6 +487,52 @@ def heal_referenced_resources(root: Path, dry_run: bool) -> list[str]:
     return renamed
 
 
+def fixup_libcpp_half_traits(root: Path, dry_run: bool) -> int:
+    """Keep KisHalfTraits.h compiling against libc++ 18+.
+
+    Krita 5.2 specializes the libc++ internal traits `__libcpp_is_integral` and
+    `__libcpp_is_floating_point`. libc++ 18 renamed them to `__is_integral` /
+    `__is_floating_point`, so the current Windows dependency toolchain cannot compile the
+    old spelling. Both spellings are kept, selected by _LIBCPP_VERSION.
+    """
+    header = root / "libs/global/KisHalfTraits.h"
+    if not header.is_file():
+        return 0
+    text = header.read_text(encoding="utf-8", errors="ignore")
+    if "__is_integral<half>" in text:
+        return 0
+    old = """template<>
+  struct __libcpp_is_integral<half>
+  : public false_type { };
+
+template<>
+  struct __libcpp_is_floating_point<half>
+  : public true_type { };"""
+    new = """#if _LIBCPP_VERSION >= 180000
+// libc++ 18 renamed these internal traits; the old names no longer exist there.
+template<>
+  struct __is_integral<half>
+  : public false_type { };
+
+template<>
+  struct __is_floating_point<half>
+  : public true_type { };
+#else
+template<>
+  struct __libcpp_is_integral<half>
+  : public false_type { };
+
+template<>
+  struct __libcpp_is_floating_point<half>
+  : public true_type { };
+#endif"""
+    if old not in text:
+        return 0
+    if not dry_run:
+        header.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return 1
+
+
 def heal_string_file_refs(root: Path, dry_run: bool) -> list[str]:
     """Rename data files referenced by name from C++/Python/CMake but missing on disk.
 
@@ -784,7 +830,8 @@ def main() -> int:
             continue
         process_file(path, root, args.dry_run, stats)
 
-    export_fix = 0  # export headers/macros are protected technical ids, nothing to fix up
+    export_fix = fixup_libcpp_half_traits(root, args.dry_run)
+    export_fix += 0  # export headers/macros are protected technical ids, nothing to fix up
     healed = heal_string_file_refs(root, args.dry_run)
     stats["renamed"].extend(healed)
     healed = heal_includes(root, args.dry_run)
