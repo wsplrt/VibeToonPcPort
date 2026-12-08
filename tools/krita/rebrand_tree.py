@@ -509,14 +509,8 @@ template<>
   struct __libcpp_is_floating_point<half>
   : public true_type { };"""
     new = """#if _LIBCPP_VERSION >= 180000
-// libc++ 18 renamed these internal traits; the old names no longer exist there.
-template<>
-  struct __is_integral<half>
-  : public false_type { };
-
-template<>
-  struct __is_floating_point<half>
-  : public true_type { };
+// libc++ 18 removed these internal integral/floating-point traits and forbids
+// specializing the public ones either, so `half` keeps its default classification.
 #else
 template<>
   struct __libcpp_is_integral<half>
