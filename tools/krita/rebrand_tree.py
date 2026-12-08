@@ -67,7 +67,14 @@ COPYRIGHT_LINE = re.compile(
 SKIP_DIRS = {
     ".git", "po", "3rdparty", "3rdparty_plugins", "3rdparty_vendor",
     "LICENSES", "build", "build-tools", "__pycache__", ".github",
+    # our own material: the import tooling must not rewrite itself (a running bash script
+    # that gets rewritten mid-execution corrupts itself), branding assets are ours already,
+    # standalone/ holds the previous line's history, docs/ describes Krita on purpose.
+    "tools", "vibetoon-branding", "docs", "standalone",
 }
+
+SKIP_FILES = {"NOTICE.md", "README.md", "THIRD_PARTY_NOTICES.txt", "README.upstream-krita.md",
+              "LICENSE", ".gitignore", ".gitattributes"}
 # Subtrees where CMake target renaming would break a programmatic contract.
 CMAKE_SKIP_PREFIXES = ("libs/libkis/", "plugins/python/", "krita/integration/")
 
@@ -461,6 +468,8 @@ def main() -> int:
             continue
         parts = set(path.relative_to(root).parts)
         if parts & SKIP_DIRS:
+            continue
+        if path.parent == root and path.name in SKIP_FILES:
             continue
         process_file(path, root, args.dry_run, stats)
 
