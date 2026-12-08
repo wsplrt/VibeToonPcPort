@@ -501,17 +501,20 @@ def heal_string_file_refs(root: Path, dry_run: bool) -> list[str]:
     text_exts = {".cpp", ".cc", ".c", ".h", ".hpp", ".hxx", ".py", ".txt", ".cmake", ".json", ".qml", ".rc"}
 
     files: dict[str, Path] = {}
+    all_files: list[Path] = []
     for path in root.rglob("*"):
         if not path.is_file():
             continue
         rel = path.relative_to(root)
         if ".git" in rel.parts or "__pycache__" in rel.parts:
             continue
+        all_files.append(path)
         files.setdefault(path.name, path)
 
     renames: dict[str, str] = {}
     renamed: list[str] = []
-    for path in list(files.values()):
+    # Many plugins ship a `Plugin.cpp`, so the name->path map must not drive the scan.
+    for path in all_files:
         rel = path.relative_to(root)
         if path.suffix.lower() not in text_exts or ".git" in rel.parts:
             continue
@@ -539,7 +542,7 @@ def heal_string_file_refs(root: Path, dry_run: bool) -> list[str]:
             files.pop(cand, None)
 
     if renames and not dry_run:
-        for path in list(files.values()):
+        for path in all_files:
             rel = path.relative_to(root)
             if path.suffix.lower() not in text_exts or ".git" in rel.parts:
                 continue
@@ -641,7 +644,10 @@ def heal_includes(root: Path, dry_run: bool) -> list[str]:
     renamed: list[str] = []
     renames: dict[str, str] = {}
 
-    for path in list(files.values()):
+    for path in [p for p in root.rglob("*") if p.is_file()]:
+        rel = path.relative_to(root)
+        if ".git" in rel.parts:
+            continue
         if path.suffix.lower() not in {".cpp", ".cc", ".c", ".h", ".hpp", ".hxx", ".inl"}:
             continue
         try:
