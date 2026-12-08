@@ -1,0 +1,101 @@
+# Сборка VibeToon из архива: пошагово (Windows)
+
+Этот файл — краткий «путь с нуля» для архива `VibeToon-build-kit-*.zip` (снимок ветки
+`arena/aa9e41ff-vibetoonpcport`, HEAD `ad491d6`). Архив уже содержит **всё, что относится к
+ребрендингу**: `tools/krita/rebrand_tree.py` (замена Krita→VibeToon), `tools/krita/verify_rebranded_tree.py`
+(гейт), `tools/krita/import-krita-base.sh` (импорт Krita v5.2.16 + ребрендинг + коммит),
+`tools/krita/build-windows.ps1` (сборка) и `vibetoon-branding/`.
+
+Ничего вручную переименовывать не нужно: ребрендинг делает скрипт, детерминированно и с проверкой.
+
+## 0. Что нужно
+
+| Компонент | Требование |
+|---|---|
+| ОС | Windows 10/11 x64 |
+| Git for Windows | даёт `git` + Git Bash (MSYS2) — импорт запускается из него |
+| Python 3.10+ | `python` в PATH (нужен `rebrand_tree.py` / verifier) |
+| Visual Studio 2022 | «Desktop development with C++» + Windows 10/11 SDK |
+| Диск | ~10–12 ГБ (Craft + Qt 5.15 + KF5 + дерево сборки) |
+| Время | импорт+ребрендинг 3–8 мин; первая сборка 1.5–3 ч, повторная 25–50 мин |
+
+## 1. Развернуть архив и подготовить git
+
+```bash
+# Git Bash, каталог без пробелов и лучше у корня: C:/v/
+cd /c/v && unzip VibeToon-build-kit-*.zip      # появится VibeToonPcPort/
+cd VibeToonPcPort
+git init -q && git add -A && git commit -qm "vibetoon build kit"
+```
+
+`git` нужен потому, что импортёр делает коммиты и ветки. Пуш не обязателен.
+
+> Если у вас есть доступ к репозиторию, проще клонировать — история и `origin` уже на месте:
+> `git clone https://github.com/wsplrt/VibeToonPcPort && cd VibeToonPcPort && git switch arena/aa9e41ff-vibetoonpcport`
+
+## 2. Проверить план импорта (ничего не меняет)
+
+```bash
+bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes --dry-run
+```
+
+Печатает 13 шагов, каталоги и ветки; рабочее дерево остаётся чистым.
+
+## 3. Импорт Krita v5.2.16 + ребрендинг (реальный прогон)
+
+```bash
+bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes
+```
+
+Что произойдёт:
+
+1. создаст ветку-архив текущей линии и ветку `feat/vibetoon-krita-base`;
+2. склонирует `KDE/krita` на тег **v5.2.16** во временный каталог (без вложенного `.git`);
+3. перенесёт дерево, применит ребрендинг (`rebrand_tree.py`), прогонит гейт
+   `verify_rebranded_tree.py` — при любой проблеме прогон **падает до коммита**;
+4. положит `tools/krita/build-windows.ps1`, workflow-шаблон и документацию;
+5. закоммитит результат (≈11 900 файлов) в `feat/vibetoon-krita-base`.
+
+Ожидаемый хвост лога:
+
+```text
+rebrand: 2224 files, 7570 changed lines, 8 file renames, 12 semantic fixups
+verify: 0 problem(s), 0 leftover display string(s)
+```
+
+Добавьте `--push`, только если нужен пуш веток в ваш `origin`.
+
+## 4. Собрать под Windows
+
+```powershell
+# из корня репозитория (ветка feat/vibetoon-krita-base уже активна)
+powershell -ExecutionPolicy Bypass -File tools\krita\build-windows.ps1 -DryRun   # план
+powershell -ExecutionPolicy Bypass -File tools\krita\build-windows.ps1           # сборка
+```
+
+Скрипт: Craft bootstrap (`C:\CraftRoot`) → CMake+Ninja configure → build → `vibetoon.exe --version`
+→ `cmake --install` в `stage-windows` + `windeployqt` → повторный smoke с урезанным PATH →
+`VibeToon-windows-x64.zip` + SHA256.
+
+Полезные ключи: `-SkipDeps` (Craft уже развёрнут), `-SmokeSeconds 20` (проверить, что GUI стартует),
+`-QtDir`/`-KF5Dir` (свои Qt/KF5 вместо Craft).
+
+## 5. Что внутри уже отребренжено (и что осталось техническим id)
+
+Заменено: имя приложения и отображаемое имя, `setOrganizationDomain("vibetoon.org")`, пути
+конфигурации (`vibetoonrc`), пользовательские строки в UI и C++, `KRITA_*` → `VIBETOON_*`
+(синхронно в C++ и CMake), цели и бинарники (`vibetoon`, `vibetoon_version`, …), каталоги установки,
+`vibetoon5.xmlgui`, `vibetoon.action`/`vibetoonmenu.action`, macOS bundle id `org.vibetoon`,
+Windows manifest/VERSIONINFO/NSIS/MSIX, иконки и имя продукта.
+
+Сознательно оставлено: классы `Kis*`/`Ko*`, `libkis` (`import krita`), формат `application/x-krita`,
+`.kra`, `X-Krita-Version`, сервис-типы `Krita/Dock|Tool|Filter`, id инструментов
+`KritaShape/KisToolBrush`, ссылки `docs.krita.org/*`, строки копирайта/SPDX.
+
+## 6. Честные ограничения
+
+- Реальная компиляция MSVC, `windeployqt` и запуск GUI на Windows в песочнице не проверялись —
+  проверен сам импорт/ребрендинг и корректность дерева (0 проблем гейта, 0 расхождений по
+  C++-идентификаторам на 12 007 файлах, валидные JSON/XML/.ui).
+- Windows Ink/планшеты, реальные GPU (ANGLE/OpenGL), multi-monitor DPI — не проверяются автоматически.
+- Первый прогон Craft — «холодный»: закладывайте 1.5–3 ч и читайте лог.
