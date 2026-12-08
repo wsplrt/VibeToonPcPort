@@ -202,9 +202,15 @@ if [ "$DRY_RUN" = 0 ] && [ ! -d "$BRAND_DIR" ]; then
     die "не найден $BRAND_DIR (изменилась структура Krita?)"
 fi
 run bash -c 'rm -f "'"$BRAND_DIR"'"/[0-9]*-apps-krita.png "'"$BRAND_DIR"'"/krita.ico "'"$BRAND_DIR"'"/sc-apps-krita.svgz'
+# VibeToon artwork goes in twice: under the VibeToon names (our metadata points there) and
+# under the upstream file names, because the tree-wide CMake/qrc references and the
+# mimetype icon contract are written against those exact names.
+run bash -c 'for src in vibetoon-branding/icons/krita-branding-default/*.png; do base=$(basename "$src"); cp "$src" "'"$BRAND_DIR"'/${base/-apps-vibetoon/-apps-krita}"; done'
 run cp vibetoon-branding/icons/krita-branding-default/*.png "$BRAND_DIR"/
 run cp vibetoon-branding/icons/sc-apps-vibetoon.svgz "$BRAND_DIR"/
+run bash -c 'cp "'"$BRAND_DIR"'"/sc-apps-vibetoon.svgz "'"$BRAND_DIR"'"/sc-apps-krita.svgz'
 run cp vibetoon-branding/icons/vibetoon.ico "$BRAND_DIR"/
+run bash -c 'cp "'"$BRAND_DIR"'"/vibetoon.ico "'"$BRAND_DIR"'"/krita.ico'
 run rm -rf krita/pics/branding/Beta krita/pics/branding/Next krita/pics/branding/Plus
 run bash -c 'rm -f krita/pics/branding/krita.ico'
 
