@@ -14,7 +14,8 @@ VibeToon — свободный (GPL-3.0-or-later, **бесплатный**) р�
 
 - `docs/windows/sprint9-ui-fixes.md` — правки интерфейса спринта 9 (титлбар, перетаскивание, HSV-пикер).
 - `docs/windows/sprint8-cels.md` — целулоидные слои, onion-skin, таймлайн.
-- `docs/krita/rebranding-plan.md` — проверенная карта файлов Krita для ребрендинга и сборки под Windows.
+- `docs/krita/rebranding-plan.md` — карта Krita, полный ребрендинг и что остаётся идентификатором.
+- `docs/krita/windows-build.md` — сборка под Windows: `tools/krita/build-windows.ps1` и GitHub Actions.
 - `vibetoon-branding/README.md` — иконки и цветовая схема VibeToon Graphite Blue.
 
 ## Брендинг

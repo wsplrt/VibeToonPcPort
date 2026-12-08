@@ -178,6 +178,67 @@ tools/krita/import-krita-base.sh --dry-run                    # посмотре
   `actool`, не пользовательский брендинг, переименование требует проверки на macOS;
 - новая Windows-CI-сборка (Craft-кэш) — отдельная задача.
 
+## 6. Полный ребрендинг дерева (v2, проверено на v5.2.16)
+
+`tools/krita/rebrand_tree.py` переименовывает дерево целиком, но **только там, где это имя,
+а не идентификатор**. Прогон входит в `import-krita-base.sh` (шаг 10) и завершается гейтом
+`tools/krita/verify_rebranded_tree.py` (шаг 12).
+
+### Что переименовывается
+
+| Область | Пример до → после | Механизм |
+|---|---|---|
+| Идентичность приложения | `setApplicationName("krita")` → `"vibetoon"`, `setApplicationDisplayName`, `setOrganizationDomain("krita.org")` → `"vibetoon.org"` | строковые литералы |
+| Пути конфигов/данных | `~/.local/share/krita`, `%APPDATA%\krita`, `kritarc` → `vibetoonrc` | вытекает из applicationName + правило для `kritarc` |
+| Строки UI/заголовки/логи | `i18n("Krita")`, `QMessageBox(..., i18nc("@title:window", "Krita"))` | строковые литералы и комментарии |
+| Переменные окружения | `KRITA_PLUGIN_PATH` → `VIBETOON_PLUGIN_PATH`, `KRITA_NO_STYLE_OVERRIDE` | строки + `KRITA_` идентификаторы |
+| CMake-цели и бинарники | `add_executable(krita)`/`kis_add_library(krita)` → `vibetoon`, `OUTPUT_NAME "krita"` → `"vibetoon"`, `krita_version`, `krita_windows_stub_exe|_com` | правила только в target-контексте |
+| CMake-переменные | `KRITA_VERSION_STRING` → `VIBETOON_VERSION_STRING`, `GENERIC_KRITA_LIB_*` → `GENERIC_VIBETOON_LIB_*` (и в `#define`, и в использовании) | синхронно C++/CMake |
+| Установка данных | `${DATA_INSTALL_DIR}/krita` → `/vibetoon`, `share/krita` → `share/vibetoon` | отдельные правила (source-пути не трогаем) |
+| XMLGUI / actions | `krita5.xmlgui` → `vibetoon5.xmlgui`, `krita.action` → `vibetoon.action` | переименование файла + ссылки |
+| macOS | bundle id `org.krita` → `org.vibetoon`, `BUNDLE_NAME`, `ICON_FILE`, asset-catalog `krita.icon` → `vibetoon.icon` | CMake + переименование каталога |
+| Windows | `.exe.manifest`, `VERSIONINFO` (`CompanyName`, `InternalName`, `OriginalFilename`, `LegalCopyright`), NSIS `VIBETOON_PUBLISHER` (в апстриме опечатка `KRTIA_`), MSIX | `.in`, `.nsi`, `.cmake` |
+| Метаданные | `.desktop`, AppStream (`org.vibetoon.vibetoon`), `X-Krita-Version` в шаблонах остаётся | rebrand + `rewrite_appdata.py` |
+| JSON плагинов | только значения (`Name`, `Comment`), не ключи | структурная перезапись |
+
+### Что сохраняется осознанно
+
+- C++/Qt-символы и имена файлов: `Kis*`, `Ko*`, `KritaVersionWrapper`, `kritaversion.h`
+  (иначе не соберётся); проверено: 0 расхождений кода вне строк/комментариев на 12 007 файлах.
+- Python-модуль libkis (`import krita`) и `plugins/python` — это API, а не название.
+- Формат-идентификаторы: `application/x-krita`, `.kra`, service-типы `Krita/Dock`,
+  `Krita/Tool`, …, ключ `X-Krita-Version`, tool-ID `KritaShape/KisToolBrush`.
+- Ссылки на документацию апстрима `docs.krita.org/...`, `fund.krita.org/...`.
+- Строки copyright/SPDX/авторов (GPL-обязательство) — но префиксы `KRITA_*` на этих
+  строках всё равно синхронизируются, иначе `#define` и использование расходятся.
+- `po/`, `3rdparty*`, `LICENSES/`, наши `tools/`, `docs/`, `vibetoon-branding/`, `standalone/`.
+
+### Семантические фиксы (после механики)
+
+Механическая замена порождает ложь, её убирают точечные правки:
+
+- About-диалог: вместо «The Krita Foundation and its projects on krita.org…» →
+  «VibeToon is free software under the GNU GPL v3… derivative work based on Krita… fork authors:
+  Vladimir Meshcheryakov (wsplrt), Kvas» (без выдуманного «VibeToon Foundation»);
+- `versioninfo.rc.in`: `CompanyName`/`LegalCopyright` — VibeToon + честная строка про GPL и Krita;
+- NSIS: `VIBETOON_PUBLISHER "VibeToon"`.
+
+### Метрики прогона (v5.2.16, изолированный клон)
+
+| Метрика | Значение |
+|---|---|
+| файлов изменено ребрендером | 2 224 |
+| изменённых строк | 7 570 |
+| переименовано файлов/каталогов | 8 |
+| семантических фиксов | 12 |
+| коммит импорта | 11 919 файлов, +7 380 393 / −60 551 |
+| файлов в индексе | 11 640 |
+| рабочее дерево / `.git` | 529 МБ / ~260 МБ |
+| гейт `verify_rebranded_tree.py` | 0 проблем, 0 оставшихся пользовательских «Krita» |
+| C++ код вне строк/комментариев | идентичен (0 расхождений) |
+| JSON / XML / `.ui` object names | 0 битых, 0 переименованных objectName |
+| вложенных `.git` | 0 |
+
 ## 5. Ограничения среды, в которой готовился этот документ
 
 - Доступна только сеть до `github.com`, `codeload.github.com`, `api.github.com`,
