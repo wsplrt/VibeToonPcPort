@@ -32,6 +32,7 @@ jobs:
     env:
       BUILD_ROOT: C:\krita-build
       DEPS_REPO: https://invent.kde.org/packaging/krita-deps-management.git
+      CI_UTILS_REPO: https://invent.kde.org/packaging/krita-ci-utilities.git
       DEPS_BRANCH: krita/5.2
       LLVM_MINGW_URL: https://github.com/mstorsjo/llvm-mingw/releases/download/20220906/llvm-mingw-20220906-ucrt-x86_64.zip
     steps:
@@ -85,82 +86,46 @@ jobs:
           bash --version | head -1
 
       # ------------------------------------------------------------------ toolchain
-      - name: Toolchain (llvm-mingw + python venv + deps repo)
+      - name: Toolchain (llvm-mingw + python venv + KDE deps scripts)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $log = "$env:RUNNER_TEMP\toolchain.log"
-          Start-Transcript -Path $log -Force | Out-Null
           New-Item -ItemType Directory -Force -Path "$env:BUILD_ROOT\tools" | Out-Null
+          $out = @()
 
           $zip = "$env:RUNNER_TEMP\llvm-mingw.zip"
-          if (-not (Test-Path "$env:BUILD_ROOT\tools\llvm-mingw\bin\clang.exe")) {
-            Write-Host "==> downloading llvm-mingw"
+          if (-not (Test-Path "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64\bin\clang.exe")) {
+            $out += "==> downloading llvm-mingw"
             curl.exe -sSL --retry 3 --max-time 900 -o $zip $env:LLVM_MINGW_URL
-            Write-Host "zip size: $((Get-Item $zip).Length)"
+            $out += "zip size: $((Get-Item $zip).Length)"
             tar.exe -xf $zip -C "$env:BUILD_ROOT\tools"
           }
-          Get-ChildItem "$env:BUILD_ROOT\tools" | ForEach-Object { Write-Host "tools/$($_.Name)" }
+          $out += "==> tools/: " + ((Get-ChildItem "$env:BUILD_ROOT\tools" | ForEach-Object { $_.Name }) -join ', ')
 
-          Write-Host "==> cloning $env:DEPS_REPO ($env:DEPS_BRANCH)"
-          if (-not (Test-Path "$env:BUILD_ROOT\krita-deps-management\.git")) {
-            git clone --depth 1 -b $env:DEPS_BRANCH $env:DEPS_REPO "$env:BUILD_ROOT\krita-deps-management"
+          $deps = "$env:BUILD_ROOT\krita-deps-management"
+          if (-not (Test-Path "$deps\.git")) {
+            $out += "==> cloning deps repo ($env:DEPS_BRANCH)"
+            git clone --depth 1 -b $env:DEPS_BRANCH $env:DEPS_REPO $deps 2>&1 | ForEach-Object { $out += $_ }
           }
-          git -C "$env:BUILD_ROOT\krita-deps-management" log -1 --oneline
+          if (-not (Test-Path "$deps\ci-utilities\.git")) {
+            $out += "==> cloning ci-utilities"
+            git clone --depth 1 $env:CI_UTILS_REPO "$deps\ci-utilities" 2>&1 | ForEach-Object { $out += $_ }
+          }
+          $out += "deps repo: " + (git -C $deps log -1 --oneline)
 
-          Write-Host "==> python venv"
+          $out += "==> python venv"
           python -m venv "$env:BUILD_ROOT\venv"
           $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
-          & $py -m pip install --quiet --upgrade pip
-          & $py -m pip install --quiet ninja
-          & $py -m pip install --quiet -r "$env:BUILD_ROOT\krita-deps-management\requirements.txt"
-          & $py -m pip list --format=freeze | Select-String -Pattern 'ninja|kde|craft|packag'
+          & $py -m pip install --quiet --upgrade pip 2>&1 | ForEach-Object { $out += $_ }
+          & $py -m pip install --quiet ninja 2>&1 | ForEach-Object { $out += $_ }
+          $req = if (Test-Path "$deps\ci-utilities\requirements.txt") { "$deps\ci-utilities\requirements.txt" } else { "$deps\requirements.txt" }
+          $out += "requirements: $req"
+          & $py -m pip install --quiet -r $req 2>&1 | ForEach-Object { $out += $_ }
+          & $py -m pip list --format=freeze 2>&1 | Select-String -Pattern 'ninja|kde|packag|requests' | ForEach-Object { $out += $_.ToString() }
 
-          Write-Host "==> metadata hints (toolchain pins, platforms)"
-          Get-ChildItem "$env:BUILD_ROOT\krita-deps-management\latest" | ForEach-Object { Write-Host $_.Name }
-          Select-String -Path "$env:BUILD_ROOT\krita-deps-management\latest\*.yml" -Pattern 'llvm-mingw|clang|Windows/Qt' -SimpleMatch:$false |
-            Select-Object -First 25 | ForEach-Object { Write-Host $_.Line.Trim() }
-          Stop-Transcript | Out-Null
-
-      # ------------------------------------------------------------------ deps
-      - name: Fetch prebuilt Krita deps (Qt5 + KF5, llvm-mingw)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $log = "$env:RUNNER_TEMP\deps.log"
-          $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
-          $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
-          & $py -u "$env:BUILD_ROOT\krita-deps-management\tools\setup-env.py" `
-              --full-krita-env `
-              -r "$env:BUILD_ROOT" `
-              -v "$env:BUILD_ROOT\venv" `
-              -b $env:DEPS_BRANCH `
-              -p "$llvm\bin" `
-              -p "$llvm\x86_64-w64-mingw32\bin" `
-              -p "$env:BUILD_ROOT\venv\Scripts" *>&1 | Tee-Object -FilePath $log
-          $code = $LASTEXITCODE
-          Write-Host "==> what setup-env expects (platform / env vars)"
-          Select-String -Path "$env:BUILD_ROOT\krita-deps-management\tools\setup-env.py" -Pattern 'platform|environ|Windows' |
-            Select-Object -First 25 | ForEach-Object { Write-Host $_.LineNumber": "$_.Line.Trim() }
-          Write-Host "setup-env exit: $code"
-          Write-Host "==> deps log (first 60 lines)"
-          if (Test-Path $log) { Get-Content $log -TotalCount 60 | ForEach-Object { Write-Host $_ } }
-          Write-Host "==> BUILD_ROOT content"
-          Get-ChildItem $env:BUILD_ROOT | ForEach-Object { Write-Host "$($_.Name)" }
-          Write-Host "==> generated env scripts"
-          Get-ChildItem $env:BUILD_ROOT -Filter '*env*' -Recurse -Depth 2 -ErrorAction SilentlyContinue |
-            Select-Object -First 20 | ForEach-Object { Write-Host $_.FullName }
-          Get-ChildItem $env:BUILD_ROOT -Filter '*.bat' -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Host "--- $($_.Name) ---"; Get-Content $_.FullName | Select-Object -First 40 }
-          Write-Host "==> install prefix size"
-          foreach ($d in @('usr','_install','deps')) {
-            if (Test-Path "$env:BUILD_ROOT\$d") {
-              $sz = (Get-ChildItem "$env:BUILD_ROOT\$d" -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-              Write-Host "$d = $([math]::Round($sz/1MB,1)) MB"
-            }
-          }
-          Stop-Transcript | Out-Null
-          exit $code
+          $out | ForEach-Object { Write-Host $_ }
+          $out | Out-File -Encoding utf8 $log
 
       # ------------------------------------------------------------------ import + rebrand
       - name: Import Krita v5.2.16 and rebrand
@@ -183,6 +148,73 @@ jobs:
           set -euo pipefail
           python tools/krita/verify_rebranded_tree.py --root . 2>&1 | tee -a "$RUNNER_TEMP/import.log"
 
+      # ------------------------------------------------------------------ deps
+      - name: Fetch prebuilt Krita deps (Qt5 + KF5, llvm-mingw)
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\deps.log"
+          $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
+          $depsRepo = "$env:BUILD_ROOT\krita-deps-management"
+          $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
+
+          & $py -u "$depsRepo\tools\setup-env.py" `
+              --full-krita-env `
+              -r "$env:BUILD_ROOT" `
+              -v "$env:BUILD_ROOT\venv" `
+              -b $env:DEPS_BRANCH `
+              -p "$llvm\bin" `
+              -p "$llvm\x86_64-w64-mingw32\bin" `
+              -p "$env:BUILD_ROOT\venv\Scripts" *>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          Write-Host "setup-env exit: $code"
+
+          Write-Host "==> BUILD_ROOT content"
+          Get-ChildItem $env:BUILD_ROOT | ForEach-Object { Write-Host $_.Name }
+          Write-Host "==> generated env scripts"
+          Get-ChildItem $env:BUILD_ROOT -Filter '*env*' -File -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "--- $($_.Name) ---"; Get-Content $_.FullName | Select-Object -First 45 }
+          Write-Host "==> prefix sizes"
+          foreach ($d in @('usr','_install','install','deps','krita-deps-install')) {
+            if (Test-Path "$env:BUILD_ROOT\$d") {
+              $sz = (Get-ChildItem "$env:BUILD_ROOT\$d" -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+              Write-Host "$d = $([math]::Round($sz/1MB,1)) MB"
+            }
+          }
+          Get-ChildItem $env:BUILD_ROOT -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'bin\qmake.exe') } |
+            ForEach-Object { Write-Host "Qt prefix with qmake: $($_.FullName)" }
+          exit $code
+
+      # ------------------------------------------------------------------ configure + build
+      - name: Configure (CMake + Ninja + clang-mingw)
+        shell: pwsh
+        run: |
+          $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
+          $env:CC = "$llvm\x86_64-w64-mingw32\bin\x86_64-w64-mingw32-clang.exe"
+          $env:CXX = "$llvm\x86_64-w64-mingw32\bin\x86_64-w64-mingw32-clang++.exe"
+          $env:PATH = "$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
+          Write-Host "CC=$env:CC"
+
+          $envBat = Get-ChildItem $env:BUILD_ROOT -Filter 'base-env.bat' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          Write-Host "env script: $($envBat.FullName)"
+          $cmakeArgs = '-S . -B C:\krita-build\build -G Ninja ' +
+                       '-DCMAKE_BUILD_TYPE=RelWithDebInfo ' +
+                       '-DCMAKE_INSTALL_PREFIX=C:\krita-build\install ' +
+                       '-DBUILD_TESTING=OFF -DHIDE_SAFE_ASSERTS=ON -DKRITA_ENABLE_PCH=OFF'
+          $cmd = if ($envBat) { "call `"$($envBat.FullName)`" && cmake $cmakeArgs" } else { "cmake $cmakeArgs" }
+          Write-Host "cmd: $cmd"
+          cmd.exe /c $cmd *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\configure.log"
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed with exit code $LASTEXITCODE" }
+
+      - name: Build VibeToon (ninja, clang, RelWithDebInfo)
+        shell: pwsh
+        run: |
+          $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
+          $env:PATH = "$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
+          $envBat = Get-ChildItem $env:BUILD_ROOT -Filter 'base-env.bat' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          $cmd = if ($envBat) { "call `"$($envBat.FullName)`" && cmake --build C:\krita-build\build" } else { "cmake --build C:\krita-build\build" }
+          cmd.exe /c $cmd *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\build.log"
+          if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
+
       - name: Publish diagnostics
         if: always()   # TEMPORARY: experiment runs must always report their logs
         shell: pwsh
@@ -190,11 +222,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $parts = @()
-          foreach ($name in @('toolchain','deps','import','build')) {
+          foreach ($name in @('toolchain','deps','import','configure','build')) {
             $p = "$env:RUNNER_TEMP\$name.log"
-            if (Test-Path $p) { $parts += "### $name.log (tail)`n" + '```text' + "`n" + ((Get-Content $p -Tail 80) -join "`n") + "`n" + '```' }
+            if (Test-Path $p) { $parts += "### $name.log (tail)`n" + '```text' + "`n" + ((Get-Content $p -Tail 70) -join "`n") + "`n" + '```' }
           }
           if (-not $parts) { $parts += "No logs were produced before the failure." }
-          $body = "CI run $env:GITHUB_RUN_ID failed on $env:GITHUB_SHA.`n`n" + ($parts -join "`n`n")
+          $body = "CI run $env:GITHUB_RUN_ID (conclusion may be success) on $env:GITHUB_SHA.`n`n" + ($parts -join "`n`n")
           $body | Out-File -Encoding utf8 "$env:RUNNER_TEMP\comment.md"
           gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/comments" -F body=@"$env:RUNNER_TEMP\comment.md" | Out-Null
