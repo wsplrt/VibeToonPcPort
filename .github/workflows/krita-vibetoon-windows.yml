@@ -190,7 +190,17 @@ jobs:
           exit $code
 
       # ------------------------------------------------------------------ configure + build
-      - name: Build VibeToon from the rebranded tree (Krita CI machinery)
+      - name: Restore deps/ccache cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            C:\krita-build\package-cache
+            C:\krita-build\ccache
+          key: krita-deps-${{ github.run_id }}
+          restore-keys: |
+            krita-deps-
+
+      - name: Build VibeToon from the rebranded tree (deps + CMake + Ninja + clang)
         shell: pwsh
         timeout-minutes: 240
         run: |
@@ -198,17 +208,39 @@ jobs:
           $runner = "$env:BUILD_ROOT\krita-deps-management\ci-utilities\run-ci-build.py"
           $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
           $env:PATH = "$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
+          # contract of run-ci-build.py (see its --help)
           $env:KDECI_PACKAGE_PROJECT = 'teams/ci-artifacts/krita-windows'
+          $env:KDECI_GITLAB_SERVER = 'https://invent.kde.org/'
+          $env:KDECI_CACHE_PATH = "$env:BUILD_ROOT\package-cache"
+          $env:KDECI_CC_CACHE = "$env:BUILD_ROOT\ccache"
           $env:KDECI_BUILD_TYPE = 'RelWithDebInfo'
           $env:KDECI_REPO_METADATA_PATH = "$env:BUILD_ROOT\krita-deps-management\repo-metadata"
+          $env:KDECI_COMPRESS_PACKAGES_ON_DOWNLOAD = '1'
           $env:PYTHONUTF8 = '1'
+          New-Item -ItemType Directory -Force -Path $env:KDECI_CACHE_PATH, $env:KDECI_CC_CACHE | Out-Null
           Push-Location $env:GITHUB_WORKSPACE
           & $py -u $runner --project krita --branch $env:DEPS_BRANCH --platform Windows --skip-publishing *>&1 |
             Tee-Object -FilePath "$env:RUNNER_TEMP\build.log"
           $code = $LASTEXITCODE
           Pop-Location
           Write-Host "run-ci-build exit: $code"
+          Write-Host "==> install tree"
+          if (Test-Path "$env:GITHUB_WORKSPACE\_install") {
+            Get-ChildItem "$env:GITHUB_WORKSPACE\_install" | ForEach-Object { Write-Host "install/$($_.Name)" }
+            $sz = (Get-ChildItem "$env:GITHUB_WORKSPACE\_install" -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            Write-Host "install size: $([math]::Round($sz/1MB,1)) MB"
+            Get-ChildItem "$env:GITHUB_WORKSPACE\_install\bin" -Filter '*.exe' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "exe: $($_.Name)" }
+          }
           if ($code -ne 0) { throw "build failed with exit code $code" }
+
+      - name: Save deps/ccache cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            C:\krita-build\package-cache
+            C:\krita-build\ccache
+          key: krita-deps-${{ github.run_id }}
 
       - name: Publish diagnostics
         if: always()   # TEMPORARY: experiment runs must always report their logs
