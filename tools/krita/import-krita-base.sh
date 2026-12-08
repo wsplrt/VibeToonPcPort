@@ -15,7 +15,7 @@
 #       --dry-run        только показать, что будет сделано
 #       --yes            подтверждение: импорт добавляет сотни МБ исходников в Git
 #
-#   Требования: git >= 2.30, rsync, чистый worktree.
+#   Требования: git >= 2.30 (используется `git archive`), tar, чистый worktree.
 set -euo pipefail
 
 TAG=""
@@ -48,7 +48,6 @@ done
 # ---------------------------------------------------------------- проверки
 [ -d .git ] || die "запускать из корня git-репозитория VibeToonPcPort"
 [ -f NOTICE.md ] && [ -d vibetoon-branding ] || die "это не репозиторий VibeToon (нет NOTICE.md / vibetoon-branding/)"
-command -v rsync >/dev/null || die "нужен rsync"
 
 [ -z "$(git status --porcelain)" ] || die "worktree не чистый: сначала закоммитьте или спрячьте изменения"
 
@@ -123,13 +122,16 @@ done
 [ ${#LEGACY[@]} -gt 0 ] && run git rm -r -q --ignore-unmatch "${LEGACY[@]}"
 
 # ---------------------------------------------------------------- 6. копирование исходников Krita
-log "копирую исходники Krita без .git"
+log "распаковываю исходники Krita (git archive, без .git)"
 run cp README.md "$WORK/README.vibetoon.md"
-run rsync -a --exclude='.git' "$SRC"/ ./
-run cp "$WORK/README.vibetoon.md" README.md
-run mv README.md "$WORK/README.vibetoon.md"      # README.md сейчас — upstream-версия из rsync
-run cp "$SRC/README.md" README.upstream-krita.md
-run cp "$WORK/README.vibetoon.md" README.md
+if [ "$DRY_RUN" = 1 ]; then
+    printf '    (dry) git -C %s archive HEAD | tar -x -C .\n' "$SRC"
+else
+    git -C "$SRC" archive --format=tar HEAD | tar -x -C .
+    # README.md сейчас — upstream-версия: сохраняем её рядом, возвращаем наш README
+    mv README.md README.upstream-krita.md
+    cp "$WORK/README.vibetoon.md" README.md
+fi
 
 # ---------------------------------------------------------------- 7. брендинг: иконки
 log "заменяю иконки приложения на VibeToon"
@@ -140,20 +142,19 @@ run git rm -q --ignore-unmatch \
     "$BRAND_DIR"/krita.ico
 run bash -c 'rm -f "'"$BRAND_DIR"'"/[0-9]*-apps-krita.png'
 run cp vibetoon-branding/icons/krita-branding-default/*.png "$BRAND_DIR"/
+run cp vibetoon-branding/icons/sc-apps-vibetoon.svgz "$BRAND_DIR"/
 run cp vibetoon-branding/icons/vibetoon.ico "$BRAND_DIR"/
-for f in "$BRAND_DIR/branding.qrc" "$BRAND_DIR/CMakeLists.txt" "$BRAND_DIR/icon.json" \
-         "$BRAND_DIR"/*.qrc; do
+for f in "$BRAND_DIR/branding.qrc" "$BRAND_DIR/CMakeLists.txt" "$BRAND_DIR/icon.json"; do
     [ -f "$f" ] || continue
     run sed -i \
         -e 's/sc-apps-krita\.svgz/sc-apps-vibetoon.svgz/g' \
-        -e 's/[0-9]\+-apps-krita\.png/apps-vibetoon.png/g' \
+        -e 's/krita-branding\.svgz/vibetoon-branding.svgz/g' \
+        -e 's/\([0-9]\+\)-apps-krita\.png/\1-apps-vibetoon.png/g' \
         -e 's/krita\.ico/vibetoon.ico/g' "$f"
 done
-# удалить оставшиеся ссылки на отсутствующий svgz-логотип
-for f in "$BRAND_DIR/branding.qrc" "$BRAND_DIR/CMakeLists.txt"; do
-    [ -f "$f" ] || continue
-    run sed -i '/sc-apps-vibetoon\.svgz/d' "$f"
-done
+# qrc-alias krita-branding.svgz используется из C++: переименовать точечно во всём дереве
+run bash -c 'grep -rl "krita-branding\.svgz" --include="*.cpp" --include="*.h" --include="*.ui" . \
+    | xargs -r sed -i "s/krita-branding\.svgz/vibetoon-branding.svgz/g"'
 
 # ---------------------------------------------------------------- 8. брендинг: тема
 log "добавляю цветовую схему VibeToon Graphite Blue"
@@ -177,7 +178,7 @@ fi
 log "убираю Kiki из splash-экрана"
 SPLASH="krita/data/splash"
 if [ -d "$SPLASH" ]; then
-    run bash -c 'rm -f "'"$SPLASH"'"/electrichearts_*kiki_*'
+    run bash -c 'rm -f "'"$SPLASH"'"/electrichearts_*kiki_* "'"$SPLASH"'"/corpo1.jpg'
     run cp vibetoon-branding/splash/vibetoon_splash_banner.svg "$SPLASH"/
     for f in "$SPLASH"/*.qrc; do
         [ -f "$f" ] || continue

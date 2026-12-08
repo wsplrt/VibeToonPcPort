@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- VibeToon application mark (scalable). Replaces Krita's sc-apps-krita.svgz in the
+     Krita-based line. Font-free, palette = vibetoon-branding/theme/theme-tokens.json. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#313131"/>
+      <stop offset="1" stop-color="#1E1E1E"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6CB4C8"/>
+      <stop offset="1" stop-color="#4A6984"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="url(#bg)"/>
+  <path d="M14 15 h9 l9 22 l9 -22 h9 l-13 34 h-10 z" fill="url(#mark)"/>
+  <circle cx="32" cy="42" r="3.2" fill="#6CB4C8"/>
+  <rect x="2" y="2" width="60" height="2" rx="1" fill="#4A6984"/>
+</svg>
