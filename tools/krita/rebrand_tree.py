@@ -483,6 +483,77 @@ def heal_referenced_resources(root: Path, dry_run: bool) -> list[str]:
     return renamed
 
 
+def heal_includes(root: Path, dry_run: bool) -> list[str]:
+    """Fix `#include` references whose spelling drifted from the file on disk.
+
+    The text pass rewrites includes (`kritaversionwrapper.h` -> `VibeToonVersionWrapper.h`),
+    but a case-only difference between the rewritten include and the real file is enough to
+    stop the compiler on a case-sensitive filesystem and to confuse ninja on Windows. For
+    every unresolved include, look up the file by lower-cased name and rename it to the
+    spelling the code expects; then rewrite any leftover references to the old spelling.
+    """
+    files: dict[str, Path] = {}
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        if ".git" in rel.parts or "__pycache__" in rel.parts:
+            continue
+        files.setdefault(path.name, path)
+
+    lower: dict[str, Path] = {}
+    for name, path in files.items():
+        lower.setdefault(name.lower(), path)
+
+    include_re = re.compile(r'#\s*include\s*[<"]([^">]+)[">]')
+    renamed: list[str] = []
+    renames: dict[str, str] = {}
+
+    for path in list(files.values()):
+        if path.suffix.lower() not in {".cpp", ".cc", ".c", ".h", ".hpp", ".hxx", ".inl"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for match in include_re.finditer(text):
+            inc = match.group(1)
+            base = inc.replace("\\", "/").rsplit("/", 1)[-1]
+            if not base or base in files:
+                continue
+            candidate = lower.get(base.lower()) or lower.get(
+                base.lower().replace("vibetoon", "krita")
+            )
+            if candidate is None:
+                continue
+            target = candidate.parent / base
+            if target.exists() or base in renames.values():
+                continue
+            renames[candidate.name] = base
+            renamed.append(f"{candidate.relative_to(root)} -> {target.relative_to(root)}")
+            if not dry_run:
+                candidate.rename(target)
+            files[base] = target
+            lower.pop(candidate.name.lower(), None)
+
+    if renames and not dry_run:
+        for path in list(files.values()):
+            if path.suffix.lower() not in {".cpp", ".cc", ".c", ".h", ".hpp", ".hxx", ".inl", ".py", ".txt", ".cmake"}:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            updated = text
+            for old, new in renames.items():
+                if old in updated:
+                    updated = updated.replace(old, new)
+            if updated != text:
+                path.write_text(updated, encoding="utf-8")
+
+    return renamed
+
+
 def apply_fixups(root: Path, dry_run: bool) -> int:
     applied = 0
     for rel, replacements in FIXUPS:
@@ -575,6 +646,8 @@ def main() -> int:
             continue
         process_file(path, root, args.dry_run, stats)
 
+    healed = heal_includes(root, args.dry_run)
+    stats["renamed"].extend(healed)
     healed = heal_referenced_resources(root, args.dry_run)
     stats["renamed"].extend(healed)
     fixups = apply_fixups(root, args.dry_run)
