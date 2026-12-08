@@ -231,12 +231,14 @@ if [ -f krita/org.kde.krita.appdata.xml ]; then
         -e '/<url type="donation">/d' \
         -e '/<update_contact>/d' \
         "$AD"
-    # переводы и скриншоты Krita
+    # переводы, скриншоты и подписи Krita
     run sed -i -E '/xml:lang=/d' "$AD"
-    run sed -i -E '/<screenshot>/,/<\/screenshot>/d' "$AD"
+    run sed -i -E '/<screenshots>/,/<\/screenshots>/d' "$AD"
+    run sed -i -E '/<screenshot[ >]/,/<\/screenshot>/d' "$AD"
+    run sed -i -E '/<caption>/,/<\/caption>/d' "$AD"
     run sed -i -E '/<(image|video)[ >]/d' "$AD"
-    # текстовые абзацы описания
-    run sed -i -E '/^    <p>/s/Krita/VibeToon/g' "$AD"
+    # текст описания: бренд заменить, но не в ссылках на документацию апстрима
+    run sed -i -E '/krita\.org/!s/Krita/VibeToon/g; /krita\.org/!s/krita/VibeToon/g' "$AD"
 fi
 
 # Windows: установщик NSIS и MSIX.
@@ -282,8 +284,9 @@ XMLCHECK
     fi
     brand_leftovers="$(find krita/pics/branding -maxdepth 2 \( -name '*-apps-krita.png' -o -name 'krita.ico' -o -name 'sc-apps-krita.svgz' \) -print 2>/dev/null || true)"
     [ -z "$brand_leftovers" ] || die "остались файлы брендинга Krita: $brand_leftovers"
-    if [ -f "$AD" ] && grep -q "Krita\|krita\.org" "$AD"; then
-        die "в AppStream остались упоминания Krita"
+    if [ -f "$AD" ]; then
+        leftovers_ad="$(grep -n "Krita\|krita" "$AD" | grep -v "docs\.krita\.org" || true)"
+        [ -z "$leftovers_ad" ] || die "в AppStream остались упоминания Krita: $leftovers_ad"
     fi
 fi
 
