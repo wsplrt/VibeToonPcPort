@@ -36,15 +36,18 @@ jobs:
         run: |
           LOG="$RUNNER_TEMP/probe.log"
           : > "$LOG"
+          set +e
           probe() {
-            out=$(curl -sSL -o /dev/null -w '%{http_code} %{size_download}' --max-time 90 -r 0-200000 "$1" 2>&1)
+            out=$(curl -sSL -o /dev/null -w '%{http_code} %{size_download} %{time_total}s' --max-time 60 -r 0-200000 "$1" 2>&1) || out="curl-fail rc=$? :: ${out}"
             printf '%-110s -> %s\n' "$1" "$out" >> "$LOG"
+            return 0
           }
           {
             echo "== curl HEAD/partial probes =="
           } >> "$LOG"
           probe https://download.kde.org/stable/krita/5.2.16/krita-x64-5.2.16.zip
           probe https://download.kde.org/stable/krita/5.2.16/
+          curl -sSI --max-time 60 https://binary-factory.kde.org/job/Krita_Release_Windows64_Dependency_Build/lastSuccessfulBuild/artifact/krita-deps.zip 2>&1 | head -5 >> "$LOG" || true
           probe https://binary-factory.kde.org/job/Krita_Release_Windows64_Dependency_Build/lastSuccessfulBuild/artifact/krita-deps.zip
           probe https://binary-factory.kde.org/job/Krita_Nightly_Windows_Dependency_Build/lastSuccessfulBuild/artifact/krita-deps.zip
           probe https://invent.kde.org/packaging/krita-deps-management/-/archive/krita/5.2/krita-deps-management-krita-5.2.zip
