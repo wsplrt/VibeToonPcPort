@@ -43,21 +43,42 @@ bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes --dry-run
 
 ## 3. Импорт Krita v5.2.16 + ребрендинг (реальный прогон)
 
-Импортёр — POSIX-скрипт, ему нужен **Git Bash** (MSYS2), а не WSL. Из PowerShell удобнее
-обёртка: она сама находит `bash.exe` (Git for Windows, user-scope, scoop/winget или через
-расположение `git.exe`), отсекает WSL-заглушку из `System32` и запускает импорт:
+Импортёр — POSIX-скрипт, ему нужен **Git Bash** (MSYS2), а не WSL. На Windows проще всего
+запустить batch-обёртку: она не подчиняется PowerShell ExecutionPolicy, сама находит `bash.exe`
+(Git for Windows, user-scope, scoop, portable — в том числе через расположение `git.exe`) и
+отсекает WSL-заглушку из `System32`:
 
 ```powershell
-pwsh -File tools\krita\import-krita-base.ps1 -Tag v5.2.16           # реальный прогон
-pwsh -File tools\krita\import-krita-base.ps1 -Tag v5.2.16 -DryRun   # только план
+tools\krita\import-krita-base.cmd --tag v5.2.16             # реальный прогон
+tools\krita\import-krita-base.cmd --tag v5.2.16 --dry-run   # только план
 ```
 
-Если `bash.exe` не найден, обёртка печатает, что установить (`winget install --id Git.Git -e`),
-и подсказывает `-BashPath`. Из Git Bash напрямую:
+То же самое через обёртку на PowerShell (обратите внимание на `-ExecutionPolicy Bypass`):
+
+```powershell
+pwsh -ExecutionPolicy Bypass -File tools\krita\import-krita-base.ps1 -Tag v5.2.16
+```
+
+Либо напрямую из Git Bash:
 
 ```bash
 bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes
 ```
+
+### Если PowerShell блокирует скрипты
+
+Файлы из скачанного zip наследуют Mark-of-the-Web, и при политике `AllSigned`/`RemoteSigned`
+любой неподписанный `.ps1` падает с `SecurityError: ... не содержит цифровой подписи`.
+Два выхода:
+
+```powershell
+# 1) разблокировать дерево один раз
+Get-ChildItem -Recurse | Unblock-File
+# 2) или запускать с обходом политики для процесса
+powershell -ExecutionPolicy Bypass -File tools\krita\build-windows.ps1
+```
+
+`tools\krita\import-krita-base.cmd` политике не подчиняется вообще — поэтому он и лежит рядом.
 
 Что произойдёт:
 
@@ -76,6 +97,20 @@ verify: 0 problem(s), 0 leftover display string(s)
 ```
 
 Добавьте `--push`, только если нужен пуш веток в ваш `origin`.
+
+## 3a. Длинные пути (важно для сборки)
+
+Дерево Krita глубокое, а MSVC/CMake исторически упираются в 260 символов. Включите длинные пути
+до сборки (нужны права администратора) и скажите git то же самое:
+
+```powershell
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1
+git config --system core.longpaths true   # если прав нет: git config --global core.longpaths true
+```
+
+Плюс держите репозиторий близко к корню диска (`D:\v\VibeToonPcPort`) — у вас сейчас
+`D:\doawnloadsi\VibeToon-build-kit-...\VibeToonPcPort`, это 55 символов форы, которых потом
+не хватает на `krita/plugins/...`.
 
 ## 4. Собрать под Windows
 

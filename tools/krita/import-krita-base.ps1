@@ -23,10 +23,16 @@
     Explicit path to bash.exe when auto-detection picks the wrong one.
 
 .EXAMPLE
-    pwsh -File tools\krita\import-krita-base.ps1 -Tag v5.2.16
+    pwsh -ExecutionPolicy Bypass -File tools\krita\import-krita-base.ps1 -Tag v5.2.16
 
 .EXAMPLE
-    pwsh -File tools\krita\import-krita-base.ps1 -Tag v5.2.16 -DryRun
+    pwsh -ExecutionPolicy Bypass -File tools\krita\import-krita-base.ps1 -Tag v5.2.16 -DryRun
+
+.NOTES
+    Files extracted from a downloaded zip carry a Mark-of-the-Web, and an AllSigned/RemoteSigned
+    policy then blocks every unsigned .ps1. Either pass -ExecutionPolicy Bypass (as above), or
+    unlock the tree once:  Get-ChildItem -Recurse | Unblock-File
+    The batch launcher tools\krita\import-krita-base.cmd sidesteps the execution policy entirely.
 #>
 [CmdletBinding()]
 param(
