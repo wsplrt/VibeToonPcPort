@@ -38,16 +38,18 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$SourceDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
-    [string]$BuildDir = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'build-windows'),
-    [string]$StageDir = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'stage-windows'),
+    # Defaults are resolved in the script body below: Windows PowerShell 5.1 evaluates
+    # parameter defaults in the *caller* scope, where $PSScriptRoot is empty.
+    [string]$SourceDir,
+    [string]$BuildDir,
+    [string]$StageDir,
     [string]$CraftRoot = 'C:\CraftRoot',
     [string]$QtDir,
     [string]$KF5Dir,
     [ValidateSet('Release', 'RelWithDebInfo', 'Debug')]
     [string]$Config = 'Release',
     [int]$SmokeSeconds = 0,
-    [string]$OutFile = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'VibeToon-windows-x64.zip'),
+    [string]$OutFile,
     [switch]$SkipDeps,
     [switch]$SkipSmoke,
     [switch]$KeepStage,
@@ -56,6 +58,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+# --- script/repo root -------------------------------------------------------
+# $PSScriptRoot is unreliable for parameter defaults under Windows PowerShell 5.1,
+# so resolve everything here, in the script body (works in 5.1 and in 7+).
+$ScriptRoot = if ($PSScriptRoot) { $PSScriptRoot }
+              elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path }
+              else { (Get-Location).Path }
+$RepoRoot = (Resolve-Path (Join-Path $ScriptRoot '..\..')).Path
+
+if (-not $SourceDir) { $SourceDir = $RepoRoot }
+if (-not $BuildDir) { $BuildDir = Join-Path $RepoRoot 'build-windows' }
+if (-not $StageDir) { $StageDir = Join-Path $RepoRoot 'stage-windows' }
+if (-not $OutFile) { $OutFile = Join-Path $RepoRoot 'VibeToon-windows-x64.zip' }
 
 function Write-Step([string]$Name) {
     Write-Host ''
@@ -95,10 +110,46 @@ if (-not $IsWindows -and $PSVersionTable.PSVersion.Major -ge 6 -and -not ($env:O
 }
 
 Write-Host 'VibeToon Windows build' -ForegroundColor Green
+Write-Note "script : $ScriptRoot"
 Write-Note "source : $SourceDir"
 Write-Note "build  : $BuildDir"
 Write-Note "stage  : $StageDir"
 Write-Note "config : $Config"
+Write-Note "powershell: $($PSVersionTable.PSVersion)"
+
+# ---------------------------------------------------------------- 0. preflight
+# The build target is the *rebranded Krita tree*, which import-krita-base.sh lays down at the
+# repository root (krita/CMakeLists.txt is one of its sub-projects). Without the import there is
+# nothing to configure, so fail early with an actionable message instead of a CMake error.
+$sourceMarker = Join-Path (Join-Path $SourceDir 'krita') 'CMakeLists.txt'
+if (-not (Test-Path $sourceMarker)) {
+    $hint = @(
+        "Не найден импортированный исходник Krita: $sourceMarker",
+        '',
+        'Сборка идёт из уже ребрендированного дерева, а в репозитории его ещё нет.',
+        'Сначала выполните импорт (Git Bash, из корня репозитория):',
+        '',
+        '    bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes',
+        '',
+        'Импорт склонирует KDE/krita на тег v5.2.16, применит ребрендинг, прогонит гейт',
+        'и создаст ветку feat/vibetoon-krita-base с деревом krita/ в корне. После этого',
+        'повторите эту сборку.',
+        '',
+        "Если дерево уже есть, но лежит в другом каталоге: -SourceDir 'D:\path\to\repo'"
+    ) -join [Environment]::NewLine
+    if ($DryRun) {
+        Write-Host ''
+        Write-Warning $hint
+        Write-Host ''
+        Write-Note 'Dry run: continuing with the plan only.'
+    }
+    else {
+        Write-Host ''
+        Write-Host $hint -ForegroundColor Yellow
+        Write-Host ''
+        exit 2
+    }
+}
 
 # ---------------------------------------------------------------- 1. environment
 Write-Step '1/7 environment'

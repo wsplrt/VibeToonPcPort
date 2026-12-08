@@ -78,7 +78,11 @@ powershell -ExecutionPolicy Bypass -File tools\krita\build-windows.ps1          
 `VibeToon-windows-x64.zip` + SHA256.
 
 Полезные ключи: `-SkipDeps` (Craft уже развёрнут), `-SmokeSeconds 20` (проверить, что GUI стартует),
-`-QtDir`/`-KF5Dir` (свои Qt/KF5 вместо Craft).
+`-QtDir`/`-KF5Dir` (свои Qt/KF5 вместо Craft), `-SourceDir`, если дерево лежит в другом каталоге.
+
+Скрипт работает и в Windows PowerShell 5.1, и в PowerShell 7+. Если запустить его до импорта,
+он не падает с ошибкой CMake, а печатает подсказку и выходит с кодом 2: `krita/CMakeLists.txt`
+ещё не существует (это нормально для чистого архива — дерево появляется на шаге 3).
 
 ## 5. Что внутри уже отребренжено (и что осталось техническим id)
 
