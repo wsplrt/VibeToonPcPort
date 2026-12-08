@@ -100,6 +100,17 @@ FILE_RENAMES = [
         "krita/pics/branding/default/krita.icon",
         "krita/pics/branding/default/vibetoon.icon",
     ),
+    # CMake helper modules are pulled in by name (`include(KritaAddBrokenUnitTest)`), so the
+    # rewritten include() only resolves if the file itself carries the new name.
+    (
+        "cmake/modules/MacroKritaAddBenchmark.cmake",
+        "cmake/modules/MacroVibeToonAddBenchmark.cmake",
+    ),
+    (
+        "cmake/modules/KritaAddBrokenUnitTest.cmake",
+        "cmake/modules/VibeToonAddBrokenUnitTest.cmake",
+    ),
+    ("cmake/modules/KritaTestSuite.cmake", "cmake/modules/VibeToonTestSuite.cmake"),
 ]
 
 

@@ -132,7 +132,9 @@ jobs:
           python -m venv "$env:BUILD_ROOT\venv"
           $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
           & $py -m pip install --quiet --upgrade pip 2>&1 | ForEach-Object { $out += $_ }
-          & $py -m pip install --quiet ninja 2>&1 | ForEach-Object { $out += $_ }
+          & $py -m pip install --quiet ninja packaging 2>&1 | ForEach-Object { $out += $_ }
+          # FindSIP.py runs under the interpreter CMake picks (the hosted one); sipbuild needs packaging.
+          python -m pip install --quiet packaging 2>&1 | ForEach-Object { $out += $_ }
           $req = if (Test-Path "$deps\ci-utilities\requirements.txt") { "$deps\ci-utilities\requirements.txt" } else { "$deps\requirements.txt" }
           $out += "requirements: $req"
           & $py -m pip install --quiet -r $req 2>&1 | ForEach-Object { $out += $_ }
@@ -221,7 +223,7 @@ jobs:
           $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
           $runner = "$env:BUILD_ROOT\krita-deps-management\ci-utilities\run-ci-build.py"
           $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
-          $env:PATH = "$env:CCACHE_DIR_PATH;$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
+          $env:PATH = "$env:CCACHE_DIR_PATH;$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:GITHUB_WORKSPACE\_install\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
           Write-Host "ccache: $(& ccache --version 2>&1 | Select-Object -First 1)"
           # contract of run-ci-build.py (see its --help)
           $env:KDECI_PACKAGE_PROJECT = 'teams/ci-artifacts/krita-windows'
@@ -242,6 +244,12 @@ jobs:
             Tee-Object -FilePath "$env:RUNNER_TEMP\dryrun.log"
           & $py -u "$env:BUILD_ROOT\krita-deps-management\tools\generate-deps-file.py" -s "$env:GITHUB_WORKSPACE\branch-corrected-deps.yml" -o "$env:GITHUB_WORKSPACE\.kde-ci.yml" *>&1 |
             Tee-Object -Append -FilePath "$env:RUNNER_TEMP\dryrun.log"
+          # Production-shaped build: upstream's release job builds with -DBUILD_TESTING=OFF as well.
+          $yml = Get-Content "$env:GITHUB_WORKSPACE\.kde-ci.yml" -Raw
+          if ($yml -notmatch 'BUILD_TESTING') {
+            $yml = $yml -replace '(cmake-options:\s*[\x27"])(.*?)([\x27"])', '$1$2 -DBUILD_TESTING=OFF$3'
+            Set-Content -Path "$env:GITHUB_WORKSPACE\.kde-ci.yml" -Value $yml -NoNewline
+          }
           Write-Host "==> .kde-ci.yml"
           Get-Content "$env:GITHUB_WORKSPACE\.kde-ci.yml" | Tee-Object -Append -FilePath "$env:RUNNER_TEMP\dryrun.log"
 
