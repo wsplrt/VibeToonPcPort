@@ -492,7 +492,7 @@ def fixup_export_headers(root: Path, dry_run: bool) -> int:
     """
     gen_re = re.compile(r"generate_export_header\s*\(\s*([A-Za-z0-9_]+)([^)]*)\)")
     basename_re = re.compile(r"BASE_NAME\s+([A-Za-z0-9_]+)")
-    include_re = re.compile(r"\bkrita([a-z0-9_]*)_export\.h\b")
+    include_re = re.compile(r"\bkrita(?!version)([a-z0-9_]*)_export\.h\b")
     changes = 0
 
     for cmake in root.rglob("CMakeLists.txt"):
@@ -506,7 +506,9 @@ def fixup_export_headers(root: Path, dry_run: bool) -> int:
             target, rest = match.group(1), match.group(2)
             base_match = basename_re.search(rest)
             current = base_match.group(1) if base_match else target
-            if not current.startswith("krita"):
+            # `kritaversion` is a protected technical id (see PROTECT_PATTERNS): its export
+            # macro KRITAVERSION_EXPORT is baked into the generated header, so leave it alone.
+            if not current.startswith("krita") or current.startswith("kritaversion"):
                 return match.group(0)
             new_base = current.replace("krita", "vibetoon", 1)
             if base_match:
