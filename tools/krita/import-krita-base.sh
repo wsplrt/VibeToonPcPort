@@ -23,7 +23,7 @@
 #   (tools/krita/rebrand_tree.py) → перезапись AppStream → workflow GitHub Actions →
 #   проверка (tools/krita/verify_rebranded_tree.py) → коммит → (опционально) push.
 #
-#   Требования: git >= 2.30, tar (иначе fallback на cp), python3, чистый worktree.
+#   Требования: git >= 2.30, python3 (распаковка Krita идёт через zip+python), чистый worktree.
 set -euo pipefail
 
 TAG=""
@@ -106,6 +106,16 @@ WORK="$(mktemp -d 2>/dev/null || mktemp -d -t vibetoon)"
 SRC="$WORK/krita"
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
+
+on_error() {
+    local code=$?
+    printf '\n' >&2
+    warn "импорт прерван (код $code); ветка $FEATURE_BRANCH и рабочее дерево остались как есть."
+    warn "повторить с чистого листа: разверните архив заново, либо:"
+    warn "    git switch - && git branch -D $FEATURE_BRANCH $ARCHIVE_BRANCH && git restore --staged --worktree ."
+    exit "$code"
+}
+trap on_error ERR
 log "клонирую $REPO_URL ($TAG, depth 1) → $SRC"
 run git clone --depth 1 --branch "$TAG" "$REPO_URL" "$SRC"
 if [ "$DRY_RUN" = 0 ] && [ -n "$(find "$SRC" -mindepth 2 -name .git -print -quit)" ]; then
@@ -134,23 +144,53 @@ done
 [ ${#LEGACY[@]} -gt 0 ] && run git rm -r -q --ignore-unmatch "${LEGACY[@]}"
 
 # ---------------------------------------------------------------- 6. исходники Krita без .git
-log "распаковываю исходники Krita (git archive, без .git)"
+log "распаковываю исходники Krita (git archive → zip → python, без .git)"
 if [ "$DRY_RUN" = 1 ]; then
-    printf '    (dry) git -C %s archive HEAD | tar -x -C .\n' "$SRC"
+    printf '    (dry) git -C %s archive --format=zip HEAD | %s - (распаковка)
+' "$SRC" "$PYTHON"
 else
-    if command -v tar >/dev/null 2>&1; then
-        git -C "$SRC" archive --format=tar HEAD | tar -x -C .
-    else
-        # без tar: архив в файл + распаковка силами Python (cp -a скопировал бы и .git!)
-        warn "tar не найден — распаковываю через python tarfile"
-        git -C "$SRC" archive --format=tar HEAD > "$WORK/krita.tar"
-        "$PYTHON" - "$WORK/krita.tar" <<'PYTAR'
-import sys, tarfile
-with tarfile.open(sys.argv[1]) as archive:
-    archive.extractall(".")
-PYTAR
-        rm -f "$WORK/krita.tar"
-    fi
+    # tar на Windows/MSYS2 падает на симлинках: у обычного пользователя нет
+    # SeCreateSymbolicLink, и весь прогон обрывается на packaging/linux/appimage/...
+    # Поэтому распаковываем zip силами Python: симлинк пробуем создать, а если прав нет —
+    # кладём обычный файл с путём-назначением (эти симлинки нужны только AppImage-тестам).
+    "$PYTHON" - "$SRC" <<'PYEXTRACT'
+import io, os, pathlib, subprocess, sys, zipfile
+
+source = sys.argv[1]
+archive = subprocess.run(
+    ["git", "-C", source, "archive", "--format=zip", "HEAD"],
+    check=True, stdout=subprocess.PIPE,
+).stdout
+links = fallbacks = 0
+with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+    entries = bundle.infolist()
+    for info in entries:
+        target = pathlib.Path(info.filename)
+        if info.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        mode = (info.external_attr >> 16) & 0xFFFF
+        if mode & 0o170000 == 0o120000:
+            link = bundle.read(info).decode("utf-8", "surrogateescape")
+            try:
+                if target.is_symlink() or target.exists():
+                    target.unlink()
+                os.symlink(link, target)
+                links += 1
+            except (OSError, NotImplementedError):
+                target.write_text(link, encoding="utf-8")
+                fallbacks += 1
+            continue
+        with open(target, "wb") as handle:
+            handle.write(bundle.read(info))
+        if mode & 0o111:
+            try:
+                target.chmod(target.stat().st_mode | 0o111)
+            except OSError:
+                pass
+print("extract: {} entries, {} symlinks, {} link fallbacks".format(len(entries), links, fallbacks))
+PYEXTRACT
     mv README.md README.upstream-krita.md
     git show "HEAD:README.md" > README.md
 fi

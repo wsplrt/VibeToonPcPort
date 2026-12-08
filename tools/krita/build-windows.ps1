@@ -98,6 +98,14 @@ function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
     Assert-LastExit $pretty
 }
 
+function Get-ToolPath([string]$Name) {
+    # Get-Command returns $null when the tool is missing, and reading .Source on $null throws
+    # under Set-StrictMode (Windows PowerShell 5.1 included), so keep the check in here.
+    $command = Get-Command $Name -ErrorAction SilentlyContinue
+    if (-not $command) { return $null }
+    return $command.Source
+}
+
 function Find-First([string[]]$Candidates) {
     foreach ($candidate in $Candidates) {
         if (Test-Path $candidate) { return (Resolve-Path $candidate).Path }
@@ -161,8 +169,8 @@ if (-not (Test-Path $sourceMarker)) {
 # ---------------------------------------------------------------- 1. environment
 Write-Step '1/7 environment'
 
-$cmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
-$ninja = (Get-Command ninja -ErrorAction SilentlyContinue).Source
+$cmake = Get-ToolPath 'cmake'
+$ninja = Get-ToolPath 'ninja'
 $craftEnv = $null
 
 if ($QtDir -and $KF5Dir) {
@@ -186,7 +194,7 @@ elseif ($SkipDeps) {
 }
 else {
     Write-Step '1/7 environment - bootstrapping KDE Craft (one-time, ~40-90 min, several GB)'
-    $python = (Get-Command python -ErrorAction SilentlyContinue).Source
+    $python = Get-ToolPath 'python'
     if (-not $python -and -not $DryRun) { throw 'Python 3 is required to bootstrap Craft.' }
 
     $bootstrap = Join-Path $env:TEMP 'CraftBootstrap.py'
@@ -210,9 +218,9 @@ else {
 }
 
 if (-not $DryRun) {
-    $cmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
+    $cmake = Get-ToolPath 'cmake'
     if (-not $cmake) { throw 'cmake was not found on PATH after environment setup.' }
-    $ninja = (Get-Command ninja -ErrorAction SilentlyContinue).Source
+    $ninja = Get-ToolPath 'ninja'
     if (-not $ninja) { Write-Warning 'ninja not found; CMake will pick the default generator.' }
 }
 
