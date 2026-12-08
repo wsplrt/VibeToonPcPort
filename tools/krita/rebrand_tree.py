@@ -483,6 +483,59 @@ def heal_referenced_resources(root: Path, dry_run: bool) -> list[str]:
     return renamed
 
 
+def fixup_export_headers(root: Path, dry_run: bool) -> int:
+    """Keep `generate_export_header()` output names and the `#include`s in sync.
+
+    The old name survives inside lowercase target names (`kritaui`), so CMake would generate
+    `kritaui_export.h` while sources ask for `vibetoonui_export.h` (or the other way round,
+    depending on the file). Pin BASE_NAME to the VibeToon spelling and rewrite the includes.
+    """
+    gen_re = re.compile(r"generate_export_header\s*\(\s*([A-Za-z0-9_]+)([^)]*)\)")
+    basename_re = re.compile(r"BASE_NAME\s+([A-Za-z0-9_]+)")
+    include_re = re.compile(r"\bkrita([a-z0-9_]*)_export\.h\b")
+    changes = 0
+
+    for cmake in root.rglob("CMakeLists.txt"):
+        rel = cmake.relative_to(root)
+        if ".git" in rel.parts:
+            continue
+        text = cmake.read_text(encoding="utf-8", errors="ignore")
+        original = text
+
+        def fix(match: re.Match[str]) -> str:
+            target, rest = match.group(1), match.group(2)
+            base_match = basename_re.search(rest)
+            current = base_match.group(1) if base_match else target
+            if not current.startswith("krita"):
+                return match.group(0)
+            new_base = current.replace("krita", "vibetoon", 1)
+            if base_match:
+                rest = rest[: base_match.start(1)] + new_base + rest[base_match.end(1):]
+            else:
+                rest = rest + f" BASE_NAME {new_base}" if rest.strip() else f" BASE_NAME {new_base}"
+            return f"generate_export_header({target}{rest})"
+
+        text = gen_re.sub(fix, text)
+        if text != original:
+            changes += 1
+            if not dry_run:
+                cmake.write_text(text, encoding="utf-8")
+
+    for path in root.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in {".cpp", ".cc", ".c", ".h", ".hpp", ".hxx", ".inl"}:
+            continue
+        rel = path.relative_to(root)
+        if ".git" in rel.parts:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        updated = include_re.sub(r"vibetoon\1_export.h", text)
+        if updated != text:
+            changes += 1
+            if not dry_run:
+                path.write_text(updated, encoding="utf-8")
+    return changes
+
+
 def heal_includes(root: Path, dry_run: bool) -> list[str]:
     """Fix `#include` references whose spelling drifted from the file on disk.
 
@@ -646,6 +699,7 @@ def main() -> int:
             continue
         process_file(path, root, args.dry_run, stats)
 
+    export_fix = fixup_export_headers(root, args.dry_run)
     healed = heal_includes(root, args.dry_run)
     stats["renamed"].extend(healed)
     healed = heal_referenced_resources(root, args.dry_run)
@@ -653,7 +707,7 @@ def main() -> int:
     fixups = apply_fixups(root, args.dry_run)
     print(
         f"rebrand: {stats['files']} files, {stats['lines']} changed lines, "
-        f"{len(stats['renamed'])} file renames, {fixups} semantic fixups"
+        f"{len(stats['renamed'])} file renames, {fixups + export_fix} semantic fixups"
     )
     for item in stats["renamed"]:
         print(f"  rename {item}")
