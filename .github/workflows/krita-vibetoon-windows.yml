@@ -1,0 +1,80 @@
+name: VibeToon Krita base - Windows build
+
+# Builds the rebranded Krita line on a Windows runner: the runner clones Krita v5.2.16,
+# rebrands it with tools/krita/rebrand_tree.py, runs the verifier gate and then compiles
+# with KDE Craft. The 11.6k-file tree is never committed - it lives only inside the job.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - arena/aa9e41ff-vibetoonpcport
+    paths:
+      - 'tools/krita/**'
+      - 'vibetoon-branding/**'
+      - '.github/workflows/krita-vibetoon-windows.yml'
+
+concurrency:
+  group: krita-base-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 300
+    steps:
+      - name: Checkout toolkit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Git identity and Windows-friendly git config
+        shell: bash
+        run: |
+          git config --global user.email "ci@vibetoon.local"
+          git config --global user.name "VibeToon CI"
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          git config --global advice.detachedHead false
+
+      - name: Import Krita v5.2.16 and rebrand
+        shell: bash
+        run: bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes
+
+      - name: Rebrand gate
+        shell: bash
+        run: python tools/krita/verify_rebranded_tree.py --root .
+
+      - name: Cache KDE Craft
+        uses: actions/cache@v4
+        with:
+          path: C:\CraftRoot
+          key: craft-windows-krita5-v1
+
+      - name: Build VibeToon (Craft + CMake + Ninja + MSVC)
+        shell: pwsh
+        run: ./tools/krita/build-windows.ps1 -CraftRoot C:\CraftRoot
+
+      - name: Package summary
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'VibeToon-windows-x64.zip'
+          if (-not (Test-Path $zip)) { throw "Archive missing: $zip" }
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $size = [math]::Round((Get-Item $zip).Length / 1024 / 1024, 2)
+          "ARCHIVE: VibeToon-windows-x64.zip" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          "SIZE: $size MB" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          "SHA256: $hash" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          Write-Host "SHA256 $hash"
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibeToon-krita-base-windows-x64
+          path: VibeToon-windows-x64.zip
+          retention-days: 30
+          if-no-files-found: error
