@@ -206,18 +206,27 @@ if [ -f krita/org.kde.krita.desktop ]; then
     run sed -i -E '/^(Name|GenericName|Comment)\[[a-zA-Z_@-]+\]=/d' krita/org.vibetoon.vibetoon.desktop
 fi
 
-# AppStream: id, человекочитаемые name/summary, реальные авторы форка.
+# AppStream: id, человекочитаемые name/summary, реальные авторы форка, наши ссылки.
+# Скриншоты и переводы относятся к Krita — их нужно убрать, иначе метаданные врут о продукте.
 if [ -f krita/org.kde.krita.appdata.xml ]; then
     run mv krita/org.kde.krita.appdata.xml krita/org.vibetoon.vibetoon.appdata.xml
     AD="krita/org.vibetoon.vibetoon.appdata.xml"
     run sed -i -E \
         -e 's#<id>org\.kde\.krita</id>#<id>org.vibetoon.vibetoon</id>#' \
+        -e 's#<launchable type="desktop-id">org\.kde\.krita\.desktop</launchable>#<launchable type="desktop-id">org.vibetoon.vibetoon.desktop</launchable>#' \
         -e 's#<developer_name>Krita Foundation</developer_name>#<developer_name>Vladimir Meshcheryakov (wsplrt), Kvas</developer_name>#' \
         -e 's#<name>Krita</name>#<name>VibeToon</name>#' \
         -e 's#<summary>Krita([^<]*)</summary>#<summary>VibeToon\1</summary>#' \
+        -e 's#<url type="homepage">[^<]*</url>#<url type="homepage">https://github.com/wsplrt/VibeToonPcPort</url>#' \
+        -e 's#<url type="bugtracker">[^<]*</url>#<url type="bugtracker">https://github.com/wsplrt/VibeToonPcPort/issues</url>#' \
+        -e '/<url type="donation">/d' \
         "$AD"
-    run sed -i -E 's#<(name|summary|developer_name|developer_name_short|developer_name_short)[^>]*xml:lang="[^"]*"[^>]*>[^<]*</[a-z_]+>##g' "$AD"
-    run sed -i -E 's#<(name|summary|developer_name)[^>]*xml:lang="[^"]*"[^>]*>[^<]*</[a-z_]+>##g' "$AD"
+    # переводы и скриншоты Krita
+    run sed -i -E '/xml:lang=/d' "$AD"
+    run sed -i -E '/<screenshot>/,/<\/screenshot>/d' "$AD"
+    run sed -i -E '/<(image|video)[ >]/d' "$AD"
+    # текстовые абзацы описания
+    run sed -i -E '/^    <p>/s/Krita/VibeToon/g' "$AD"
 fi
 
 # Windows: установщик NSIS и MSIX.
@@ -249,6 +258,15 @@ if [ "$DRY_RUN" = 0 ]; then
     kiki="$(find krita/data/splash -iname '*kiki*' -print -quit 2>/dev/null || true)"
     [ -z "$kiki" ] || die "в splash остался Kiki: $kiki"
     grep -q "VibeToonGraphiteBlue.colors" "$THEMES/CMakeLists.txt" || die "схема не добавлена в CMakeLists"
+    if [ -f "$AD" ]; then
+        python3 - "$AD" <<'XMLCHECK' || die "appdata.xml перестал быть валидным XML"
+import sys, xml.etree.ElementTree as ET
+ET.parse(sys.argv[1])
+XMLCHECK
+    fi
+    if grep -rq "krita-branding\.svgz" libs krita 2>/dev/null; then
+        die "остались ссылки на krita-branding.svgz"
+    fi
 fi
 
 # ---------------------------------------------------------------- 12. коммит
