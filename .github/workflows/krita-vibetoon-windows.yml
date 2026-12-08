@@ -168,29 +168,35 @@ jobs:
           $code = $LASTEXITCODE
           Write-Host "setup-env exit: $code"
 
-          Write-Host "==> BUILD_ROOT content"
-          Get-ChildItem $env:BUILD_ROOT | ForEach-Object { Write-Host $_.Name }
-          Write-Host "==> generated env scripts"
-          Get-ChildItem $env:BUILD_ROOT -Filter '*env*' -File -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Host "--- $($_.Name) ---"; Get-Content $_.FullName | Select-Object -First 45 }
-          Write-Host "==> interesting lines of the deps log"
+          $rep = "$env:RUNNER_TEMP\deps-report.log"
+          $r = @()
+          $r += "setup-env exit: $code"
+          $r += "==> workspace top-level"
+          Get-ChildItem $env:GITHUB_WORKSPACE -Force | ForEach-Object {
+            $sz = if ($_.PSIsContainer) { (Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } else { $_.Length }
+            $r += ("{0} {1} MB" -f $_.Name, [math]::Round($sz/1MB,1))
+          }
+          $r += "==> BUILD_ROOT top-level"
+          Get-ChildItem $env:BUILD_ROOT -Force | ForEach-Object {
+            $sz = if ($_.PSIsContainer) { (Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } else { $_.Length }
+            $r += ("{0} {1} MB" -f $_.Name, [math]::Round($sz/1MB,1))
+          }
+          $r += "==> qmake search"
+          Get-ChildItem $env:GITHUB_WORKSPACE, $env:BUILD_ROOT -Filter 'qmake.exe' -Recurse -Depth 5 -ErrorAction SilentlyContinue |
+            Select-Object -First 5 | ForEach-Object { $r += "qmake: $($_.FullName)" }
+          $r += "==> env scripts"
+          Get-ChildItem $env:GITHUB_WORKSPACE, $env:BUILD_ROOT -Filter '*.bat' -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+            Select-Object -First 10 | ForEach-Object { $r += "bat: $($_.FullName)" }
+          $r += "==> deps.log interesting lines"
           if (Test-Path $log) {
-            Select-String -Path $log -Pattern 'download|install|package|error|fetched|extract|prefix' |
-              Where-Object { $_.Line -notmatch '^##' } | Select-Object -First 40 |
-              ForEach-Object { Write-Host $_.Line.Trim() }
+            Select-String -Path $log -Pattern 'download|install|package|error|fetched|extract|prefix|_install|ECM' |
+              Where-Object { $_.Line -notmatch '^##\s' -and $_.Line -notmatch 'PATH=' } | Select-Object -First 60 |
+              ForEach-Object { $r += $_.Line.Trim() }
           }
-          Write-Host "==> top-level dirs with size"
-          foreach ($root in @($env:BUILD_ROOT, $env:GITHUB_WORKSPACE)) {
-            Get-ChildItem $root -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-              $sz = (Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-              if ($sz -gt 5MB) { Write-Host ("{0} = {1} MB" -f $_.FullName, [math]::Round($sz/1MB,1)) }
-            }
-          }
-          Write-Host "==> qmake / env scripts found"
-          Get-ChildItem $env:BUILD_ROOT, $env:GITHUB_WORKSPACE -Filter 'qmake.exe' -Recurse -Depth 5 -ErrorAction SilentlyContinue |
-            Select-Object -First 5 | ForEach-Object { Write-Host "qmake: $($_.FullName)" }
-          Get-ChildItem $env:BUILD_ROOT, $env:GITHUB_WORKSPACE -Filter '*env*.bat' -Recurse -Depth 5 -ErrorAction SilentlyContinue |
-            Select-Object -First 10 | ForEach-Object { Write-Host "envscript: $($_.FullName)" }
+          $r += "==> setup-env.py source (whole file)"
+          Get-Content "$env:BUILD_ROOT\krita-deps-management\tools\setup-env.py" | ForEach-Object { $r += $_ }
+          $r | Out-File -Encoding utf8 $rep
+          $r | Select-Object -First 60 | ForEach-Object { Write-Host $_ }
           exit $code
 
       # ------------------------------------------------------------------ configure + build
@@ -206,7 +212,11 @@ jobs:
           Get-ChildItem "$llvm\bin" -Filter '*clang*' | Select-Object -First 8 | ForEach-Object { Write-Host "tc: $($_.Name)" }
           $envBat = Get-ChildItem $env:BUILD_ROOT, $env:GITHUB_WORKSPACE -Filter 'base-env.bat' -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Select-Object -First 1
           Write-Host "env script: $($envBat.FullName)"
-          $cmakeArgs = '-S . -B C:\krita-build\build -G Ninja ' +
+          $prefixArgs = ''
+          foreach ($cand in @("$env:GITHUB_WORKSPACE\_install", "$env:GITHUB_WORKSPACE\usr", "$env:BUILD_ROOT\_install", "$env:BUILD_ROOT\usr")) {
+            if (Test-Path $cand) { $prefixArgs = "-DCMAKE_PREFIX_PATH=$cand"; Write-Host "deps prefix: $cand" }
+          }
+          $cmakeArgs = '-S . -B C:\krita-build\build -G Ninja ' + "$prefixArgs " +
                        '-DCMAKE_BUILD_TYPE=RelWithDebInfo ' +
                        '-DCMAKE_INSTALL_PREFIX=C:\krita-build\install ' +
                        '-DBUILD_TESTING=OFF -DHIDE_SAFE_ASSERTS=ON -DKRITA_ENABLE_PCH=OFF'
@@ -232,7 +242,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $parts = @()
-          foreach ($name in @('toolchain','deps','import','configure','build')) {
+          foreach ($name in @('toolchain','deps','deps-report','import','configure','build')) {
             $p = "$env:RUNNER_TEMP\$name.log"
             if (Test-Path $p) { $parts += "### $name.log (tail)`n" + '```text' + "`n" + ((Get-Content $p -Tail 70) -join "`n") + "`n" + '```' }
           }
