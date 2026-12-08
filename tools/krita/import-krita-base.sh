@@ -150,8 +150,13 @@ for f in "$BRAND_DIR/branding.qrc" "$BRAND_DIR/CMakeLists.txt" "$BRAND_DIR/icon.
         -e 's/\([0-9]\+\)-apps-krita\.png/\1-apps-vibetoon.png/g' \
         -e 's/krita\.ico/vibetoon.ico/g' "$f"
 done
+# альтернативные брендинги Krita (Beta/Next/Plus) — это иконки Krita, у VibeToon их быть не должно
+run rm -rf krita/pics/branding/Beta krita/pics/branding/Next krita/pics/branding/Plus
+# CMake-сборка ищет иконки по именам NN-apps-krita.png — переписать ссылки в сборочных файлах
+run bash -c 'grep -rl "apps-krita\.png" --include="*.txt" --include="*.cmake" --include="*.in" . \
+    | xargs -r sed -i "s/\([0-9]\+\)-apps-krita\.png/\1-apps-vibetoon.png/g; s/\*-apps-krita\.png/*-apps-vibetoon.png/g"'
 # qrc-alias krita-branding.svgz используется из C++: переименовать точечно во всём дереве
-run bash -c 'grep -rl "krita-branding\.svgz" --include="*.cpp" --include="*.h" --include="*.ui" . \
+run bash -c 'grep -rl "krita-branding\.svgz" . --exclude-dir=.git \
     | xargs -r sed -i "s/krita-branding\.svgz/vibetoon-branding.svgz/g"'
 
 # ---------------------------------------------------------------- 8. брендинг: тема
