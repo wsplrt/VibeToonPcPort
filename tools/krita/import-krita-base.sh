@@ -137,10 +137,8 @@ fi
 log "заменяю иконки приложения на VibeToon"
 BRAND_DIR="krita/pics/branding/default"
 [ -d "$BRAND_DIR" ] || die "не найден $BRAND_DIR (изменилась структура Krita?)"
-run git rm -q --ignore-unmatch \
-    "$BRAND_DIR"/sc-apps-krita.svgz \
-    "$BRAND_DIR"/krita.ico
-run bash -c 'rm -f "'"$BRAND_DIR"'"/[0-9]*-apps-krita.png'
+# файлы только что распакованы и ещё не в индексе → удаляем с диска, не через git rm
+run bash -c 'rm -f "'"$BRAND_DIR"'"/[0-9]*-apps-krita.png "'"$BRAND_DIR"'"/krita.ico "'"$BRAND_DIR"'"/sc-apps-krita.svgz'
 run cp vibetoon-branding/icons/krita-branding-default/*.png "$BRAND_DIR"/
 run cp vibetoon-branding/icons/sc-apps-vibetoon.svgz "$BRAND_DIR"/
 run cp vibetoon-branding/icons/vibetoon.ico "$BRAND_DIR"/
@@ -185,6 +183,7 @@ if [ -d "$SPLASH" ]; then
         run sed -i '/electrichearts_[^<]*kiki_/d' "$f"
         run sed -i 's|banner\.svg|vibetoon_splash_banner.svg|g' "$f"
     done
+    run bash -c 'rm -f "'"$SPLASH"'"/banner.svg'
 fi
 
 # ---------------------------------------------------------------- 10. безопасный ребрендинг метаданных
@@ -218,6 +217,11 @@ if [ "$DRY_RUN" = 0 ]; then
     [ -f NOTICE.md ] || die "пропал NOTICE.md"
     [ -d vibetoon-branding ] || die "пропал vibetoon-branding/"
     ls "$THEMES"/VibeToonGraphiteBlue.colors >/dev/null || die "схема не скопирована"
+    leftovers="$(ls "$BRAND_DIR" 2>/dev/null | grep -E '(-apps-krita\.png|^krita\.ico$|sc-apps-krita\.svgz)' || true)"
+    [ -z "$leftovers" ] || die "остались иконки Krita: $leftovers"
+    kiki="$(find krita/data/splash -iname '*kiki*' -print -quit 2>/dev/null || true)"
+    [ -z "$kiki" ] || die "в splash остался Kiki: $kiki"
+    grep -q "VibeToonGraphiteBlue.colors" "$THEMES/CMakeLists.txt" || die "схема не добавлена в CMakeLists"
 fi
 
 # ---------------------------------------------------------------- 12. коммит
