@@ -108,7 +108,7 @@ private fun StudioMenuButton(menu: StudioMenu) {
     }
 }
 
-/** Photoshop/Krita style menu strip below the custom title bar. */
+/** Studio-style menu strip below the custom title bar. */
 @Composable
 internal fun StudioMenuBar(menus: List<StudioMenu>, trailing: @Composable () -> Unit = {}) {
     Row(
@@ -267,7 +267,7 @@ internal fun StudioTitleBar(
     }
 }
 
-/** Krita style steel-blue progress slider used by tool options, layers and tool settings. */
+/** Steel-blue progress slider used by tool options, layers and tool settings. */
 @Composable
 internal fun StudioSliderBar(
     label: String,

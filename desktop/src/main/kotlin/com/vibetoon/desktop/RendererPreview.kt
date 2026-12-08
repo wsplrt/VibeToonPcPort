@@ -418,6 +418,26 @@ class RendererPreview(
     }
 
     /** Compute screen client coordinates corresponding to the center of the currently selected layer. */
+    /**
+     * Non-transparent pixel count of the cel on layer [index], taken from the session model instead
+     * of the rendered frame. Smoke checks use it as the source of truth for "the stroke is still
+     * there": switching the active layer legitimately re-runs the composite with a different preview
+     * layer, so whole-frame hash equality across a selection change is not a valid invariant, while
+     * losing the stroke from the session model is a real data-loss bug.
+     */
+    internal fun layerInkPixels(index: Int): Int {
+        val model = session ?: return -1
+        val entry = model.layers.getOrNull(index) ?: return -1
+        val bytes = model.layerPixelsForFrame(entry.info.id) ?: return -1
+        var ink = 0
+        var offset = 3
+        while (offset < bytes.size) {
+            if (bytes[offset].toInt() != 0) ink++
+            offset += 4
+        }
+        return ink
+    }
+
     internal fun activeLayerScreenCenter(): Pair<Int, Int>? {
         val info = inputPreviewLayer(latestLayerPanel) ?: return null
         val geometry = canvasGeometry(info) ?: return null

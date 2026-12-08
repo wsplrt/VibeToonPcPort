@@ -1539,7 +1539,7 @@
     <string name="ui_invalid_video_size">Invalid video size</string>
     <string name="ui_frame_sequence">Frame sequence</string>
     <string name="ui_toonsquid_projects_tsproj_can_t_be_r">ToonSquid projects (.tsproj) can\'t be read directly: export the project from ToonSquid as PSD, GIF, video or a PNG sequence (ZIP) and import that file</string>
-    <string name="ui_unrecognized_format_supported_vibeto">Unrecognized format. Supported: VibeToon .tsproj/.zip, PSD, Procreate, Lottie (.json/.lottie), OpenRaster (.ora), Krita (.kra), SVG and ZIP with PNG/JPEG frames</string>
+    <string name="ui_unrecognized_format_supported_vibeto">Unrecognized format. Supported: VibeToon .tsproj/.zip, PSD, Procreate, Lottie (.json/.lottie), OpenRaster (.ora), KRA (.kra), SVG and ZIP with PNG/JPEG frames</string>
     <string name="ui_the_file_has_no_layers_with_pixels">The file has no layers with pixels</string>
     <string name="ui_shape_path_animation_is_not_imported">Shape path animation is not imported (the first shape is used)</string>
     <string name="ui_star_and_polygon_roundness_is_not_im">Star and polygon roundness is not imported</string>
@@ -1575,8 +1575,8 @@
     <string name="ui_openraster_text_elements_are_not_imp">OpenRaster text elements are not imported</string>
     <string name="ui_blend_modes_replaced_with_normal">Blend modes replaced with Normal: {}</string>
     <string name="ui_canvas_fitted_into">Canvas {}×{} fitted into {}×{}</string>
-    <string name="ui_the_krita_file_has_no_merged_image_m">The Krita file has no merged image (mergedimage.png): save it in Krita as PSD or ORA</string>
-    <string name="ui_krita_layers_are_stored_in_an_intern">Krita: layers are stored in an internal format - the merged image was imported. For separate layers, save the file in Krita as PSD or ORA</string>
+    <string name="ui_the_kra_file_has_no_merged_image_m">The KRA file has no merged image (mergedimage.png): re-save it as PSD or ORA to get separate layers</string>
+    <string name="ui_kra_layers_are_stored_in_an_intern">KRA: layers are stored in an internal format - the merged image was imported. For separate layers, re-save the file as PSD or ORA</string>
     <string name="ui_frames_imported_of">Frames imported: {} of {}</string>
     <string name="ui_frames_of_different_sizes_stretched_">Frames of different sizes stretched to {}×{}</string>
     <string name="ui_frames_in_file_name_order_one_projec">Frames in file name order, one project frame each ({} fps)</string>
@@ -1587,7 +1587,7 @@
     <string name="ui_imported_from">Imported from: {}</string>
     <string name="ui_not_imported_or_simplified">Not imported or simplified:</string>
     <string name="ui_the_file_from_another_app_is_damaged">The file from another app is damaged or uses an unsupported format version</string>
-    <string name="ui_the_file_doesn_t_look_like_a_project">The file doesn\'t look like a project: use .tsproj, .zip with project.json, project.json, PSD, Procreate, Lottie, OpenRaster, Krita or SVG</string>
+    <string name="ui_the_file_doesn_t_look_like_a_project">The file doesn\'t look like a project: use .tsproj, .zip with project.json, project.json, PSD, Procreate, Lottie, OpenRaster, KRA or SVG</string>
     <string name="ui_rough_animator_projects_can_t_be_rea">Rough Animator projects can\'t be read directly: export the animation from Rough Animator as a PNG sequence (ZIP), GIF or video and import that file</string>
     <string name="ui_not_enough_gpu_memory_some_layers_ar">Not enough GPU memory: some layers are temporarily shown without updates. Hide unneeded layers - display will recover by itself</string>
     <string name="ui_the_layer_image_exceeds_the_gpu_limi">The layer image exceeds the GPU limit: the layer is shown without updates. Reduce its size</string>

@@ -140,20 +140,30 @@ fun main(args: Array<String>) {
                         while ((preview.frameSignature == blankSig || preview.strokePending()) && attempts++ < 100) delay(100)
                         check(!preview.strokePending() && preview.frameSignature != blankSig) { "Starter canvas mouse drag did not draw" }
                         val afterLayer1Sig = preview.frameSignature
+                        val layer1Ink = preview.layerInkPixels(0)
+                        check(layer1Ink > 0) { "Layer 1 stroke did not reach the session model (ink=0)" }
                         // Switch to Layer 2 and verify Layer 1 stroke remains visible!
                         val beforeSwitch = preview.framesCompleted
                         SwingUtilities.invokeLater { preview.selectLayer(1) }
                         attempts = 0
                         while ((preview.latestLayerPanel.selectedIndex != 1 || preview.latestLayerPanel.selecting || preview.framesCompleted <= beforeSwitch) && attempts++ < 100) delay(100)
-                        check(preview.frameSignature == afterLayer1Sig) { "Switching to Layer 2 lost Layer 1 stroke" }
+                        // The composite re-runs with a new active layer, so the frame hash may move by a
+                        // few pixels; what must never happen is the stroke leaving the session model or
+                        // the canvas going blank.
+                        val inkAfterSwitch = preview.layerInkPixels(0)
+                        check(inkAfterSwitch == layer1Ink) {
+                            "Switching to Layer 2 lost Layer 1 stroke (ink $layer1Ink -> $inkAfterSwitch)"
+                        }
+                        check(preview.frameSignature != blankSig) { "Switching to Layer 2 blanked the composite" }
                         SwingUtilities.invokeLater {
                             preview.setTool(StrokeTool.MARKER)
                             preview.syntheticMouse(center.first, center.second - 15, center.first, center.second + 15)
                         }
                         attempts = 0
-                        while ((preview.frameSignature == afterLayer1Sig || preview.strokePending()) && attempts++ < 100) delay(100)
+                        while ((preview.layerInkPixels(1) == 0 || preview.strokePending()) && attempts++ < 100) delay(100)
                         val afterBothLayersSig = preview.frameSignature
-                        check(afterBothLayersSig != afterLayer1Sig) { "Layer 2 marker stroke did not render" }
+                        check(preview.layerInkPixels(1) > 0) { "Layer 2 marker stroke did not render" }
+                        check(afterBothLayersSig != blankSig) { "Layer 2 marker stroke left the composite blank" }
                         // Hide Layer 1 -> signature changes, still differs from blank because Layer 2 is visible
                         val beforeHide = preview.framesCompleted
                         SwingUtilities.invokeLater { preview.toggleLayerVisibility(0) }

@@ -1,7 +1,7 @@
 # Sprint 7 — neutral-graphite studio shell (desktop)
 
 This sprint replaces the placeholder Compose toolbar/panel layout of the Windows preview with the
-approved studio shell: a frameless graphite workspace, a start screen, a Krita-style tool dock and a
+approved studio shell: a frameless graphite workspace, a start screen, a studio-style tool dock and a
 multi-layer cel timeline. Nothing here is a claim of finished animation authoring; the limitations
 below are part of the change.
 
@@ -24,7 +24,7 @@ below are part of the change.
 - **Menu bar** (File/Edit/View/Layer/Animation/Help) with shortcuts on every action, replacing the
   standalone "New canvas" button; plus a tool-options bar with steel-blue `Opacity`/`Size` sliders.
 - **Left tool dock**: six-tool vector grid (Brush, Marker, Eraser, Eyedropper, Pan, Zoom), the
-  Krita-inspired Default palette, an HSV ring + SV square advanced colour selector, HEX/RGB entry,
+  Studio Default palette, an HSV ring + SV square advanced colour selector, HEX/RGB entry,
   recent colours and brush size/opacity/smoothing/alpha-lock/stabilizer controls.
 - **Right docks**: `Layers` (flattened PSD tree with folder expand/collapse, indentation, physical
   record indices, visibility toggles, drag-to-reorder and ordering buttons) and `Tool Options`.

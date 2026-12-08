@@ -1539,7 +1539,7 @@
     <string name="ui_invalid_video_size">動画のサイズが無効です</string>
     <string name="ui_frame_sequence">フレームシーケンス</string>
     <string name="ui_toonsquid_projects_tsproj_can_t_be_r">ToonSquid のプロジェクト（.tsproj）は直接読み込めません：ToonSquid から PSD、GIF、動画、PNG 連番（ZIP）で書き出し、そのファイルを読み込んでください</string>
-    <string name="ui_unrecognized_format_supported_vibeto">認識できない形式です。対応形式：VibeToon .tsproj/.zip、PSD、Procreate、Lottie（.json/.lottie）、OpenRaster（.ora）、Krita（.kra）、SVG、PNG/JPEG フレームの ZIP</string>
+    <string name="ui_unrecognized_format_supported_vibeto">認識できない形式です。対応形式：VibeToon .tsproj/.zip、PSD、Procreate、Lottie（.json/.lottie）、OpenRaster（.ora）、KRA（.kra）、SVG、PNG/JPEG フレームの ZIP</string>
     <string name="ui_the_file_has_no_layers_with_pixels">ファイルにピクセルのあるレイヤーがありません</string>
     <string name="ui_shape_path_animation_is_not_imported">図形のパスアニメーションは読み込まれません（最初の形状を使用）</string>
     <string name="ui_star_and_polygon_roundness_is_not_im">星形と多角形の角の丸みは読み込まれません</string>
@@ -1575,8 +1575,8 @@
     <string name="ui_openraster_text_elements_are_not_imp">OpenRaster のテキスト要素は読み込まれません</string>
     <string name="ui_blend_modes_replaced_with_normal">描画モードを通常に置き換えました：{}</string>
     <string name="ui_canvas_fitted_into">キャンバス {}×{} を {}×{} に収めました</string>
-    <string name="ui_the_krita_file_has_no_merged_image_m">Krita ファイルに統合画像（mergedimage.png）がありません：Krita で PSD または ORA として保存してください</string>
-    <string name="ui_krita_layers_are_stored_in_an_intern">Krita：レイヤーは内部形式で保存されているため、統合画像を読み込みました。レイヤーを分けるには Krita で PSD または ORA として保存してください</string>
+    <string name="ui_the_kra_file_has_no_merged_image_m">KRA ファイルに統合画像（mergedimage.png）がありません：PSD または ORA として保存し直してください</string>
+    <string name="ui_kra_layers_are_stored_in_an_intern">KRA：レイヤーは内部形式で保存されているため、統合画像を読み込みました。レイヤーを分けるには PSD または ORA として保存し直してください</string>
     <string name="ui_frames_imported_of">読み込んだフレーム：{} / {}</string>
     <string name="ui_frames_of_different_sizes_stretched_">サイズの異なるフレームを {}×{} に引き伸ばしました</string>
     <string name="ui_frames_in_file_name_order_one_projec">フレームはファイル名順、各 1 プロジェクトフレーム（{} fps）</string>
@@ -1587,7 +1587,7 @@
     <string name="ui_imported_from">読み込み元：{}</string>
     <string name="ui_not_imported_or_simplified">読み込まれなかった、または簡略化された項目：</string>
     <string name="ui_the_file_from_another_app_is_damaged">他のアプリのファイルが破損しているか、対応していない形式バージョンです</string>
-    <string name="ui_the_file_doesn_t_look_like_a_project">このファイルはプロジェクトではないようです：.tsproj、project.json を含む .zip、project.json、PSD、Procreate、Lottie、OpenRaster、Krita、SVG を使ってください</string>
+    <string name="ui_the_file_doesn_t_look_like_a_project">このファイルはプロジェクトではないようです：.tsproj、project.json を含む .zip、project.json、PSD、Procreate、Lottie、OpenRaster、KRA、SVG を使ってください</string>
     <string name="ui_rough_animator_projects_can_t_be_rea">Rough Animator のプロジェクトは直接読み込めません：Rough Animator から PNG 連番（ZIP）、GIF、動画で書き出し、そのファイルを読み込んでください</string>
     <string name="ui_not_enough_gpu_memory_some_layers_ar">GPU メモリが足りません：一部のレイヤーは一時的に更新されずに表示されています。不要なレイヤーを非表示にすると表示は自動で回復します</string>
     <string name="ui_the_layer_image_exceeds_the_gpu_limi">レイヤーの画像が GPU の上限を超えています：レイヤーは更新されずに表示されます。サイズを小さくしてください</string>

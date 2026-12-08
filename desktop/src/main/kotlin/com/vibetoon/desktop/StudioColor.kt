@@ -6,7 +6,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** Pure HSV / RGB / HEX color model and curated Krita-style studio swatch palette. */
+/** Pure HSV / RGB / HEX color model and curated studio swatch palette. */
 internal data class StudioColor(
     val hue: Float,        // 0..360
     val saturation: Float, // 0..1
@@ -114,7 +114,7 @@ internal data class StudioColor(
             )
         }
 
-        /** Krita-inspired Default studio palette (grayscale ramp + warm/cool tonal rows). */
+        /** Default studio palette (grayscale ramp + warm/cool tonal rows). */
         val DEFAULT_SWATCHES: List<Pair<String, Int>> = listOf(
             // Row 1: Grayscale ramp
             "White" to 0xFFFFFF, "Gray 90" to 0xE6E6E6, "Gray 78" to 0xC8C8C8, "Gray 65" to 0xA6A6A6,

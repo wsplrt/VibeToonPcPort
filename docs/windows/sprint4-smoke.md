@@ -6,7 +6,7 @@
 
 - **Catppuccin KDE**, MIT, Copyright (c) 2021 Catppuccin: [репозиторий](https://github.com/catppuccin/kde/tree/6606b5179cfc1e9ba5c3b6b70e15c468e2dddca2), commit `6606b5179cfc1e9ba5c3b6b70e15c468e2dddca2`, `generated/color-schemes/CatppuccinFrappeBlue.colors`, Git blob `dc48f8cf72c6d175941ed59e30cbd01fae68ccc9`. Вендированы файл и полный оригинальный MIT `LICENSE` (blob `006383b861d7a9b11ebbaf84ec679b0e3c189bac`). Это реальный upstream-файл цветовой схемы, не генерируемая нами UI-текстура.
 - **Tabler Icons**, MIT, Copyright (c) 2020–2026 Paweł Kuna: [репозиторий](https://github.com/tabler/tabler-icons/tree/61253b1946364dd4bb187b423eb43ff5b52ed8fd), commit `61253b1946364dd4bb187b423eb43ff5b52ed8fd`, `icons/outline/`: `brush`, `eraser`, `stack-2`, `eye`, `eye-off`, `device-floppy`, `arrow-back-up`, `arrow-forward-up`, `player-play`, `player-pause` (SVG). Все исходники и полный оригинальный MIT `LICENSE` (blob `3e82379dab3fe93d9ee22251949604ed63ddea39`) сохранены без модификации. Все 13 файлов проверены по Git blob со срезом upstream; SHA-256 включены в `OpenAssetsTest`.
-- Лицензии и происхождение занесены в `THIRD_PARTY_NOTICES.txt`; полная проверка прочих зависимостей и состав лицензий в поставляемом инсталляторе остаются открытыми. GPL Krita и его файлы не копировались. Breeze cursors CC-BY-3.0 по-прежнему требуют отдельного решения владельца; для текущего изменения не добавлялись.
+- Лицензии и происхождение занесены в `THIRD_PARTY_NOTICES.txt`; полная проверка прочих зависимостей и состав лицензий в поставляемом инсталляторе остаются открытыми. Исходники сторонней GPL-студии в приложение не копировались. Breeze cursors CC-BY-3.0 по-прежнему требуют отдельного решения владельца; для текущего изменения не добавлялись.
 
 ## Что сделано и границы
 

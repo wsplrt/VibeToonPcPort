@@ -1539,7 +1539,7 @@
     <string name="ui_invalid_video_size">Некорректный размер видео</string>
     <string name="ui_frame_sequence">Последовательность кадров</string>
     <string name="ui_toonsquid_projects_tsproj_can_t_be_r">Проект ToonSquid (.tsproj) не читается напрямую: экспортируйте его в ToonSquid в PSD, GIF, видео или последовательность PNG (ZIP) и импортируйте этот файл</string>
-    <string name="ui_unrecognized_format_supported_vibeto">Формат не распознан. Поддерживаются: .tsproj/.zip VibeToon, PSD, Procreate, Lottie (.json/.lottie), OpenRaster (.ora), Krita (.kra), SVG и ZIP с кадрами PNG/JPEG</string>
+    <string name="ui_unrecognized_format_supported_vibeto">Формат не распознан. Поддерживаются: .tsproj/.zip VibeToon, PSD, Procreate, Lottie (.json/.lottie), OpenRaster (.ora), KRA (.kra), SVG и ZIP с кадрами PNG/JPEG</string>
     <string name="ui_the_file_has_no_layers_with_pixels">В файле нет слоёв с пикселями</string>
     <string name="ui_shape_path_animation_is_not_imported">Анимация контуров фигур не переносится (взята первая форма)</string>
     <string name="ui_star_and_polygon_roundness_is_not_im">Скругление звёзд и многоугольников не переносится</string>
@@ -1575,8 +1575,8 @@
     <string name="ui_openraster_text_elements_are_not_imp">Текстовые элементы OpenRaster не переносятся</string>
     <string name="ui_blend_modes_replaced_with_normal">Режимы наложения заменены на Normal: {}</string>
     <string name="ui_canvas_fitted_into">Холст {}×{} вписан в {}×{}</string>
-    <string name="ui_the_krita_file_has_no_merged_image_m">В файле Krita нет сведённой картинки (mergedimage.png): сохраните его в Krita в PSD или ORA</string>
-    <string name="ui_krita_layers_are_stored_in_an_intern">Krita: слои хранятся во внутреннем формате - импортирована сведённая картинка. Для отдельных слоёв сохраните файл в Krita как PSD или ORA</string>
+    <string name="ui_the_kra_file_has_no_merged_image_m">В файле KRA нет сведённой картинки (mergedimage.png): пересохраните его в PSD или ORA</string>
+    <string name="ui_kra_layers_are_stored_in_an_intern">KRA: слои хранятся во внутреннем формате - импортирована сведённая картинка. Для отдельных слоёв пересохраните файл как PSD или ORA</string>
     <string name="ui_frames_imported_of">Импортировано кадров: {} из {}</string>
     <string name="ui_frames_of_different_sizes_stretched_">Кадры разного размера растянуты до {}×{}</string>
     <string name="ui_frames_in_file_name_order_one_projec">Кадры по порядку имён файлов, по одному кадру проекта ({} fps)</string>
@@ -1587,7 +1587,7 @@
     <string name="ui_imported_from">Импортировано из: {}</string>
     <string name="ui_not_imported_or_simplified">Не перенесено или упрощено:</string>
     <string name="ui_the_file_from_another_app_is_damaged">Файл другого приложения повреждён или в неподдерживаемой версии формата</string>
-    <string name="ui_the_file_doesn_t_look_like_a_project">Файл не похож на проект: нужен .tsproj, .zip с project.json, project.json, PSD, Procreate, Lottie, OpenRaster, Krita или SVG</string>
+    <string name="ui_the_file_doesn_t_look_like_a_project">Файл не похож на проект: нужен .tsproj, .zip с project.json, project.json, PSD, Procreate, Lottie, OpenRaster, KRA или SVG</string>
     <string name="ui_rough_animator_projects_can_t_be_rea">Проект Rough Animator не читается напрямую: экспортируйте анимацию в Rough Animator как последовательность PNG (ZIP), GIF или видео и импортируйте этот файл</string>
     <string name="ui_not_enough_gpu_memory_some_layers_ar">Не хватает памяти GPU: часть слоёв временно показана без обновления. Скройте лишние слои - показ восстановится сам</string>
     <string name="ui_the_layer_image_exceeds_the_gpu_limi">Картинка слоя больше предела GPU: слой показан без обновления. Уменьшите её размер</string>

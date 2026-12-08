@@ -398,7 +398,7 @@ internal class EditableSessionModel(
         return frames[start].layerBuffers[layerId]
     }
 
-    /** True when the layer and every ancestor folder is visible (Krita/Photoshop group visibility). */
+    /** True when the layer and every ancestor folder is visible (group visibility, like PSD editors). */
     fun isEffectivelyVisible(layerId: Int): Boolean {
         var id = layerId
         var guard = 0
@@ -495,7 +495,7 @@ internal class EditableSessionModel(
         is LayerDropTarget.Inside -> moveLayerIntoGroup(layerId, target.targetId)
     }
 
-    /** Drops a layer (with its subtree) inside [groupId] as that folder's topmost child, Krita-style. */
+    /** Drops a layer (with its subtree) inside [groupId] as that folder's topmost child. */
     fun moveLayerIntoGroup(layerId: Int, groupId: Int): Boolean {
         if (groupId < 0) return moveLayerToRoot(layerId)
         if (layerEntries.none { it.info.id == layerId }) return false
@@ -645,7 +645,7 @@ internal class EditableSessionModel(
         val before = layerEntries.toList()
         val beforeSelected = selectedLayerId
         val members = roots.toSet()
-        // Photoshop and Krita put a new group where the top-most selected layer was, so unrelated
+        // PSD-style editors put a new group where the top-most selected layer was, so unrelated
         // layers keep their place instead of being pushed above a block parked at the lowest member.
         val anchor = layerEntries.lastOrNull { it.info.id in covered }?.info?.id ?: return false
         val after = ArrayList<LayerEntry>(layerEntries.size + 1)

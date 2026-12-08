@@ -1539,7 +1539,7 @@
     <string name="ui_invalid_video_size">视频尺寸无效</string>
     <string name="ui_frame_sequence">帧序列</string>
     <string name="ui_toonsquid_projects_tsproj_can_t_be_r">无法直接读取 ToonSquid 项目（.tsproj）：请从 ToonSquid 导出为 PSD、GIF、视频或 PNG 序列（ZIP），再导入该文件</string>
-    <string name="ui_unrecognized_format_supported_vibeto">无法识别的格式。支持：VibeToon .tsproj/.zip、PSD、Procreate、Lottie（.json/.lottie）、OpenRaster（.ora）、Krita（.kra）、SVG 以及含 PNG/JPEG 帧的 ZIP</string>
+    <string name="ui_unrecognized_format_supported_vibeto">无法识别的格式。支持：VibeToon .tsproj/.zip、PSD、Procreate、Lottie（.json/.lottie）、OpenRaster（.ora）、KRA（.kra）、SVG 以及含 PNG/JPEG 帧的 ZIP</string>
     <string name="ui_the_file_has_no_layers_with_pixels">文件中没有含像素的图层</string>
     <string name="ui_shape_path_animation_is_not_imported">未导入形状路径动画（使用第一个形状）</string>
     <string name="ui_star_and_polygon_roundness_is_not_im">未导入星形和多边形的圆角</string>
@@ -1575,8 +1575,8 @@
     <string name="ui_openraster_text_elements_are_not_imp">未导入 OpenRaster 文本元素</string>
     <string name="ui_blend_modes_replaced_with_normal">混合模式已替换为正常：{}</string>
     <string name="ui_canvas_fitted_into">画布 {}×{} 已适配为 {}×{}</string>
-    <string name="ui_the_krita_file_has_no_merged_image_m">Krita 文件没有合并图像（mergedimage.png）：请在 Krita 中另存为 PSD 或 ORA</string>
-    <string name="ui_krita_layers_are_stored_in_an_intern">Krita：图层以内部格式存储 - 已导入合并图像。需要分层时，请在 Krita 中另存为 PSD 或 ORA</string>
+    <string name="ui_the_kra_file_has_no_merged_image_m">KRA 文件没有合并图像（mergedimage.png）：请另存为 PSD 或 ORA</string>
+    <string name="ui_kra_layers_are_stored_in_an_intern">KRA：图层以内部格式存储 - 已导入合并图像。需要分层时，请另存为 PSD 或 ORA</string>
     <string name="ui_frames_imported_of">已导入帧：{} / {}</string>
     <string name="ui_frames_of_different_sizes_stretched_">不同尺寸的帧已拉伸为 {}×{}</string>
     <string name="ui_frames_in_file_name_order_one_projec">按文件名顺序排列帧，每个占一个项目帧（{} fps）</string>
@@ -1587,7 +1587,7 @@
     <string name="ui_imported_from">导入来源：{}</string>
     <string name="ui_not_imported_or_simplified">未导入或已简化：</string>
     <string name="ui_the_file_from_another_app_is_damaged">来自其他应用的文件已损坏或使用了不受支持的格式版本</string>
-    <string name="ui_the_file_doesn_t_look_like_a_project">该文件看起来不是项目：请使用 .tsproj、带 project.json 的 .zip、project.json、PSD、Procreate、Lottie、OpenRaster、Krita 或 SVG</string>
+    <string name="ui_the_file_doesn_t_look_like_a_project">该文件看起来不是项目：请使用 .tsproj、带 project.json 的 .zip、project.json、PSD、Procreate、Lottie、OpenRaster、KRA 或 SVG</string>
     <string name="ui_rough_animator_projects_can_t_be_rea">无法直接读取 Rough Animator 项目：请从 Rough Animator 导出为 PNG 序列（ZIP）、GIF 或视频，再导入该文件</string>
     <string name="ui_not_enough_gpu_memory_some_layers_ar">GPU 内存不足：部分图层暂时不更新显示。隐藏不需要的图层 - 显示会自行恢复</string>
     <string name="ui_the_layer_image_exceeds_the_gpu_limi">图层图像超出 GPU 限制：图层不更新显示。请减小其尺寸</string>
