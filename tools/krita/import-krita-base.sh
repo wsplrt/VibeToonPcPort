@@ -191,6 +191,9 @@ log "переименовываю метаданные приложения (des
 for f in krita/org.kde.krita.desktop krita/org.kde.krita.appdata.xml; do
     [ -f "$f" ] || continue
     run sed -i 's/Krita/VibeToon/g; s/krita/vibetoon/g; s/org\.kde\.vibetoon/org.vibetoon.vibetoon/g' "$f"
+    # локализованные названия Krita (Name[ar]=كريتا и т.п.) не переводимы заменой символов — убрать
+    run sed -i -E '/^(Name|GenericName|Comment)\[[a-zA-Z_@-]+\]=/d' "$f"
+    run sed -i -E 's#<(name|summary)[^>]*xml:lang="[^"]*"[^>]*>[^<]*</(name|summary)>##g' "$f"
 done
 if [ -f krita/org.kde.krita.desktop ]; then
     run mv krita/org.kde.krita.desktop krita/org.vibetoon.vibetoon.desktop
@@ -206,7 +209,7 @@ for f in packaging/windows/installer/installer_krita.nsi \
     [ -f "$f" ] || continue
     run sed -i 's/Krita/VibeToon/g; s/KRITA/VIBETOON/g; s/krita/vibetoon/g' "$f"
 done
-[ -f CMakeLists.txt ] && run sed -i '0,/project(Krita/s//project(VibeToon/' CMakeLists.txt
+[ -f CMakeLists.txt ] && run sed -i -E '0,/^project\((krita|Krita) /s//project(VibeToon /' CMakeLists.txt
 
 # ---------------------------------------------------------------- 11. проверки
 log "проверяю результат"
