@@ -47,7 +47,7 @@ PROTECT_PATTERNS = [
     r"application/x-krita[a-z-]*",
     r"\.kra\b",
     r"docs\.krita\.org[^\s\"'<>)]*",
-    r"(?:www\.)?krita\.org[^\s\"'<>)]*",
+    r"(?:www\.)?(?:docs\.|fund\.)?krita\.org/[^\s\"'<>)]*",
     r"KritaFAQ",
     r"krita_default[A-Za-z0-9_]*",
     r"krita_defaultpresets",
@@ -134,7 +134,10 @@ def rewrite_free_text(text: str) -> str:
     out = []
     for line in text.splitlines(keepends=True):
         if COPYRIGHT_LINE.search(line):
-            out.append(line)
+            # attribution text stays, but macro *names* on such lines must follow the shared
+            # KRITA_ -> VIBETOON_ rename, otherwise `#define` and use diverge and the
+            # Windows resource compiler sees an undefined identifier
+            out.append(rename_upper_prefix(line))
             continue
         protected, saved = protect(line)
         out.append(restore(brand_substitutions(protected), saved))
@@ -358,6 +361,10 @@ FIXUPS = [
             ),
             (
                 'VALUE "LegalCopyright", VIBETOON_FOUNDATION_STR',
+                'VALUE "LegalCopyright", "GNU GPL v3; based on Krita (Krita Foundation, KDE e.V.)"',
+            ),
+            (
+                'VALUE "LegalCopyright", KRITA_FOUNDATION_STR',
                 'VALUE "LegalCopyright", "GNU GPL v3; based on Krita (Krita Foundation, KDE e.V.)"',
             ),
         ],
