@@ -193,6 +193,11 @@ jobs:
               Where-Object { $_.Line -notmatch '^##\s' -and $_.Line -notmatch 'PATH=' } | Select-Object -First 60 |
               ForEach-Object { $r += $_.Line.Trim() }
           }
+          $r += "==> workspace root entries"
+          Get-ChildItem $env:GITHUB_WORKSPACE -Force -Name | ForEach-Object { $r += $_ }
+          $r += "==> run-ci-build.py --help"
+          & "$env:BUILD_ROOT\venv\Scripts\python.exe" -u "$env:BUILD_ROOT\krita-deps-management\ci-utilities\run-ci-build.py" --help *>&1 |
+            ForEach-Object { $r += "$_" }
           $r += "==> setup-env.py source (whole file)"
           Get-Content "$env:BUILD_ROOT\krita-deps-management\tools\setup-env.py" | ForEach-Object { $r += $_ }
           $r | Out-File -Encoding utf8 $rep
@@ -242,9 +247,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $parts = @()
-          foreach ($name in @('toolchain','deps','deps-report','import','configure','build')) {
+          foreach ($name in @('toolchain','deps-report','import','configure','build')) {
             $p = "$env:RUNNER_TEMP\$name.log"
-            if (Test-Path $p) { $parts += "### $name.log (tail)`n" + '```text' + "`n" + ((Get-Content $p -Tail 70) -join "`n") + "`n" + '```' }
+            if (-not (Test-Path $p)) { continue }
+            $lines = Get-Content $p
+            $head = ($lines | Select-Object -First 45) -join "`n"
+            $tail = ($lines | Select-Object -Last 45) -join "`n"
+            $parts += "### $name.log (head)`n" + '```text' + "`n" + $head + "`n" + '```'
+            $parts += "### $name.log (tail)`n" + '```text' + "`n" + $tail + "`n" + '```'
           }
           if (-not $parts) { $parts += "No logs were produced before the failure." }
           $body = "CI run $env:GITHUB_RUN_ID (conclusion may be success) on $env:GITHUB_SHA.`n`n" + ($parts -join "`n`n")
