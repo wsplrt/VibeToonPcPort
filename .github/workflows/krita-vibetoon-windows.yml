@@ -81,9 +81,15 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          git status --porcelain | head -20 | tee -a import.log || true
-          git ls-files --eol | awk '$2 != "w/lf" && $2 != "w/-text" && $2 != "w/none" {print}' | head -10 | tee -a import.log || true
-          bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes 2>&1 | tee -a import.log
+          # Logs live OUTSIDE the worktree: an untracked file in the repo root would make the
+          # importer's own "worktree must be clean" gate fail before it does anything.
+          LOG="${RUNNER_TEMP}/import.log"
+          : > "$LOG"
+          { git status --porcelain | head -20
+            git ls-files --eol | awk '$2 != "w/lf" && $2 != "w/-text" && $2 != "w/none" {print}' | head -10
+          } >> "$LOG" 2>&1 || true
+          bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes 2>&1 | tee -a "$LOG"
+          echo "import log: $LOG"
 
       - name: Rebrand gate
         shell: bash
@@ -100,10 +106,10 @@ jobs:
       - name: Build VibeToon (Craft + CMake + Ninja + MSVC)
         shell: pwsh
         run: |
-          ./tools/krita/build-windows.ps1 -CraftRoot C:\CraftRoot *>&1 | Tee-Object -FilePath build.log
+          ./tools/krita/build-windows.ps1 -CraftRoot C:\CraftRoot *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\build.log"
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $tail = (Get-Content build.log -Tail 60) -join "`n"
+            $tail = (Get-Content "$env:RUNNER_TEMP\build.log" -Tail 60) -join "`n"
             $body = "Build failed (exit $code). Last 60 log lines:`n`n``````text`n$tail`n``````"
             New-Item -ItemType File -Force diagnostics.txt | Out-Null
             $body | Out-File -Encoding utf8 diagnostics.txt
@@ -118,8 +124,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $parts = @()
-          if (Test-Path import.log) { $parts += "### import.log (tail)`n``````text`n" + ((Get-Content import.log -Tail 40) -join "`n") + "`n``````" }
-          if (Test-Path build.log)  { $parts += "### build.log (tail)`n``````text`n" + ((Get-Content build.log -Tail 60) -join "`n") + "`n``````" }
+          if (Test-Path "$env:RUNNER_TEMP/import.log") { $parts += "### import.log (tail)`n``````text`n" + ((Get-Content "$env:RUNNER_TEMP/import.log" -Tail 40) -join "`n") + "`n``````" }
+          if (Test-Path "$env:RUNNER_TEMP/build.log")  { $parts += "### build.log (tail)`n``````text`n" + ((Get-Content "$env:RUNNER_TEMP/build.log" -Tail 60) -join "`n") + "`n``````" }
           if (-not $parts) { $parts += "No logs were produced before the failure." }
           $body = "CI run $env:GITHUB_RUN_ID failed on $env:GITHUB_SHA.`n`n" + ($parts -join "`n`n")
           $body | Out-File -Encoding utf8 comment.md
