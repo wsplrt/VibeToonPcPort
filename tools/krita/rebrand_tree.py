@@ -111,6 +111,26 @@ FILE_RENAMES = [
         "cmake/modules/VibeToonAddBrokenUnitTest.cmake",
     ),
     ("cmake/modules/KritaTestSuite.cmake", "cmake/modules/VibeToonTestSuite.cmake"),
+    # Sources and data files whose *file names* carry the old name: their references in
+    # CMakeLists (and #include lines) are rewritten by the text pass, so the files on disk
+    # must follow, otherwise CMake Generate fails with "Cannot find source file".
+    ("libs/image/krita_utils.cpp", "libs/image/vibetoon_utils.cpp"),
+    ("libs/libkis/Krita.cpp", "libs/libkis/VibeToon.cpp"),
+    ("libs/ui/KisMLTProducerKrita.cpp", "libs/ui/KisMLTProducerVibeToon.cpp"),
+    ("libs/version/KritaVersionWrapper.cpp", "libs/version/VibeToonVersionWrapper.cpp"),
+    ("plugins/extensions/buginfo/DlgKritaLog.cpp", "plugins/extensions/buginfo/DlgVibeToonLog.cpp"),
+    ("plugins/paintops/libpaintop/KisKritaSensorPack.cpp", "plugins/paintops/libpaintop/KisVibeToonSensorPack.cpp"),
+    ("plugins/qt/designer/KritaDesignerPluginCollection.cpp", "plugins/qt/designer/VibeToonDesignerPluginCollection.cpp"),
+    ("sdk/tests/KritaTransformMaskStubs.cpp", "sdk/tests/VibeToonTransformMaskStubs.cpp"),
+    ("libs/libkis/tests/TestKrita.cpp", "libs/libkis/tests/TestVibeToon.cpp"),
+    ("pics/krita.png", "pics/vibetoon.png"),
+    ("plugins/assistants/Assistants/krita_tool_assistant.png", "plugins/assistants/Assistants/vibetoon_tool_assistant.png"),
+    ("krita/data/themes/KritaBlender.colors", "krita/data/themes/VibeToonBlender.colors"),
+    ("krita/data/themes/KritaBright.colors", "krita/data/themes/VibeToonBright.colors"),
+    ("krita/data/themes/KritaDark.colors", "krita/data/themes/VibeToonDark.colors"),
+    ("krita/data/themes/KritaDarkOrange.colors", "krita/data/themes/VibeToonDarkOrange.colors"),
+    ("krita/data/themes/KritaDarker.colors", "krita/data/themes/VibeToonDarker.colors"),
+    ("krita/data/themes/KritaNeutral.colors", "krita/data/themes/VibeToonNeutral.colors"),
 ]
 
 
