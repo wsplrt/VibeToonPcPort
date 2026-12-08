@@ -108,7 +108,7 @@ cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 log "клонирую $REPO_URL ($TAG, depth 1) → $SRC"
 run git clone --depth 1 --branch "$TAG" "$REPO_URL" "$SRC"
-if [ -n "$(find "$SRC" -mindepth 2 -name .git -print -quit)" ]; then
+if [ "$DRY_RUN" = 0 ] && [ -n "$(find "$SRC" -mindepth 2 -name .git -print -quit)" ]; then
     die "внутри клона найден вложенный .git — останов"
 fi
 
@@ -158,7 +158,9 @@ fi
 # ---------------------------------------------------------------- 7. иконки VibeToon
 log "заменяю иконки приложения на VibeToon"
 BRAND_DIR="krita/pics/branding/default"
-[ -d "$BRAND_DIR" ] || die "не найден $BRAND_DIR (изменилась структура Krita?)"
+if [ "$DRY_RUN" = 0 ] && [ ! -d "$BRAND_DIR" ]; then
+    die "не найден $BRAND_DIR (изменилась структура Krita?)"
+fi
 run bash -c 'rm -f "'"$BRAND_DIR"'"/[0-9]*-apps-krita.png "'"$BRAND_DIR"'"/krita.ico "'"$BRAND_DIR"'"/sc-apps-krita.svgz'
 run cp vibetoon-branding/icons/krita-branding-default/*.png "$BRAND_DIR"/
 run cp vibetoon-branding/icons/sc-apps-vibetoon.svgz "$BRAND_DIR"/
@@ -184,7 +186,7 @@ fi
 # ---------------------------------------------------------------- 9. splash без Kiki
 log "убираю Kiki из splash-экрана"
 SPLASH="krita/data/splash"
-if [ -d "$SPLASH" ]; then
+if [ "$DRY_RUN" = 1 ] || [ -d "$SPLASH" ]; then
     run bash -c 'rm -f "'"$SPLASH"'"/electrichearts_*kiki_* "'"$SPLASH"'"/corpo1.jpg "'"$SPLASH"'"/banner.svg'
     run cp vibetoon-branding/splash/vibetoon_splash_banner.svg "$SPLASH"/
     for f in "$SPLASH"/*.qrc; do
@@ -206,7 +208,7 @@ fi
 log "переписываю метаданные AppStream"
 AD="krita/org.vibetoon.vibetoon.appdata.xml"
 [ -f "$AD" ] || AD="krita/org.kde.krita.appdata.xml"
-if [ -f "$AD" ]; then
+if [ "$DRY_RUN" = 1 ] || [ -f "$AD" ]; then
     run "$PYTHON" tools/krita/rewrite_appdata.py "$AD"
 fi
 
