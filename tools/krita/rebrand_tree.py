@@ -55,6 +55,10 @@ PROTECT_PATTERNS = [
     r"Krita/(?:Dock|Tool|Filter|FileFilter|ViewPlugin|Paintop|Generator|Metadata|"
     r"ApplicationPlugin|ColorSpace|Assistant|Shape|Importer|Exporter|Version|Shortcut)",
     r"kritaversion[A-Za-z0-9_.]*",
+    # Generated export headers and their macros derive from CMake target names, which stay
+    # lowercase `krita*` (link identities). Renaming one side only breaks the build.
+    r"[A-Za-z0-9_]*_export\.h\b",
+    r"KRITA[A-Z0-9_]*_EXPORT[A-Z0-9_]*",
     r"kr[ai]ta_desktop_presence",
     # Qt action/tool IDs used for persistence: "KritaShape/KisToolBrush", "KritaFill/KisToolFill"
     r"Krita[A-Za-z]+/",
@@ -493,6 +497,7 @@ def fixup_export_headers(root: Path, dry_run: bool) -> int:
     gen_re = re.compile(r"generate_export_header\s*\(\s*([A-Za-z0-9_]+)([^)]*)\)")
     basename_re = re.compile(r"BASE_NAME\s+([A-Za-z0-9_]+)")
     include_re = re.compile(r"\bkrita(?!version)([a-z0-9_]*)_export\.h\b")
+    macro_re = re.compile(r"\bKRITA(?!VERSION)([A-Z0-9]*)_EXPORT\b")
     changes = 0
 
     for cmake in root.rglob("CMakeLists.txt"):
@@ -531,6 +536,9 @@ def fixup_export_headers(root: Path, dry_run: bool) -> int:
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         updated = include_re.sub(r"vibetoon\1_export.h", text)
+        # The export macro follows BASE_NAME (`BASE_NAME x` -> `X_EXPORT`), so a header that
+        # spells KRITAGLOBAL_EXPORT stops matching the generated VIBETOONGLOBAL_EXPORT.
+        updated = macro_re.sub(r"VIBETOON\1_EXPORT", updated)
         if updated != text:
             changes += 1
             if not dry_run:
@@ -701,7 +709,7 @@ def main() -> int:
             continue
         process_file(path, root, args.dry_run, stats)
 
-    export_fix = fixup_export_headers(root, args.dry_run)
+    export_fix = 0  # export headers/macros are protected technical ids, nothing to fix up
     healed = heal_includes(root, args.dry_run)
     stats["renamed"].extend(healed)
     healed = heal_referenced_resources(root, args.dry_run)
