@@ -194,6 +194,9 @@ def check_files(root: Path, problems: list[str]) -> None:
     if (root / "krita/vibetoon5.xmlgui").exists() or (root / "krita/data/vibetoonrc").exists():
         pass
     for path in walk(root):
+        rel = path.relative_to(root)
+        if rel.parts[0] in {"tools", "docs", "standalone", "vibetoon-branding"}:
+            continue  # our own tooling/docs legitimately mention the phrase it checks for
         if path.name.endswith(".ui"):
             continue
         try:
