@@ -298,6 +298,11 @@ def rewrite_cmake(text: str, allow_target_rename: bool = True) -> str:
         protected = re.sub(*CMAKE_LIB_VERSION_RULE, protected)
         protected = protected.replace("KRITA_", "VIBETOON_")
         protected = protected.replace("Krita", "VibeToon")
+        # CMake commands are lower case at the call site but upper case in their
+        # definition (`macro(KRITA_ADD_BROKEN_UNIT_TEST)` <- `krita_add_broken_unit_test(`).
+        # Renaming only the definition leaves every call site undefined, so both halves of
+        # that pair must move together.
+        protected = re.sub(r"\bkrita_", "vibetoon_", protected)
         out.append(restore(protected, saved))
     return "".join(out)
 

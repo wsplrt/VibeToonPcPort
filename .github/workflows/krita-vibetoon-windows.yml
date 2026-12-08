@@ -247,9 +247,16 @@ jobs:
           # Production-shaped build: upstream's release job builds with -DBUILD_TESTING=OFF as well.
           $yml = Get-Content "$env:GITHUB_WORKSPACE\.kde-ci.yml" -Raw
           if ($yml -notmatch 'BUILD_TESTING') {
-            $yml = $yml -replace '(cmake-options:\s*[\x27"])(.*?)([\x27"])', '$1$2 -DBUILD_TESTING=OFF$3'
+            foreach ($marker in @("cmake-options: '", 'cmake-options: "')) {
+              $i = $yml.IndexOf($marker)
+              if ($i -ge 0) {
+                $yml = $yml.Insert($i + $marker.Length, '-DBUILD_TESTING=OFF ')
+                break
+              }
+            }
             Set-Content -Path "$env:GITHUB_WORKSPACE\.kde-ci.yml" -Value $yml -NoNewline
           }
+          Write-Host ("BUILD_TESTING in .kde-ci.yml: " + ($yml -match 'BUILD_TESTING'))
           Write-Host "==> .kde-ci.yml"
           Get-Content "$env:GITHUB_WORKSPACE\.kde-ci.yml" | Tee-Object -Append -FilePath "$env:RUNNER_TEMP\dryrun.log"
 
@@ -269,6 +276,49 @@ jobs:
             Get-ChildItem "$env:GITHUB_WORKSPACE\_install\bin" -Filter '*.exe' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "exe: $($_.Name)" }
           }
           if ($code -ne 0) { throw "build failed with exit code $code" }
+
+      - name: Package portable archive
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $install = "$env:GITHUB_WORKSPACE\_install"
+          $bin = Join-Path $install 'bin'
+          Write-Host "==> bin content"
+          Get-ChildItem $bin -Filter 'vibetoon*' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.Name }
+          $exe = Join-Path $bin 'vibetoon.exe'
+          if (-not (Test-Path $exe)) { throw "vibetoon.exe not found in $bin" }
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Host "exe: $((Get-Item $exe).Length) bytes, FileDescription='$($vi.FileDescription)', ProductName='$($vi.ProductName)', FileVersion='$($vi.FileVersion)'"
+
+          $stage = "$env:RUNNER_TEMP\VibeToon-windows-x64"
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item (Join-Path $install '*') $stage -Recurse -Force
+          # Qt looks for plugins relative to the application directory; the CI prefix keeps them one level up.
+          @"
+          [Paths]
+          Prefix=..
+          Plugins=plugins
+          Libraries=lib
+          "@ | Set-Content -Path (Join-Path $stage 'bin\qt.conf') -Encoding ascii
+
+          $zipPath = "$env:GITHUB_WORKSPACE\VibeToon-windows-x64.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path $stage -DestinationPath $zipPath -CompressionLevel Optimal
+          $hash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
+          Write-Host "ARCHIVE: $zipPath"
+          Write-Host "SIZE: $((Get-Item $zipPath).Length)"
+          Write-Host "SHA256: $hash"
+          "ARCHIVE_META=$((Get-Item $zipPath).Length) bytes sha256 $hash" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload archive
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibeToon-krita-base-windows-x64
+          path: ${{ github.workspace }}/VibeToon-windows-x64.zip
+          retention-days: 30
 
       - name: Save deps/ccache cache
         if: always()
