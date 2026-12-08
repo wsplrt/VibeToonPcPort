@@ -105,7 +105,11 @@ function Find-First([string[]]$Candidates) {
     return $null
 }
 
-if (-not $IsWindows -and $PSVersionTable.PSVersion.Major -ge 6 -and -not ($env:OS -like '*Windows*')) {
+# $IsWindows exists only in PowerShell 6+; reading it under Set-StrictMode in Windows
+# PowerShell 5.1 throws, so probe it defensively.
+$isWindowsHost = [bool](Get-Variable -Name IsWindows -ValueOnly -ErrorAction SilentlyContinue)
+if (-not $isWindowsHost -and ($env:OS -like '*Windows*')) { $isWindowsHost = $true }
+if (-not $isWindowsHost) {
     throw 'build-windows.ps1 must run on Windows (Git Bash/WSL cannot build the MSVC target).'
 }
 
