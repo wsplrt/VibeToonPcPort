@@ -173,15 +173,24 @@ jobs:
           Write-Host "==> generated env scripts"
           Get-ChildItem $env:BUILD_ROOT -Filter '*env*' -File -ErrorAction SilentlyContinue |
             ForEach-Object { Write-Host "--- $($_.Name) ---"; Get-Content $_.FullName | Select-Object -First 45 }
-          Write-Host "==> prefix sizes"
-          foreach ($d in @('usr','_install','install','deps','krita-deps-install')) {
-            if (Test-Path "$env:BUILD_ROOT\$d") {
-              $sz = (Get-ChildItem "$env:BUILD_ROOT\$d" -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-              Write-Host "$d = $([math]::Round($sz/1MB,1)) MB"
+          Write-Host "==> interesting lines of the deps log"
+          if (Test-Path $log) {
+            Select-String -Path $log -Pattern 'download|install|package|error|fetched|extract|prefix' |
+              Where-Object { $_.Line -notmatch '^##' } | Select-Object -First 40 |
+              ForEach-Object { Write-Host $_.Line.Trim() }
+          }
+          Write-Host "==> top-level dirs with size"
+          foreach ($root in @($env:BUILD_ROOT, $env:GITHUB_WORKSPACE)) {
+            Get-ChildItem $root -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+              $sz = (Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+              if ($sz -gt 5MB) { Write-Host ("{0} = {1} MB" -f $_.FullName, [math]::Round($sz/1MB,1)) }
             }
           }
-          Get-ChildItem $env:BUILD_ROOT -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'bin\qmake.exe') } |
-            ForEach-Object { Write-Host "Qt prefix with qmake: $($_.FullName)" }
+          Write-Host "==> qmake / env scripts found"
+          Get-ChildItem $env:BUILD_ROOT, $env:GITHUB_WORKSPACE -Filter 'qmake.exe' -Recurse -Depth 5 -ErrorAction SilentlyContinue |
+            Select-Object -First 5 | ForEach-Object { Write-Host "qmake: $($_.FullName)" }
+          Get-ChildItem $env:BUILD_ROOT, $env:GITHUB_WORKSPACE -Filter '*env*.bat' -Recurse -Depth 5 -ErrorAction SilentlyContinue |
+            Select-Object -First 10 | ForEach-Object { Write-Host "envscript: $($_.FullName)" }
           exit $code
 
       # ------------------------------------------------------------------ configure + build
@@ -189,12 +198,13 @@ jobs:
         shell: pwsh
         run: |
           $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
-          $env:CC = "$llvm\x86_64-w64-mingw32\bin\x86_64-w64-mingw32-clang.exe"
-          $env:CXX = "$llvm\x86_64-w64-mingw32\bin\x86_64-w64-mingw32-clang++.exe"
+          $env:CC = "$llvm\bin\x86_64-w64-mingw32-clang.exe"
+          $env:CXX = "$llvm\bin\x86_64-w64-mingw32-clang++.exe"
           $env:PATH = "$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
           Write-Host "CC=$env:CC"
 
-          $envBat = Get-ChildItem $env:BUILD_ROOT -Filter 'base-env.bat' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          Get-ChildItem "$llvm\bin" -Filter '*clang*' | Select-Object -First 8 | ForEach-Object { Write-Host "tc: $($_.Name)" }
+          $envBat = Get-ChildItem $env:BUILD_ROOT, $env:GITHUB_WORKSPACE -Filter 'base-env.bat' -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Select-Object -First 1
           Write-Host "env script: $($envBat.FullName)"
           $cmakeArgs = '-S . -B C:\krita-build\build -G Ninja ' +
                        '-DCMAKE_BUILD_TYPE=RelWithDebInfo ' +
@@ -210,7 +220,7 @@ jobs:
         run: |
           $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
           $env:PATH = "$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
-          $envBat = Get-ChildItem $env:BUILD_ROOT -Filter 'base-env.bat' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          $envBat = Get-ChildItem $env:BUILD_ROOT, $env:GITHUB_WORKSPACE -Filter 'base-env.bat' -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Select-Object -First 1
           $cmd = if ($envBat) { "call `"$($envBat.FullName)`" && cmake --build C:\krita-build\build" } else { "cmake --build C:\krita-build\build" }
           cmd.exe /c $cmd *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\build.log"
           if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
