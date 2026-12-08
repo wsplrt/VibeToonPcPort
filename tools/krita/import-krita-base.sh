@@ -215,34 +215,12 @@ if [ -f krita/org.kde.krita.desktop ]; then
     run sed -i -E '/^(Name|GenericName|Comment)\[[a-zA-Z_@-]+\]=/d' krita/org.vibetoon.vibetoon.desktop
 fi
 
-# AppStream: id, человекочитаемые name/summary, реальные авторы форка, наши ссылки.
-# Скриншоты и переводы относятся к Krita — их нужно убрать, иначе метаданные врут о продукте.
+# AppStream: структурная перезапись отдельным скриптом (regex-удаление диапазонов
+# ломало XML — проверено), см. tools/krita/rewrite_appdata.py.
 if [ -f krita/org.kde.krita.appdata.xml ]; then
     run mv krita/org.kde.krita.appdata.xml krita/org.vibetoon.vibetoon.appdata.xml
     AD="krita/org.vibetoon.vibetoon.appdata.xml"
-    run sed -i -E \
-        -e 's#<id>org\.kde\.krita</id>#<id>org.vibetoon.vibetoon</id>#' \
-        -e 's#<launchable type="desktop-id">org\.kde\.krita\.desktop</launchable>#<launchable type="desktop-id">org.vibetoon.vibetoon.desktop</launchable>#' \
-        -e 's#<developer_name>Krita Foundation</developer_name>#<developer_name>Vladimir Meshcheryakov (wsplrt), Kvas</developer_name>#' \
-        -e 's#<name>Krita</name>#<name>VibeToon</name>#' \
-        -e 's#<summary>Krita([^<]*)</summary>#<summary>VibeToon\1</summary>#' \
-        -e 's#<url type="homepage">[^<]*</url>#<url type="homepage">https://github.com/wsplrt/VibeToonPcPort</url>#' \
-        -e 's#<url type="bugtracker">[^<]*</url>#<url type="bugtracker">https://github.com/wsplrt/VibeToonPcPort/issues</url>#' \
-        -e '/<url type="donation">/d' \
-        -e '/<update_contact>/d' \
-        "$AD"
-    # переводы, скриншоты и подписи Krita
-    run sed -i -E '/xml:lang=/d' "$AD"
-    run sed -i -E '/<screenshots>/,/<\/screenshots>/d' "$AD"
-    run sed -i -E '/<screenshot[ >]/,/<\/screenshot>/d' "$AD"
-    run sed -i -E '/<caption>/,/<\/caption>/d' "$AD"
-    run sed -i -E '/<(image|video)[ >]/d' "$AD"
-    # KDE-принадлежность и ссылки на магазины Krita к форку не относятся
-    run sed -i -E '/<project_group>/,/<\/project_group>/d' "$AD"
-    run sed -i -E '/<custom>/,/<\/custom>/d' "$AD"
-    run sed -i -E 's#<id>org\.kde\.VibeToon\.desktop</id>#<id>org.vibetoon.vibetoon.desktop</id>#' "$AD"
-    # текст описания: бренд заменить, но не в ссылках на документацию апстрима
-    run sed -i -E '/krita\.org/!s/Krita/VibeToon/g; /krita\.org/!s/krita/VibeToon/g' "$AD"
+    run python3 tools/krita/rewrite_appdata.py "$AD"
 fi
 
 # Windows: установщик NSIS и MSIX.
