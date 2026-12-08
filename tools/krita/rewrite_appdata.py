@@ -85,7 +85,10 @@ def rewrite(path: str) -> None:
         elif kind == "donation":
             drop(root, el)
 
+    # текст: бренд Krita → VibeToon, но не внутри <url> (docs.krita.org — документация апстрима)
     for el in root.iter():
+        if el.tag == "url":
+            continue
         if el.text and "Krita" in el.text:
             el.text = el.text.replace("Krita", "VibeToon")
         if el.tail and "Krita" in el.tail:
