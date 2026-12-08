@@ -234,7 +234,21 @@ jobs:
           $env:PYTHONUTF8 = '1'
           New-Item -ItemType Directory -Force -Path $env:KDECI_CACHE_PATH, $env:KDECI_CC_CACHE | Out-Null
           Push-Location $env:GITHUB_WORKSPACE
-          & $py -u $runner --project krita --branch $env:DEPS_BRANCH --platform Windows --skip-publishing *>&1 |
+
+          # .kde-ci.yml must be generated for the Windows/Qt5/Shared platform (same recipe as
+          # upstream .gitlab-ci.yml); with a bare "Windows" platform the dependency list is empty.
+          $seed = "$env:BUILD_ROOT\krita-deps-management\latest\krita-deps.yml"
+          & $py -u "$env:BUILD_ROOT\krita-deps-management\tools\replace-branch-in-seed-file.py" $seed -p -o "$env:GITHUB_WORKSPACE\branch-corrected-deps.yml" -d master *>&1 |
+            Tee-Object -FilePath "$env:RUNNER_TEMP\dryrun.log"
+          & $py -u "$env:BUILD_ROOT\krita-deps-management\tools\generate-deps-file.py" -s "$env:GITHUB_WORKSPACE\branch-corrected-deps.yml" -o "$env:GITHUB_WORKSPACE\.kde-ci.yml" *>&1 |
+            Tee-Object -Append -FilePath "$env:RUNNER_TEMP\dryrun.log"
+          Write-Host "==> .kde-ci.yml"
+          Get-Content "$env:GITHUB_WORKSPACE\.kde-ci.yml" | Tee-Object -Append -FilePath "$env:RUNNER_TEMP\dryrun.log"
+
+          & $py -u $runner --project krita --branch $env:DEPS_BRANCH --platform 'Windows/Qt5/Shared' --skip-publishing --dry-run *>&1 |
+            Tee-Object -Append -FilePath "$env:RUNNER_TEMP\dryrun.log"
+
+          & $py -u $runner --project krita --branch $env:DEPS_BRANCH --platform 'Windows/Qt5/Shared' --skip-publishing *>&1 |
             Tee-Object -FilePath "$env:RUNNER_TEMP\build.log"
           $code = $LASTEXITCODE
           Pop-Location
@@ -266,12 +280,14 @@ jobs:
           $parts = @()
           $facts = "$env:RUNNER_TEMP\deps-facts.log"
           if (Test-Path $facts) { $parts += "### deps-facts.log`n" + '```text' + "`n" + (Get-Content $facts -Raw) + "`n" + '```' }
-          foreach ($name in @('toolchain','import','build')) {
+          $dr = "$env:RUNNER_TEMP\dryrun.log"
+          if (Test-Path $dr) { $parts += "### dryrun.log`n" + '```text' + "`n" + ((Get-Content $dr | Select-Object -First 200) -join "`n") + "`n" + '```' }
+          foreach ($name in @('toolchain','build')) {
             $p = "$env:RUNNER_TEMP\$name.log"
             if (-not (Test-Path $p)) { continue }
             $lines = Get-Content $p
-            $parts += "### $name.log (head)`n" + '```text' + "`n" + (($lines | Select-Object -First 30) -join "`n") + "`n" + '```'
-            $parts += "### $name.log (tail)`n" + '```text' + "`n" + (($lines | Select-Object -Last 60) -join "`n") + "`n" + '```'
+            $parts += "### $name.log (head)`n" + '```text' + "`n" + (($lines | Select-Object -First 100) -join "`n") + "`n" + '```'
+            $parts += "### $name.log (tail)`n" + '```text' + "`n" + (($lines | Select-Object -Last 100) -join "`n") + "`n" + '```'
           }
           if (-not $parts) { $parts += "No logs were produced before the failure." }
           $body = "CI run $env:GITHUB_RUN_ID (conclusion may be success) on $env:GITHUB_SHA.`n`n" + ($parts -join "`n`n")
