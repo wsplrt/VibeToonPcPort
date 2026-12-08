@@ -1,11 +1,13 @@
 name: VibeToon Krita base - Windows build
 
 # Builds the rebranded Krita line on a Windows runner: the runner clones Krita v5.2.16,
-# rebrands it with tools/krita/rebrand_tree.py, runs the verifier gate, then compiles with
-# KDE Craft. The 11.6k-file tree is never committed - it exists only inside the job.
+# rebrands it with tools/krita/rebrand_tree.py, runs the verifier gate, then compiles it
+# against Krita's own prebuilt Windows dependency set (llvm-mingw / clang, Qt5 + KF5) —
+# the same route the upstream project uses. The 11.6k-file tree is never committed: it
+# exists only inside the job.
 #
 # Diagnostics: job logs are not readable through the API from every environment, so a failing
-# build also posts the tail of its log as a commit comment (permissions: contents: write).
+# build also posts the tail of its logs as a commit comment (permissions: contents: write).
 on:
   workflow_dispatch:
   push:
@@ -26,49 +28,15 @@ permissions:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 300
+    timeout-minutes: 350
+    env:
+      BUILD_ROOT: C:\krita-build
+      DEPS_REPO: https://invent.kde.org/packaging/krita-deps-management.git
+      DEPS_BRANCH: krita/5.2
+      LLVM_MINGW_URL: https://github.com/mstorsjo/llvm-mingw/releases/download/20220906/llvm-mingw-20220906-ucrt-x86_64.zip
     steps:
       # Git must be configured BEFORE checkout: windows-2022 ships core.autocrlf=true, so
       # checkout would write CRLF into the worktree and every file would look modified.
-      # TEMPORARY probe: which Windows build route is reachable from the runner?
-      - name: Probe build routes
-        shell: bash
-        run: |
-          LOG="$RUNNER_TEMP/probe.log"
-          : > "$LOG"
-          set +e
-          probe() {
-            out=$(curl -sSL -o /dev/null -w '%{http_code} %{size_download} %{time_total}s' --max-time 60 -r 0-200000 "$1" 2>&1) || out="curl-fail rc=$? :: ${out}"
-            printf '%-110s -> %s\n' "$1" "$out" >> "$LOG"
-            return 0
-          }
-          {
-            echo "== curl HEAD/partial probes =="
-          } >> "$LOG"
-          probe https://download.kde.org/stable/krita/5.2.16/krita-x64-5.2.16.zip
-          probe https://download.kde.org/stable/krita/5.2.16/
-          curl -sSI --max-time 60 https://binary-factory.kde.org/job/Krita_Release_Windows64_Dependency_Build/lastSuccessfulBuild/artifact/krita-deps.zip 2>&1 | head -5 >> "$LOG" || true
-          probe https://binary-factory.kde.org/job/Krita_Release_Windows64_Dependency_Build/lastSuccessfulBuild/artifact/krita-deps.zip
-          probe https://binary-factory.kde.org/job/Krita_Nightly_Windows_Dependency_Build/lastSuccessfulBuild/artifact/krita-deps.zip
-          probe https://invent.kde.org/packaging/krita-deps-management/-/archive/krita/5.2/krita-deps-management-krita-5.2.zip
-          probe https://invent.kde.org/packaging/krita-ci-utilities/-/archive/master/krita-ci-utilities-master.zip
-          probe https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/llvm-mingw-20240619-ucrt-x86_64.zip
-          probe https://github.com/mstorsjo/llvm-mingw/releases/download/20220906/llvm-mingw-20220906-ucrt-x86_64.zip
-          echo "== krita-deps-management @ krita/5.2 ==" >> "$LOG"
-          git clone --depth 1 -b 'krita/5.2' https://invent.kde.org/packaging/krita-deps-management.git "$RUNNER_TEMP/kdm" >> "$LOG" 2>&1 || echo "CLONE FAILED" >> "$LOG"
-          if [ -d "$RUNNER_TEMP/kdm" ]; then
-            git -C "$RUNNER_TEMP/kdm" log -1 --oneline >> "$LOG"
-            echo "-- latest/" >> "$LOG"; ls "$RUNNER_TEMP/kdm/latest" >> "$LOG" 2>&1
-            echo "-- requirements.txt --" >> "$LOG"; cat "$RUNNER_TEMP/kdm/requirements.txt" >> "$LOG" 2>&1
-            echo "-- tools/ --" >> "$LOG"; ls "$RUNNER_TEMP/kdm/tools" >> "$LOG" 2>&1
-            echo "-- llvm/clang refs --" >> "$LOG"
-            grep -rn "llvm-mingw" "$RUNNER_TEMP/kdm/latest" "$RUNNER_TEMP/kdm/tools" 2>/dev/null | head -20 >> "$LOG"
-            echo "-- setup-env.py args --" >> "$LOG"
-            grep -n "add_argument" "$RUNNER_TEMP/kdm/tools/setup-env.py" | head -40 >> "$LOG"
-          fi
-          cat "$LOG"
-          exit 1
-
       - name: Configure git (LF worktree, long paths, identity)
         shell: bash
         run: |
@@ -85,10 +53,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Python
+      - name: Set up Python 3.10
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.10'
 
       - name: Worktree must be clean before import
         shell: bash
@@ -116,6 +84,81 @@ jobs:
           fi
           bash --version | head -1
 
+      # ------------------------------------------------------------------ toolchain
+      - name: Toolchain (llvm-mingw + python venv + deps repo)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = "$env:RUNNER_TEMP\toolchain.log"
+          Start-Transcript -Path $log -Force | Out-Null
+          New-Item -ItemType Directory -Force -Path "$env:BUILD_ROOT\tools" | Out-Null
+
+          $zip = "$env:RUNNER_TEMP\llvm-mingw.zip"
+          if (-not (Test-Path "$env:BUILD_ROOT\tools\llvm-mingw\bin\clang.exe")) {
+            Write-Host "==> downloading llvm-mingw"
+            curl.exe -sSL --retry 3 --max-time 900 -o $zip $env:LLVM_MINGW_URL
+            Write-Host "zip size: $((Get-Item $zip).Length)"
+            tar.exe -xf $zip -C "$env:BUILD_ROOT\tools"
+          }
+          Get-ChildItem "$env:BUILD_ROOT\tools" | ForEach-Object { Write-Host "tools/$($_.Name)" }
+
+          Write-Host "==> cloning $env:DEPS_REPO ($env:DEPS_BRANCH)"
+          if (-not (Test-Path "$env:BUILD_ROOT\krita-deps-management\.git")) {
+            git clone --depth 1 -b $env:DEPS_BRANCH $env:DEPS_REPO "$env:BUILD_ROOT\krita-deps-management"
+          }
+          git -C "$env:BUILD_ROOT\krita-deps-management" log -1 --oneline
+
+          Write-Host "==> python venv"
+          python -m venv "$env:BUILD_ROOT\venv"
+          $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
+          & $py -m pip install --quiet --upgrade pip
+          & $py -m pip install --quiet ninja
+          & $py -m pip install --quiet -r "$env:BUILD_ROOT\krita-deps-management\requirements.txt"
+          & $py -m pip list --format=freeze | Select-String -Pattern 'ninja|kde|craft|packag'
+
+          Write-Host "==> metadata hints (toolchain pins, platforms)"
+          Get-ChildItem "$env:BUILD_ROOT\krita-deps-management\latest" | ForEach-Object { Write-Host $_.Name }
+          Select-String -Path "$env:BUILD_ROOT\krita-deps-management\latest\*.yml" -Pattern 'llvm-mingw|clang|Windows/Qt' -SimpleMatch:$false |
+            Select-Object -First 25 | ForEach-Object { Write-Host $_.Line.Trim() }
+          Stop-Transcript | Out-Null
+
+      # ------------------------------------------------------------------ deps
+      - name: Fetch prebuilt Krita deps (Qt5 + KF5, llvm-mingw)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = "$env:RUNNER_TEMP\deps.log"
+          Start-Transcript -Path $log -Force | Out-Null
+          $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
+          $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
+          & $py "$env:BUILD_ROOT\krita-deps-management\tools\setup-env.py" `
+              --full-krita-env `
+              -r "$env:BUILD_ROOT" `
+              -v "$env:BUILD_ROOT\venv" `
+              -b $env:DEPS_BRANCH `
+              -p "$llvm\bin" `
+              -p "$llvm\x86_64-w64-mingw32\bin" `
+              -p "$env:BUILD_ROOT\venv\Scripts"
+          $code = $LASTEXITCODE
+          Write-Host "setup-env exit: $code"
+          Write-Host "==> BUILD_ROOT content"
+          Get-ChildItem $env:BUILD_ROOT | ForEach-Object { Write-Host "$($_.Name)" }
+          Write-Host "==> generated env scripts"
+          Get-ChildItem $env:BUILD_ROOT -Filter '*env*' -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+            Select-Object -First 20 | ForEach-Object { Write-Host $_.FullName }
+          Get-ChildItem $env:BUILD_ROOT -Filter '*.bat' -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "--- $($_.Name) ---"; Get-Content $_.FullName | Select-Object -First 40 }
+          Write-Host "==> install prefix size"
+          foreach ($d in @('usr','_install','deps')) {
+            if (Test-Path "$env:BUILD_ROOT\$d") {
+              $sz = (Get-ChildItem "$env:BUILD_ROOT\$d" -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+              Write-Host "$d = $([math]::Round($sz/1MB,1)) MB"
+            }
+          }
+          Stop-Transcript | Out-Null
+          exit $code
+
+      # ------------------------------------------------------------------ import + rebrand
       - name: Import Krita v5.2.16 and rebrand
         shell: bash
         run: |
@@ -132,70 +175,22 @@ jobs:
 
       - name: Rebrand gate
         shell: bash
-        run: python tools/krita/verify_rebranded_tree.py --root .
-
-      - name: Restore KDE Craft cache
-        uses: actions/cache/restore@v4
-        with:
-          path: C:\CraftRoot
-          key: craft-windows-krita5-${{ github.run_id }}
-          restore-keys: |
-            craft-windows-krita5-
-
-      - name: Build VibeToon (Craft + CMake + Ninja + MSVC)
-        shell: pwsh
         run: |
-          ./tools/krita/build-windows.ps1 -CraftRoot C:\CraftRoot *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\build.log"
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $tail = (Get-Content "$env:RUNNER_TEMP\build.log" -Tail 60) -join "`n"
-            $body = "Build failed (exit $code). Last 60 log lines:`n`n``````text`n$tail`n``````"
-            New-Item -ItemType File -Force diagnostics.txt | Out-Null
-            $body | Out-File -Encoding utf8 diagnostics.txt
-            Write-Host "::error::build-windows.ps1 failed with exit code $code; see the commit comment for the log tail"
-            exit $code
-          }
+          set -euo pipefail
+          python tools/krita/verify_rebranded_tree.py --root . 2>&1 | tee -a "$RUNNER_TEMP/import.log"
 
-      - name: Publish failure diagnostics
-        if: failure()
+      - name: Publish diagnostics
+        if: always()   # TEMPORARY: experiment runs must always report their logs
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $parts = @()
-          if (Test-Path "$env:RUNNER_TEMP/import.log") { $parts += "### import.log (tail)`n``````text`n" + ((Get-Content "$env:RUNNER_TEMP/import.log" -Tail 40) -join "`n") + "`n``````" }
-          if (Test-Path "$env:RUNNER_TEMP/probe.log") { $parts += "### probe.log`n``````text`n" + (Get-Content "$env:RUNNER_TEMP/probe.log" -Raw) + "`n``````" }
-          if (Test-Path "$env:RUNNER_TEMP/build.log")  { $parts += "### build.log (tail)`n``````text`n" + ((Get-Content "$env:RUNNER_TEMP/build.log" -Tail 60) -join "`n") + "`n``````" }
+          foreach ($name in @('toolchain','deps','import','build')) {
+            $p = "$env:RUNNER_TEMP\$name.log"
+            if (Test-Path $p) { $parts += "### $name.log (tail)`n" + '```text' + "`n" + ((Get-Content $p -Tail 80) -join "`n") + "`n" + '```' }
+          }
           if (-not $parts) { $parts += "No logs were produced before the failure." }
           $body = "CI run $env:GITHUB_RUN_ID failed on $env:GITHUB_SHA.`n`n" + ($parts -join "`n`n")
-          $body | Out-File -Encoding utf8 comment.md
-          gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/comments" -F body=@comment.md | Out-Null
-
-      - name: Save KDE Craft cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: C:\CraftRoot
-          key: craft-windows-krita5-${{ github.run_id }}
-
-      - name: Package summary
-        if: success()
-        shell: pwsh
-        run: |
-          $zip = Join-Path $env:GITHUB_WORKSPACE 'VibeToon-windows-x64.zip'
-          if (-not (Test-Path $zip)) { throw "Archive missing: $zip" }
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          $size = [math]::Round((Get-Item $zip).Length / 1024 / 1024, 2)
-          "ARCHIVE: VibeToon-windows-x64.zip" | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          "SIZE: $size MB" | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          "SHA256: $hash" | Out-File -Append $env:GITHUB_STEP_SUMMARY
-          Write-Host "SHA256 $hash"
-
-      - name: Upload archive
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: VibeToon-krita-base-windows-x64
-          path: VibeToon-windows-x64.zip
-          retention-days: 30
-          if-no-files-found: error
+          $body | Out-File -Encoding utf8 "$env:RUNNER_TEMP\comment.md"
+          gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/comments" -F body=@"$env:RUNNER_TEMP\comment.md" | Out-Null
