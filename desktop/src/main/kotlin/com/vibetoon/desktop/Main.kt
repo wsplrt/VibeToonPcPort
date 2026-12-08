@@ -793,7 +793,8 @@ fun main(args: Array<String>) {
                     historyVersion++
                 }
                 preview?.onColorPicked = { argb ->
-                    color = StudioColor.fromArgb(argb)
+                    // A grey/black sample carries no hue; keep the hue the user already picked.
+                    color = StudioColor.fromArgb(argb, color.hue)
                     recentColors = (listOf(argb) + recentColors).distinct().take(10)
                 }
                 preview?.onCameraChanged = { next -> camera = next }

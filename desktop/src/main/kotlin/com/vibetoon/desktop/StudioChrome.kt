@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibetoon.desktop.theme.StudioPalette
 import java.awt.Frame
+import java.awt.MouseInfo
+import java.awt.Point
 import java.awt.Window as AwtWindow
 
 internal val StudioTitleHeight = 34.dp
@@ -120,9 +122,9 @@ internal fun StudioMenuBar(menus: List<StudioMenu>, trailing: @Composable () -> 
     }
 }
 
-/** Flat vector window button (minimise / maximise / close) drawn without icon assets. */
+/** Flat vector window button (minimise / maximise-restore / close) drawn without icon assets. */
 @Composable
-private fun WindowControlButton(kind: Int, onClick: () -> Unit) {
+private fun WindowControlButton(kind: Int, restore: Boolean = false, onClick: () -> Unit) {
     var hovered by remember { mutableStateOf(false) }
     val background = when {
         !hovered -> Color.Transparent
@@ -143,12 +145,24 @@ private fun WindowControlButton(kind: Int, onClick: () -> Unit) {
             val c = Color(0xFFD8D8D8)
             when (kind) {
                 0 -> drawLine(c, Offset(1f, size.height * 0.62f), Offset(size.width - 1f, size.height * 0.62f), stroke)
-                1 -> drawRect(
-                    color = c,
-                    topLeft = Offset(1.5f, 1.5f),
-                    size = Size(size.width - 3f, size.height - 3f),
-                    style = Stroke(stroke),
-                )
+                1 -> if (restore) {
+                    // Restore glyph: the smaller front rectangle plus the offset back pane.
+                    drawRect(
+                        color = c,
+                        topLeft = Offset(3.5f, 1.5f),
+                        size = Size(size.width - 5f, size.height - 5f),
+                        style = Stroke(stroke),
+                    )
+                    drawLine(c, Offset(1.5f, size.height - 3.5f), Offset(1.5f, 3.5f), stroke)
+                    drawLine(c, Offset(1.5f, 3.5f), Offset(size.width - 5f, 3.5f), stroke)
+                } else {
+                    drawRect(
+                        color = c,
+                        topLeft = Offset(1.5f, 1.5f),
+                        size = Size(size.width - 3f, size.height - 3f),
+                        style = Stroke(stroke),
+                    )
+                }
                 else -> {
                     drawLine(c, Offset(1.5f, 1.5f), Offset(size.width - 1.5f, size.height - 1.5f), stroke)
                     drawLine(c, Offset(size.width - 1.5f, 1.5f), Offset(1.5f, size.height - 1.5f), stroke)
@@ -158,8 +172,31 @@ private fun WindowControlButton(kind: Int, onClick: () -> Unit) {
     }
 }
 
+/** Screen-space anchors captured when a title-bar drag starts (never window-local coordinates). */
+private class TitleDragAnchor(val windowStart: Point, val pointerStart: Point)
+
+/**
+ * Pure drag math for the frameless window: the window follows the pointer delta measured in screen
+ * coordinates, so moving the window cannot feed back into the delta (that feedback made dragging
+ * stutter and creep), and fractional deltas are never truncated away.
+ */
+internal fun draggedWindowLocation(windowStart: Point, pointerStart: Point, pointerNow: Point): Point =
+    Point(
+        windowStart.x + (pointerNow.x - pointerStart.x),
+        windowStart.y + (pointerNow.y - pointerStart.y),
+    )
+
+/** Pure maximised-state test (AWT `Frame.extendedState` bits); no window instance needed. */
+internal fun isMaximizedState(extendedState: Int): Boolean =
+    (extendedState and Frame.MAXIMIZED_BOTH) == Frame.MAXIMIZED_BOTH
+
+/** True when the frame is currently maximised; a maximised frameless window is not dragged. */
+internal fun isFrameMaximized(frame: Frame?): Boolean = frame != null && isMaximizedState(frame.extendedState)
+
 /**
  * Frameless title bar: drag to move, double-click to maximise, vector window buttons.
+ * The left brand/document group takes the free space in front of a right-aligned, fixed-width
+ * button cluster, so minimise/maximise/close always sit in the top-right corner at any width.
  * The AWT window keeps its real title so the Windows capture script and CI can find it.
  */
 @Composable
@@ -169,49 +206,63 @@ internal fun StudioTitleBar(
     subtitle: String,
     onClose: () -> Unit,
 ) {
-    var maximized by remember { mutableStateOf(false) }
+    var maximized by remember(window) { mutableStateOf(isFrameMaximized(window as? Frame)) }
     fun toggleMaximize() {
         val frame = window as? Frame ?: return
-        maximized = !maximized
-        frame.extendedState = if (maximized) Frame.MAXIMIZED_BOTH else Frame.NORMAL
+        val nowMaximized = !isFrameMaximized(frame)
+        frame.extendedState = if (nowMaximized) Frame.MAXIMIZED_BOTH else Frame.NORMAL
+        maximized = nowMaximized
     }
+    val dragAnchor = remember { arrayOfNulls<TitleDragAnchor>(1) }
     Row(
         Modifier.fillMaxWidth().height(StudioTitleHeight).background(StudioPalette.Surface)
             .pointerInput(window) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    window.location = java.awt.Point(
-                        window.x + dragAmount.x.toInt(),
-                        window.y + dragAmount.y.toInt(),
-                    )
-                }
+                detectDragGestures(
+                    onDragStart = {
+                        dragAnchor[0] = null
+                        val frame = window as? Frame ?: return@detectDragGestures
+                        if (isFrameMaximized(frame)) return@detectDragGestures
+                        val pointer = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
+                        dragAnchor[0] = TitleDragAnchor(window.location, pointer)
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        val anchor = dragAnchor[0] ?: return@detectDragGestures
+                        val pointerNow = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
+                        window.location = draggedWindowLocation(anchor.windowStart, anchor.pointerStart, pointerNow)
+                    },
+                    onDragEnd = { dragAnchor[0] = null },
+                    onDragCancel = { dragAnchor[0] = null },
+                )
             }
             .pointerInput(window) { detectTapGestures(onDoubleTap = { toggleMaximize() }) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.width(8.dp))
-        Image(painter = painterResource("icons/vibetoon_icon.png"), contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("VibeToon", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
-        Spacer(Modifier.width(10.dp))
-        Text(
-            documentLabel,
-            fontSize = 11.sp,
-            color = StudioPalette.TextDim,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (subtitle.isNotEmpty()) {
-            Spacer(Modifier.width(12.dp))
-            Text(subtitle, fontSize = 10.sp, color = StudioPalette.TextDisabled, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            Modifier.weight(1f).fillMaxHeight().padding(start = 8.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(painter = painterResource("icons/vibetoon_icon.png"), contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("VibeToon", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                documentLabel,
+                fontSize = 11.sp,
+                color = StudioPalette.TextDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (subtitle.isNotEmpty()) {
+                Spacer(Modifier.width(12.dp))
+                Text(subtitle, fontSize = 10.sp, color = StudioPalette.TextDisabled, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        Spacer(Modifier.weight(1f))
         WindowControlButton(0) {
-            val frame = window as? Frame
-            if (frame != null) frame.extendedState = Frame.ICONIFIED
+            (window as? Frame)?.let { it.extendedState = Frame.ICONIFIED }
         }
-        WindowControlButton(1) { toggleMaximize() }
+        WindowControlButton(1, restore = maximized) { toggleMaximize() }
         WindowControlButton(2) { onClose() }
     }
 }

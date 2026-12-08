@@ -25,9 +25,11 @@ import androidx.compose.material.Text
 import androidx.compose.material.TextField
 import androidx.compose.material.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,7 +47,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibetoon.desktop.theme.StudioPalette
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -138,9 +139,16 @@ private fun ToolButton(tool: StudioTool, selected: Boolean, enabled: Boolean, on
     }
 }
 
+/** Drag bookkeeping for the picker: the mode is locked for the whole gesture. */
+private class ColorPickerDrag {
+    var mode: ColorDragMode? = null
+}
+
 /**
- * HSV ring + SV square advanced colour selector. Dragging anywhere in the ring sets hue,
- * dragging inside the square sets saturation/value. Pure Compose, no raster state.
+ * HSV ring + SV square advanced colour selector. The ring edits only hue and the square edits only
+ * saturation/value, always on top of the newest colour state (the gesture handler never captures a
+ * stale colour, so choosing a hue and then dragging in the square keeps that hue). The mode is
+ * locked at drag start, so dragging past the square edge clamps instead of jumping to a hue edit.
  */
 @Composable
 private fun AdvancedColorSelector(
@@ -148,32 +156,36 @@ private fun AdvancedColorSelector(
     enabled: Boolean,
     onColor: (StudioColor) -> Unit,
 ) {
+    // Read through a state holder: pointerInput is not restarted on colour changes (that would
+    // cancel an in-flight drag), so lambdas must not capture the colour value itself.
+    val current by rememberUpdatedState(color)
     val hueColor = remember(color.hue) { StudioColor(color.hue, 1f, 1f).toAwtColor().let { Color(it.red, it.green, it.blue) } }
+    val drag = remember { ColorPickerDrag() }
     Canvas(
         Modifier.size(156.dp).pointerInput(enabled) {
             if (!enabled) return@pointerInput
             fun apply(x: Float, y: Float) {
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val radius = minOf(size.width, size.height) / 2f
-                val dx = x - cx
-                val dy = y - cy
-                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
-                if (dist >= radius * 0.78f) {
-                    val deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
-                    onColor(color.copy(hue = ((deg % 360f) + 360f) % 360f))
+                val width = size.width.toFloat()
+                val height = size.height.toFloat()
+                val mode = drag.mode ?: colorDragModeFor(x, y, width, height).also { drag.mode = it }
+                if (mode == ColorDragMode.HUE) {
+                    onColor(current.copy(hue = hueForPoint(x, y, width, height)))
                 } else {
-                    val half = radius * 0.76f
-                    val left = cx - half
-                    val top = cy - half
-                    val sat = ((x - left) / (half * 2f)).coerceIn(0f, 1f)
-                    val value = (1f - (y - top) / (half * 2f)).coerceIn(0f, 1f)
-                    onColor(color.copy(saturation = sat, value = value))
+                    val (saturation, value) = saturationValueForPoint(x, y, width, height)
+                    onColor(current.copy(saturation = saturation, value = value))
                 }
             }
             detectDragGestures(
-                onDragStart = { offset -> apply(offset.x, offset.y) },
-                onDrag = { change, _ -> change.consume(); apply(change.position.x, change.position.y) },
+                onDragStart = { offset ->
+                    drag.mode = null
+                    apply(offset.x, offset.y)
+                },
+                onDrag = { change, _ ->
+                    change.consume()
+                    apply(change.position.x, change.position.y)
+                },
+                onDragEnd = { drag.mode = null },
+                onDragCancel = { drag.mode = null },
             )
         },
     ) {
@@ -188,7 +200,7 @@ private fun AdvancedColorSelector(
             center = center,
             style = Stroke(ringWidth),
         )
-        val half = radius * 0.76f
+        val half = radius * SV_SQUARE_FRACTION
         val topLeft = Offset(cx - half, cy - half)
         val squareSize = Size(half * 2f, half * 2f)
         drawRect(
@@ -240,7 +252,11 @@ internal fun StudioToolBox(
     onSmoothing: (Float) -> Unit,
     onTextFocus: (Boolean) -> Unit = {},
 ) {
-    var hex by remember(color) { mutableStateOf(color.toHex()) }
+    var hex by remember { mutableStateOf(color.toHex()) }
+    var hexFocused by remember { mutableStateOf(false) }
+    // Sync the field with swatches, the wheel and the eyedropper, but never rewrite the text the
+    // user is currently typing into.
+    LaunchedEffect(color, hexFocused) { if (!hexFocused) hex = color.toHex() }
     Column(Modifier.width(238.dp).fillMaxSize().background(StudioPalette.Panel)) {
         StudioDockHeader("Tools")
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -262,7 +278,7 @@ internal fun StudioToolBox(
                         for ((_, argb) in row) {
                             val selected = (argb and 0xFFFFFF) == (color.argbInt and 0xFFFFFF)
                             StudioSwatch(argb or (0xFF shl 24), selected, 17) {
-                                onColor(StudioColor.fromArgb(argb))
+                                onColor(StudioColor.fromArgb(argb, color.hue))
                             }
                         }
                     }
@@ -283,12 +299,16 @@ internal fun StudioToolBox(
                     value = hex,
                     onValueChange = { input ->
                         hex = input.uppercase().take(7)
-                        StudioColor.parseHex(hex)?.let(onColor)
+                        // Grey input keeps the hue that is currently selected on the ring.
+                        StudioColor.parseHex(hex)?.let { parsed -> onColor(parsed.withHueFallback(color.hue)) }
                     },
                     singleLine = true,
                     enabled = enabled,
                     textStyle = TextStyle(fontSize = 12.sp, color = StudioPalette.Text),
-                    modifier = Modifier.width(96.dp).height(38.dp).onFocusChanged { onTextFocus(it.isFocused) },
+                    modifier = Modifier.width(96.dp).height(38.dp).onFocusChanged {
+                        hexFocused = it.isFocused
+                        onTextFocus(it.isFocused)
+                    },
                     colors = TextFieldDefaults.textFieldColors(
                         textColor = StudioPalette.Text,
                         backgroundColor = StudioPalette.Sunken,
@@ -305,7 +325,7 @@ internal fun StudioToolBox(
                 StudioCaption("Recent")
                 Spacer(Modifier.width(6.dp))
                 for (argb in recentColors.take(8)) {
-                    StudioSwatch(argb, false, 15) { onColor(StudioColor.fromArgb(argb)) }
+                    StudioSwatch(argb, false, 15) { onColor(StudioColor.fromArgb(argb, color.hue)) }
                     Spacer(Modifier.width(3.dp))
                 }
             }

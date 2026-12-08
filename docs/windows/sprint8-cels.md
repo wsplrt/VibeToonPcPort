@@ -64,6 +64,11 @@ portable export exit codes are unchanged.
   JNI constructor descriptor `(ILjava/lang/String;IIIIFZIILjava/lang/String;ZZ)V` stays frozen and
   is still asserted by the CI `javap` step.
 
+## Follow-up
+
+Manual Windows acceptance of build `609c6a9` reported window-chrome and HSV-picker defects; they
+are fixed in [`sprint9-ui-fixes.md`](sprint9-ui-fixes.md).
+
 ## Tests
 
 - `EditableCelsTest`: independent cels per layer, holds across frames, cel add/duplicate/delete,

@@ -32,7 +32,18 @@ internal data class StudioColor(
 
     fun toAwtColor(): AwtColor = AwtColor(red, green, blue)
 
+    /**
+     * HSV has no hue for achromatic colours (grey, white, black), so any RGB round trip would report
+     * 0° (red) and snap the picker there. Keep the previously selected hue instead, so dragging
+     * saturation/value to zero and back does not change the chosen hue.
+     */
+    fun withHueFallback(previousHue: Float): StudioColor =
+        if (saturation <= ACHROMATIC_SATURATION) copy(hue = previousHue.coerceIn(0f, 360f)) else this
+
     companion object {
+        /** Below this saturation a colour carries no meaningful hue. */
+        const val ACHROMATIC_SATURATION = 1e-4f
+
         val DEFAULT_INK = fromRgb(24, 24, 28)
         val DEFAULT_ACCENT = fromRgb(230, 52, 52)
 
@@ -53,11 +64,15 @@ internal data class StudioColor(
             return StudioColor(h.coerceIn(0f, 360f), s, maxC.coerceIn(0f, 1f))
         }
 
-        fun fromArgb(argb: Int): StudioColor = fromRgb(
+        /**
+         * Converts an ARGB colour, keeping [previousHue] when the result is achromatic. Used by the
+         * eyedropper, the swatches and the hex field so a grey sample never resets the chosen hue.
+         */
+        fun fromArgb(argb: Int, previousHue: Float = 0f): StudioColor = fromRgb(
             (argb ushr 16) and 255,
             (argb ushr 8) and 255,
             argb and 255,
-        )
+        ).withHueFallback(previousHue)
 
         fun parseHex(input: String): StudioColor? {
             val cleaned = input.trim().removePrefix("#")
