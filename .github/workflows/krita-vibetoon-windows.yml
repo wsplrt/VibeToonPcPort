@@ -250,7 +250,7 @@ jobs:
             foreach ($marker in @("cmake-options: '", 'cmake-options: "')) {
               $i = $yml.IndexOf($marker)
               if ($i -ge 0) {
-                $yml = $yml.Insert($i + $marker.Length, '-DBUILD_TESTING=OFF ')
+                $yml = $yml.Insert($i + $marker.Length, '-DBUILD_TESTING=OFF -DCMAKE_AUTOUIC=ON ')
                 break
               }
             }
