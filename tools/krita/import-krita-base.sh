@@ -194,10 +194,10 @@ for f in krita/org.kde.krita.desktop krita/org.kde.krita.appdata.xml; do
     run sed -i 's/Krita/VibeToon/g; s/krita/vibetoon/g; s/org\.kde\.vibetoon/org.vibetoon.vibetoon/g' "$f"
 done
 if [ -f krita/org.kde.krita.desktop ]; then
-    run git mv krita/org.kde.krita.desktop krita/org.vibetoon.vibetoon.desktop
+    run mv krita/org.kde.krita.desktop krita/org.vibetoon.vibetoon.desktop
 fi
 if [ -f krita/org.kde.krita.appdata.xml ]; then
-    run git mv krita/org.kde.krita.appdata.xml krita/org.vibetoon.vibetoon.appdata.xml
+    run mv krita/org.kde.krita.appdata.xml krita/org.vibetoon.vibetoon.appdata.xml
 fi
 for f in packaging/windows/installer/installer_krita.nsi \
          packaging/windows/installer/ConfigureInstallerNsis.cmake \
