@@ -30,6 +30,42 @@ jobs:
     steps:
       # Git must be configured BEFORE checkout: windows-2022 ships core.autocrlf=true, so
       # checkout would write CRLF into the worktree and every file would look modified.
+      # TEMPORARY probe: which Windows build route is reachable from the runner?
+      - name: Probe build routes
+        shell: bash
+        run: |
+          LOG="$RUNNER_TEMP/probe.log"
+          : > "$LOG"
+          probe() {
+            out=$(curl -sSL -o /dev/null -w '%{http_code} %{size_download}' --max-time 90 -r 0-200000 "$1" 2>&1)
+            printf '%-110s -> %s\n' "$1" "$out" >> "$LOG"
+          }
+          {
+            echo "== curl HEAD/partial probes =="
+          } >> "$LOG"
+          probe https://download.kde.org/stable/krita/5.2.16/krita-x64-5.2.16.zip
+          probe https://download.kde.org/stable/krita/5.2.16/
+          probe https://binary-factory.kde.org/job/Krita_Release_Windows64_Dependency_Build/lastSuccessfulBuild/artifact/krita-deps.zip
+          probe https://binary-factory.kde.org/job/Krita_Nightly_Windows_Dependency_Build/lastSuccessfulBuild/artifact/krita-deps.zip
+          probe https://invent.kde.org/packaging/krita-deps-management/-/archive/krita/5.2/krita-deps-management-krita-5.2.zip
+          probe https://invent.kde.org/packaging/krita-ci-utilities/-/archive/master/krita-ci-utilities-master.zip
+          probe https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/llvm-mingw-20240619-ucrt-x86_64.zip
+          probe https://github.com/mstorsjo/llvm-mingw/releases/download/20220906/llvm-mingw-20220906-ucrt-x86_64.zip
+          echo "== krita-deps-management @ krita/5.2 ==" >> "$LOG"
+          git clone --depth 1 -b 'krita/5.2' https://invent.kde.org/packaging/krita-deps-management.git "$RUNNER_TEMP/kdm" >> "$LOG" 2>&1 || echo "CLONE FAILED" >> "$LOG"
+          if [ -d "$RUNNER_TEMP/kdm" ]; then
+            git -C "$RUNNER_TEMP/kdm" log -1 --oneline >> "$LOG"
+            echo "-- latest/" >> "$LOG"; ls "$RUNNER_TEMP/kdm/latest" >> "$LOG" 2>&1
+            echo "-- requirements.txt --" >> "$LOG"; cat "$RUNNER_TEMP/kdm/requirements.txt" >> "$LOG" 2>&1
+            echo "-- tools/ --" >> "$LOG"; ls "$RUNNER_TEMP/kdm/tools" >> "$LOG" 2>&1
+            echo "-- llvm/clang refs --" >> "$LOG"
+            grep -rn "llvm-mingw" "$RUNNER_TEMP/kdm/latest" "$RUNNER_TEMP/kdm/tools" 2>/dev/null | head -20 >> "$LOG"
+            echo "-- setup-env.py args --" >> "$LOG"
+            grep -n "add_argument" "$RUNNER_TEMP/kdm/tools/setup-env.py" | head -40 >> "$LOG"
+          fi
+          cat "$LOG"
+          exit 1
+
       - name: Configure git (LF worktree, long paths, identity)
         shell: bash
         run: |
@@ -125,6 +161,7 @@ jobs:
         run: |
           $parts = @()
           if (Test-Path "$env:RUNNER_TEMP/import.log") { $parts += "### import.log (tail)`n``````text`n" + ((Get-Content "$env:RUNNER_TEMP/import.log" -Tail 40) -join "`n") + "`n``````" }
+          if (Test-Path "$env:RUNNER_TEMP/probe.log") { $parts += "### probe.log`n``````text`n" + (Get-Content "$env:RUNNER_TEMP/probe.log" -Raw) + "`n``````" }
           if (Test-Path "$env:RUNNER_TEMP/build.log")  { $parts += "### build.log (tail)`n``````text`n" + ((Get-Content "$env:RUNNER_TEMP/build.log" -Tail 60) -join "`n") + "`n``````" }
           if (-not $parts) { $parts += "No logs were produced before the failure." }
           $body = "CI run $env:GITHUB_RUN_ID failed on $env:GITHUB_SHA.`n`n" + ($parts -join "`n`n")
