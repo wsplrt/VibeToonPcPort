@@ -114,6 +114,20 @@ jobs:
           }
           $out += "deps repo: " + (git -C $deps log -1 --oneline)
 
+          $out += "==> ccache"
+          $ccDir = "$env:BUILD_ROOT\tools\ccache"
+          if (-not (Test-Path "$ccDir\ccache.exe")) {
+            $cz = "$env:RUNNER_TEMP\ccache.zip"
+            curl.exe -sSL --retry 3 --max-time 300 -o $cz https://github.com/ccache/ccache/releases/download/v4.10.2/ccache-4.10.2-windows-x86_64.zip
+            New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\ccache-x" | Out-Null
+            tar.exe -xf $cz -C "$env:RUNNER_TEMP\ccache-x"
+            $found = Get-ChildItem "$env:RUNNER_TEMP\ccache-x" -Filter 'ccache.exe' -Recurse | Select-Object -First 1
+            New-Item -ItemType Directory -Force -Path $ccDir | Out-Null
+            Copy-Item $found.FullName "$ccDir\ccache.exe"
+          }
+          $out += "ccache: $(& "$ccDir\ccache.exe" --version | Select-Object -First 1)"
+          "CCACHE_DIR_PATH=$ccDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
           $out += "==> python venv"
           python -m venv "$env:BUILD_ROOT\venv"
           $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
@@ -207,7 +221,8 @@ jobs:
           $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
           $runner = "$env:BUILD_ROOT\krita-deps-management\ci-utilities\run-ci-build.py"
           $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
-          $env:PATH = "$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
+          $env:PATH = "$env:CCACHE_DIR_PATH;$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
+          Write-Host "ccache: $(& ccache --version 2>&1 | Select-Object -First 1)"
           # contract of run-ci-build.py (see its --help)
           $env:KDECI_PACKAGE_PROJECT = 'teams/ci-artifacts/krita-windows'
           $env:KDECI_GITLAB_SERVER = 'https://invent.kde.org/'
