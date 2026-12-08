@@ -124,6 +124,60 @@ Krita не собирается «просто CMake»: нужен **KDE Craft**
 4. CI: у Krita свой GitLab CI (`.gitlab-ci.yml`) с образами KDE; в GitHub Actions это
    воспроизводится только кэшированной Craft-средой (несколько ГБ, десятки минут).
 
+## 4а. Автоматизированный импорт (проверен)
+
+Вместо ручных команд из §5 — скрипт `tools/krita/import-krita-base.sh`. Он создаёт архивную
+ветку, создаёт ветку базы, импортирует исходники Krita без вложенного `.git`, подменяет иконки,
+убирает Kiki и ставит тему. Ничего не форсит и не удаляет.
+
+```bash
+tools/krita/import-krita-base.sh --tag v5.2.16 --yes          # локально
+tools/krita/import-krita-base.sh --tag v5.2.16 --yes --push   # + обе ветки на origin
+tools/krita/import-krita-base.sh --dry-run                    # посмотреть шаги
+```
+
+Что делает:
+
+1. `git branch archive/standalone-vibetoon-try <текущий HEAD>` — архив текущей линии;
+2. `git switch -c feat/vibetoon-krita-base`;
+3. `git clone --depth 1 --branch <tag>` официального Krita + `git archive | tar -x` (вложенного
+   `.git` не появляется вообще);
+4. переносит материалы standalone-линии в `standalone/` (workflows, docs, tools) и удаляет код
+   standalone-приложения;
+5. иконки: `krita/pics/branding/default/*-apps-vibetoon.png` + `vibetoon.ico` + `sc-apps-vibetoon.svgz`,
+   удаляет `Beta/Next/Plus`-наборы Krita, правит `branding.qrc`, `CMakeLists.txt` (имена
+   `NN-apps-krita.png` → `NN-apps-vibetoon.png`), alias `krita-branding.svgz` → `vibetoon-branding.svgz`;
+6. тема: `krita/data/themes/VibeToonGraphiteBlue.colors` + строка в `themes/CMakeLists.txt`;
+7. splash: удаляет Kiki-арт и `banner.svg`, подставляет `vibetoon_splash_banner.svg`;
+8. метаданные: `.desktop` (`Name/Exec/Icon/StartupWMClass`, локализованные `Name[...]` удаляются,
+   mime-типы `application/x-krita` **сохраняются** — это технический id и совместимость с `.kra`),
+   AppStream переписывается структурно (`tools/krita/rewrite_appdata.py`), NSIS/MSIX, `project()`.
+
+Прогон на копии репозитория (тег **v5.2.16**, коммит Krita `7d9aefc9`, `2026-…`):
+
+| Метрика | Значение |
+|---|---|
+| файлов в коммите импорта | 11 919 изменено, 7 380 173 добавления, 60 553 удаления |
+| файлов в индексе после импорта | 11 635 |
+| рабочее дерево / `.git` | 529 МБ / 260 МБ |
+| вложенных `.git` | 0 |
+| `COPYING`, `LICENSES/`, `AUTHORS`, `aboutdata/*` | сохранены |
+| файлов с Kiki | 0 |
+| остатков `*-apps-krita.png`, `krita.ico`, `sc-apps-krita.svgz` | 0 |
+| AppStream | валидный XML, `id=org.vibetoon.vibetoon`, авторы форка |
+
+Скрипт сам проверяет всё перечисленное и падает, если что-то не так.
+
+### Что остаётся вручную (нужна сборка, чтобы увидеть результат)
+
+- строки брендинга в C++/UI: `libs/ui/KisApplication.cpp` (имя приложения, window icon),
+  `libs/ui/KisMainWindow.cpp` (заголовок окна), `libs/ui/dialogs/kis_about_application.cpp`
+  (+ `libs/ui/forms/wdgaboutapplication.ui`) — строка атрибуции Krita и авторов форка;
+- миграция путей данных (`~/.local/share/krita` → `vibetoon`) вместе с импортом настроек;
+- macOS asset-catalog `krita/pics/branding/default/krita.icon/` оставлен как есть: это вход
+  `actool`, не пользовательский брендинг, переименование требует проверки на macOS;
+- новая Windows-CI-сборка (Craft-кэш) — отдельная задача.
+
 ## 5. Ограничения среды, в которой готовился этот документ
 
 - Доступна только сеть до `github.com`, `codeload.github.com`, `api.github.com`,
