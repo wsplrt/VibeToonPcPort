@@ -1,0 +1,89 @@
+# VibeToon (Krita-based line) — Windows build.
+#
+# Copied to .github/workflows/krita-vibetoon-windows.yml by tools/krita/import-krita-base.sh.
+# Produces VibeToon-windows-x64.zip as a workflow artifact.
+#
+# Reality check (honest numbers):
+#   * cold cache: KDE Craft bootstrap + Krita dependency tree ~40-90 min, 3-6 GB download,
+#     the cache step stores several GB, job limit 300 min;
+#   * warm cache: configure + build + package ~25-50 min;
+#   * the runner is headless, so the GUI smoke test is off; `vibetoon.exe --version` runs
+#     both from the build tree and from the staged folder with an isolated PATH.
+name: VibeToon Windows (Krita base)
+
+on:
+  workflow_dispatch:
+    inputs:
+      craft_cache_key:
+        description: "Bump to force a fresh KDE Craft bootstrap"
+        required: false
+        default: "v1"
+  push:
+    branches: ["feat/vibetoon-krita-base"]
+
+concurrency:
+  group: vibetoon-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Build portable archive
+    runs-on: windows-latest
+    timeout-minutes: 300
+    env:
+      CRAFT_ROOT: C:\CraftRoot
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Verify rebrand
+        shell: pwsh
+        run: |
+          python tools/krita/verify_rebranded_tree.py --root .
+          if ($LASTEXITCODE -ne 0) { throw "rebrand verification failed" }
+
+      - name: Cache KDE Craft
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CRAFT_ROOT }}
+          key: craft-${{ runner.os }}-krita5-${{ inputs.craft_cache_key || 'v1' }}
+          restore-keys: |
+            craft-${{ runner.os }}-krita5-
+
+      - name: Build and package
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:CRAFT_ROOT\bin\craft.exe")) {
+            Write-Host "::notice::Craft cache is cold - bootstrapping KDE Craft (40-90 min)."
+          }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/krita/build-windows.ps1 `
+            -CraftRoot $env:CRAFT_ROOT `
+            -OutFile VibeToon-windows-x64.zip `
+            -SkipSmoke:$false
+
+      - name: Upload portable archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibeToon-windows-x64
+          path: VibeToon-windows-x64.zip
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Summary
+        shell: pwsh
+        run: |
+          $file = Get-Item VibeToon-windows-x64.zip
+          $sizeMb = [math]::Round($file.Length / (1024 * 1024), 1)
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash
+          @"
+          ### VibeToon Windows build
+          * archive: `VibeToon-windows-x64.zip`
+          * size: $sizeMb MB
+          * sha256: `$hash`
+          * job: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
