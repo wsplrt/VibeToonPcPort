@@ -128,19 +128,23 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $log = "$env:RUNNER_TEMP\deps.log"
-          Start-Transcript -Path $log -Force | Out-Null
           $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
           $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
-          & $py "$env:BUILD_ROOT\krita-deps-management\tools\setup-env.py" `
+          & $py -u "$env:BUILD_ROOT\krita-deps-management\tools\setup-env.py" `
               --full-krita-env `
               -r "$env:BUILD_ROOT" `
               -v "$env:BUILD_ROOT\venv" `
               -b $env:DEPS_BRANCH `
               -p "$llvm\bin" `
               -p "$llvm\x86_64-w64-mingw32\bin" `
-              -p "$env:BUILD_ROOT\venv\Scripts"
+              -p "$env:BUILD_ROOT\venv\Scripts" *>&1 | Tee-Object -FilePath $log
           $code = $LASTEXITCODE
+          Write-Host "==> what setup-env expects (platform / env vars)"
+          Select-String -Path "$env:BUILD_ROOT\krita-deps-management\tools\setup-env.py" -Pattern 'platform|environ|Windows' |
+            Select-Object -First 25 | ForEach-Object { Write-Host $_.LineNumber": "$_.Line.Trim() }
           Write-Host "setup-env exit: $code"
+          Write-Host "==> deps log (first 60 lines)"
+          if (Test-Path $log) { Get-Content $log -TotalCount 60 | ForEach-Object { Write-Host $_ } }
           Write-Host "==> BUILD_ROOT content"
           Get-ChildItem $env:BUILD_ROOT | ForEach-Object { Write-Host "$($_.Name)" }
           Write-Host "==> generated env scripts"
