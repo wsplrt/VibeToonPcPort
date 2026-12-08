@@ -34,8 +34,8 @@ jobs:
       DEPS_REPO: https://invent.kde.org/packaging/krita-deps-management.git
       CI_UTILS_REPO: https://invent.kde.org/packaging/krita-ci-utilities.git
       DEPS_BRANCH: krita/5.2
-      LLVM_MINGW_URL: https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/llvm-mingw-20240619-ucrt-x86_64.zip
-      LLVM_MINGW_DIR: C:\krita-build\tools\llvm-mingw-20240619-ucrt-x86_64
+      LLVM_MINGW_URL: https://github.com/mstorsjo/llvm-mingw/releases/download/20251118/llvm-mingw-20251118-ucrt-x86_64.zip
+      LLVM_MINGW_DIR: C:\krita-build\tools\llvm-mingw-20251118-ucrt-x86_64
     steps:
       # Git must be configured BEFORE checkout: windows-2022 ships core.autocrlf=true, so
       # checkout would write CRLF into the worktree and every file would look modified.
@@ -96,7 +96,7 @@ jobs:
           $out = @()
 
           $zip = "$env:RUNNER_TEMP\llvm-mingw.zip"
-          if (-not (Test-Path "$env:BUILD_ROOT\tools\llvm-mingw-20240619-ucrt-x86_64\bin\clang.exe")) {
+          if (-not (Test-Path "$env:BUILD_ROOT\tools\llvm-mingw-20251118-ucrt-x86_64\bin\clang.exe")) {
             $out += "==> downloading llvm-mingw"
             curl.exe -sSL --retry 3 --max-time 900 -o $zip $env:LLVM_MINGW_URL
             $out += "zip size: $((Get-Item $zip).Length)"
