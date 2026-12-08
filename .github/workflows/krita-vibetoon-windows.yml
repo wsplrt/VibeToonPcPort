@@ -338,6 +338,13 @@ jobs:
           $parts = @()
           $facts = "$env:RUNNER_TEMP\deps-facts.log"
           if (Test-Path $facts) { $parts += "### deps-facts.log`n" + '```text' + "`n" + (Get-Content $facts -Raw) + "`n" + '```' }
+          $bl = "$env:RUNNER_TEMP\build.log"
+          if (Test-Path $bl) {
+            $errs = Select-String -Path $bl -Pattern 'error:|FAILED:|fatal error' | Select-Object -First 40
+            if ($errs) {
+              $parts += "### build.log (errors)`n" + '```text' + "`n" + (($errs | ForEach-Object { $_.Line.Trim() }) -join "`n") + "`n" + '```'
+            }
+          }
           $dr = "$env:RUNNER_TEMP\dryrun.log"
           if (Test-Path $dr) { $parts += "### dryrun.log`n" + '```text' + "`n" + ((Get-Content $dr | Select-Object -First 200) -join "`n") + "`n" + '```' }
           foreach ($name in @('toolchain','build')) {
