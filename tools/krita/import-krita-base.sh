@@ -188,27 +188,51 @@ fi
 
 # ---------------------------------------------------------------- 10. безопасный ребрендинг метаданных
 log "переименовываю метаданные приложения (desktop/appdata/NSIS/MSIX/CMake)"
-for f in krita/org.kde.krita.desktop krita/org.kde.krita.appdata.xml; do
-    [ -f "$f" ] || continue
-    run sed -i 's/Krita/VibeToon/g; s/krita/vibetoon/g; s/org\.kde\.vibetoon/org.vibetoon.vibetoon/g' "$f"
-    # локализованные названия Krita (Name[ar]=كريتا и т.п.) не переводимы заменой символов — убрать
-    run sed -i -E '/^(Name|GenericName|Comment)\[[a-zA-Z_@-]+\]=/d' "$f"
-    run sed -i -E 's#<(name|summary)[^>]*xml:lang="[^"]*"[^>]*>[^<]*</(name|summary)>##g' "$f"
-done
+# .desktop: меняем только человекочитаемые поля и точки входа.
+# Технические идентификаторы mime-типов (application/x-krita, *.kra) НЕ трогаем:
+# они зарегистрированы в коде и определяют совместимость с файлами .kra.
 if [ -f krita/org.kde.krita.desktop ]; then
     run mv krita/org.kde.krita.desktop krita/org.vibetoon.vibetoon.desktop
+    run sed -i -E \
+        -e 's/^Name=Krita/Name=VibeToon/' \
+        -e 's/^GenericName=.*/GenericName=Digital Painting and 2D Animation/' \
+        -e 's/^Comment=Krita.*/Comment=Digital painting and 2D animation studio/' \
+        -e 's/^Exec=krita/Exec=vibetoon/' \
+        -e 's/^Icon=krita/Icon=vibetoon/' \
+        -e 's/^StartupWMClass=krita/StartupWMClass=vibetoon/' \
+        -e 's/^X-Krita-Version/X-VibeToon-Version/' \
+        krita/org.vibetoon.vibetoon.desktop
+    # локализованные названия (Name[ar]=كريتا …) — устаревшие переводы бренда Krita
+    run sed -i -E '/^(Name|GenericName|Comment)\[[a-zA-Z_@-]+\]=/d' krita/org.vibetoon.vibetoon.desktop
 fi
+
+# AppStream: id, человекочитаемые name/summary, реальные авторы форка.
 if [ -f krita/org.kde.krita.appdata.xml ]; then
     run mv krita/org.kde.krita.appdata.xml krita/org.vibetoon.vibetoon.appdata.xml
+    AD="krita/org.vibetoon.vibetoon.appdata.xml"
+    run sed -i -E \
+        -e 's#<id>org\.kde\.krita</id>#<id>org.vibetoon.vibetoon</id>#' \
+        -e 's#<developer_name>Krita Foundation</developer_name>#<developer_name>Vladimir Meshcheryakov (wsplrt), Kvas</developer_name>#' \
+        -e 's#<name>Krita</name>#<name>VibeToon</name>#' \
+        -e 's#<summary>Krita([^<]*)</summary>#<summary>VibeToon\1</summary>#' \
+        "$AD"
+    run sed -i -E 's#<(name|summary|developer_name|developer_name_short|developer_name_short)[^>]*xml:lang="[^"]*"[^>]*>[^<]*</[a-z_]+>##g' "$AD"
+    run sed -i -E 's#<(name|summary|developer_name)[^>]*xml:lang="[^"]*"[^>]*>[^<]*</[a-z_]+>##g' "$AD"
 fi
+
+# Windows: установщик NSIS и MSIX.
 for f in packaging/windows/installer/installer_krita.nsi \
          packaging/windows/installer/ConfigureInstallerNsis.cmake \
          packaging/windows/installer/MakeInstallerNsis.cmake.in \
          packaging/windows/msix/manifest.xml.in \
          packaging/windows/msix/ConfigureMsixFiles.cmake; do
     [ -f "$f" ] || continue
-    run sed -i 's/Krita/VibeToon/g; s/KRITA/VIBETOON/g; s/krita/vibetoon/g' "$f"
+    # KRTIA_ — опечатка в апстриме, её тоже надо переименовать
+    run sed -i 's/KRTIA_/VIBETOON_/g; s/Krita/VibeToon/g; s/KRITA_/VIBETOON_/g; s/krita/vibetoon/g' "$f"
+    run sed -i 's/VibeToon Foundation/VibeToon/g' "$f"
 done
+
+# CMake: имя проекта (в апстриме строчными).
 [ -f CMakeLists.txt ] && run sed -i -E '0,/^project\((krita|Krita) /s//project(VibeToon /' CMakeLists.txt
 
 # ---------------------------------------------------------------- 11. проверки
