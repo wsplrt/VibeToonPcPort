@@ -34,7 +34,8 @@ jobs:
       DEPS_REPO: https://invent.kde.org/packaging/krita-deps-management.git
       CI_UTILS_REPO: https://invent.kde.org/packaging/krita-ci-utilities.git
       DEPS_BRANCH: krita/5.2
-      LLVM_MINGW_URL: https://github.com/mstorsjo/llvm-mingw/releases/download/20220906/llvm-mingw-20220906-ucrt-x86_64.zip
+      LLVM_MINGW_URL: https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/llvm-mingw-20240619-ucrt-x86_64.zip
+      LLVM_MINGW_DIR: C:\krita-build\tools\llvm-mingw-20240619-ucrt-x86_64
     steps:
       # Git must be configured BEFORE checkout: windows-2022 ships core.autocrlf=true, so
       # checkout would write CRLF into the worktree and every file would look modified.
@@ -95,7 +96,7 @@ jobs:
           $out = @()
 
           $zip = "$env:RUNNER_TEMP\llvm-mingw.zip"
-          if (-not (Test-Path "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64\bin\clang.exe")) {
+          if (-not (Test-Path "$env:BUILD_ROOT\tools\llvm-mingw-20240619-ucrt-x86_64\bin\clang.exe")) {
             $out += "==> downloading llvm-mingw"
             curl.exe -sSL --retry 3 --max-time 900 -o $zip $env:LLVM_MINGW_URL
             $out += "zip size: $((Get-Item $zip).Length)"
@@ -171,7 +172,7 @@ jobs:
           $log = "$env:RUNNER_TEMP\deps.log"
           $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
           $depsRepo = "$env:BUILD_ROOT\krita-deps-management"
-          $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
+          $llvm = $env:LLVM_MINGW_DIR
 
           & $py -u "$depsRepo\tools\setup-env.py" `
               --full-krita-env `
@@ -222,7 +223,7 @@ jobs:
         run: |
           $py = "$env:BUILD_ROOT\venv\Scripts\python.exe"
           $runner = "$env:BUILD_ROOT\krita-deps-management\ci-utilities\run-ci-build.py"
-          $llvm = "$env:BUILD_ROOT\tools\llvm-mingw-20220906-ucrt-x86_64"
+          $llvm = $env:LLVM_MINGW_DIR
           $env:PATH = "$env:CCACHE_DIR_PATH;$llvm\bin;$llvm\x86_64-w64-mingw32\bin;$env:GITHUB_WORKSPACE\_install\bin;$env:BUILD_ROOT\venv\Scripts;$env:PATH"
           Write-Host "ccache: $(& ccache --version 2>&1 | Select-Object -First 1)"
           # contract of run-ci-build.py (see its --help)
