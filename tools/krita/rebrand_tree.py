@@ -91,8 +91,8 @@ XML_EXTS = {".ui", ".qrc", ".rc", ".desktop", ".xml", ".action"}
 FILE_RENAMES = [
     ("krita/krita5.xmlgui", "krita/vibetoon5.xmlgui"),
     ("krita/data/kritarc", "krita/data/vibetoonrc"),
-    ("krita/data/actions/krita.action", "krita/data/actions/vibetoon.action"),
-    ("krita/data/actions/kritamenu.action", "krita/data/actions/vibetoonmenu.action"),
+    ("krita/krita.action", "krita/vibetoon.action"),
+    ("krita/kritamenu.action", "krita/vibetoonmenu.action"),
     ("krita/krita.exe.manifest.in", "krita/vibetoon.exe.manifest.in"),
     ("krita/org.kde.krita.desktop", "krita/org.vibetoon.vibetoon.desktop"),
     ("krita/org.kde.krita.appdata.xml", "krita/org.vibetoon.vibetoon.appdata.xml"),
@@ -227,6 +227,9 @@ TARGET_CONTEXT = re.compile(
 
 CMAKE_FILE_RULES = [
     (r'OUTPUT_NAME\s+"krita"', 'OUTPUT_NAME "vibetoon"'),
+    (r"\bKRTIA_", "VIBETOON_"),          # typo in upstream NSIS/CI scripts
+    (r"\bkrita\.action\b", "vibetoon.action"),
+    (r"\bkritamenu\.action\b", "vibetoonmenu.action"),
     (r"\bkrita\.icon\b", "vibetoon.icon"),
     (r"\bkrita_version\b", "vibetoon_version"),
     (r"\bkrita_windows_stub_exe\b", "vibetoon_windows_stub_exe"),
@@ -364,7 +367,9 @@ FIXUPS = [
     (
         "packaging/windows/installer/installer_krita.nsi",
         [
-            (r'!define VIBETOON_PUBLISHER "[^"]*"', '!define VIBETOON_PUBLISHER "VibeToon"'),
+            (r'(VIBETOON|KRTIA)_PUBLISHER\s+"[^"]*"', 'VIBETOON_PUBLISHER "VibeToon"'),
+            (r'\$\{(VIBETOON|KRTIA)_PUBLISHER\}', '${VIBETOON_PUBLISHER}'),
+            (r'(VIBETOON|KRTIA)_PUBLISHER', 'VIBETOON_PUBLISHER'),
         ],
     ),
     (
