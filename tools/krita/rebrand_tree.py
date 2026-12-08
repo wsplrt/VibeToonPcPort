@@ -443,6 +443,46 @@ def write_text_exact(path: Path, text: str, newline: str) -> None:
         handle.write(data)
 
 
+def heal_referenced_resources(root: Path, dry_run: bool) -> list[str]:
+    """Rename data files that are already referenced under their new name.
+
+    `.qrc`/`.rc` resource manifests get their `<file>` entries rewritten by the text pass,
+    but the art files on disk keep the old name; rcc then fails with "missing and no known
+    rule to make it". For every unresolved reference, rename the old-spelling file if it
+    exists, so the manifest and the file system agree again.
+    """
+    by_name: dict[str, Path] = {}
+    for path in root.rglob("*"):
+        if path.is_file() and ".git" not in path.relative_to(root).parts:
+            by_name.setdefault(path.name, path)
+
+    renamed: list[str] = []
+    for manifest in list(root.rglob("*.qrc")) + list(root.rglob("*.rc")):
+        if ".git" in manifest.relative_to(root).parts:
+            continue
+        try:
+            text = manifest.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for match in re.finditer(r"<file[^>]*>([^<]+)</file>", text):
+            ref = match.group(1).strip()
+            if not ref or "$" in ref:
+                continue
+            target = (manifest.parent / ref)
+            if target.exists():
+                continue
+            name = ref.replace("\\", "/").rsplit("/", 1)[-1]
+            old_name = name.replace("VibeToon", "Krita").replace("vibetoon", "krita")
+            source = by_name.get(old_name)
+            if source is None or source.parent != target.parent:
+                continue
+            renamed.append(f"{source.relative_to(root)} -> {target.relative_to(root)}")
+            if not dry_run:
+                source.rename(target)
+            by_name[name] = target
+    return renamed
+
+
 def apply_fixups(root: Path, dry_run: bool) -> int:
     applied = 0
     for rel, replacements in FIXUPS:
@@ -535,6 +575,8 @@ def main() -> int:
             continue
         process_file(path, root, args.dry_run, stats)
 
+    healed = heal_referenced_resources(root, args.dry_run)
+    stats["renamed"].extend(healed)
     fixups = apply_fixups(root, args.dry_run)
     print(
         f"rebrand: {stats['files']} files, {stats['lines']} changed lines, "
