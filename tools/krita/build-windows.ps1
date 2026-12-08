@@ -186,7 +186,11 @@ elseif (Test-Path (Join-Path $CraftRoot 'bin\craft.exe')) {
     )
     if ($craftEnv -and -not $DryRun) {
         Write-Note "sourcing $craftEnv"
+        # CraftEnv.ps1 is not written for Set-StrictMode: dot-sourcing it with strict mode on
+        # fails on its own unset variables, so relax it for that call only.
+        Set-StrictMode -Off
         . $craftEnv
+        Set-StrictMode -Version Latest
     }
 }
 elseif ($SkipDeps) {
@@ -214,7 +218,11 @@ else {
         (Join-Path $CraftRoot 'bin\CraftEnv.ps1'),
         (Join-Path $CraftRoot 'etc\CraftEnv.ps1')
     )
-    if ($craftEnv -and -not $DryRun) { . $craftEnv }
+    if ($craftEnv -and -not $DryRun) {
+        Set-StrictMode -Off
+        . $craftEnv
+        Set-StrictMode -Version Latest
+    }
 }
 
 if (-not $DryRun) {
