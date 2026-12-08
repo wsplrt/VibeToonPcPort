@@ -487,6 +487,75 @@ def heal_referenced_resources(root: Path, dry_run: bool) -> list[str]:
     return renamed
 
 
+def heal_string_file_refs(root: Path, dry_run: bool) -> list[str]:
+    """Rename data files referenced by name from C++/Python/CMake but missing on disk.
+
+    Plugin factory macros keep the metadata file name as a string
+    (`K_PLUGIN_FACTORY_WITH_JSON(..., "krita_foo_plugin.json", ...)`). The text pass rewrites
+    the string, so the file has to follow the same rename or moc aborts with
+    "Plugin Metadata file ... does not exist".
+    """
+    ref_re = re.compile(
+        r'"([A-Za-z0-9_./-]+[.](?:json|rc|xml|ui|qrc|png|svg|svgz|icns|ico|colors|kra|krz))"'
+    )
+    text_exts = {".cpp", ".cc", ".c", ".h", ".hpp", ".hxx", ".py", ".txt", ".cmake", ".json", ".qml", ".rc"}
+
+    files: dict[str, Path] = {}
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        if ".git" in rel.parts or "__pycache__" in rel.parts:
+            continue
+        files.setdefault(path.name, path)
+
+    renames: dict[str, str] = {}
+    renamed: list[str] = []
+    for path in list(files.values()):
+        rel = path.relative_to(root)
+        if path.suffix.lower() not in text_exts or ".git" in rel.parts:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for match in ref_re.finditer(text):
+            ref = match.group(1)
+            base = ref.replace("\\", "/").rsplit("/", 1)[-1]
+            if base in files:
+                continue
+            cand = base.replace("vibetoon", "krita").replace("VibeToon", "Krita")
+            source = files.get(cand)
+            if source is None or cand in renames:
+                continue
+            target = source.parent / base
+            if target.exists():
+                continue
+            renames[cand] = base
+            renamed.append(f"{source.relative_to(root)} -> {target.relative_to(root)}")
+            if not dry_run:
+                source.rename(target)
+            files[base] = target
+            files.pop(cand, None)
+
+    if renames and not dry_run:
+        for path in list(files.values()):
+            rel = path.relative_to(root)
+            if path.suffix.lower() not in text_exts or ".git" in rel.parts:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            updated = text
+            for old, new in renames.items():
+                if old in updated:
+                    updated = updated.replace(old, new)
+            if updated != text:
+                path.write_text(updated, encoding="utf-8")
+    return renamed
+
+
 def fixup_export_headers(root: Path, dry_run: bool) -> int:
     """Keep `generate_export_header()` output names and the `#include`s in sync.
 
@@ -710,6 +779,8 @@ def main() -> int:
         process_file(path, root, args.dry_run, stats)
 
     export_fix = 0  # export headers/macros are protected technical ids, nothing to fix up
+    healed = heal_string_file_refs(root, args.dry_run)
+    stats["renamed"].extend(healed)
     healed = heal_includes(root, args.dry_run)
     stats["renamed"].extend(healed)
     healed = heal_referenced_resources(root, args.dry_run)
