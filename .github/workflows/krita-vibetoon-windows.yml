@@ -41,9 +41,25 @@ jobs:
           git config --global core.autocrlf false
           git config --global advice.detachedHead false
 
+      - name: Verify import prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          git --version
+          python --version
+          echo "--- CRLF check (must be 'i/lf') ---"
+          git ls-files --eol tools/krita/import-krita-base.sh tools/krita/rebrand_tree.py
+          if git ls-files --eol tools/krita/import-krita-base.sh | grep -q "w/crlf"; then
+            echo "::error::import-krita-base.sh has CRLF in the worktree; bash cannot run it."
+            exit 1
+          fi
+          bash --version | head -1
+
       - name: Import Krita v5.2.16 and rebrand
         shell: bash
-        run: bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes
+        run: |
+          set -o pipefail
+          bash tools/krita/import-krita-base.sh --tag v5.2.16 --yes 2>&1 | tee import.log
 
       - name: Rebrand gate
         shell: bash

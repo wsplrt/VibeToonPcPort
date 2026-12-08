@@ -4,3 +4,13 @@
 /desktop/src/main/resources/licenses/** -text
 # Keep application icon binaries byte-identical across platforms.
 /desktop/src/main/resources/icons/** binary
+
+# Scripts must keep LF: Windows checkouts default to core.autocrlf=true, and a CRLF shell
+# script fails instantly with "$'\r': command not found" (this broke the CI import step).
+*.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
