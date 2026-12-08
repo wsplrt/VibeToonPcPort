@@ -1,8 +1,11 @@
 name: VibeToon Krita base - Windows build
 
 # Builds the rebranded Krita line on a Windows runner: the runner clones Krita v5.2.16,
-# rebrands it with tools/krita/rebrand_tree.py, runs the verifier gate and then compiles
-# with KDE Craft. The 11.6k-file tree is never committed - it lives only inside the job.
+# rebrands it with tools/krita/rebrand_tree.py, runs the verifier gate, then compiles with
+# KDE Craft. The 11.6k-file tree is never committed - it exists only inside the job.
+#
+# Diagnostics: job logs are not readable through the API from every environment, so a failing
+# build also posts the tail of its log as a commit comment (permissions: contents: write).
 on:
   workflow_dispatch:
   push:
@@ -16,6 +19,9 @@ on:
 concurrency:
   group: krita-base-windows-${{ github.ref }}
   cancel-in-progress: false
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -47,7 +53,7 @@ jobs:
           set -euo pipefail
           git --version
           python --version
-          echo "--- CRLF check (must be 'i/lf') ---"
+          echo "--- line endings (import-krita-base.sh must be i/lf w/lf) ---"
           git ls-files --eol tools/krita/import-krita-base.sh tools/krita/rebrand_tree.py
           if git ls-files --eol tools/krita/import-krita-base.sh | grep -q "w/crlf"; then
             echo "::error::import-krita-base.sh has CRLF in the worktree; bash cannot run it."
@@ -65,17 +71,51 @@ jobs:
         shell: bash
         run: python tools/krita/verify_rebranded_tree.py --root .
 
-      - name: Cache KDE Craft
-        uses: actions/cache@v4
+      - name: Restore KDE Craft cache
+        uses: actions/cache/restore@v4
         with:
           path: C:\CraftRoot
-          key: craft-windows-krita5-v1
+          key: craft-windows-krita5-${{ github.run_id }}
+          restore-keys: |
+            craft-windows-krita5-
 
       - name: Build VibeToon (Craft + CMake + Ninja + MSVC)
         shell: pwsh
-        run: ./tools/krita/build-windows.ps1 -CraftRoot C:\CraftRoot
+        run: |
+          ./tools/krita/build-windows.ps1 -CraftRoot C:\CraftRoot *>&1 | Tee-Object -FilePath build.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $tail = (Get-Content build.log -Tail 60) -join "`n"
+            $body = "Build failed (exit $code). Last 60 log lines:`n`n``````text`n$tail`n``````"
+            New-Item -ItemType File -Force diagnostics.txt | Out-Null
+            $body | Out-File -Encoding utf8 diagnostics.txt
+            Write-Host "::error::build-windows.ps1 failed with exit code $code; see the commit comment for the log tail"
+            exit $code
+          }
+
+      - name: Publish failure diagnostics
+        if: failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $parts = @()
+          if (Test-Path import.log) { $parts += "### import.log (tail)`n``````text`n" + ((Get-Content import.log -Tail 40) -join "`n") + "`n``````" }
+          if (Test-Path build.log)  { $parts += "### build.log (tail)`n``````text`n" + ((Get-Content build.log -Tail 60) -join "`n") + "`n``````" }
+          if (-not $parts) { $parts += "No logs were produced before the failure." }
+          $body = "CI run $env:GITHUB_RUN_ID failed on $env:GITHUB_SHA.`n`n" + ($parts -join "`n`n")
+          $body | Out-File -Encoding utf8 comment.md
+          gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/comments" -F body=@comment.md | Out-Null
+
+      - name: Save KDE Craft cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: C:\CraftRoot
+          key: craft-windows-krita5-${{ github.run_id }}
 
       - name: Package summary
+        if: success()
         shell: pwsh
         run: |
           $zip = Join-Path $env:GITHUB_WORKSPACE 'VibeToon-windows-x64.zip'
@@ -88,6 +128,7 @@ jobs:
           Write-Host "SHA256 $hash"
 
       - name: Upload archive
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: VibeToon-krita-base-windows-x64
