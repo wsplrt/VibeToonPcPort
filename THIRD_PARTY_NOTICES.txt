@@ -1,0 +1,114 @@
+VibeToon Windows port - Third-Party Notices (work in progress)
+
+These components are NOT covered by the VibeToon LICENSE; each keeps its own
+license and required notices, which must be preserved in every distribution.
+This inventory is incomplete and is not a release-ready licensing audit.
+
+1. ANGLE (libEGL.dll, libGLESv2.dll) - OpenGL ES on Direct3D
+   Copyright The ANGLE Project Authors
+   License: BSD 3-Clause
+   The pinned vcpkg port installs ANGLE's own LICENSE as share/angle/copyright;
+   that file alone does NOT establish inclusion of ANGLE's third-party notices.
+   The port manifest declares zlib, egl-registry and opengl-registry; its
+   portfile also fetches Chromium's third_party/zlib separately; the build
+   system compiles its compression wrapper and xxHash and links ZLIB::ZLIB.
+   The portable script includes libz.dll and the vcpkg zlib copyright. The
+   actual PE imports and all embedded third-party notices still require audit.
+   xxHash 0.8.2, copyright 2012-2014 Yann Collet, BSD 2-Clause; source and text:
+   https://github.com/google/angle/tree/d9fc4a372074b1079c193c422fc4a180e79b6636/src/common/third_party/xxhash
+   desktop/src/main/resources/licenses/angle-xxhash/LICENSE
+   Sources: https://github.com/microsoft/vcpkg/tree/aa51188912cc6622d21fef9663697914f94e2855/ports/angle
+   and https://github.com/microsoft/vcpkg/tree/aa51188912cc6622d21fef9663697914f94e2855/ports/zlib
+
+2. vcpkg (build tool only, not distributed) - MIT License.
+
+3. PSD SDK (vendored source, app/src/main/cpp/third_party/psd_sdk)
+   Copyright 2011-2020, Molecular Matters GmbH
+   License: BSD 2-Clause. Full license and disclaimer:
+   app/src/main/cpp/third_party/psd_sdk/LICENSE
+   Preserve that license in source distributions and reproduce its notice,
+   conditions and disclaimer in the documentation and/or other materials
+   supplied with binary distributions, as required by the license.
+   Further inspect bundled third-party material within the SDK separately.
+
+4. Gradle wrapper and build tools; Kotlin, Compose Desktop and transitive
+   runtime/build dependencies - identification and license/notice review
+   remain open. Do not assume this list is exhaustive or sufficient for a
+   release. Include applicable license texts and notices before distribution.
+
+5. psd-tools 1.10.13 - optional fixture metadata generation tool (not bundled).
+   License: MIT (package metadata and LICENSE). Its transitive dependencies
+   require separate license review if distributed; generated metadata is not a
+   substitute for a Photoshop/Photopea or human validation.
+
+6. Apache Commons Compress 1.26.2 - ZIP staging prototype (JVM dependency).
+   Copyright The Apache Software Foundation. Apache License 2.0.
+   License text: desktop/src/main/resources/licenses/apache-2.0/LICENSE
+   Upstream 1.26.2 NOTICE: desktop/src/main/resources/licenses/commons-compress/NOTICE.txt
+   Source: https://github.com/apache/commons-compress/tree/rel/commons-compress-1.26.2
+   Windows runtimeClasspath report in CI 47413093118 resolves Commons IO
+   2.16.1, Commons Lang 3.14.0 and Commons Codec 1.17.0, Apache License 2.0;
+   their version-tagged upstream NOTICE files are included in the respective
+   desktop/src/main/resources/licenses/commons-{io,lang,codec}/ directories.
+   Verify packaged artifacts and any additional LICENSE/NOTICE before release;
+   a dependency report is not a complete license audit.
+
+7. Catppuccin KDE color scheme - MIT License, Copyright (c) 2021 Catppuccin.
+   Source: https://github.com/catppuccin/kde/tree/6606b5179cfc1e9ba5c3b6b70e15c468e2dddca2
+   Vendored scheme and complete license:
+   desktop/src/main/resources/assets/catppuccin/
+
+8. Tabler Icons - MIT License, Copyright (c) 2020-2026 Paweł Kuna.
+   Source: https://github.com/tabler/tabler-icons/tree/61253b1946364dd4bb187b423eb43ff5b52ed8fd
+   Vendored original SVGs and complete license:
+   desktop/src/main/resources/assets/tabler/
+
+9. JCodec 0.2.3 - pure Java QuickTime container muxing.
+   Copyright 2008-2017 JCodecProject. BSD 2-Clause; full text:
+   desktop/src/main/resources/licenses/jcodec/LICENSE
+   JCodec v0.2.3 source includes org/jcodec/common/Preconditions.java,
+   Copyright (C) 2007 The Guava Authors, under Apache License 2.0; the license
+   text is in desktop/src/main/resources/licenses/apache-2.0/LICENSE.
+   The upstream 0.2.3 POM declares com.google.code.findbugs:jsr305:3.0.2.
+   Its source POM identifies BSD 3-Clause; Copyright 2007-2009 JSR305 expert
+   group. License: desktop/src/main/resources/licenses/jsr305/LICENSE.
+   Source: https://github.com/amaembo/jsr-305/tree/d7734b13c61492982784560ed5b4f4bd6cf9bb2c/ri
+   CI 47413093118 runtimeClasspath resolves jsr305 3.0.2. Verify the packaged
+   artifact and any additional notices before distribution. This is not a complete JCodec or transitive dependency audit.
+
+10. Windows runtimeClasspath CI 47413093118 also includes Kotlin stdlib 2.0.21,
+    Compose Desktop 1.7.3, Skiko Windows 0.8.18, AndroidX lifecycle/annotation,
+    kotlinx coroutines and other transitive modules. Their individual licenses,
+    bundled Skia/native dependencies, third-party notices, exact distributed
+    contents, JDK and packaging/build-tool licenses remain to be audited.
+    WiX is downloaded by Compose packaging as a build tool; an installer has
+    not been built or audited.
+
+11. zlib vcpkg port 1.4 (license: Zlib, see share/zlib/copyright in the
+    pinned vcpkg install), declared by ANGLE's manifest. Build uses the dynamic
+    x64-windows triplet and ANGLE's build system links ZLIB::ZLIB. Windows CI
+    47424571805 dumpbin confirms libGLESv2.dll imports libz.dll; packaging
+    checks the copied libz.dll against that vcpkg installation. Confirm the
+    shipped version, provenance and all related obligations before release. ANGLE
+    also fetches Chromium's zlib source at 4028ebf8710ee39d2286cb0f847f9b95c59f84d8.
+    That source's README reports zlib 1.3.1; its LICENSE says 1.2.12, copyright
+    1995-2022 Jean-loup Gailly and Mark Adler; the original text is included at
+    desktop/src/main/resources/licenses/chromium-zlib/LICENSE. ANGLE's build
+    explicitly compiles google/compression_utils_portable.cc from that tree;
+    its header says Copyright 2019 The Chromium Authors and refers to Chromium's
+    BSD-style root LICENSE. The matching upstream Chromium root commit recorded
+    in the zlib revision is da752eb2a3660cf1bf8dac620f6380b89dd953a7; its root
+    license is desktop/src/main/resources/licenses/chromium/LICENSE. Its wrapper
+    source blob matches that zlib tree. Sources:
+    https://github.com/chromium-cheri/zlib/tree/4028ebf8710ee39d2286cb0f847f9b95c59f84d8
+    https://github.com/chromium/chromium/tree/da752eb2a3660cf1bf8dac620f6380b89dd953a7
+    Verify binary inclusion and other notices independently; EGL registry and
+    OpenGL registry headers and their notices remain to be audited.
+
+12. Windows CI 47424571805 PE imports include Microsoft Visual C++ runtime
+    DLLs MSVCP140, VCRUNTIME140 and VCRUNTIME140_1 and UCRT API sets. They
+    were present on the hosted runner; this package does not bundle or install
+    a redistributable. Clean-system prerequisites, distribution permissions,
+    servicing and license terms require independent review before release.
+    The bundled Check-Runtime.ps1 is a project-written diagnostic that probes
+    system libraries only; it does not redistribute, install, or license them.

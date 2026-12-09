@@ -1,0 +1,72 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <vector>
+
+// Desktop-only bounded segment sampling, with coordinates in layer pixels.
+// This helper owns no GL state; rejected input leaves the caller's output empty.
+namespace vt::desktopstroke {
+struct Sample { float x, y, pressure; };
+constexpr int kStride = 9;
+constexpr std::size_t kMaxDabs = 32768;
+
+// Experimental marker only: tilt increases the deposited opacity modestly.
+// Inputs are degrees in [-90,90], validated by the caller. An upright pen
+// and all mouse/touch events retain the original pressure response.
+// Mouse (pointerType == 1) and touch (pointerType == 2) fall back from 0 pressure to 1.0f.
+inline float effectiveStrokePressure(int pointerType, float rawPressure) {
+    if (!std::isfinite(rawPressure)) return 0.f;
+    if (pointerType != 0) return rawPressure > 0.f ? std::min(1.f, rawPressure) : 1.f;
+    return std::max(0.f, std::min(1.f, rawPressure));
+}
+
+inline float markerOpacity(float pressure, float tiltX, float tiltY) {
+    const float tilt = std::min(1.f, std::hypot(tiltX, tiltY) / 90.f);
+    return std::min(1.f, pressure * (1.f + 0.25f * tilt));
+}
+
+// Clip first, so a pointer moving far outside the layer cannot cause an
+// unbounded allocation. Up to radius+2 outside is relevant for the dab edge.
+inline bool segment(const Sample& from, const Sample& to, float radius, int width, int height,
+                    std::vector<float>& out) {
+    out.clear();
+    if (width <= 0 || height <= 0 || !std::isfinite(radius) || radius <= 0 || radius > 2048 ||
+        !std::isfinite(from.x) || !std::isfinite(from.y) || !std::isfinite(to.x) || !std::isfinite(to.y) ||
+        !std::isfinite(from.pressure) || !std::isfinite(to.pressure) || from.pressure < 0 || from.pressure > 1 ||
+        to.pressure < 0 || to.pressure > 1 || std::abs(from.x) > 1000000 || std::abs(from.y) > 1000000 ||
+        std::abs(to.x) > 1000000 || std::abs(to.y) > 1000000) return false;
+    const double dx = double(to.x) - from.x, dy = double(to.y) - from.y;
+    const double margin = double(radius) + 2;
+    double enter = 0, exit = 1;
+    auto clip = [&](double p, double q) {
+        if (p == 0) return q >= 0;
+        const double r = q / p;
+        if (p < 0) { if (r > exit) return false; enter = std::max(enter, r); }
+        else { if (r < enter) return false; exit = std::min(exit, r); }
+        return true;
+    };
+    if (!clip(-dx, double(from.x) + margin) || !clip(dx, double(width) + margin - from.x) ||
+        !clip(-dy, double(from.y) + margin) || !clip(dy, double(height) + margin - from.y)) return true;
+    const double length = std::hypot(dx, dy);
+    // A stationary pressure update may add opacity, while an identical UP
+    // must not add a duplicate dab. The initial DOWN is sent separately.
+    if (length == 0 && from.pressure == to.pressure) return true;
+    const double spacing = std::max(0.5, double(radius) * 0.5);
+    const double count = std::ceil(length * (exit - enter) / spacing);
+    // Includes a clipped entry dab, and avoids narrowing before validation.
+    if (!std::isfinite(count) || count > double(kMaxDabs - 1)) return false;
+    const std::size_t steps = std::max<std::size_t>(1, static_cast<std::size_t>(count));
+    const bool includeEnter = enter > 0;
+    const std::size_t start = includeEnter ? 0 : 1;
+    const std::size_t n = steps + 1 - start;
+    out.reserve(n * kStride);
+    for (std::size_t i = start; i <= steps; ++i) {
+        const double t = enter + (exit - enter) * (double(i) / steps);
+        out.insert(out.end(), {float(from.x + dx * t), float(from.y + dy * t), radius,
+            float(from.pressure + (to.pressure - from.pressure) * t), 0, 0, 0, 0, 0});
+    }
+    return true;
+}
+} // namespace vt::desktopstroke

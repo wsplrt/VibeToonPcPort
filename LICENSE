@@ -1,0 +1,414 @@
+================================================================================
+STATUS / СТАТУС: CONFIRMED BY BOTH PARTICIPANTS
+ПОДТВЕРЖДЕНА ОБОИМИ УЧАСТНИКАМИ
+
+Both Participants, hochykvasik and wsplrt, have confirmed "VibeToon Joint
+License, Version 1.0" in writing (Section 11). This License is in effect
+from 2026-12-03.
+
+Оба Участника, hochykvasik и wsplrt, письменно подтвердили «VibeToon Joint
+License, Version 1.0» (раздел 11). Лицензия действует с 2026-12-03.
+
+Confirmations / Подтверждения:
+  hochykvasik - confirmed / подтверждено 2026-12-03 15:03 UTC
+    https://github.com/hochykvasik/VibeToon_app/pull/9#issuecomment-7382476301
+  wsplrt      - confirmed / подтверждено 2026-12-03 14:54 UTC
+    https://github.com/hochykvasik/VibeToon_app/pull/9#issuecomment-7382239880
+================================================================================
+
+VibeToon Joint License, Version 1.0
+
+Copyright (c) 2026 hochykvasik and wsplrt
+
+The English text below is the governing version. The Russian text that
+follows it is a translation provided for convenience; if the two differ,
+the English text prevails.
+
+--------------------------------------------------------------------------------
+ENGLISH (GOVERNING TEXT)
+--------------------------------------------------------------------------------
+
+1. Definitions
+
+1.1 "Participants" means:
+    - hochykvasik (https://github.com/hochykvasik), author of the mobile
+      application; and
+    - wsplrt (https://github.com/wsplrt), author of the Windows port.
+
+1.2 "Projects" means:
+    - the VibeToon mobile application:
+      https://github.com/hochykvasik/VibeToon_app ; and
+    - the VibeToon Windows port:
+      https://github.com/wsplrt/VibeToonPcPort .
+
+1.3 "Covered Material" means the source code, build files, documentation and
+    other materials of the Projects to the extent that a Participant holds the
+    rights to them and is able to license them. Third-Party Material is not
+    Covered Material.
+
+1.4 "Third-Party Material" means libraries, code, fonts, images, sounds and
+    any other material included in or used by the Projects whose rights are
+    held by anyone other than the Participants, together with its licenses
+    and required notices (see Section 6).
+
+1.5 "Third Party" means any person or entity other than the Participants.
+
+1.6 "Derivative Work" means any modified version of Covered Material and any
+    work that is based on, contains or is compiled from Covered Material,
+    in whole or in part.
+
+1.7 "Distribute" means to give, sell, transfer, publish or otherwise make
+    Covered Material or a Derivative Work (in source or binary form)
+    available to any other person, including through app stores, websites,
+    file-sharing, repositories, and by offering its functionality to others
+    as a network or online service.
+
+1.8 "Non-Commercial Purpose" means a purpose that is not primarily intended
+    for or directed toward commercial advantage or monetary compensation.
+    By way of example, the following are commercial purposes: selling copies
+    or builds; paid downloads, subscriptions, in-app purchases or advertising
+    revenue; including Covered Material in a product or service that is sold
+    or otherwise monetised.
+
+2. Authorship
+
+2.1 hochykvasik and wsplrt are both named as the direct authors of each of
+    the Projects (the mobile application and the Windows port).
+
+2.2 Naming both Participants as authors does not mean that each of them
+    wrote every file or every part of either Project. Each Participant keeps
+    the copyright in his or her own contributions; this License does not
+    transfer ownership.
+
+3. Mutual grant between the Participants
+
+3.1 Each Participant grants the other Participant a worldwide, royalty-free,
+    non-exclusive, perpetual and irrevocable license to use, copy, modify,
+    compile, build, merge, publish, distribute, sublicense and sell the
+    granting Participant's Covered Material from both Projects, including
+    for commercial purposes.
+
+3.2 When one Participant uses the other Participant's Covered Material, he or
+    she is not required to give attribution to the other Participant for each
+    borrowed fragment. Section 2.1 remains in force.
+
+3.3 This mutual grant requires the consent of both Participants and takes
+    effect only when both have confirmed this License (Section 11).
+
+3.4 The obligations for Third-Party Material in Section 6 also apply to the
+    Participants.
+
+4. License for Third Parties
+
+4.1 Subject to the conditions of this License, each Participant grants every
+    Third Party a worldwide, royalty-free, non-exclusive license to use, copy,
+    modify, compile, build and Distribute the Covered Material and Derivative
+    Works, for Non-Commercial Purposes only.
+
+4.2 Any use for commercial purposes requires the prior written permission of
+    both Participants.
+
+4.3 Works that users create with the applications (for example animations,
+    drawings, project files and exported images or videos) are not Covered
+    Material. This License places no restriction on such works, including
+    their commercial use.
+
+5. Attribution required from Third Parties
+
+5.1 A Third Party that Distributes Covered Material or a Derivative Work
+    (including modified versions), in source or binary form, must name BOTH
+    authors, hochykvasik and wsplrt, as follows:
+
+    (a) Source code: keep this LICENSE file, the copyright notice above and
+        the third-party notices unchanged, and state clearly that the files
+        were modified, if they were.
+
+    (b) User interface: in every distributed application or build, show the
+        attribution notice in an "About", "Credits" or equivalent place that
+        users can reach from within the application.
+
+    (c) Publication pages: show the attribution notice on every page where
+        the work is published or offered (for example an app store listing,
+        website, repository README or release page).
+
+5.2 The attribution notice must name both authors and link to both Projects,
+    for example:
+
+        Based on VibeToon by hochykvasik (https://github.com/hochykvasik)
+        and wsplrt (https://github.com/wsplrt).
+        https://github.com/hochykvasik/VibeToon_app
+        https://github.com/wsplrt/VibeToonPcPort
+
+    For a modified version, the notice must also say that the work was
+    modified. Neither author may be omitted.
+
+5.3 The attribution must not suggest that the Participants endorse the Third
+    Party or the Derivative Work. Except for the attribution required here,
+    this License grants no right to use the name "VibeToon", the application
+    icon or the Participants' names in a way that presents a Derivative Work
+    as the official application.
+
+5.4 Private use: the obligations of this Section 5 do not apply to private use
+    of Covered Material or a Derivative Work that is not Distributed (for
+    example personal copies that are not given or shown to others as a
+    product or service). The Non-Commercial Purpose limit of Section 4 still
+    applies.
+
+6. Third-Party Material
+
+6.1 This License covers only the Covered Material, which the Participants are
+    able to license. Third-Party Material keeps its own licenses, copyright
+    notices and required notices, which must be preserved and complied with.
+    A list is kept in the THIRD_PARTY_NOTICES file of each Project and in the
+    license files stored next to the Third-Party Material.
+
+6.2 Nothing in this License limits the rights that a Third-Party license
+    grants for that Third-Party Material, and nothing in this License replaces
+    its required notices. If this License and a Third-Party license conflict
+    about Third-Party Material, the Third-Party license prevails for that
+    material.
+
+6.3 Material contributed to the Projects by persons other than the
+    Participants is covered by this License only if its rights holder has
+    licensed it under this License.
+
+7. Termination for Third Parties
+
+7.1 A Third Party's rights under this License end automatically if the Third
+    Party breaches it.
+
+7.2 If the Third Party fixes the breach within 30 days after being notified
+    of it by either Participant, and this is the first notified breach by
+    that Third Party, the rights are restored.
+
+7.3 Termination does not affect the mutual grant between the Participants in
+    Section 3.
+
+8. No Warranty
+
+THE COVERED MATERIAL IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT.
+
+9. Limitation of Liability
+
+TO THE EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE
+PARTICIPANTS BE LIABLE FOR ANY CLAIM, DAMAGES (INCLUDING LOSS OF DATA OR
+PROJECTS) OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE COVERED MATERIAL OR
+THE USE OF OR OTHER DEALINGS IN IT.
+
+10. Changes
+
+This License, and any permission for commercial use under Section 4.2, may be
+changed or given only with the written consent of both Participants.
+
+11. Effect and Confirmation
+
+11.1 This License takes effect when both Participants have confirmed it in
+     writing, for example by a signed commit or a comment in each Project's
+     repository stating that he or she accepts "VibeToon Joint License,
+     Version 1.0".
+
+11.2 The same text is used in the root of both Projects. When both
+     confirmations exist, the STATUS block at the top of this file is
+     replaced by a record of the confirmations (who, date, link).
+
+--------------------------------------------------------------------------------
+РУССКИЙ (ПЕРЕВОД ДЛЯ УДОБСТВА; ПРИ РАСХОЖДЕНИИ ДЕЙСТВУЕТ АНГЛИЙСКИЙ ТЕКСТ)
+--------------------------------------------------------------------------------
+
+Совместная лицензия VibeToon, версия 1.0
+
+1. Определения
+
+1.1 «Участники»:
+    - hochykvasik (https://github.com/hochykvasik), автор мобильного
+      приложения;
+    - wsplrt (https://github.com/wsplrt), автор Windows-порта.
+
+1.2 «Проекты»:
+    - мобильное приложение VibeToon:
+      https://github.com/hochykvasik/VibeToon_app ;
+    - Windows-порт VibeToon:
+      https://github.com/wsplrt/VibeToonPcPort .
+
+1.3 «Охватываемые материалы» - исходный код, файлы сборки, документация и
+    другие материалы Проектов в той мере, в какой права на них принадлежат
+    Участнику и он может их предоставлять. Сторонние материалы к ним не
+    относятся.
+
+1.4 «Сторонние материалы» - библиотеки, код, шрифты, изображения, звуки и
+    любые другие материалы в составе Проектов или используемые ими, права на
+    которые принадлежат не Участникам, вместе с их лицензиями и обязательными
+    уведомлениями (см. раздел 6).
+
+1.5 «Третье лицо» - любое лицо или организация, кроме Участников.
+
+1.6 «Производная работа» - любая изменённая версия Охватываемых материалов и
+    любая работа, которая основана на них, содержит их или собрана из них,
+    полностью или частично.
+
+1.7 «Распространять» - передавать, продавать, публиковать или иным образом
+    делать Охватываемые материалы или Производную работу (в исходном или
+    собранном виде) доступными другим лицам, в том числе через магазины
+    приложений, сайты, файлообменники, репозитории, а также предоставляя их
+    функции другим лицам как сетевой или онлайн-сервис.
+
+1.8 «Некоммерческая цель» - цель, которая в основном не направлена на
+    получение коммерческой выгоды или денежного вознаграждения. Например,
+    коммерческими целями являются: продажа копий или сборок; платная
+    загрузка, подписки, встроенные покупки или доход от рекламы; включение
+    Охватываемых материалов в продукт или услугу, которые продаются или
+    иначе монетизируются.
+
+2. Авторство
+
+2.1 hochykvasik и wsplrt оба указываются как прямые авторы каждого из
+    Проектов (мобильного приложения и Windows-порта).
+
+2.2 Указание обоих Участников авторами не означает, что каждый из них
+    написал каждый файл или каждую часть любого из Проектов. Каждый Участник
+    сохраняет авторские права на свой вклад; эта лицензия не передаёт права
+    собственности.
+
+3. Взаимное предоставление прав между Участниками
+
+3.1 Каждый Участник предоставляет другому Участнику всемирную, безвозмездную,
+    неисключительную, бессрочную и безотзывную лицензию использовать,
+    копировать, изменять, компилировать, собирать, объединять, публиковать,
+    распространять, сублицензировать и продавать Охватываемые материалы
+    предоставляющего Участника из обоих Проектов, в том числе в коммерческих
+    целях.
+
+3.2 Используя Охватываемые материалы другого Участника, Участник не обязан
+    указывать авторство другого Участника для каждого заимствованного
+    фрагмента. Пункт 2.1 при этом продолжает действовать.
+
+3.3 Это взаимное предоставление прав требует согласия обоих Участников и
+    вступает в силу только после подтверждения этой лицензии обоими
+    (раздел 11).
+
+3.4 Обязательства в отношении Сторонних материалов из раздела 6 действуют и
+    для Участников.
+
+4. Лицензия для Третьих лиц
+
+4.1 При соблюдении условий этой лицензии каждый Участник предоставляет любому
+    Третьему лицу всемирную, безвозмездную, неисключительную лицензию
+    использовать, копировать, изменять, компилировать, собирать и
+    Распространять Охватываемые материалы и Производные работы - только в
+    Некоммерческих целях.
+
+4.2 Любое использование в коммерческих целях требует предварительного
+    письменного разрешения обоих Участников.
+
+4.3 Работы, которые пользователи создают в приложениях (например,
+    анимации, рисунки, файлы проектов, экспортированные изображения и видео),
+    не являются Охватываемыми материалами. Эта лицензия не ограничивает такие
+    работы, в том числе их коммерческое использование.
+
+5. Указание авторства Третьими лицами
+
+5.1 Третье лицо, которое Распространяет Охватываемые материалы или
+    Производную работу (включая изменённые версии), в исходном или собранном
+    виде, обязано указывать ОБОИХ авторов, hochykvasik и wsplrt,
+    следующим образом:
+
+    (а) Исходный код: сохранять без изменений этот файл LICENSE, уведомление
+        об авторских правах выше и уведомления о сторонних материалах, а
+        также явно указывать, что файлы были изменены, если это так.
+
+    (б) Интерфейс: в каждом распространяемом приложении или сборке показывать
+        указание авторства в разделе «О программе», «Авторы» или
+        аналогичном месте, доступном пользователю из самого приложения.
+
+    (в) Страницы публикации: показывать указание авторства на каждой
+        странице, где работа публикуется или предлагается (например,
+        страница в магазине приложений, сайт, README репозитория или
+        страница релиза).
+
+5.2 Указание авторства должно называть обоих авторов и давать ссылки на оба
+    Проекта, например:
+
+        Based on VibeToon by hochykvasik (https://github.com/hochykvasik)
+        and wsplrt (https://github.com/wsplrt).
+        https://github.com/hochykvasik/VibeToon_app
+        https://github.com/wsplrt/VibeToonPcPort
+
+    Для изменённой версии нужно также указать, что работа изменена.
+    Ни одного из авторов нельзя опускать.
+
+5.3 Указание авторства не должно создавать впечатление, что Участники
+    одобряют Третье лицо или Производную работу. Кроме обязательного
+    указания авторства, эта лицензия не даёт права использовать название
+    «VibeToon», значок приложения или имена Участников так, чтобы Производная
+    работа выглядела официальным приложением.
+
+5.4 Частное использование: обязательства этого раздела 5 не применяются к
+    частному использованию Охватываемых материалов или Производной работы
+    без их Распространения (например, личные копии, которые не передаются и
+    не предоставляются другим как продукт или сервис). Ограничение
+    Некоммерческой целью из раздела 4 при этом действует.
+
+6. Сторонние материалы
+
+6.1 Эта лицензия распространяется только на Охватываемые материалы, права на
+    которые Участники могут предоставлять. Сторонние материалы сохраняют
+    свои лицензии, уведомления об авторских правах и обязательные
+    уведомления; их нужно сохранять и соблюдать. Перечень ведётся в файле
+    THIRD_PARTY_NOTICES каждого Проекта и в файлах лицензий рядом со
+    Сторонними материалами.
+
+6.2 Эта лицензия не ограничивает права, которые сторонняя лицензия
+    предоставляет на соответствующие Сторонние материалы, и не заменяет их
+    обязательные уведомления. При противоречии между этой лицензией и
+    сторонней лицензией в отношении Сторонних материалов для этих материалов
+    действует сторонняя лицензия.
+
+6.3 Материалы, внесённые в Проекты не Участниками, подпадают под эту
+    лицензию, только если их правообладатель предоставил их на условиях этой
+    лицензии.
+
+7. Прекращение прав Третьих лиц
+
+7.1 Права Третьего лица по этой лицензии прекращаются автоматически при её
+    нарушении.
+
+7.2 Если Третье лицо устраняет нарушение в течение 30 дней после уведомления
+    любым из Участников и это первое нарушение этого Третьего лица, о котором
+    было сделано уведомление, права восстанавливаются.
+
+7.3 Прекращение не затрагивает взаимное предоставление прав между
+    Участниками по разделу 3.
+
+8. Отсутствие гарантий
+
+ОХВАТЫВАЕМЫЕ МАТЕРИАЛЫ ПРЕДОСТАВЛЯЮТСЯ «КАК ЕСТЬ», БЕЗ КАКИХ-ЛИБО ГАРАНТИЙ,
+ЯВНЫХ ИЛИ ПОДРАЗУМЕВАЕМЫХ, ВКЛЮЧАЯ, НО НЕ ОГРАНИЧИВАЯСЬ, ГАРАНТИИ ТОВАРНОЙ
+ПРИГОДНОСТИ, СООТВЕТСТВИЯ ОПРЕДЕЛЁННОЙ ЦЕЛИ И ОТСУТСТВИЯ НАРУШЕНИЙ ПРАВ.
+
+9. Ограничение ответственности
+
+В МАКСИМАЛЬНОЙ СТЕПЕНИ, ДОПУСКАЕМОЙ ПРИМЕНИМЫМ ПРАВОМ, УЧАСТНИКИ НИ ПРИ КАКИХ
+ОБСТОЯТЕЛЬСТВАХ НЕ НЕСУТ ОТВЕТСТВЕННОСТИ ПО ЛЮБЫМ ТРЕБОВАНИЯМ, ЗА УБЫТКИ
+(ВКЛЮЧАЯ ПОТЕРЮ ДАННЫХ ИЛИ ПРОЕКТОВ) ИЛИ ИНУЮ ОТВЕТСТВЕННОСТЬ - ПО ДОГОВОРУ,
+ИЗ ДЕЛИКТА ИЛИ ИНАЧЕ, - ВОЗНИКАЮЩИЕ ИЗ ОХВАТЫВАЕМЫХ МАТЕРИАЛОВ, ИХ
+ИСПОЛЬЗОВАНИЯ ИЛИ ИНЫХ ДЕЙСТВИЙ С НИМИ ИЛИ В СВЯЗИ С НИМИ.
+
+10. Изменения
+
+Эта лицензия, а также любое разрешение на коммерческое использование по
+пункту 4.2 могут быть изменены или выданы только с письменного согласия обоих
+Участников.
+
+11. Вступление в силу и подтверждение
+
+11.1 Эта лицензия вступает в силу, когда оба Участника подтвердили её
+     письменно, например подписанным коммитом или комментарием в
+     репозитории каждого Проекта о том, что он принимает «VibeToon Joint
+     License, Version 1.0».
+
+11.2 Один и тот же текст используется в корне обоих Проектов. Когда есть оба
+     подтверждения, блок STATUS в начале файла заменяется записью о
+     подтверждениях (кто, дата, ссылка).

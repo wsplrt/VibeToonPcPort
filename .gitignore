@@ -1,2 +1,26 @@
 # CMake smoke build output
 /angle-smoke/out/
+/vcpkg_installed/
+
+# Gradle and native build products
+.gradle/
+.kotlin/
+**/build/
+/out/
+
+# Large PSD fixture downloaded from pinned upstream; not a build artifact
+/fixtures/psd/test.psd
+
+# Python tool bytecode
+__pycache__/
+*.pyc
+
+# Generated PSD stress fixture
+/fixtures/psd/stress-60.psd
+/fixtures/psd/stress-60.reference.json
+
+/fixtures/psd/stress-60.hashes.txt
+
+# Generated alpha-channel metadata test fixture
+/fixtures/psd/alpha-metadata.psd
+/fixtures/psd/flat-composite.psd

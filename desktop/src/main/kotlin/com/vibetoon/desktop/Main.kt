@@ -1,0 +1,1323 @@
+package com.vibetoon.desktop
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.MaterialTheme
+import androidx.compose.material.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import com.vibetoon.desktop.export.ExportFormat
+import com.vibetoon.desktop.export.ExportResult
+import com.vibetoon.desktop.export.exportCli
+import com.vibetoon.desktop.export.exportTimeline
+import com.vibetoon.desktop.theme.StudioPalette
+import com.vibetoon.desktop.theme.StudioTheme
+import com.vibetoon.domain.project.SessionStateFile
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.zip.ZipFile
+import javax.imageio.ImageIO
+import javax.swing.JFileChooser
+import javax.swing.SwingUtilities
+import javax.swing.filechooser.FileNameExtensionFilter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.system.exitProcess
+
+fun main(args: Array<String>) {
+    if (args.any { it == "--export-isolated" || it == "--export-flat-psd" ||
+            it.startsWith("--export-isolated=") || it.startsWith("--export-flat-psd=") }) {
+        exitProcess(exportCli(args))
+    }
+    val flatRequest = flatPreviewRequest(args)
+    if (flatRequest != null) {
+        flatPsdPreview(flatRequest.path, flatRequest.smoke)
+        return
+    }
+    application {
+        val triangleSmoke = args.contains("--triangle-smoke")
+        val psdSmoke = args.contains("--psd-smoke")
+        val rendererSmoke = args.contains("--renderer-smoke")
+        val smoke = triangleSmoke || psdSmoke || rendererSmoke
+        val triangle = triangleSmoke || args.contains("--triangle")
+        val initialPsdPath = args.firstOrNull { it.startsWith("--psd=") }?.substringAfter("=")
+        val layerIndex = args.firstOrNull { it.startsWith("--layer=") }?.substringAfter("=")?.toInt()
+        require(!triangle || initialPsdPath == null) { "PSD preview and triangle mode are mutually exclusive" }
+        require(!psdSmoke || initialPsdPath != null) { "--psd-smoke requires --psd=<path>" }
+        var startup by remember { mutableStateOf<Result<Unit>?>(null) }
+        LaunchedEffect(Unit) {
+            startup = withContext(Dispatchers.IO) {
+                runCatching { NativeSmoke.load(); check(NativeSmoke.ping() == 2026) { "JNI ping failed" } }
+            }
+        }
+        val enableStarter = !triangle && initialPsdPath == null
+        val preview = remember(startup) {
+            if (startup?.isSuccess == true) RendererPreview(triangle, initialPsdPath, layerIndex, enableStarterCanvas = enableStarter)
+            else null
+        }
+        // Studio default is 1280x820; clamp it to the desktop work area so small or virtual
+        // screens (CI runners run at 1024x768) still show the whole frameless window.
+        val workArea = remember {
+            runCatching {
+                java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+            }.getOrNull()
+        }
+        // Windows keeps a few invisible resize pixels around a frameless frame, so leave a margin
+        // instead of filling the work area exactly.
+        val maxWindowWidth = ((workArea?.width?.takeIf { it > 0 } ?: 1328) - 48).coerceAtLeast(960)
+        val maxWindowHeight = ((workArea?.height?.takeIf { it > 0 } ?: 868) - 48).coerceAtLeast(640)
+        val state = rememberWindowState(
+            width = minOf(1280, maxWindowWidth).dp,
+            height = minOf(820, maxWindowHeight).dp,
+        )
+        var timelinePlaying by remember { mutableStateOf(false) }
+        fun setTimelinePlayback(active: Boolean) {
+            timelinePlaying = active
+            val apply: () -> Unit = { preview?.setTimelinePlaybackActive(active); Unit }
+            if (SwingUtilities.isEventDispatchThread()) apply() else SwingUtilities.invokeLater(apply)
+        }
+        var exportFps by remember { mutableIntStateOf(10) }
+        // Playback options are declared before the playback effect that reads them.
+        var loopPlayback by remember { mutableStateOf(true) }
+
+        if (smoke) {
+            LaunchedEffect(preview, startup) {
+                val startupResult = startup ?: return@LaunchedEffect
+                try {
+                    check(preview != null) { "Native startup: ${startupResult.exceptionOrNull()}" }
+                    delay(4000)
+                    check(preview.lastError == null && preview.framesCompleted >= if (triangle) 2 else 1) { "Preview did not start: ${preview.lastError}" }
+                    if (!triangle) {
+                        val idle = preview.framesCompleted
+                        delay(1000)
+                        check(preview.framesCompleted == idle) { "Idle renderer kept rendering" }
+                    }
+                    if (rendererSmoke) {
+                        // Verify starter canvas interactive drawing (no --psd required!) + Brush/Eraser/Marker + per-layer retention + PNG/ZIP/GIF/MOV export
+                        var attempts = 0
+                        while ((!preview.pointerInstalled || preview.latestLayerPanel.layers.size < 2) && attempts++ < 100) delay(100)
+                        check(preview.pointerInstalled && preview.latestLayerPanel.layers.size == 2 && preview.latestLayerPanel.selectedIndex == 0) {
+                            "Starter canvas did not initialize two interactive layers: ${preview.latestLayerPanel}"
+                        }
+                        val blankSig = preview.frameSignature
+                        val center = checkNotNull(preview.activeLayerScreenCenter()) { "Starter canvas active layer center missing" }
+                        SwingUtilities.invokeLater {
+                            preview.setTool(StrokeTool.BRUSH)
+                            preview.syntheticMouse(center.first - 15, center.second, center.first + 15, center.second)
+                        }
+                        attempts = 0
+                        while ((preview.frameSignature == blankSig || preview.strokePending()) && attempts++ < 100) delay(100)
+                        check(!preview.strokePending() && preview.frameSignature != blankSig) { "Starter canvas mouse drag did not draw" }
+                        val afterLayer1Sig = preview.frameSignature
+                        // Switch to Layer 2 and verify Layer 1 stroke remains visible!
+                        val beforeSwitch = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.selectLayer(1) }
+                        attempts = 0
+                        while ((preview.latestLayerPanel.selectedIndex != 1 || preview.latestLayerPanel.selecting || preview.framesCompleted <= beforeSwitch) && attempts++ < 100) delay(100)
+                        check(preview.frameSignature == afterLayer1Sig) { "Switching to Layer 2 lost Layer 1 stroke" }
+                        SwingUtilities.invokeLater {
+                            preview.setTool(StrokeTool.MARKER)
+                            preview.syntheticMouse(center.first, center.second - 15, center.first, center.second + 15)
+                        }
+                        attempts = 0
+                        while ((preview.frameSignature == afterLayer1Sig || preview.strokePending()) && attempts++ < 100) delay(100)
+                        val afterBothLayersSig = preview.frameSignature
+                        check(afterBothLayersSig != afterLayer1Sig) { "Layer 2 marker stroke did not render" }
+                        // Hide Layer 1 -> signature changes, still differs from blank because Layer 2 is visible
+                        val beforeHide = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.toggleLayerVisibility(0) }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeHide && attempts++ < 100) delay(100)
+                        check(preview.frameSignature != afterBothLayersSig && preview.frameSignature != blankSig) {
+                            "Hiding Layer 1 did not isolate Layer 2 stroke"
+                        }
+                        // Unhide Layer 1 -> restores combined signature
+                        val beforeUnhide = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.toggleLayerVisibility(0) }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeUnhide && attempts++ < 100) delay(100)
+                        check(preview.frameSignature == afterBothLayersSig) { "Restoring Layer 1 visibility did not restore composite" }
+                        // Add blank frame, draw on Frame 2, and export PNG/ZIP/GIF/MOV with strokes
+                        val beforeBlankAdd = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.applyTimelineAction(RendererPreview.WorkingTimelineAction.ADD_BLANK) }
+                        attempts = 0
+                        while ((preview.latestTimelineSnapshot?.frameCount != 2 || preview.framesCompleted <= beforeBlankAdd) && attempts++ < 100) delay(100)
+                        check(preview.frameSignature == blankSig) { "Added blank frame was not blank" }
+                        SwingUtilities.invokeLater {
+                            preview.setTool(StrokeTool.BRUSH)
+                            preview.syntheticMouse(center.first, center.second)
+                        }
+                        attempts = 0
+                        while ((preview.frameSignature == blankSig || preview.strokePending()) && attempts++ < 100) delay(100)
+                        val exportDir = withContext(Dispatchers.IO) { Files.createTempDirectory("vibetoon starter export smoke ") }
+                        try {
+                            for (format in listOf(ExportFormat.PNG, ExportFormat.ZIP, ExportFormat.GIF, ExportFormat.MOV)) {
+                                val out = exportDir.resolve("starter.${format.name.lowercase()}")
+                                var done: ExportResult? = null
+                                SwingUtilities.invokeLater {
+                                    check(preview.exportWorkingSession(format, 10, out) { done = it }) { "Export lock rejected $format" }
+                                }
+                                attempts = 0
+                                while (done == null && attempts++ < 200) delay(100)
+                                check(done is ExportResult.Success && Files.size(out) > 0) { "Starter session export $format failed: $done" }
+                            }
+                            withContext(Dispatchers.IO) {
+                                ZipFile(exportDir.resolve("starter.zip").toFile()).use { zip ->
+                                    val entries = zip.entries().asSequence().toList()
+                                    check(entries.size == 2) { "Expected 2 timeline frames in starter ZIP" }
+                                    check(entries.all { ImageIO.read(zip.getInputStream(it)) != null })
+                                }
+                            }
+                        } finally {
+                            withContext(Dispatchers.IO) {
+                                Files.walk(exportDir).sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+                            }
+                        }
+                        println("Starter canvas interactive drawing, multi-layer visibility/retention, 2-frame timeline and PNG/ZIP/GIF/MOV export smoke OK")
+                    }
+                    if (psdSmoke) {
+                        val psdPath = checkNotNull(initialPsdPath)
+                        val initial = preview.latestLayerPanel
+                        val target = initial.layers.indices.firstOrNull { it != initial.selectedIndex && isPreviewable(initial.layers[it]) }
+                            ?: error("PSD smoke needs a second previewable layer")
+                        val beforeSelection = preview.framesCompleted
+                        SwingUtilities.invokeLater {
+                            preview.selectLayer(target)
+                            // Same-EDT burst while selecting: repeats and a different request must not queue.
+                            preview.selectLayer(target)
+                            initial.selectedIndex?.let { preview.selectLayer(it) }
+                        }
+                        var attempts = 0
+                        while ((preview.latestLayerPanel.selectedIndex != target || preview.framesCompleted <= beforeSelection) && attempts++ < 100) delay(100)
+                        check(preview.latestLayerPanel.selectedIndex == target && preview.framesCompleted > beforeSelection && preview.latestLayerPanel.error == null) {
+                            "Layer selection failed: ${preview.latestLayerPanel}"
+                        }
+                        // During asynchronous metadata/export work the canvas and selection must not mutate.
+                        check(SwingUtilities.isEventDispatchThread())
+                        val lockedSignature = preview.frameSignature
+                        val lockedCenter = checkNotNull(preview.activeLayerScreenCenter())
+                        check(preview.lockOperations())
+                        try {
+                            preview.syntheticMouse(lockedCenter.first, lockedCenter.second)
+                            check(!preview.strokePending() && preview.frameSignature == lockedSignature)
+                            check(!preview.selectLayer(checkNotNull(initial.selectedIndex)))
+                            // Enqueued callbacks deliberately run after unlock; epoch must reject them.
+                            preview.onNativePointer(0, 904, 0, 0, .5f, .5f, 1f, 0f, 0f)
+                            preview.onNativePointer(2, 904, 0, 0, .5f, .5f, 1f, 0f, 0f)
+                        } finally { preview.unlockOperations() }
+                        withContext(Dispatchers.IO) { SwingUtilities.invokeAndWait { } }
+                        check(!preview.strokePending() && preview.frameSignature == lockedSignature)
+                        println("Synthetic operation lock blocks input, delayed pointer and selection")
+                        // Exercise the isolated timeline coordinator against asynchronous selection/upload,
+                        // then decode and encode its two original exposures to a real ZIP.
+                        val timelineSmoke = EditorTimelineController()
+                        timelineSmoke.sync(psdPath, preview.latestLayerPanel)
+                        check(timelineSmoke.apply(EditorTimelineController.Action.ADD, preview.latestLayerPanel) { preview.selectLayer(it) })
+                        val originalIndex = checkNotNull(initial.selectedIndex)
+                        val beforeTimelineSelection = preview.framesCompleted
+                        check(preview.selectLayer(originalIndex))
+                        attempts = 0
+                        while ((preview.latestLayerPanel.selecting || preview.latestLayerPanel.selectedIndex != originalIndex ||
+                                    preview.framesCompleted <= beforeTimelineSelection) && attempts++ < 100) delay(100)
+                        check(preview.latestLayerPanel.selectedIndex == originalIndex && preview.latestLayerPanel.error == null) {
+                            "Timeline source selection failed"
+                        }
+                        timelineSmoke.sync(psdPath, preview.latestLayerPanel)
+                        val beforeTimelinePrevious = preview.framesCompleted
+                        check(timelineSmoke.apply(EditorTimelineController.Action.PREVIOUS, preview.latestLayerPanel) { preview.selectLayer(it) })
+                        attempts = 0
+                        while ((preview.latestLayerPanel.selecting || preview.latestLayerPanel.selectedIndex != target ||
+                                    preview.framesCompleted <= beforeTimelinePrevious) && attempts++ < 100) delay(100)
+                        check(preview.latestLayerPanel.selectedIndex == target && preview.latestLayerPanel.error == null) {
+                            "Timeline previous selection did not restore target"
+                        }
+                        timelineSmoke.sync(psdPath, preview.latestLayerPanel)
+                        check(!timelineSmoke.busy && timelineSmoke.snapshot()?.position == 0)
+                        val smokeState = checkNotNull(timelineSmoke.snapshot())
+                        val smokeRecords = preview.latestLayerPanel.layers.toList()
+                        withContext(Dispatchers.IO) {
+                            val dir = Files.createTempDirectory("vibetoon timeline smoke ")
+                            val out = dir.resolve("frames.zip")
+                            try {
+                                val result = exportTimeline(Path.of(psdPath), smokeRecords, smokeState, ExportFormat.ZIP, out)
+                                check(result is ExportResult.Success && result.frameCount == 2) { "Timeline ZIP failed: $result" }
+                                ZipFile(out.toFile()).use { zip ->
+                                    val entries = zip.entries().asSequence().toList()
+                                    check(entries.size == 2)
+                                    check(entries.all { ImageIO.read(zip.getInputStream(it)) != null })
+                                }
+                            } finally { Files.deleteIfExists(out); Files.deleteIfExists(dir) }
+                        }
+                        println("Synthetic timeline controller, async PSD selection, drawFrame and ZIP decode smoke OK")
+                        SwingUtilities.invokeLater { preview.selectLayer(-1) }
+                        attempts = 0
+                        while (preview.latestLayerPanel.error == null && attempts++ < 100) delay(100)
+                        check(preview.latestLayerPanel.selectedIndex == target && preview.latestLayerPanel.error != null) { "Invalid selection changed state" }
+                        // The composited PSD fixture fits a 4800x7000 canvas with 16x12 layers; zoom onto the
+                        // selected layer, otherwise its screen footprint is sub-pixel and synthetic input misses it.
+                        val beforeFocusFrames = preview.framesCompleted
+                        SwingUtilities.invokeLater { check(preview.focusActiveLayerForSmoke(40f)) { "Could not focus the active PSD layer" } }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeFocusFrames && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeFocusFrames) { "Preview did not redraw after focusing the layer" }
+                        val signature = preview.frameSignature
+                        check(preview.pointerInstalled) { "HWND pointer adapter did not install" }
+                        val statusBefore = preview.pointerStatusCount
+                        check(preview.probePointer()) { "Could not post pointer probe" }
+                        attempts = 0
+                        while (preview.pointerStatusCount <= statusBefore && attempts++ < 100) delay(100)
+                        check(preview.pointerStatusCount > statusBefore) { "HWND subclass probe not acknowledged" }
+                        val targetCenter = checkNotNull(preview.activeLayerScreenCenter()) { "Active PSD layer center unavailable" }
+                        SwingUtilities.invokeLater { preview.syntheticMouse(targetCenter.first, targetCenter.second) }
+                        attempts = 0
+                        while (preview.frameSignature == signature && attempts++ < 100) delay(100)
+                        check(preview.frameSignature != signature) { "Synthetic mouse stroke did not update frame: ${preview.latestLayerPanel.error}" }
+                        attempts = 0
+                        while (preview.strokePending() && attempts++ < 100) delay(100)
+                        check(!preview.strokePending()) { "Synthetic mouse stroke did not finish" }
+                        val beforeSettleFrames = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.invalidateFrame() }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeSettleFrames && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeSettleFrames) { "Preview did not redraw after mouse stroke" }
+                        val afterMouse = preview.frameSignature
+                        val beforeUndoFrames = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.moveStrokeHistory(false) }
+                        attempts = 0
+                        while ((preview.framesCompleted <= beforeUndoFrames || preview.strokePending()) && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeUndoFrames && preview.frameSignature == signature) {
+                            "Stroke undo did not restore drawFrame pixels: before=$signature afterStroke=$afterMouse afterUndo=${preview.frameSignature}, error=${preview.latestLayerPanel.error}"
+                        }
+                        val beforeRedoFrames = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.moveStrokeHistory(true) }
+                        attempts = 0
+                        while ((preview.framesCompleted <= beforeRedoFrames || preview.strokePending()) && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeRedoFrames && preview.frameSignature == afterMouse) { "Stroke redo did not restore drawFrame pixels" }
+                        println("Synthetic mouse stroke history undo/redo drawFrame pixels OK")
+                        // Verify switching PSD layers and coming back preserves strokes!
+                        val beforeLayerBounce = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.selectLayer(originalIndex) }
+                        attempts = 0
+                        while ((preview.latestLayerPanel.selectedIndex != originalIndex || preview.latestLayerPanel.selecting || preview.framesCompleted <= beforeLayerBounce) && attempts++ < 100) delay(100)
+                        val beforeLayerReturn = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.selectLayer(target) }
+                        attempts = 0
+                        while ((preview.latestLayerPanel.selectedIndex != target || preview.latestLayerPanel.selecting || preview.framesCompleted <= beforeLayerReturn) && attempts++ < 100) delay(100)
+                        check(preview.frameSignature == afterMouse) { "Switching PSD layers discarded committed stroke!" }
+                        val beforeReselectFrames = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.selectLayer(target); preview.invalidateFrame() }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeReselectFrames && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeReselectFrames && preview.frameSignature == afterMouse &&
+                            preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.selecting) {
+                            "Re-selecting current layer changed the preview"
+                        }
+                        val requestedInvalid = java.util.concurrent.atomic.AtomicBoolean(false)
+                        SwingUtilities.invokeLater { preview.selectLayer(-1); requestedInvalid.set(true) }
+                        attempts = 0
+                        while ((!requestedInvalid.get() || preview.latestLayerPanel.selecting || preview.latestLayerPanel.error == null) && attempts++ < 100) delay(100)
+                        check(requestedInvalid.get() && !preview.latestLayerPanel.selecting && preview.latestLayerPanel.error != null &&
+                            preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
+                            "Invalid selection did not retain the previously committed selection"
+                        }
+                        val beforeInvalidRedraw = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.invalidateFrame() }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeInvalidRedraw && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeInvalidRedraw && preview.frameSignature == afterMouse) {
+                            "Invalid selection changed the preview after redraw"
+                        }
+                        val undoAfterInvalid = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.moveStrokeHistory(false) }
+                        attempts = 0
+                        while ((preview.framesCompleted <= undoAfterInvalid || preview.strokePending()) && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > undoAfterInvalid && preview.frameSignature == signature) {
+                            "Pre-upload selection failure lost stroke undo"
+                        }
+                        val redoAfterInvalid = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.moveStrokeHistory(true) }
+                        attempts = 0
+                        while ((preview.framesCompleted <= redoAfterInvalid || preview.strokePending()) && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > redoAfterInvalid && preview.frameSignature == afterMouse) {
+                            "Pre-upload selection failure lost stroke redo"
+                        }
+                        println("Synthetic invalid selection preserves stroke undo/redo drawFrame OK")
+                        val normX = (targetCenter.first + 0.5f) / preview.width.coerceAtLeast(1)
+                        val normY = (targetCenter.second + 0.5f) / preview.height.coerceAtLeast(1)
+                        preview.onNativePointer(0, 17, 0, 1, normX, normY, 1f, 20f, -20f)
+                        preview.onNativePointer(2, 17, 0, 1, normX, normY, 1f, 20f, -20f)
+                        attempts = 0
+                        while (preview.frameSignature == afterMouse && attempts++ < 100) delay(100)
+                        check(preview.frameSignature != afterMouse) { "Synthetic native pen route failed: ${preview.latestLayerPanel.error}" }
+                        attempts = 0
+                        while (preview.strokePending() && attempts++ < 100) delay(100)
+                        check(!preview.strokePending()) { "Synthetic pen stroke did not finish" }
+                        val beforeInvalidPen = preview.frameSignature
+                        preview.onNativePointer(0, 18, 0, 0, normX, normY, Float.NaN, 0f, 0f)
+                        preview.onNativePointer(2, 18, 0, 0, normX, normY, 1f, 0f, 0f)
+                        withContext(Dispatchers.IO) { SwingUtilities.invokeAndWait { } }
+                        check(!preview.strokePending() && preview.frameSignature == beforeInvalidPen &&
+                            preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
+                            "Malformed synthetic pointer changed preview or left a pending stroke"
+                        }
+                        val beforeCancelled = preview.frameSignature
+                        preview.onNativePointer(0, 19, 0, 0, normX, normY, 1f, 0f, 0f)
+                        preview.onNativePointer(1, 19, 0, 0, normX, normY, Float.NaN, 0f, 0f)
+                        withContext(Dispatchers.IO) { SwingUtilities.invokeAndWait { } }
+                        attempts = 0
+                        while (preview.strokePending() && attempts++ < 100) delay(100)
+                        check(!preview.strokePending()) { "Malformed active pointer was not cancelled" }
+                        val beforeCancelRedraw = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.invalidateFrame() }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeCancelRedraw && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeCancelRedraw && preview.frameSignature == beforeCancelled &&
+                            preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
+                            "Malformed active pointer cancellation changed preview or selection"
+                        }
+                        val beforeBadEraser = preview.frameSignature
+                        preview.onNativePointer(0, 20, 0, 0, normX, normY, 1f, 0f, 0f)
+                        preview.onNativePointer(1, 20, 0, 2, normX, normY, 1f, 0f, 0f)
+                        withContext(Dispatchers.IO) { SwingUtilities.invokeAndWait { } }
+                        attempts = 0
+                        while (preview.strokePending() && attempts++ < 100) delay(100)
+                        check(!preview.strokePending()) { "Malformed eraser flag left a pending stroke" }
+                        val beforeEraserRedraw = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.invalidateFrame() }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeEraserRedraw && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeEraserRedraw && preview.frameSignature == beforeBadEraser &&
+                            preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
+                            "Malformed eraser flag cancellation changed preview or selection"
+                        }
+                        val beforeAdapterLoss = preview.frameSignature
+                        preview.onNativePointer(0, 21, 0, 0, normX, normY, 1f, 0f, 0f)
+                        preview.onNativePointerStatus(false)
+                        withContext(Dispatchers.IO) { SwingUtilities.invokeAndWait { } }
+                        attempts = 0
+                        while (preview.strokePending() && attempts++ < 100) delay(100)
+                        check(!preview.strokePending()) { "Pointer adapter loss left a pending stroke" }
+                        val beforeAdapterRedraw = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.invalidateFrame() }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeAdapterRedraw && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeAdapterRedraw && preview.frameSignature == beforeAdapterLoss &&
+                            preview.latestLayerPanel.selectedIndex == target && !preview.latestLayerPanel.unavailable) {
+                            "Pointer adapter loss cancellation changed preview or selection"
+                        }
+                        println("Synthetic pointer adapter loss cancellation drawFrame OK")
+                        val beforeMarker = preview.frameSignature
+                        SwingUtilities.invokeLater { preview.setTool(StrokeTool.MARKER); preview.syntheticMouse(targetCenter.first, targetCenter.second) }
+                        attempts = 0
+                        while ((preview.frameSignature == beforeMarker || preview.strokePending()) && attempts++ < 100) delay(100)
+                        check(!preview.strokePending() && preview.frameSignature != beforeMarker) { "Synthetic marker did not paint: ${preview.lastError}" }
+                        val afterMarker = preview.frameSignature
+                        val beforeMarkerUndo = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.moveStrokeHistory(false) }
+                        attempts = 0
+                        while ((preview.framesCompleted <= beforeMarkerUndo || preview.strokePending()) && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeMarkerUndo && preview.frameSignature == beforeMarker) { "Marker undo did not restore drawFrame" }
+                        val beforeMarkerRedo = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.moveStrokeHistory(true) }
+                        attempts = 0
+                        while ((preview.framesCompleted <= beforeMarkerRedo || preview.strokePending()) && attempts++ < 100) delay(100)
+                        check(preview.framesCompleted > beforeMarkerRedo && preview.frameSignature == afterMarker) { "Marker redo did not restore drawFrame" }
+                        println("Synthetic marker mouse route and drawFrame undo/redo OK")
+                        val beforeLoss = preview.recoveryCount
+                        val beforeLossFrames = preview.framesCompleted
+                        val selectedBeforeLoss = preview.latestLayerPanel.selectedIndex
+                        preview.injectContextLossForSmoke()
+                        attempts = 0
+                        while ((preview.recoveryCount <= beforeLoss || preview.framesCompleted <= beforeLossFrames) && attempts++ < 150) delay(100)
+                        check(preview.recoveryCount > beforeLoss && preview.framesCompleted > beforeLossFrames &&
+                            preview.latestLayerPanel.selectedIndex == selectedBeforeLoss &&
+                            preview.latestLayerPanel.error?.contains("unsaved preview edits were lost") == true) {
+                            "Injected context loss did not recover: ${preview.lastError} ${preview.latestLayerPanel.error}"
+                        }
+                        val beforeRemove = preview.pointerStatusCount
+                        preview.releasePointerForSmoke()
+                        attempts = 0
+                        while (preview.pointerStatusCount <= beforeRemove && attempts++ < 100) delay(100)
+                        check(preview.pointerStatusCount > beforeRemove && !preview.pointerInstalled) { "HWND subclass removal was not acknowledged" }
+                        val raceReceiver = RendererPreview()
+                        check(withContext(Dispatchers.IO) { NativeSmoke.pointerDestroyDuringInstallForSmoke(raceReceiver) }) {
+                            "Window destruction during pending subclass installation failed"
+                        }
+                        val cookies = mutableListOf<Long>()
+                        repeat(16) { i ->
+                            val window = java.awt.Frame("Pointer lifecycle smoke")
+                            val canvas = java.awt.Canvas()
+                            window.add(canvas); window.setSize(20, 20); window.addNotify()
+                            val cookie = NativeSmoke.installPointerAdapter(canvas, raceReceiver)
+                            cookies += cookie
+                            if (i % 2 == 0) NativeSmoke.removePointerAdapter(cookie)
+                            window.dispose()
+                        }
+                        attempts = 0
+                        while (cookies.any { NativeSmoke.pointerAdapterRegistered(it) } && attempts++ < 100) delay(100)
+                        check(cookies.none { NativeSmoke.pointerAdapterRegistered(it) }) { "Pointer adapter remained registered after window disposal" }
+                        raceReceiver.close()
+                        println("PSD selection, layer-switch stroke retention, deterministic pending HWND destroy and install/destroy stress, synthetic injected loss recovery and pointer/mouse drawFrame smoke OK; no real pointer or device loss verified")
+                    }
+                    val before = preview.framesCompleted
+                    state.size = androidx.compose.ui.unit.DpSize(1024.dp, 720.dp)
+                    delay(3000)
+                    check(preview.lastError == null && preview.framesCompleted > before) { "Preview resize failed: ${preview.lastError}" }
+                    if (psdSmoke) {
+                        val selectedBeforeFailure = preview.latestLayerPanel.selectedIndex
+                        SwingUtilities.invokeLater { preview.injectFailedRecoveryForSmoke() }
+                        var attempts = 0
+                        while (!preview.latestLayerPanel.unavailable && attempts++ < 150) delay(100)
+                        val failedPanel = preview.latestLayerPanel
+                        check(failedPanel.unavailable && failedPanel.selectedIndex == selectedBeforeFailure &&
+                            failedPanel.error?.contains("Synthetic context recovery failure") == true &&
+                            inputPreviewLayer(failedPanel) == null && panelNavigationTarget(true, failedPanel, 1) == null &&
+                            planSelectionRequest(failedPanel, selectedBeforeFailure ?: -1) == SelectionRequest.IGNORE_UNAVAILABLE) {
+                            "Synthetic recovery failure did not publish unavailable state: $failedPanel"
+                        }
+                        println("Synthetic recovery failure: unavailable panel, input and selection blocked; no real driver failure tested")
+                    }
+                    preview.setPlaying(false); preview.close()
+                    val closed = withContext(Dispatchers.IO) { preview.awaitClosed(10000) }
+                    check(closed && (if (psdSmoke) preview.lastError?.contains("Synthetic context recovery failure") == true else preview.lastError == null)) {
+                        "Preview close failed: ${preview.lastError}"
+                    }
+                    println("Compose ${if (triangle) "triangle animation" else "renderer idle"}/resize/close smoke OK; visual output and actual DPI not verified")
+                    exitProcess(0)
+                } catch (e: Throwable) { e.printStackTrace(); exitProcess(1) }
+            }
+        }
+
+        // Timeline preview playback loop
+        LaunchedEffect(preview, timelinePlaying, exportFps, loopPlayback) {
+            if (!timelinePlaying || preview == null || triangle) return@LaunchedEffect
+            val delayMs = (1000L / exportFps.coerceIn(1, 60)).coerceAtLeast(16L)
+            while (timelinePlaying) {
+                delay(delayMs)
+                val snap = preview.latestTimelineSnapshot
+                if (snap == null || snap.frameCount <= 1 || preview.latestLayerPanel.unavailable) {
+                    setTimelinePlayback(false)
+                    break
+                }
+                if (!loopPlayback && snap.activeIndex >= snap.frameCount - 1) {
+                    setTimelinePlayback(false)
+                    break
+                }
+                if (!preview.strokePending() && !preview.latestLayerPanel.selecting) {
+                    SwingUtilities.invokeLater { preview.advancePlayback(loopPlayback) }
+                }
+            }
+        }
+
+        // --- Studio UI state lives above the window so the global shortcut handler can see it ---
+        var tool by remember { mutableStateOf(StrokeTool.BRUSH) }
+        val toolHistory = remember(preview) { ToolSessionHistory() }
+        var timelineSnap by remember(preview) { mutableStateOf<EditableSessionModel.TimelineSnapshot?>(null) }
+        var historyVersion by remember(preview) { mutableIntStateOf(0) }
+        var panelRevision by remember(preview) { mutableLongStateOf(0L) }
+        var metadataMessage by remember(preview) { mutableStateOf<String?>(null) }
+        var metadataBusy by remember(preview) { mutableStateOf(false) }
+        var isolatedLayerTab by remember(preview) { mutableStateOf(false) }
+        var strokeUndo by remember(preview) { mutableStateOf(false) }
+        var strokeRedo by remember(preview) { mutableStateOf(false) }
+        var layerPanel by remember(preview) {
+            mutableStateOf(
+                if (preview == null) LayerPanelState(error = "Native startup failed", unavailable = true) else LayerPanelState()
+            )
+        }
+        val sessionScope = rememberCoroutineScope()
+
+        var studioTool by remember { mutableStateOf(StudioTool.BRUSH) }
+        var color by remember { mutableStateOf(StudioColor.DEFAULT_INK) }
+        var recentColors by remember { mutableStateOf(listOf(0xFF18181C.toInt(), 0xFFE63434.toInt())) }
+        var brushDiameter by remember { mutableStateOf(16f) }
+        var strokeOpacity by remember { mutableStateOf(1f) }
+        var alphaLock by remember { mutableStateOf(false) }
+        var stabilizerEnabled by remember { mutableStateOf(false) }
+        var smoothingAmount by remember { mutableStateOf(0.65f) }
+        var camera by remember { mutableStateOf(CameraState(1f, 0f, 0f, 0f, false, false)) }
+        var onionSkin by remember { mutableStateOf(true) }
+        var sceneName by remember { mutableStateOf("Scene 1") }
+        var collapsedGroups by remember { mutableStateOf(setOf<Int>()) }
+        var showStart by remember { mutableStateOf(!smoke && !triangle && initialPsdPath == null) }
+        var newProjectOpen by remember { mutableStateOf(false) }
+        var showShortcuts by remember { mutableStateOf(false) }
+        var textEditing by remember { mutableStateOf(false) }
+        var projectName by remember { mutableStateOf("Без названия") }
+        var projectConfig by remember { mutableStateOf(NewProjectConfig()) }
+        var recentProjects by remember {
+            mutableStateOf(runCatching { RecentProjectsStore.load() }.getOrDefault(emptyList<RecentProjectEntry>()))
+        }
+        var pendingProject by remember { mutableStateOf<NewProjectConfig?>(null) }
+        var pendingPsdOpen by remember { mutableStateOf<String?>(null) }
+        var documentLoading by remember { mutableStateOf(false) }
+        var waitingForFirstFrame by remember { mutableStateOf(false) }
+        var pendingRecentPath by remember { mutableStateOf<String?>(null) }
+        var pendingRecentTitle by remember { mutableStateOf<String?>(null) }
+
+        fun editorReady(): Boolean {
+            val p = preview ?: return false
+            return p.isInteractiveSession && !p.strokePending() && !p.latestLayerPanel.selecting && !metadataBusy
+        }
+
+        fun selectTool(chosen: StudioTool) {
+            studioTool = chosen
+            preview?.setStudioTool(chosen)
+            chosen.strokeTool?.let { preview?.setTool(it); tool = it }
+        }
+
+        fun stepFrame(delta: Int) {
+            val p = preview ?: return
+            if (!editorReady() || timelinePlaying) return
+            p.applyTimelineAction(
+                if (delta < 0) RendererPreview.WorkingTimelineAction.PREVIOUS
+                else RendererPreview.WorkingTimelineAction.NEXT,
+            )
+        }
+
+        fun toggleTimelinePlay() {
+            val p = preview ?: return
+            if (timelinePlaying) setTimelinePlayback(false)
+            else if (editorReady() && (p.latestTimelineSnapshot?.frameCount ?: 0) > 1) setTimelinePlayback(true)
+        }
+
+        fun startNewProject(config: NewProjectConfig) {
+            val validated = config.validated()
+            setTimelinePlayback(false)
+            exportFps = validated.fps
+            projectConfig = validated
+            projectName = validated.name
+            newProjectOpen = false
+            showStart = false
+            pendingProject = validated
+            pendingPsdOpen = null
+        }
+
+        fun choosePsd() {
+            val p = preview ?: return
+            if (metadataBusy || p.strokePending()) return
+            setTimelinePlayback(false)
+            val chooser = JFileChooser().apply {
+                dialogTitle = "Open PSD document"
+                fileFilter = FileNameExtensionFilter("Photoshop PSD (*.psd)", "psd")
+            }
+            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                pendingPsdOpen = chooser.selectedFile.absolutePath
+                pendingRecentPath = chooser.selectedFile.absolutePath
+                pendingRecentTitle = chooser.selectedFile.name
+                showStart = false
+            }
+        }
+
+        fun openRecent(entry: RecentProjectEntry) {
+            pendingPsdOpen = entry.path
+            pendingRecentPath = entry.path
+            pendingRecentTitle = entry.title
+            showStart = false
+        }
+
+        fun chooseMetadata(save: Boolean): Path? {
+            val chooser = JFileChooser().apply {
+                dialogTitle = if (save) "Save metadata to a private trusted folder (new file)"
+                else "Load metadata from a private trusted folder"
+            }
+            val result = if (save) chooser.showSaveDialog(null) else chooser.showOpenDialog(null)
+            return if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
+        }
+
+        fun currentSessionReady(): Boolean {
+            val p = preview ?: return false
+            if (p.strokePending() || timelinePlaying) return false
+            toolHistory.sync(p.currentDocumentId, p.latestLayerPanel, tool)
+            historyVersion++
+            return toolHistory.snapshot() != null
+        }
+
+        fun saveMetadata() {
+            if (!currentSessionReady()) return
+            val path = chooseMetadata(true) ?: return
+            if (!currentSessionReady()) return
+            val snapshot = toolHistory.snapshot() ?: return
+            val p = preview ?: return
+            if (!p.lockOperations()) return
+            metadataBusy = true
+            sessionScope.launch {
+                try {
+                    withContext(Dispatchers.IO) { SessionStateFile.saveAtomicNew(path, snapshot) }
+                    metadataMessage = "Metadata saved (new file; tool & layer metadata)"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    metadataMessage = "Metadata save failed: ${diagnosticDetail(e)}"
+                } finally {
+                    p.unlockOperations()
+                    metadataBusy = false
+                }
+            }
+        }
+
+        fun loadMetadata() {
+            if (!currentSessionReady()) return
+            val path = chooseMetadata(false) ?: return
+            if (!currentSessionReady()) return
+            val baseline = toolHistory.snapshot() ?: return
+            val p = preview ?: return
+            if (!p.lockOperations()) return
+            val baselineRevision = panelRevision
+            metadataBusy = true
+            sessionScope.launch {
+                try {
+                    val saved = withContext(Dispatchers.IO) { SessionStateFile.load(path) }
+                    if (panelRevision != baselineRevision || !currentSessionReady() || toolHistory.snapshot() != baseline) {
+                        metadataMessage = "Metadata not applied: preview state changed or stroke active"
+                    } else {
+                        val restored = toolHistory.restore(saved)
+                        if (restored == null) {
+                            metadataMessage = "Metadata not applied: document, layers or selection differ"
+                        } else {
+                            tool = restored
+                            preview?.setTool(restored)
+                            metadataMessage = "Tool restored"
+                        }
+                        historyVersion++
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    metadataMessage = "Metadata load failed: ${diagnosticDetail(e)}"
+                } finally {
+                    p.unlockOperations()
+                    metadataBusy = false
+                }
+            }
+        }
+
+        fun exportSession(format: ExportFormat) {
+            val p = preview ?: return
+            if (metadataBusy || timelinePlaying || p.strokePending()) return
+            val ext = format.name.lowercase()
+            val chooser = JFileChooser().apply {
+                dialogTitle = "Export ${format.name} (new file; includes working strokes & visibility)"
+                fileFilter = FileNameExtensionFilter("${format.name} (*.$ext)", ext)
+            }
+            if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION || p.strokePending()) return
+            var out = chooser.selectedFile.toPath()
+            if (!out.fileName.toString().lowercase().endsWith(".$ext")) {
+                out = out.resolveSibling("${out.fileName}.$ext")
+            }
+            metadataBusy = true
+            if (!p.exportWorkingSession(format, exportFps, out) { result ->
+                    metadataBusy = false
+                    metadataMessage = when (result) {
+                        is ExportResult.Success ->
+                            "Exported ${result.frameCount} frame(s) to ${result.path.fileName} (${format.name} @ $exportFps FPS)"
+                        is ExportResult.Failure -> (listOf(result.message) + result.details).joinToString(" · ")
+                    }
+                }) {
+                metadataBusy = false
+                metadataMessage = "Export could not start: preview is busy"
+            }
+        }
+
+        fun handleKey(event: KeyEvent): Boolean {
+            if (event.type != KeyEventType.KeyDown) return false
+            val p = preview
+            if (newProjectOpen || showShortcuts) {
+                if (event.key == Key.Escape) {
+                    newProjectOpen = false
+                    showShortcuts = false
+                    return true
+                }
+                return false
+            }
+            if (textEditing) return false
+            val ctrl = event.isCtrlPressed
+            val shift = event.isShiftPressed
+            if (ctrl) {
+                return when (event.key) {
+                    Key.N -> { newProjectOpen = true; true }
+                    Key.O -> { choosePsd(); true }
+                    Key.S -> { saveMetadata(); true }
+                    Key.Z -> { p?.moveStrokeHistory(shift); true }
+                    Key.Y -> { p?.moveStrokeHistory(true); true }
+                    Key.Zero -> { p?.resetCamera(); true }
+                    else -> false
+                }
+            }
+            return when (event.key) {
+                Key.LeftBracket -> { brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true }
+                Key.RightBracket -> { brushDiameter = (brushDiameter * 1.15f).coerceAtMost(MAX_BRUSH_DIAMETER); true }
+                Key.DirectionLeft -> { stepFrame(-1); true }
+                Key.DirectionRight -> { stepFrame(1); true }
+                Key.Spacebar -> { toggleTimelinePlay(); true }
+                Key.Equals, Key.Plus -> { p?.zoomBy(1.25f); true }
+                Key.Minus -> { p?.zoomBy(1f / 1.25f); true }
+                Key.Zero -> { p?.setCameraZoom(1f); true }
+                Key.F1 -> { showShortcuts = true; true }
+                Key.Escape -> { selectTool(StudioTool.BRUSH); true }
+                Key.B -> { selectTool(StudioTool.BRUSH); true }
+                Key.M -> { selectTool(StudioTool.MARKER); true }
+                Key.E -> { selectTool(StudioTool.ERASER); true }
+                Key.I -> { selectTool(StudioTool.EYEDROPPER); true }
+                Key.H -> { selectTool(StudioTool.HAND); true }
+                Key.Z -> { selectTool(StudioTool.ZOOM); true }
+                else -> false
+            }
+        }
+
+        Window(
+            onCloseRequest = ::exitApplication,
+            title = if (triangle) "ANGLE triangle S1 preview" else "VibeToon Windows renderer preview",
+            state = state,
+            undecorated = !triangle,
+            icon = painterResource("icons/vibetoon_icon.png"),
+            onPreviewKeyEvent = { event -> handleKey(event) },
+        ) {
+            val awtWindow = window
+            val latestKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean>(::handleKey)
+            DisposableEffect(awtWindow, preview) {
+                val focusManager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                val dispatcher = java.awt.KeyEventDispatcher { event ->
+                    // A heavyweight AWT canvas receives keys outside Compose's preview route.
+                    val source = event.component
+                    event.id == java.awt.event.KeyEvent.KEY_PRESSED &&
+                        preview != null && source != null && SwingUtilities.isDescendingFrom(source, preview) &&
+                        SwingUtilities.getWindowAncestor(source) === awtWindow && latestKeyHandler(KeyEvent(event))
+                }
+                focusManager.addKeyEventDispatcher(dispatcher)
+                onDispose { focusManager.removeKeyEventDispatcher(dispatcher) }
+            }
+            DisposableEffect(preview) {
+                preview?.onStrokeHistoryChanged = { undo, redo -> strokeUndo = undo; strokeRedo = redo }
+                preview?.onTimelineChanged = { snap -> timelineSnap = snap }
+                preview?.onLayersChanged = {
+                    layerPanel = it
+                    if (!it.selecting) {
+                        documentLoading = false
+                        isolatedLayerTab = preview.isolateSelectedLayer
+                    }
+                    panelRevision++
+                    toolHistory.sync(preview.currentDocumentId, it, tool)
+                    historyVersion++
+                }
+                preview?.onColorPicked = { argb ->
+                    // A grey/black sample carries no hue; keep the hue the user already picked.
+                    color = StudioColor.fromArgb(argb, color.hue)
+                    recentColors = (listOf(argb) + recentColors).distinct().take(10)
+                }
+                preview?.onCameraChanged = { next -> camera = next }
+                preview?.let {
+                    layerPanel = it.latestLayerPanel
+                    timelineSnap = it.latestTimelineSnapshot
+                    toolHistory.sync(it.currentDocumentId, layerPanel, tool)
+                    historyVersion++
+                    it.setStudioTool(studioTool)
+                    it.setBrushDiameter(brushDiameter)
+                    it.setPaintStyle(color, strokeOpacity, alphaLock)
+                }
+                onDispose {
+                    toolHistory.clear()
+                    preview?.onStrokeHistoryChanged = null
+                    preview?.onTimelineChanged = null
+                    preview?.onLayersChanged = null
+                    preview?.onColorPicked = null
+                    preview?.onCameraChanged = null
+                    preview?.let { SwingUtilities.invokeLater { it.close() } }
+                }
+            }
+            // Brush colour / size / opacity reach the stroke pipeline on the next paintBegin.
+            LaunchedEffect(color, strokeOpacity, alphaLock) {
+                preview?.setPaintStyle(color, strokeOpacity, alphaLock)
+            }
+            LaunchedEffect(brushDiameter) { preview?.setBrushDiameter(brushDiameter) }
+            // Onion skin is a display overlay of the neighbouring frames; toggling it never edits pixels.
+            LaunchedEffect(onionSkin) { preview?.setOnionSkin(onionSkin) }
+            LaunchedEffect(studioTool) { preview?.setStudioTool(studioTool) }
+            LaunchedEffect(stabilizerEnabled, smoothingAmount) {
+                preview?.setStabilizer(stabilizerEnabled, smoothingAmount)
+            }
+            LaunchedEffect(preview, showStart) {
+                val p = preview
+                waitingForFirstFrame = p != null && !showStart && p.framesCompleted == 0 && p.lastError == null
+                if (waitingForFirstFrame && p != null) {
+                    while (p.framesCompleted == 0 && p.lastError == null) delay(40)
+                    waitingForFirstFrame = false
+                }
+            }
+            // A project requested from the Start Screen needs a live renderer host first.
+            LaunchedEffect(preview, pendingProject, pendingPsdOpen) {
+                val p = preview ?: return@LaunchedEffect
+                val project = pendingProject
+                val psd = pendingPsdOpen
+                if (project == null && psd == null) return@LaunchedEffect
+                var attempts = 0
+                while (attempts < 600 && p.framesCompleted == 0 && p.lastError == null) {
+                    delay(50)
+                    attempts++
+                }
+                if (p.framesCompleted > 0 && p.lastError == null) {
+                    documentLoading = true
+                    if (project != null) p.newStarterDocument(project.width, project.height)
+                    else if (psd != null) p.openPsdDocument(psd)
+                    if (!p.latestLayerPanel.selecting) documentLoading = false
+                } else metadataMessage = p.lastError ?: "Renderer did not become ready"
+                pendingProject = null
+                pendingPsdOpen = null
+            }
+            // Record the document geometry in the recent list once the session is actually loaded.
+            LaunchedEffect(layerPanel, pendingRecentPath) {
+                val path = pendingRecentPath ?: return@LaunchedEffect
+                if (!layerPanel.loaded) return@LaunchedEffect
+                val size = preview?.canvasSize() ?: return@LaunchedEffect
+                val title = pendingRecentTitle ?: Path.of(path).fileName.toString()
+                recentProjects = runCatching {
+                    RecentProjectsStore.record(path, title, size.first, size.second)
+                }.getOrDefault(recentProjects)
+                pendingRecentPath = null
+                pendingRecentTitle = null
+            }
+
+            MaterialTheme(colors = StudioTheme.colors) {
+                Box(Modifier.fillMaxSize()) {
+                    val hasSession = preview?.isInteractiveSession == true
+                    val interactiveReady = preview != null && hasSession && !metadataBusy && !timelinePlaying &&
+                        !layerPanel.unavailable && !layerPanel.selecting
+                    val canvasSize = preview?.canvasSize()
+                    val documentLabel =
+                        preview?.activePsdPath?.let { runCatching { Path.of(it).fileName.toString() }.getOrNull() }
+                            ?: if (showStart) "VibeToon Studio" else projectName
+                    val geometryText = canvasSize?.let { "${it.first} × ${it.second}" } ?: "No document"
+                    val menus = listOf(
+                        StudioMenu(
+                            "File",
+                            listOf(
+                                StudioMenuEntry("New Project…", "Ctrl+N") { newProjectOpen = true },
+                                StudioMenuEntry("Open File…", "Ctrl+O", preview != null) { choosePsd() },
+                                StudioMenuEntry("Save Session Metadata…", "Ctrl+S", interactiveReady) { saveMetadata() },
+                                StudioMenuEntry("Load Session Metadata…", "", interactiveReady) { loadMetadata() },
+                                null,
+                                StudioMenuEntry("Export PNG…", "", interactiveReady) { exportSession(ExportFormat.PNG) },
+                                StudioMenuEntry("Export ZIP…", "", interactiveReady) { exportSession(ExportFormat.ZIP) },
+                                StudioMenuEntry("Export GIF…", "", interactiveReady) { exportSession(ExportFormat.GIF) },
+                                StudioMenuEntry("Export MOV…", "", interactiveReady) { exportSession(ExportFormat.MOV) },
+                                null,
+                                StudioMenuEntry("Close Document", "", interactiveReady) {
+                                    setTimelinePlayback(false)
+                                    showStart = !smoke
+                                },
+                                StudioMenuEntry("Exit", "Alt+F4") { exitApplication() },
+                            ),
+                        ),
+                        StudioMenu(
+                            "Edit",
+                            listOf(
+                                StudioMenuEntry("Undo Edit", "Ctrl+Z", interactiveReady && strokeUndo) {
+                                    preview?.moveStrokeHistory(false)
+                                },
+                                StudioMenuEntry("Redo Edit", "Ctrl+Shift+Z", interactiveReady && strokeRedo) {
+                                    preview?.moveStrokeHistory(true)
+                                },
+                                null,
+                                StudioMenuEntry("Undo Tool", "", interactiveReady) {
+                                    if (currentSessionReady()) toolHistory.undo()?.let { tool = it; preview?.setTool(it) }
+                                    historyVersion++
+                                },
+                                StudioMenuEntry("Redo Tool", "", interactiveReady) {
+                                    if (currentSessionReady()) toolHistory.redo()?.let { tool = it; preview?.setTool(it) }
+                                    historyVersion++
+                                },
+                            ),
+                        ),
+                        StudioMenu(
+                            "View",
+                            listOf(
+                                StudioMenuEntry("Zoom In", "+", preview != null) { preview?.zoomBy(1.25f) },
+                                StudioMenuEntry("Zoom Out", "-", preview != null) { preview?.zoomBy(1f / 1.25f) },
+                                StudioMenuEntry("Reset View", "Ctrl+0", preview != null) { preview?.resetCamera() },
+                                null,
+                                StudioMenuEntry("Rotate 90°", "", preview != null) { preview?.rotateCameraBy(90f) },
+                                StudioMenuEntry("Flip Horizontal", "", preview != null) {
+                                    preview?.setCameraFlip(!camera.flipX, camera.flipY)
+                                },
+                                StudioMenuEntry("Flip Vertical", "", preview != null) {
+                                    preview?.setCameraFlip(camera.flipX, !camera.flipY)
+                                },
+                                null,
+                                StudioMenuEntry("Onion Skin", "", interactiveReady) { onionSkin = !onionSkin },
+                            ),
+                        ),
+                        StudioMenu(
+                            "Layer",
+                            listOf(
+                                StudioMenuEntry(
+                                    "Select Layer Below", "",
+                                    panelNavigationTarget(hasSession, layerPanel, -1) != null,
+                                ) { panelNavigationTarget(hasSession, layerPanel, -1)?.let { preview?.selectLayer(it) } },
+                                StudioMenuEntry(
+                                    "Select Layer Above", "",
+                                    panelNavigationTarget(hasSession, layerPanel, 1) != null,
+                                ) { panelNavigationTarget(hasSession, layerPanel, 1)?.let { preview?.selectLayer(it) } },
+                                null,
+                                StudioMenuEntry("Move Layer Up", "", interactiveReady) {
+                                    selectedLayerRecord(layerPanel)?.index?.let { preview?.reorderLayer(it, 1) }
+                                },
+                                StudioMenuEntry("Move Layer Down", "", interactiveReady) {
+                                    selectedLayerRecord(layerPanel)?.index?.let { preview?.reorderLayer(it, -1) }
+                                },
+                                null,
+                                StudioMenuEntry("Toggle Visibility", "", interactiveReady) {
+                                    selectedLayerRecord(layerPanel)?.index?.let { preview?.toggleLayerVisibility(it) }
+                                },
+                                null,
+                                StudioMenuEntry("Add Layer", "", interactiveReady) { preview?.addLayer() },
+                                StudioMenuEntry("Add Group", "", interactiveReady) { preview?.addGroup() },
+                                StudioMenuEntry("Group Selection", "", interactiveReady) { preview?.groupSelectedLayer() },
+                                StudioMenuEntry("Delete Layer", "", interactiveReady && layerPanel.layers.size > 1) {
+                                    preview?.deleteSelectedLayer()
+                                },
+                            ),
+                        ),
+                        StudioMenu(
+                            "Animation",
+                            listOf(
+                                StudioMenuEntry("Previous Frame", "Left", interactiveReady) { stepFrame(-1) },
+                                StudioMenuEntry("Next Frame", "Right", interactiveReady) { stepFrame(1) },
+                                null,
+                                StudioMenuEntry("New Frame", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.ADD_BLANK)
+                                },
+                                StudioMenuEntry("Duplicate Frame", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DUPLICATE)
+                                },
+                                StudioMenuEntry("Delete Frame", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DELETE)
+                                },
+                                null,
+                                StudioMenuEntry("New Drawing (cel)", "", interactiveReady) { preview?.addCelForSelectedLayer() },
+                                StudioMenuEntry("Duplicate Cel", "", interactiveReady) { preview?.duplicateCelForSelectedLayer() },
+                                StudioMenuEntry("Extend Exposure", "", interactiveReady) { preview?.extendCelForSelectedLayer() },
+                                StudioMenuEntry("Delete Cel", "", interactiveReady) { preview?.deleteCelForSelectedLayer() },
+                                null,
+                                StudioMenuEntry("Play / Pause", "Space", timelinePlaying || interactiveReady) { toggleTimelinePlay() },
+                                StudioMenuEntry("Loop Playback", "", interactiveReady) { loopPlayback = !loopPlayback },
+                                StudioMenuEntry("Timeline Undo", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.UNDO)
+                                },
+                                StudioMenuEntry("Timeline Redo", "", interactiveReady) {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.REDO)
+                                },
+                            ),
+                        ),
+                        StudioMenu(
+                            "Help",
+                            listOf(
+                                StudioMenuEntry("Keyboard Shortcuts", "F1") { showShortcuts = true },
+                                StudioMenuEntry("About VibeToon", "") { metadataMessage = "VibeToon desktop preview · ANGLE/EGL renderer" },
+                            ),
+                        ),
+                    )
+                    Column(Modifier.fillMaxSize().background(StudioPalette.Window)) {
+                        StudioTitleBar(
+                            window = awtWindow,
+                            documentLabel = documentLabel,
+                            subtitle = if (showStart) "" else geometryText,
+                            onClose = { exitApplication() },
+                        )
+                        StudioMenuBar(menus)
+                        StudioHairline()
+                        val loadingLabel = when {
+                            startup == null -> "Starting VibeToon…"
+                            documentLoading || pendingPsdOpen != null || pendingProject != null -> "Loading project…"
+                            waitingForFirstFrame -> if (initialPsdPath == null) "Starting renderer…" else "Loading project…"
+                            else -> null
+                        }
+                        if (loadingLabel != null) {
+                            Row(
+                                Modifier.fillMaxWidth().background(StudioPalette.PanelRaised)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Image(painterResource("icons/vibetoon_icon.png"), null, Modifier.width(20.dp).height(20.dp))
+                                androidx.compose.material.CircularProgressIndicator(Modifier.width(16.dp).height(16.dp), strokeWidth = 2.dp)
+                                Text(loadingLabel, color = StudioPalette.Text, fontSize = 12.sp)
+                            }
+                        } else if (showStart && startup?.isFailure == true) {
+                            StudioCaption("Native startup failed: ${startup?.exceptionOrNull()?.message}", Modifier.padding(8.dp))
+                        }
+                        if (showStart) {
+                            StartScreen(
+                                recent = recentProjects,
+                                enabled = preview != null,
+                                onNewProject = { newProjectOpen = true },
+                                onOpenImage = { choosePsd() },
+                                onOpenRecent = { openRecent(it) },
+                                onClearRecent = {
+                                    recentProjects = runCatching { RecentProjectsStore.clear() }
+                                        .getOrDefault(emptyList<RecentProjectEntry>())
+                                },
+                            )
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth().height(StudioOptionsHeight).background(StudioPalette.Panel)
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                StudioChip("New Project", false, preview != null) { newProjectOpen = true }
+                                StudioChip("Open File", false, preview != null) { choosePsd() }
+                                StudioChip("Save", false, interactiveReady) { saveMetadata() }
+                                Spacer(Modifier.width(6.dp))
+                                StudioChip("Undo", false, interactiveReady && strokeUndo) { preview?.moveStrokeHistory(false) }
+                                StudioChip("Redo", false, interactiveReady && strokeRedo) { preview?.moveStrokeHistory(true) }
+                                Spacer(Modifier.width(6.dp))
+                                Text(studioTool.label, fontSize = 11.sp, color = StudioPalette.TextOnAccent,
+                                    modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(StudioPalette.Accent)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp))
+                                StudioChip("Eraser", false, interactiveReady) { selectTool(StudioTool.ERASER) }
+                                StudioChip("Pick", false, interactiveReady) { selectTool(StudioTool.EYEDROPPER) }
+                                Spacer(Modifier.width(8.dp))
+                                StudioSliderBar(
+                                    "Opacity",
+                                    "${(strokeOpacity * 100f).toInt()}%",
+                                    strokeOpacity,
+                                    interactiveReady,
+                                    { strokeOpacity = it.coerceIn(0.01f, 1f) },
+                                )
+                                StudioSliderBar(
+                                    "Size",
+                                    "${brushDiameter.toInt()} px",
+                                    (brushDiameter - MIN_BRUSH_DIAMETER) / (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER),
+                                    interactiveReady,
+                                    {
+                                        brushDiameter = (MIN_BRUSH_DIAMETER + it * (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER))
+                                            .coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
+                                    },
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    layerPanel.layers.getOrNull(selectedLayerRecord(layerPanel)?.index ?: -1)?.blendMode
+                                        ?.takeIf { it.isNotBlank() } ?: "Normal",
+                                    fontSize = 11.sp,
+                                    color = StudioPalette.TextDim,
+                                )
+                            }
+                            Row(Modifier.weight(1f).fillMaxWidth()) {
+                                StudioToolBox(
+                                    tool = studioTool,
+                                    enabled = interactiveReady,
+                                    color = color,
+                                    recentColors = recentColors,
+                                    brushDiameter = brushDiameter,
+                                    opacity = strokeOpacity,
+                                    alphaLock = alphaLock,
+                                    stabilizer = stabilizerEnabled,
+                                    smoothing = smoothingAmount,
+                                    onTool = ::selectTool,
+                                    onColor = { color = it },
+                                    onBrushDiameter = { brushDiameter = it },
+                                    onOpacity = { strokeOpacity = it.coerceIn(0.01f, 1f) },
+                                    onAlphaLock = { alphaLock = it },
+                                    onStabilizer = { stabilizerEnabled = it },
+                                    onSmoothing = { smoothingAmount = it },
+                                    onTextFocus = { textEditing = it },
+                                )
+                                StudioVHairline()
+                                Column(Modifier.weight(1f).fillMaxHeight()) {
+                                    Row(
+                                        Modifier.fillMaxWidth().height(28.dp).background(StudioPalette.Surface)
+                                            .padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        StudioChip("Project", !isolatedLayerTab, interactiveReady) {
+                                            if (isolatedLayerTab && preview?.showSelectedLayerInIsolation(false) == true) {
+                                                isolatedLayerTab = false
+                                            }
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                        val selected = selectedLayerRecord(layerPanel)?.layer
+                                        StudioChip(
+                                            if (selected == null) "Isolated Layer" else "Layer: ${selected.name.take(16)}",
+                                            isolatedLayerTab,
+                                            interactiveReady && selected != null,
+                                        ) {
+                                            if (!isolatedLayerTab && preview?.showSelectedLayerInIsolation(true) == true) {
+                                                isolatedLayerTab = true
+                                            }
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        StudioChip("×", false, interactiveReady) {
+                                            setTimelinePlayback(false)
+                                            showStart = true
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        val notice = metadataMessage
+                                        if (notice != null) {
+                                            Text(notice, fontSize = 10.sp, color = StudioPalette.TextDim, maxLines = 1)
+                                        }
+                                    }
+                                    StudioHairline()
+                                    Box(Modifier.weight(1f).fillMaxWidth().background(StudioPalette.CanvasBackdrop)) {
+                                        if (preview != null) {
+                                            SwingPanel(factory = { preview }, modifier = Modifier.fillMaxSize())
+                                        } else {
+                                            Text(
+                                                "Native startup failed: ${startup?.exceptionOrNull()?.message}",
+                                                color = StudioPalette.Danger,
+                                                modifier = Modifier.padding(16.dp),
+                                            )
+                                        }
+                                    }
+                                    StudioStatusBar(
+                                        geometry = geometryText,
+                                        rotationText = "Rotation ${"%.2f".format(camera.rotationDeg)}°",
+                                        zoomText = zoomLabel(camera.zoom),
+                                        message = metadataMessage,
+                                        samplesText = if (metadataBusy) "Working…" else "",
+                                    )
+                                }
+                                StudioVHairline()
+                                Column(Modifier.width(268.dp).fillMaxHeight()) {
+                                    StudioLayersDock(
+                                        panel = layerPanel,
+                                        hasSession = hasSession,
+                                        compositeMode = preview?.compositeSession == true,
+                                        enabled = interactiveReady,
+                                        collapsedGroups = collapsedGroups,
+                                        onToggleGroup = { id ->
+                                            collapsedGroups = if (id in collapsedGroups) collapsedGroups - id
+                                            else collapsedGroups + id
+                                        },
+                                        onSelect = { preview?.selectLayer(it) },
+                                        onToggleVisibility = { preview?.toggleLayerVisibility(it) },
+                                        onToggleLock = { id -> preview?.toggleLayerLock(id) },
+                                        onMove = { idx, delta -> preview?.reorderLayer(idx, delta) },
+                                        onDrop = { id, target -> preview?.moveLayerByDrop(id, target) },
+                                        onMoveOut = { id -> preview?.moveLayerOutOfGroup(id) },
+                                        onSetOpacity = { idx, value -> preview?.setLayerOpacity(idx, value) },
+                                        onAddLayer = { preview?.addLayer() },
+                                        onAddGroup = { preview?.addGroup() },
+                                        onGroupSelection = { ids -> preview?.groupLayers(ids) },
+                                        onDeleteLayer = { index -> preview?.deleteLayer(index) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    StudioHairline()
+                                    Column(Modifier.fillMaxWidth().height(132.dp).background(StudioPalette.Panel)) {
+                                        StudioDockHeader("Tool Options")
+                                        Column(Modifier.padding(horizontal = 8.dp)) {
+                                            StudioSliderBar(
+                                                "Smoothing",
+                                                "${(smoothingAmount * 100f).toInt()}%",
+                                                smoothingAmount,
+                                                interactiveReady,
+                                                { smoothingAmount = it },
+                                            )
+                                            StudioSliderBar("Samples", "2", 0.2f, false, {})
+                                            StudioSliderBar("Delay", "0 ms", 0f, false, {})
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                StudioChip("Stabilizer", stabilizerEnabled, interactiveReady) {
+                                                    stabilizerEnabled = !stabilizerEnabled
+                                                }
+                                                StudioChip("Alpha lock", alphaLock, interactiveReady) {
+                                                    alphaLock = !alphaLock
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            StudioTimelineDock(
+                                sceneName = sceneName,
+                                timeline = timelineSnap,
+                                panel = layerPanel,
+                                hasSession = hasSession,
+                                enabled = interactiveReady,
+                                playing = timelinePlaying,
+                                onionSkin = onionSkin,
+                                loop = loopPlayback,
+                                fps = exportFps,
+                                onSeek = { index ->
+                                    val p = preview
+                                    if (p != null && editorReady() && !timelinePlaying) {
+                                        p.applyTimelineAction(RendererPreview.WorkingTimelineAction.SEEK, index)
+                                    }
+                                },
+                                onStep = { stepFrame(it) },
+                                onTogglePlay = { toggleTimelinePlay() },
+                                onToggleOnion = { onionSkin = !onionSkin },
+                                onToggleLoop = { loopPlayback = !loopPlayback },
+                                onSelectFps = { exportFps = it },
+                                onSelectLayer = { preview?.selectLayer(it) },
+                                onAddBlank = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.ADD_BLANK)
+                                },
+                                onDuplicate = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DUPLICATE)
+                                },
+                                onDelete = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.DELETE)
+                                },
+                                onExtend = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.HOLD)
+                                },
+                                onAddCel = { preview?.addCelForSelectedLayer() },
+                                onDuplicateCel = { preview?.duplicateCelForSelectedLayer() },
+                                onExtendCel = { preview?.extendCelForSelectedLayer() },
+                                onDeleteCel = { preview?.deleteCelForSelectedLayer() },
+                                onUndoTimeline = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.UNDO)
+                                },
+                                onRedoTimeline = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.REDO)
+                                },
+                            )
+                        }
+                    }
+                    if (newProjectOpen) {
+                        NewProjectDialog(
+                            initial = projectConfig,
+                            onCreate = { startNewProject(it) },
+                            onDismiss = { newProjectOpen = false },
+                            onTextFocus = { textEditing = it },
+                        )
+                    }
+                    if (showShortcuts) {
+                        ShortcutsOverlay(onDismiss = { showShortcuts = false })
+                    }
+                    if (!triangle) StudioWindowResizeHandles(window = awtWindow)
+                }
+            }
+        }
+    }
+}
