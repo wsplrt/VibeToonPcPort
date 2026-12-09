@@ -133,9 +133,9 @@ bool DesktopRenderHost::uploadLayer(int layerId, int width, int height, const un
         return false;
     }
     pendingPatch_.clear();
-    // Загрузка слоя снимает ожидающую запись из глобальной очереди (прежняя семантика).
-    vt::pending::PendingImage queued;
-    vt::pending::take(layerId, queued);
+    // Глобальную очередь отложенных загрузок хост не трогает: она принадлежит
+    // RenderNative-смоуку и проверяется отдельно, слой обновляется только явными
+    // пикселями (как и в GL-версии).
     if (!renderer_->uploadLayer(layerId, width, height, rgba, stride, error)) return false;
     const int64_t gen = freshGeneration();
     layerGenerations_[layerId] = gen;
