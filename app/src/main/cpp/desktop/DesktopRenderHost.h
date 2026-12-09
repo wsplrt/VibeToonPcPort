@@ -44,6 +44,8 @@ public:
     bool clearAllLayers(std::string& error);
     bool readLayerPixels(int layerId, std::vector<uint8_t>& out, int& w, int& h, std::string& error);
     bool setPaintStyle(float r, float g, float b, float opacity, bool alphaLock, std::string& error);
+    // Жёсткость края оттиска 0..1: приходит из пресета кисти (.vtbrush / конструктор кистей).
+    bool setBrushHardness(float hardness, std::string& error);
     bool setCameraView(float zoom, float panX, float panY, float rotDeg, bool flipX, bool flipY, std::string& error);
     bool setCanvasBackground(float r, float g, float b, float a, std::string& error);
     int sampleScreenPixel(int x, int y, std::string& error);
@@ -120,6 +122,8 @@ private:
     int strokeLayer_ = -1;
     int strokeWidth_ = 0, strokeHeight_ = 0;
     float paintR_ = 0.9f, paintG_ = 0.2f, paintB_ = 0.2f, paintOpacity_ = 1.0f;
+    // Жёсткость края: 0.6 — прежнее поведение кисти, ластик по-прежнему берёт не меньше 0.9.
+    float brushHardness_ = 0.6f;
     bool paintAlphaLock_ = false;
     vt::desktopstroke::Sample previousStrokeSample_{};
     // Переиспользуемые буферы штриха: ни одна пачка не аллоцирует память на шаг указателя.

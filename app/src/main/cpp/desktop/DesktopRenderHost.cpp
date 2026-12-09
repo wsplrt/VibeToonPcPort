@@ -804,6 +804,15 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
     return true;
 }
 
+bool DesktopRenderHost::setBrushHardness(float hardness, std::string& error) {
+    if (!std::isfinite(hardness)) {
+        error = "жёсткость кисти: не число";
+        return false;
+    }
+    brushHardness_ = std::clamp(hardness, 0.0f, 1.0f);
+    return true;
+}
+
 bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error) {
     vt::d3d11::RendererD3D11::DabInstance dab{};
     dab.center[0] = cx;
@@ -814,7 +823,7 @@ bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float 
     dab.color[1] = paintG_;
     dab.color[2] = paintB_;
     // Маркер-резец — «долото»: горизонтальная полуось radius, вертикальная 0.35*radius.
-    dab.hardness = strokeTool_ == 2 ? 0.9f : 0.6f;
+    dab.hardness = strokeTool_ == 2 ? std::max(0.9f, brushHardness_) : brushHardness_;
     dab.verticalScale = strokeTool_ == 2 ? 0.35f : 1.0f;
     strokeDabs_.push_back(dab);
     return strokeDabs_.size() >= kMaxDabsPerBatch ? flushStrokeDabs(error) : true;
