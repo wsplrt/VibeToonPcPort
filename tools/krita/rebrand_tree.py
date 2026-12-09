@@ -327,6 +327,10 @@ def rewrite_cmake(text: str, allow_target_rename: bool = True) -> str:
         # Renaming only the definition leaves every call site undefined, so both halves of
         # that pair must move together.
         protected = re.sub(r"\bkrita_", "vibetoon_", protected)
+        # ecm_add_app_icon generates `<OUTFILE_BASENAME>.ico`; the install() lines already point
+        # at vibetoon.ico, so the generator has to use the same base name.
+        protected = protected.replace("OUTFILE_BASENAME krita ", "OUTFILE_BASENAME vibetoon ")
+        protected = protected.replace("OUTFILE_BASENAME krita)", "OUTFILE_BASENAME vibetoon)")
         out.append(restore(protected, saved))
     return "".join(out)
 
