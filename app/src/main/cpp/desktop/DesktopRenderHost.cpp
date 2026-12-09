@@ -939,8 +939,14 @@ bool DesktopRenderHost::restoreLayerStrokePatch(int layerId, int64_t generation,
 }
 
 const unsigned char* DesktopRenderHost::frameData() const {
+    // В режиме окна пиксели в CPU не копируются, но размер кадра должен быть доступен:
+    // JVM берёт оттуда только геометрию (координаты мыши, рамку холста).
+    if (renderer_ && renderer_->presentsToWindow()) return renderer_->pixels().data();
     const std::vector<uint8_t>& frame = frameBuffers_[frontBuffer_];
     return frame.empty() ? nullptr : frame.data();
 }
 
-size_t DesktopRenderHost::frameBytes() const { return frameBuffers_[frontBuffer_].size(); }
+size_t DesktopRenderHost::frameBytes() const {
+    if (renderer_ && renderer_->presentsToWindow()) return renderer_->pixels().size();
+    return frameBuffers_[frontBuffer_].size();
+}

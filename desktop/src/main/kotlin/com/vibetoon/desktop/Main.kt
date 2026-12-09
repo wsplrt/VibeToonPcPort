@@ -63,6 +63,11 @@ fun main(args: Array<String>) {
     if (System.getProperty("compose.layers.type") == null) {
         System.setProperty("compose.layers.type", "WINDOW")
     }
+    // Smoke-режимы проверяют содержимое кадра и подпись пикселей: им нужен AWT-путь,
+    // а не презентация в окно, где кадр не копируется в CPU.
+    if (args.any { it == "--renderer-smoke" || it == "--psd-smoke" || it == "--triangle-smoke" }) {
+        System.setProperty("vibetoon.present", "false")
+    }
     if (args.any { it == "--export-isolated" || it == "--export-flat-psd" ||
             it.startsWith("--export-isolated=") || it.startsWith("--export-flat-psd=") }) {
         exitProcess(exportCli(args))
