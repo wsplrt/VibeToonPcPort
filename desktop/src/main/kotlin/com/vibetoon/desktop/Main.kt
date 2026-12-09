@@ -31,8 +31,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberWindowState
 import com.vibetoon.desktop.export.ExportFormat
 import com.vibetoon.desktop.export.ExportResult
@@ -618,6 +620,11 @@ fun main(args: Array<String>) {
             taperSpec = preset.taper
             if (preset.tool.isPainting) studioTool = preset.tool
         }
+        // Библиотеку пресетов читаем один раз при старте: без этого меню кистей в верхней
+        // строке было пустым до первого открытия конструктора.
+        LaunchedEffect(brushStore) {
+            labPresets = runCatching { brushStore.list() }.getOrDefault(emptyList())
+        }
         var camera by remember { mutableStateOf(CameraState(1f, 0f, 0f, 0f, false, false)) }
         var onionSkin by remember { mutableStateOf(true) }
         // Расширенная калька: кадры до/после, непрозрачность, затухание и тинты (превью-оверлей).
@@ -852,6 +859,65 @@ fun main(args: Array<String>) {
             }
         }
 
+        // Тяжёлый AWT-компонент (холст) забирает клавиатуру мимо Compose, поэтому горячие клавиши
+        // обрабатываются ещё и по «сырому» java.awt.event.KeyEvent. Класс Compose KeyEvent из него
+        // строить нельзя: конструктор KeyEvent(awt) даёт объект, который падает в getType
+        // (ClassCastException в InternalKeyEvent). Поэтому здесь отдельная таблица по AWT-кодам.
+        fun handleAwtKey(event: java.awt.event.KeyEvent): Boolean {
+            if (event.id != java.awt.event.KeyEvent.KEY_PRESSED) return false
+            val p = preview
+            if (newProjectOpen || showShortcuts) {
+                if (event.keyCode == java.awt.event.KeyEvent.VK_ESCAPE) {
+                    newProjectOpen = false
+                    showShortcuts = false
+                    return true
+                }
+                return false
+            }
+            if (textEditing) return false
+            val ctrl = event.isControlDown
+            val shift = event.isShiftDown
+            if (ctrl) {
+                return when (event.keyCode) {
+                    java.awt.event.KeyEvent.VK_N -> { newProjectOpen = true; true }
+                    java.awt.event.KeyEvent.VK_O -> { choosePsd(); true }
+                    java.awt.event.KeyEvent.VK_S -> { saveMetadata(); true }
+                    java.awt.event.KeyEvent.VK_Z -> { p?.moveStrokeHistory(shift); true }
+                    java.awt.event.KeyEvent.VK_Y -> { p?.moveStrokeHistory(true); true }
+                    java.awt.event.KeyEvent.VK_0 -> { p?.resetCamera(); true }
+                    else -> false
+                }
+            }
+            return when (event.keyCode) {
+                java.awt.event.KeyEvent.VK_OPEN_BRACKET -> {
+                    brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true
+                }
+                java.awt.event.KeyEvent.VK_CLOSE_BRACKET -> {
+                    brushDiameter = (brushDiameter * 1.15f).coerceAtMost(MAX_BRUSH_DIAMETER); true
+                }
+                java.awt.event.KeyEvent.VK_LEFT -> { stepFrame(-1); true }
+                java.awt.event.KeyEvent.VK_RIGHT -> { stepFrame(1); true }
+                java.awt.event.KeyEvent.VK_SPACE -> { toggleTimelinePlay(); true }
+                java.awt.event.KeyEvent.VK_EQUALS, java.awt.event.KeyEvent.VK_PLUS,
+                java.awt.event.KeyEvent.VK_ADD -> { p?.zoomBy(1.25f); true }
+                java.awt.event.KeyEvent.VK_MINUS, java.awt.event.KeyEvent.VK_SUBTRACT -> {
+                    p?.zoomBy(1f / 1.25f); true
+                }
+                java.awt.event.KeyEvent.VK_0, java.awt.event.KeyEvent.VK_NUMPAD0 -> {
+                    p?.setCameraZoom(1f); true
+                }
+                java.awt.event.KeyEvent.VK_F1 -> { showShortcuts = true; true }
+                java.awt.event.KeyEvent.VK_ESCAPE -> { selectTool(StudioTool.BRUSH); true }
+                java.awt.event.KeyEvent.VK_B -> { selectTool(StudioTool.BRUSH); true }
+                java.awt.event.KeyEvent.VK_M -> { selectTool(StudioTool.MARKER); true }
+                java.awt.event.KeyEvent.VK_E -> { selectTool(StudioTool.ERASER); true }
+                java.awt.event.KeyEvent.VK_I -> { selectTool(StudioTool.EYEDROPPER); true }
+                java.awt.event.KeyEvent.VK_H -> { selectTool(StudioTool.HAND); true }
+                java.awt.event.KeyEvent.VK_Z -> { selectTool(StudioTool.ZOOM); true }
+                else -> false
+            }
+        }
+
         Window(
             onCloseRequest = ::exitApplication,
             title = if (triangle) "D3D11 triangle preview" else "VibeToon Windows renderer preview",
@@ -861,7 +927,7 @@ fun main(args: Array<String>) {
             onPreviewKeyEvent = { event -> handleKey(event) },
         ) {
             val awtWindow = window
-            val latestKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean>(::handleKey)
+            val latestAwtKeyHandler by rememberUpdatedState<(java.awt.event.KeyEvent) -> Boolean>(::handleAwtKey)
             DisposableEffect(awtWindow, preview) {
                 val focusManager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
                 val dispatcher = java.awt.KeyEventDispatcher { event ->
@@ -869,7 +935,7 @@ fun main(args: Array<String>) {
                     val source = event.component
                     event.id == java.awt.event.KeyEvent.KEY_PRESSED &&
                         preview != null && source != null && SwingUtilities.isDescendingFrom(source, preview) &&
-                        SwingUtilities.getWindowAncestor(source) === awtWindow && latestKeyHandler(KeyEvent(event))
+                        SwingUtilities.getWindowAncestor(source) === awtWindow && latestAwtKeyHandler(event)
                 }
                 focusManager.addKeyEventDispatcher(dispatcher)
                 onDispose { focusManager.removeKeyEventDispatcher(dispatcher) }
@@ -955,8 +1021,14 @@ fun main(args: Array<String>) {
                 }
                 if (p.framesCompleted > 0 && p.lastError == null) {
                     documentLoading = true
-                    if (project != null) p.newStarterDocument(project.width, project.height)
-                    else if (psd != null) p.openPsdDocument(psd)
+                    if (project != null) {
+                        if (!p.newStarterDocument(project.width, project.height)) {
+                            documentLoading = false
+                            metadataMessage = "New project could not start: renderer is busy"
+                        }
+                    } else if (psd != null) {
+                        p.openPsdDocument(psd)
+                    }
                     if (!p.latestLayerPanel.selecting) documentLoading = false
                 } else metadataMessage = p.lastError ?: "Renderer did not become ready"
                 pendingProject = null
@@ -1166,8 +1238,14 @@ fun main(args: Array<String>) {
                                 StudioChip("Open File", false, preview != null) { choosePsd() }
                                 StudioChip("Save", false, interactiveReady) { saveMetadata() }
                                 Spacer(Modifier.width(6.dp))
-                                StudioChip("Undo", false, interactiveReady && strokeUndo) { preview?.moveStrokeHistory(false) }
-                                StudioChip("Redo", false, interactiveReady && strokeRedo) { preview?.moveStrokeHistory(true) }
+                                // Символы вместо слов: пара «отменить/повторить» не должна
+                                // занимать в строке больше места, чем кисть.
+                                StudioChip("\u21B6", false, interactiveReady && strokeUndo) {
+                                    preview?.moveStrokeHistory(false)
+                                }
+                                StudioChip("\u21B7", false, interactiveReady && strokeRedo) {
+                                    preview?.moveStrokeHistory(true)
+                                }
                                 Spacer(Modifier.width(6.dp))
                                 Text(studioTool.label, fontSize = 11.sp, color = StudioPalette.TextOnAccent,
                                     modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(StudioPalette.Accent)
@@ -1175,12 +1253,26 @@ fun main(args: Array<String>) {
                                 StudioChip("Eraser", false, interactiveReady) { selectTool(StudioTool.ERASER) }
                                 StudioChip("Pick", false, interactiveReady) { selectTool(StudioTool.EYEDROPPER) }
                                 Spacer(Modifier.width(8.dp))
+                                StudioBrushMenu(
+                                    currentName = labPresets.firstOrNull { it.name == brushLab.current.name }?.name
+                                        ?: brushLab.current.name,
+                                    presets = labPresets,
+                                    enabled = interactiveReady,
+                                    onPick = { preset ->
+                                        brushLab.replace(preset)
+                                        labRevision++
+                                        applyPreset(preset)
+                                        labStatus = "Пресет: ${preset.name}"
+                                    },
+                                    onOpenLab = { brushLabOpen = true },
+                                )
                                 StudioSliderBar(
                                     "Opacity",
                                     "${(strokeOpacity * 100f).toInt()}%",
                                     strokeOpacity,
                                     interactiveReady,
                                     { strokeOpacity = it.coerceIn(0.01f, 1f) },
+                                    modifier = Modifier.width(168.dp),
                                 )
                                 StudioSliderBar(
                                     "Size",
@@ -1191,14 +1283,9 @@ fun main(args: Array<String>) {
                                         brushDiameter = (MIN_BRUSH_DIAMETER + it * (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER))
                                             .coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
                                     },
+                                    modifier = Modifier.width(168.dp),
                                 )
                                 Spacer(Modifier.weight(1f))
-                                Text(
-                                    layerPanel.layers.getOrNull(selectedLayerRecord(layerPanel)?.index ?: -1)?.blendMode
-                                        ?.takeIf { it.isNotBlank() } ?: "Normal",
-                                    fontSize = 11.sp,
-                                    color = StudioPalette.TextDim,
-                                )
                             }
                             Row(Modifier.weight(1f).fillMaxWidth()) {
                                 StudioToolBox(
@@ -1558,12 +1645,22 @@ fun main(args: Array<String>) {
                         }
                     }
                     if (newProjectOpen) {
-                        NewProjectDialog(
-                            initial = projectConfig,
-                            onCreate = { startNewProject(it) },
-                            onDismiss = { newProjectOpen = false },
-                            onTextFocus = { textEditing = it },
-                        )
+                        // Отдельное окно, а не оверлей: тяжёлый AWT-холст рисуется поверх
+                        // Compose-контента, и модалка внутри главного окна оказывалась под ним.
+                        DialogWindow(
+                            onCloseRequest = { newProjectOpen = false },
+                            title = "New Project",
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(620.dp, 660.dp)),
+                            resizable = false,
+                        ) {
+                            NewProjectDialog(
+                                initial = projectConfig,
+                                onCreate = { startNewProject(it) },
+                                onDismiss = { newProjectOpen = false },
+                                onTextFocus = { textEditing = it },
+                                scrim = false,
+                            )
+                        }
                     }
                     if (showShortcuts) {
                         ShortcutsOverlay(onDismiss = { showShortcuts = false })

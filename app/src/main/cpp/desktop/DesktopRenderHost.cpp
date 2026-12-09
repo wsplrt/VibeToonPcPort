@@ -477,11 +477,13 @@ int DesktopRenderHost::sampleScreenPixel(int x, int y, std::string& error) {
     if (renderer_->presentsToWindow()) {
         // Пипетка — единственный путь, которому нужны пиксели в CPU. Кадр уже нарисован,
         // поэтому читаем его без перерисовки и не включаем readback в горячем пути.
-        std::string ignored;
-        if (renderer_->readbackFrame(ignored)) {
-            return vt::core::argbAt(renderer_->pixels(), width_, height_, x, y);
+        std::string readbackError;
+        if (!renderer_->readbackFrame(readbackError)) {
+            // Ноль без ошибки раньше означал «цвет прозрачный» и красил кисть в чёрный.
+            error = readbackError.empty() ? "пипетка: кадр недоступен" : readbackError;
+            return 0;
         }
-        return 0;
+        return vt::core::argbAt(renderer_->pixels(), width_, height_, x, y);
     }
     return vt::core::argbAt(frameBuffers_[frontBuffer_], width_, height_, x, y);
 }

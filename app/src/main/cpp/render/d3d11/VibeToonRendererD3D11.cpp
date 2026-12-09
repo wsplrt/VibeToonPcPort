@@ -803,11 +803,28 @@ bool RendererD3D11::resize(int width, int height, std::string& error) {
     pixels_.assign(static_cast<size_t>(width) * height * 4, 0);
     if (swapChain_) {
         // Back buffer'ы обязаны совпадать по размеру с кадром, иначе CopyResource не пройдёт.
-        const HRESULT hr = swapChain_->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height),
-                                                    DXGI_FORMAT_UNKNOWN, 0);
+        // Перед ResizeBuffers освобождаем все ссылки на back buffer и снимаем биндинги:
+        // иначе DXGI отвечает E_ACCESSDENIED (0x80070005) — это и был баг ресайза окна.
+        HRESULT hr = E_FAIL;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            releaseBackBufferRefs();
+            hr = swapChain_->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height),
+                                           DXGI_FORMAT_UNKNOWN, 0);
+            if (SUCCEEDED(hr)) break;
+        }
         if (FAILED(hr)) {
-            error = "swap chain: ResizeBuffers " + hresultText(hr);
-            return false;
+            // Последний шанс: пересоздаём цепочку на том же HWND. При смене размера окна
+            // старые буферы иногда «залипают» в DWM и не отдаются вообще.
+            const std::string first = hresultText(hr);
+            swapChain_.Reset();
+            backWidth_ = 0;
+            backHeight_ = 0;
+            std::string recreateError;
+            if (!createSwapChainForWindow(swapHwnd_, recreateError)) {
+                error = "swap chain: ResizeBuffers " + first + "; пересоздание: " + recreateError;
+                return false;
+            }
+            ++stats_.swapChainRecreates;
         }
         backWidth_ = width;
         backHeight_ = height;
@@ -1943,6 +1960,21 @@ bool RendererD3D11::attachSwapChain(void* hwnd, std::string& error) {
         return false;
     }
     if (swapChain_) return true;
+    if (!createSwapChainForWindow(hwnd, error)) return false;
+    swapHwnd_ = hwnd;
+    backWidth_ = viewportWidth_;
+    backHeight_ = viewportHeight_;
+    // Пиксели в CPU до первого явного запроса не нужны.
+    readbackEnabled_ = false;
+    dirty_.markFrame();
+    return true;
+}
+
+bool RendererD3D11::createSwapChainForWindow(void* hwnd, std::string& error) {
+    if (!device_ || !context_) {
+        error = "рендерер не инициализирован";
+        return false;
+    }
     if (hwnd == nullptr || !IsWindow(static_cast<HWND>(hwnd))) {
         error = "swap chain: некорректный HWND";
         return false;
@@ -1993,18 +2025,27 @@ bool RendererD3D11::attachSwapChain(void* hwnd, std::string& error) {
     // Минимальная очередь кадров: подписчик не должен копить лаг за курсором.
     ComPtr<IDXGISwapChain2> chain2;
     if (SUCCEEDED(swapChain_.As(&chain2))) chain2->SetMaximumFrameLatency(1);
-
-    backWidth_ = viewportWidth_;
-    backHeight_ = viewportHeight_;
-    // Пиксели в CPU до первого явного запроса не нужны.
-    readbackEnabled_ = false;
-    dirty_.markFrame();
+    swapHwnd_ = hwnd;
     return true;
+}
+
+void RendererD3D11::releaseBackBufferRefs() {
+    if (!context_) return;
+    // Снимаем render target / depth / SRV биндинги: ResizeBuffers требует, чтобы
+    // back buffer нигде не был привязан, иначе возвращает E_ACCESSDENIED.
+    ID3D11RenderTargetView* noRtv[1] = {nullptr};
+    context_->OMSetRenderTargets(1, noRtv, nullptr);
+    ID3D11ShaderResourceView* noSrv[16] = {nullptr};
+    context_->PSSetShaderResources(0, 16, noSrv);
+    ID3D11Buffer* noBuffer[1] = {nullptr};
+    context_->IASetVertexBuffers(0, 1, noBuffer, nullptr, nullptr);
+    context_->Flush();
 }
 
 void RendererD3D11::detachSwapChain() {
     if (swapChain_ && context_) context_->ClearState();
     swapChain_.Reset();
+    swapHwnd_ = nullptr;
     backWidth_ = 0;
     backHeight_ = 0;
     readbackEnabled_ = true;
@@ -2069,7 +2110,9 @@ bool RendererD3D11::drawCursorRing(ID3D11RenderTargetView* target, std::string& 
     return true;
 }
 
-bool RendererD3D11::presentFrame(std::string& error) {
+bool RendererD3D11::presentFrame(std::string& error) { return presentFrameInternal(error, 0); }
+
+bool RendererD3D11::presentFrameInternal(std::string& error, int depth) {
     if (!swapChain_) {
         error = "swap chain не подключён";
         return false;
@@ -2086,6 +2129,21 @@ bool RendererD3D11::presentFrame(std::string& error) {
     }
     D3D11_TEXTURE2D_DESC backDesc{};
     backBuffer->GetDesc(&backDesc);
+    if ((static_cast<int>(backDesc.Width) != viewportWidth_ ||
+         static_cast<int>(backDesc.Height) != viewportHeight_) &&
+        depth == 0) {
+        // Кадр и back buffer разошлись по размеру (так бывает, если предыдущий ресайз
+        // не удался): CopyResource был бы невалиден, а картинка — растянутой.
+        backBuffer.Reset();
+        releaseBackBufferRefs();
+        const HRESULT fixed = swapChain_->ResizeBuffers(0, static_cast<UINT>(viewportWidth_),
+                                                       static_cast<UINT>(viewportHeight_), DXGI_FORMAT_UNKNOWN, 0);
+        if (FAILED(fixed)) {
+            error = "Present: ResizeBuffers " + hresultText(fixed);
+            return false;
+        }
+        return presentFrameInternal(error, depth + 1);
+    }
     backWidth_ = static_cast<int>(backDesc.Width);
     backHeight_ = static_cast<int>(backDesc.Height);
 
@@ -2097,10 +2155,13 @@ bool RendererD3D11::presentFrame(std::string& error) {
     }
     // Кадр уже посчитан в frame_: копия целиком на видеокарте, без чтения в CPU.
     context_->CopyResource(backBuffer.Get(), frame_.Get());
-    if (ring_.visible && !drawCursorRing(backRtv.Get(), error)) return false;
-    // Flip model требует отпустить back buffer до Present.
+    bool ringDrawn = true;
+    if (ring_.visible) ringDrawn = drawCursorRing(backRtv.Get(), error);
+    // Flip model требует отпустить back buffer до Present. Ссылки обязаны быть
+    // освобождены и в случае ошибки кольца: иначе ResizeBuffers получит E_ACCESSDENIED.
     backRtv.Reset();
     backBuffer.Reset();
+    if (!ringDrawn) return false;
 
     const HRESULT presented = swapChain_->Present(1, 0);
     if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET) {

@@ -224,6 +224,8 @@ internal fun NewProjectDialog(
     onCreate: (NewProjectConfig) -> Unit,
     onDismiss: () -> Unit,
     onTextFocus: (Boolean) -> Unit = {},
+    // false — диалог живёт в собственном окне: затемнение и fillMaxSize там не нужны.
+    scrim: Boolean = true,
 ) {
     var name by remember { mutableStateOf(initial.name) }
     var width by remember { mutableStateOf(initial.width.toString()) }
@@ -235,7 +237,12 @@ internal fun NewProjectDialog(
     val parsedH = height.toIntOrNull()
     val valid = parsedW != null && parsedH != null && parsedW in 16..4096 && parsedH in 16..4096 &&
         parsedW.toLong() * parsedH <= 16_000_000L
-    Box(Modifier.fillMaxSize().background(Color(0xA6000000)), contentAlignment = Alignment.Center) {
+    val rootModifier = if (scrim) {
+        Modifier.fillMaxSize().background(Color(0xA6000000))
+    } else {
+        Modifier.fillMaxSize().background(StudioPalette.Panel)
+    }
+    Box(rootModifier, contentAlignment = Alignment.Center) {
         Column(
             Modifier.widthIn(min = 460.dp, max = 560.dp)
                 .clip(RoundedCornerShape(6.dp))

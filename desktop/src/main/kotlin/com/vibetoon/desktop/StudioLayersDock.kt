@@ -290,8 +290,11 @@ private fun LayerRowView(
             if (row.layer.blendMode.isNotBlank() && row.layer.blendMode != "norm" && row.layer.blendMode != "pass") {
                 Spacer(Modifier.width(3.dp)); StudioBadge(row.layer.blendMode, 2)
             }
-            Text(if (locked) "🔒" else "🔓", fontSize = 10.sp, color = foreground,
-                modifier = Modifier.clickable(enabled = enabled) { onToggleLock() }.padding(start = 3.dp))
+            StudioLockIcon(
+                locked = locked,
+                tint = if (locked) StudioPalette.AccentCel else foreground,
+                modifier = Modifier.clickable(enabled = enabled) { onToggleLock() }.padding(start = 3.dp),
+            )
             if (row.layer.parentId >= 0) {
                 Text("↗", fontSize = 12.sp, color = foreground,
                     modifier = Modifier.clickable(enabled = enabled) { onMoveOut() }.padding(start = 4.dp))
@@ -397,6 +400,7 @@ internal fun StudioLayersDock(
                 (focusedLayer?.opacity ?: 1f).coerceIn(0f, 1f),
                 canInteract && focusedIndex != null,
                 { value -> focusedIndex?.let { onSetOpacity(it, value) } },
+                modifier = Modifier.weight(1f),
             )
         }
         when (val message = layerPanelMessage(hasSession, panel)) {

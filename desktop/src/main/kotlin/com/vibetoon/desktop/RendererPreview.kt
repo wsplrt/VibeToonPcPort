@@ -608,6 +608,10 @@ class RendererPreview(
             StudioTool.EYEDROPPER -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.CROSSHAIR_CURSOR)
             StudioTool.ZOOM -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR)
             StudioTool.HAND -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.MOVE_CURSOR)
+            // Рисующие инструменты: курсор-«перекрестие» вместо стрелки. Кольцо радиуса
+            // рисует рендерер, а перекрестие даёт точку прицела, когда кольцо ещё не пришло.
+            StudioTool.BRUSH, StudioTool.MARKER, StudioTool.ERASER ->
+                java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.CROSSHAIR_CURSOR)
             else -> java.awt.Cursor.getDefaultCursor()
         }
     }
@@ -802,12 +806,17 @@ class RendererPreview(
         val compW = canvas.width.takeIf { it > 0 } ?: width
         val compH = canvas.height.takeIf { it > 0 } ?: height
         if (compW <= 0 || compH <= 0) return
+        // Кадр — это ровно то, что видит пользователь (с учётом камеры), поэтому пиксель
+        // берётся по той же пропорции, что и компонент, без отдельной математики камеры.
         val px = (componentX.toLong() * image.width / compW).toInt().coerceIn(0, image.width - 1)
         val py = (componentY.toLong() * image.height / compH).toInt().coerceIn(0, image.height - 1)
         worker.execute {
             try {
                 if (host == 0L) return@execute
+                // sampleScreenPixel бросает, если кадр не прочитался: иначе кисть
+                // молча становилась прозрачно-чёрной вместо цвета под курсором.
                 val argb = NativeSmoke.sampleScreenPixel(host, px, py)
+                if ((argb ushr 24) == 0) return@execute   // прозрачный пиксель — цвет не меняем
                 SwingUtilities.invokeLater { if (!closed) onColorPicked?.invoke(argb) }
             } catch (_: Throwable) {
                 // Picking is best-effort: a lost context is reported by the render loop.
@@ -1300,9 +1309,18 @@ class RendererPreview(
         }
     }
 
-    internal fun newStarterDocument(width: Int = EditableSessionModel.STARTER_WIDTH, height: Int = EditableSessionModel.STARTER_HEIGHT) {
+    internal fun newStarterDocument(
+        width: Int = EditableSessionModel.STARTER_WIDTH,
+        height: Int = EditableSessionModel.STARTER_HEIGHT,
+    ): Boolean {
         check(SwingUtilities.isEventDispatchThread())
-        if (closed || failed || recovering || operationLocked || triangle || strokePending() || latestLayerPanel.selecting) return
+        // Возвращаем false вместо тихого выхода: раньше «New Project» из открытого проекта
+        // молча ничего не делал, и это выглядело как «нельзя создать проект».
+        if (closed || failed || recovering || operationLocked || triangle || strokePending() ||
+            latestLayerPanel.selecting
+        ) {
+            return false
+        }
         operationEpoch++
         latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
         onLayersChanged?.invoke(latestLayerPanel)
@@ -1328,6 +1346,7 @@ class RendererPreview(
                 if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) publishRendererFailure(diagnosticDetail(e))
             }
         }
+        return true
     }
 
     /** Switch active layer while retaining strokes drawn on all layers. */
@@ -1728,6 +1747,14 @@ class RendererPreview(
         val playScale = if (timelinePlaybackActive && !triangle) playResolution.scale else 1.0f
         val pixelWidth = ceil(compW * (transform?.scaleX ?: 1.0) * playScale).toInt().coerceIn(1, 4096)
         val pixelHeight = ceil(compH * (transform?.scaleY ?: 1.0) * playScale).toInt().coerceIn(1, 4096)
+        // Кадр обязан совпадать по размеру с нативным вьюпортом. Иначе координаты мыши
+        // (component -> frame -> layer) считаются по устаревшему размеру, и штрих уезжает
+        // от курсора — именно это и наблюдалось после ресайза окна.
+        val currentFrame = frame
+        if (currentFrame != null && (currentFrame.width != pixelWidth || currentFrame.height != pixelHeight)) {
+            frame = null
+            paintedOnionImages = OnionImages()
+        }
         val angle = (System.nanoTime() / 1_000_000_000.0).toFloat()
         worker.execute {
             if (workerTerminalFailure) return@execute
@@ -1761,7 +1788,16 @@ class RendererPreview(
                         if (!presentMode) presentSwapsEnabled = false
                     }
                 } else if (hostWidth != pixelWidth || hostHeight != pixelHeight) {
-                    NativeSmoke.resizeHost(host, pixelWidth, pixelHeight)
+                    // Сбой ресайза (например, GPU не отдал back buffer) не должен уносить сессию:
+                    // отцепляем present-путь и продолжаем на AWT-кадре.
+                    val resized = runCatching { NativeSmoke.resizeHost(host, pixelWidth, pixelHeight) }
+                    if (resized.isFailure) {
+                        presentMode = false
+                        presentSwapsEnabled = false
+                        runCatching { NativeSmoke.detachPresentSurface(host) }
+                        frame = null
+                        NativeSmoke.resizeHost(host, pixelWidth, pixelHeight)
+                    }
                     hostWidth = pixelWidth; hostHeight = pixelHeight
                 }
                 // Кэш кадров воспроизведения: кадр, уже посчитанный при этой ревизии содержимого и

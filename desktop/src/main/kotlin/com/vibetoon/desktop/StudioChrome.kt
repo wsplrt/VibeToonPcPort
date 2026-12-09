@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Divider
+import androidx.compose.material.DropdownMenu
+import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Slider
 import androidx.compose.material.SliderDefaults
 import androidx.compose.material.Text
@@ -32,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -262,9 +265,11 @@ internal fun StudioSliderBar(
     fraction: Float,
     enabled: Boolean,
     onFraction: (Float) -> Unit,
-    modifier: Modifier = Modifier,
+    modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
-    Row(modifier.fillMaxWidth().height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Ширину задаёт вызывающий: в доке — во всю панель, в верхней строке — фиксированную,
+    // иначе первый слайдер растягивался на полпанели и второй уезжал за экран.
+    Row(modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, modifier = Modifier.widthIn(min = 48.dp), fontSize = 11.sp, color = StudioPalette.TextDim, maxLines = 1)
         Spacer(Modifier.width(6.dp))
         Box(
@@ -298,6 +303,104 @@ internal fun StudioSliderBar(
         }
         Spacer(Modifier.width(6.dp))
         Text(valueText, fontSize = 11.sp, color = if (enabled) StudioPalette.Text else StudioPalette.TextDisabled, maxLines = 1)
+    }
+}
+
+/**
+ * Замок слоя как векторная иконка: эмодзи в UI рисовались системным цветным шрифтом и
+ * выбивались из палитры. Закрытый замок — корпус и дужка сверху, открытый — дужка сбоку.
+ */
+@Composable
+internal fun StudioLockIcon(
+    locked: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.size(11.dp)) {
+        val w = size.width
+        val h = size.height
+        val bodyTop = h * 0.45f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.12f, bodyTop),
+            size = Size(w * 0.76f, h * 0.5f),
+            cornerRadius = CornerRadius(w * 0.12f, w * 0.12f),
+        )
+        val stroke = Stroke(width = (w * 0.14f).coerceAtLeast(1.2f))
+        if (locked) {
+            drawArc(
+                color = tint,
+                startAngle = 180f,
+                sweepAngle = 180f,
+                useCenter = false,
+                topLeft = Offset(w * 0.25f, h * 0.12f),
+                size = Size(w * 0.5f, h * 0.5f),
+                style = stroke,
+            )
+        } else {
+            drawArc(
+                color = tint,
+                startAngle = 200f,
+                sweepAngle = 160f,
+                useCenter = false,
+                topLeft = Offset(w * 0.45f, h * 0.12f),
+                size = Size(w * 0.5f, h * 0.5f),
+                style = stroke,
+            )
+        }
+    }
+}
+
+/** Компактный выбор кисти в верхней строке: заготовки, свои пресеты и вход в конструктор. */
+@Composable
+internal fun StudioBrushMenu(
+    currentName: String,
+    presets: List<BrushPreset>,
+    enabled: Boolean,
+    onPick: (BrushPreset) -> Unit,
+    onOpenLab: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier.clip(RoundedCornerShape(3.dp))
+                .background(StudioPalette.PanelRaised)
+                .clickable(enabled = enabled) { expanded = true }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Brush: ${currentName.ifBlank { "Custom" }}",
+                fontSize = 11.sp,
+                color = if (enabled) StudioPalette.TextDim else StudioPalette.TextDisabled,
+                maxLines = 1,
+            )
+            Text("  \u25BE", fontSize = 9.sp, color = StudioPalette.TextDisabled)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (presets.isEmpty()) {
+                DropdownMenuItem(onClick = { expanded = false; onOpenLab() }) {
+                    Text("Библиотека пуста — открыть конструктор", fontSize = 11.sp)
+                }
+            }
+            for (preset in presets) {
+                DropdownMenuItem(onClick = { expanded = false; onPick(preset) }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(preset.name.take(24), fontSize = 11.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "${preset.diameter.toInt()} px",
+                            fontSize = 10.sp,
+                            color = StudioPalette.TextDim,
+                        )
+                    }
+                }
+            }
+            Divider(color = StudioPalette.BorderSoft)
+            DropdownMenuItem(onClick = { expanded = false; onOpenLab() }) {
+                Text("Brush Lab…", fontSize = 11.sp)
+            }
+        }
     }
 }
 

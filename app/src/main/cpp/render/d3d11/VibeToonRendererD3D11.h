@@ -177,6 +177,7 @@ public:
         uint64_t redraws = 0;
         uint64_t readbacks = 0;
         uint64_t presents = 0;
+        uint64_t swapChainRecreates = 0;
         uint64_t dabBatches = 0;
         uint64_t dabInstances = 0;
         // Инкрементальная пересборка холста: сколько кадров было полными, сколько — по области.
@@ -228,6 +229,11 @@ private:
     bool ensureStaging(std::string& error);
     bool ensureScratch(int width, int height, std::string& error);
     bool ensureDabInstances(size_t bytes, std::string& error);
+    // Создание swap chain для HWND (общая часть attach и восстановления после сбоя resize).
+    bool createSwapChainForWindow(void* hwnd, std::string& error);
+    bool presentFrameInternal(std::string& error, int depth);
+    // Освобождает всё, что держит back buffer: ResizeBuffers иначе отдаёт E_ACCESSDENIED.
+    void releaseBackBufferRefs();
 
     bool layerFor(int layerId, LayerRes** out);
 
@@ -382,6 +388,7 @@ private:
         float width = 1.0f;
     } ring_;
     ComPtr<IDXGISwapChain1> swapChain_;
+    void* swapHwnd_ = nullptr;
     int backWidth_ = 0;
     int backHeight_ = 0;
     bool readbackEnabled_ = true;
