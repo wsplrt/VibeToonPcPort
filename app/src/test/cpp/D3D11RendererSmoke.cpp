@@ -227,7 +227,7 @@ int main() {
         check(renderer->stats().flatGroups == 0, "opacity group is not flat");
         const int single = renderer->pixelAt(10, 24);    // только левый слой
         const int overlap = renderer->pixelAt(32, 24);   // оба слоя
-        std::printf("::notice ::group single 0x%08X overlap 0x%08X\n", static_cast<unsigned>(single),
+        std::printf("group single 0x%08X overlap 0x%08X\n", static_cast<unsigned>(single),
                     static_cast<unsigned>(overlap));
         check(nearColor(single, 255, 128, 128, 8), "group opacity applies to the merged result");
         check(nearColor(overlap, 255, 128, 128, 8), "overlap is not double-dimmed (group is isolated)");
@@ -236,11 +236,11 @@ int main() {
         begin.opacity = 1.0f;
         renderer->setScene({begin, left, right, end});
         check(renderer->render(false, error), std::string("flat group frame: " + error).c_str());
-        std::printf("::notice ::flat groups %d buffers %d\n", renderer->stats().flatGroups,
+        std::printf("flat groups %d buffers %d\n", renderer->stats().flatGroups,
                     renderer->stats().groupBuffers);
         check(renderer->stats().flatGroups == 1 && renderer->stats().groupBuffers == 0,
               "plain group draws flat without a buffer");
-        std::printf("::notice ::flat pixel 0x%08X\n", static_cast<unsigned>(renderer->pixelAt(32, 24)));
+        std::printf("flat pixel 0x%08X\n", static_cast<unsigned>(renderer->pixelAt(32, 24)));
         check(nearColor(renderer->pixelAt(32, 24), 255, 0, 0, 8), "flat group keeps layer colors");
     }
 
@@ -282,7 +282,7 @@ int main() {
         check(renderer->stats().groupBuffers == 2, "mask and masked groups both use buffers");
         const int maskedIn = renderer->pixelAt(16, 16);
         const int maskedOut = renderer->pixelAt(48, 40);
-        std::printf("::notice ::mask in 0x%08X out 0x%08X buffers %d\n", static_cast<unsigned>(maskedIn),
+        std::printf("mask in 0x%08X out 0x%08X buffers %d\n", static_cast<unsigned>(maskedIn),
                     static_cast<unsigned>(maskedOut), renderer->stats().groupBuffers);
         check(nearColor(maskedIn, 0, 0, 255, 8), "masked group is visible inside the mask alpha");
         check(nearColor(maskedOut, 255, 255, 255, 8), "masked group is cut by the mask alpha");
@@ -293,7 +293,7 @@ int main() {
         check(renderer->render(false, error), std::string("inverted mask frame: " + error).c_str());
         const int invIn = renderer->pixelAt(16, 16);
         const int invOut = renderer->pixelAt(48, 40);
-        std::printf("::notice ::inverted mask in 0x%08X out 0x%08X\n", static_cast<unsigned>(invIn),
+        std::printf("inverted mask in 0x%08X out 0x%08X\n", static_cast<unsigned>(invIn),
                     static_cast<unsigned>(invOut));
         check(nearColor(invIn, 255, 255, 255, 8), "inverted mask hides the group inside the mask");
         check(nearColor(invOut, 0, 0, 255, 8), "inverted mask keeps the group outside the mask");
@@ -301,7 +301,7 @@ int main() {
         // Маска без группы под маской не накладывается вовсе.
         renderer->setScene({maskBegin, maskLayer, end});
         check(renderer->render(false, error), std::string("orphan mask frame: " + error).c_str());
-        std::printf("::notice ::orphan mask pixel 0x%08X groups %d\n", static_cast<unsigned>(renderer->pixelAt(16, 16)),
+        std::printf("orphan mask pixel 0x%08X groups %d\n", static_cast<unsigned>(renderer->pixelAt(16, 16)),
                     renderer->stats().groupBuffers);
         check(nearColor(renderer->pixelAt(16, 16), 255, 255, 255, 8), "mask-only group does not composite");
     }
