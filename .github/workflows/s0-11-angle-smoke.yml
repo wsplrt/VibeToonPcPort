@@ -1,0 +1,132 @@
+name: S0-11 ANGLE Smoke
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'angle-smoke/**'
+      - '.github/workflows/s0-11-angle-smoke.yml'
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  smoke:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and run ANGLE smoke test
+        id: smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = Join-Path $env:RUNNER_TEMP 's0-11-result.txt'
+          $vcpkg = Join-Path $env:RUNNER_TEMP 'vcpkg-s0-11'
+          $baseline = 'aa51188912cc6622d21fef9663697914f94e2855'
+          function Note([string] $text) {
+            Write-Host $text
+            Add-Content -Path $log -Value $text -Encoding utf8
+          }
+          function Run([string] $label, [scriptblock] $command) {
+            Note "`n=== $label ==="
+            # Native stderr is captured as text; fail based on the native exit code.
+            $ErrorActionPreference = 'Continue'
+            & $command 2>&1 | ForEach-Object { "$_" | Tee-Object -FilePath $log -Append }
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            Note "EXIT $label = $code"
+            if ($code -ne 0) { throw "$label failed with exit code $code" }
+          }
+          Set-Content -Path $log -Value 'S0-11 GitHub Actions Windows smoke' -Encoding utf8
+          try {
+            Note "RUN: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            Note "WINDOWS: $([System.Runtime.InteropServices.RuntimeInformation]::OSDescription)"
+            Note "ARCH: $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+            Run 'cmake version' { cmake --version }
+            if (!$env:JAVA_HOME_17_X64 -or !(Test-Path (Join-Path $env:JAVA_HOME_17_X64 'bin/java.exe'))) { throw 'JDK 17 x64 unavailable' }
+            $env:JAVA_HOME = $env:JAVA_HOME_17_X64
+            $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+            Run 'java version' { java -version }
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'Visual Studio with MSVC not found' }
+            Note "VS: $vs"
+            $probe = Join-Path $env:RUNNER_TEMP 's0-11-msvc-probe.cmd'
+            @(
+              '@echo off'
+              "call `"$vs\Common7\Tools\VsDevCmd.bat`" -arch=x64 -host_arch=x64 >nul"
+              'if errorlevel 1 exit /b %errorlevel%'
+              'cl /?'
+              'if errorlevel 1 exit /b %errorlevel%'
+              'echo WindowsSDKVersion=%WindowsSDKVersion%'
+            ) | Set-Content -Path $probe -Encoding ascii
+            Run 'MSVC and Windows SDK' { cmd.exe /d /c $probe }
+            Run 'clone vcpkg' { git clone --no-checkout https://github.com/microsoft/vcpkg.git $vcpkg }
+            Run 'checkout baseline' { git -C $vcpkg checkout --detach $baseline }
+            $head = (git -C $vcpkg rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0 -or $head -ne $baseline) { throw "Unexpected baseline: $head" }
+            Note "VCPKG HEAD: $head"
+            $port = Get-Content (Join-Path $vcpkg 'ports/angle/vcpkg.json') -Raw | ConvertFrom-Json
+            $portfile = Get-Content (Join-Path $vcpkg 'ports/angle/portfile.cmake') -Raw
+            Note "ANGLE port: $($port.'version-string'), port-version $($port.'port-version')"
+            if ($portfile -notmatch 'set\(ANGLE_COMMIT d9fc4a372074b1079c193c422fc4a180e79b6636\)') { throw 'Unexpected ANGLE commit in portfile' }
+            Note 'ANGLE commit: d9fc4a372074b1079c193c422fc4a180e79b6636'
+            Run 'bootstrap vcpkg' { & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics }
+            Run 'install angle:x64-windows' { & (Join-Path $vcpkg 'vcpkg.exe') install 'angle:x64-windows' --disable-metrics }
+            $bin = Join-Path $vcpkg 'installed/x64-windows/bin'
+            foreach ($dll in @('libEGL.dll', 'libGLESv2.dll')) {
+              if (!(Test-Path (Join-Path $bin $dll))) { throw "$dll missing" }
+              Note "DLL FOUND: $dll"
+            }
+            Run 'CMake configure' { cmake -S angle-smoke -B angle-smoke/out -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" '-DVCPKG_TARGET_TRIPLET=x64-windows' }
+            Run 'CMake build Release' { cmake --build angle-smoke/out --config Release }
+            # Include transitive DLLs from the same vcpkg triplet, not only EGL and GLES.
+            Copy-Item (Join-Path $bin '*.dll') 'angle-smoke/out/Release/'
+            Run 'angle_smoke.exe' { & '.\angle-smoke\out\Release\angle_smoke.exe' }
+            $contents = Get-Content $log -Raw
+            if ($contents -notmatch '(?m)^OK: EGL (\d+)\.(\d+)\s*$') { throw 'EGL version output missing' }
+            $major = [int]$Matches[1]; $minor = [int]$Matches[2]
+            if ($major -lt 1 -or ($major -eq 1 -and $minor -lt 5)) { throw "EGL version below 1.5: $major.$minor" }
+            if ($contents -notmatch '(?m)^Vendor: (Google Inc\.|ANGLE)(?:[ \t]+\([^\r\n]*\))?[ \t]*\r?$') { throw 'EGL vendor does not meet the stated criterion' }
+            Note 'RESULT: PASS (EGL initialization only; backend and physical GPU not verified)'
+          } catch {
+            Note "RESULT: NOT PASSED: $($_.Exception.Message)"
+            throw
+          }
+
+      - name: Publish result summary
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 's0-11-result.txt'
+          $text = if (Test-Path $log) { Get-Content $log -Raw } else { 'No smoke log was produced.' }
+          # Keep API summary within limits. The artifact holds the complete output.
+          if ($text.Length -gt 48000) { $text = "[Earlier output truncated; see artifact]`n" + $text.Substring($text.Length - 48000) }
+          $conclusion = if ($env:SMOKE_OUTCOME -eq 'success') { 'success' } else { 'failure' }
+          $body = @{
+            name = 'S0-11 detailed result'
+            head_sha = $env:GITHUB_SHA
+            status = 'completed'
+            conclusion = $conclusion
+            output = @{ title = "S0-11: $conclusion"; summary = "``````text`n$text`n``````" }
+          } | ConvertTo-Json -Depth 6 -Compress
+          $bodyFile = Join-Path $env:RUNNER_TEMP 's0-11-check.json'
+          [System.IO.File]::WriteAllText($bodyFile, $body, [System.Text.UTF8Encoding]::new($false))
+          gh api --method POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input $bodyFile
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish check-run summary' }
+
+      - name: Upload result and build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s0-11-result
+          path: |
+            ${{ runner.temp }}/s0-11-result.txt
+            ${{ runner.temp }}/vcpkg-s0-11/buildtrees/**/*.log
+          if-no-files-found: warn

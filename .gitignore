@@ -1,21 +1,26 @@
+# CMake smoke build output
+/angle-smoke/out/
+/vcpkg_installed/
 
-# --- VibeToon CMake build ---
-/build/
-/build-*/
-build/
-out/
-dist/
+# Gradle and native build products
+.gradle/
+.kotlin/
+**/build/
+/out/
 
-# CMake user files
-CMakeUserPresets.json
+# Large PSD fixture downloaded from pinned upstream; not a build artifact
+/fixtures/psd/test.psd
 
-# Runtime artifacts
-*.zip
-*.exe
-*.pdb
-*.ilk
-*.obj
-
-# Python tooling
+# Python tool bytecode
 __pycache__/
-/legacy/
+*.pyc
+
+# Generated PSD stress fixture
+/fixtures/psd/stress-60.psd
+/fixtures/psd/stress-60.reference.json
+
+/fixtures/psd/stress-60.hashes.txt
+
+# Generated alpha-channel metadata test fixture
+/fixtures/psd/alpha-metadata.psd
+/fixtures/psd/flat-composite.psd

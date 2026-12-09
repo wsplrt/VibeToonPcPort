@@ -1,0 +1,37 @@
+name: Windows environment check
+
+on:
+  push:
+    paths:
+      - .github/workflows/windows-environment.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  environment:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Inspect Windows build tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "Windows: $([System.Runtime.InteropServices.RuntimeInformation]::OSDescription)"
+          Write-Host "Architecture: $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+          cmake --version
+          if ($LASTEXITCODE -ne 0) { throw 'CMake unavailable' }
+          java -version
+          if ($LASTEXITCODE -ne 0) { throw 'Java unavailable' }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (!(Test-Path $vswhere)) { throw 'vswhere unavailable' }
+          & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0) { throw 'vswhere failed' }
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC C++ toolchain unavailable' }
+          $toolsPath = Join-Path $vs 'VC\Tools\MSVC'
+          Get-ChildItem $toolsPath -Directory | Select-Object -ExpandProperty Name
+          $sdkPath = "${env:ProgramFiles(x86)}\Windows Kits\10\Include"
+          if (!(Test-Path $sdkPath)) { throw 'Windows SDK unavailable' }
+          Get-ChildItem $sdkPath -Directory | Select-Object -ExpandProperty Name

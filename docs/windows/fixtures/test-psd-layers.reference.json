@@ -1,0 +1,2027 @@
+{
+  "source": "app/src/main/assets/test/test.psd",
+  "base_commit": "e867fff6bcaee70bb2a4154490edb2aa1a6537d2",
+  "psd_size_bytes": 22935956,
+  "git_blob": "fdf3b67cc8f109d666574c9b6401ab86c5a81578",
+  "canvas": [
+    4800,
+    7000
+  ],
+  "layer_count": 72,
+  "reference_origin": "psd-tools 1.10.13 (independent parser; not manual/Photoshop validated)",
+  "record_order": "physical PSD layer-info order, includes group boundary records",
+  "layers": [
+    {
+      "record_index": 7,
+      "name": "все что сзади",
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "pass",
+      "bbox": [
+        696,
+        1238,
+        4610,
+        6439
+      ],
+      "layers": [
+        {
+          "record_index": 1,
+          "name": "Обычный слой 64",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            3215,
+            1899,
+            4003,
+            5864
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 2,
+          "name": "Обычный слой 66",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1391,
+            1912,
+            1763,
+            6439
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 3,
+          "name": "Обычный слой 65",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1285,
+            2055,
+            1601,
+            4417
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 4,
+          "name": "задние_волосы",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1227,
+            1238,
+            4138,
+            3452
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 5,
+          "name": "Обычный слой 35",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            696,
+            1306,
+            2253,
+            3152
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 6,
+          "name": "Обычный слой 35",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            3052,
+            1399,
+            4610,
+            3236
+          ],
+          "layers": []
+        }
+      ]
+    },
+    {
+      "record_index": 25,
+      "name": "тело",
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "bbox": [
+        1022,
+        2122,
+        3564,
+        6799
+      ],
+      "layers": [
+        {
+          "record_index": 9,
+          "name": "Обычный слой 50",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1787,
+            3995,
+            2737,
+            6726
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 10,
+          "name": "Обычный слой 49",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1995,
+            3955,
+            3377,
+            6799
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 11,
+          "name": "Обычный слой 53",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1543,
+            3614,
+            2011,
+            4526
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 12,
+          "name": "Обычный слой 54",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1022,
+            4271,
+            1782,
+            4929
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 13,
+          "name": "Обычный слой 58",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1434,
+            4102,
+            1961,
+            4512
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 14,
+          "name": "попо",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1896,
+            3716,
+            2703,
+            4637
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 15,
+          "name": "Обычный слой 47",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1693,
+            3850,
+            2332,
+            5217
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 16,
+          "name": "Обычный слой 48",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1957,
+            3888,
+            2923,
+            5334
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 17,
+          "name": "Обычный слой 51",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2722,
+            3774,
+            3075,
+            4503
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 18,
+          "name": "Обычный слой 52",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2688,
+            4387,
+            3564,
+            5083
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 19,
+          "name": "Обычный слой 46",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1718,
+            3175,
+            2179,
+            3909
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 20,
+          "name": "Обычный слой 44",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1798,
+            3084,
+            2829,
+            4199
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 21,
+          "name": "Обычный слой 45",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2566,
+            3240,
+            3110,
+            4012
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 22,
+          "name": "Обычный слой 38",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            3098,
+            2122,
+            3555,
+            2739
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 23,
+          "name": "Обычный слой 42",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2119,
+            2670,
+            2598,
+            3368
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 24,
+          "name": "Обычный слой 43",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2164,
+            3124,
+            2622,
+            3399
+          ],
+          "layers": []
+        }
+      ]
+    },
+    {
+      "record_index": 56,
+      "name": "башка",
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "bbox": [
+        843,
+        327,
+        3887,
+        3811
+      ],
+      "layers": [
+        {
+          "record_index": 27,
+          "name": "Обычный слой 37",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1298,
+            957,
+            3351,
+            3094
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 28,
+          "name": "Обычный слой 33",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2214,
+            2780,
+            2455,
+            2970
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 29,
+          "name": "Обычный слой 30",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2027,
+            2727,
+            2492,
+            2825
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 30,
+          "name": "Обычный слой 31",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2129,
+            2716,
+            2301,
+            2938
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 31,
+          "name": "Обычный слой 39",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1990,
+            2633,
+            2484,
+            3016
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 32,
+          "name": "Обычный слой 3",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2054,
+            2601,
+            2125,
+            2705
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 33,
+          "name": "Обычный слой 40",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2413,
+            2003,
+            3058,
+            2592
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 34,
+          "name": "Обычный слой 1",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2477,
+            2385,
+            3113,
+            2757
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 35,
+          "name": "Обычный слой 1",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2377,
+            1917,
+            3167,
+            2429
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 36,
+          "name": "Обычный слой 24",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2491,
+            2084,
+            2933,
+            2567
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 37,
+          "name": "Обычный слой 29",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2618,
+            2217,
+            2798,
+            2432
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 38,
+          "name": "блик1",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2734,
+            2174,
+            2833,
+            2270
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 39,
+          "name": "Обычный слой 40",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1568,
+            2012,
+            1999,
+            2644
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 40,
+          "name": "Обычный слой 1",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1552,
+            2450,
+            1951,
+            2770
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 41,
+          "name": "Обычный слой 1",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1449,
+            1919,
+            2009,
+            2488
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 42,
+          "name": "лев_глаз",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1658,
+            2123,
+            1962,
+            2540
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 43,
+          "name": "лев_керст",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1749,
+            2240,
+            1924,
+            2444
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 44,
+          "name": "блик2_справ",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1850,
+            2195,
+            1944,
+            2286
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 45,
+          "name": "брови",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1681,
+            1704,
+            2755,
+            1930
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 46,
+          "name": "румянец",
+          "visible": true,
+          "opacity": 181,
+          "blend_mode": "norm",
+          "bbox": [
+            1566,
+            2496,
+            3025,
+            2870
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 47,
+          "name": "рога",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1100,
+            327,
+            3887,
+            2469
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 48,
+          "name": "право_вист",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2345,
+            1034,
+            3386,
+            3811
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 49,
+          "name": "Обычный слой 56",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            2936,
+            1620,
+            3515,
+            2225
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 50,
+          "name": "висит_лево",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1124,
+            1503,
+            1889,
+            3578
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 51,
+          "name": "чолка_зеленая",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            843,
+            947,
+            1917,
+            3184
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 52,
+          "name": "Обычный слой 57",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1393,
+            1027,
+            1953,
+            1624
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 53,
+          "name": "чолка",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1704,
+            886,
+            2506,
+            2221
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 54,
+          "name": "Обычный слой 59",
+          "visible": true,
+          "opacity": 54,
+          "blend_mode": "scrn",
+          "bbox": [
+            1732,
+            924,
+            2392,
+            1657
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 55,
+          "name": "Обычный слой 68",
+          "visible": true,
+          "opacity": 156,
+          "blend_mode": "sLit",
+          "bbox": [
+            1300,
+            350,
+            3165,
+            1696
+          ],
+          "layers": []
+        }
+      ]
+    },
+    {
+      "record_index": 61,
+      "name": "эффектики",
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "bbox": [
+        -941,
+        1895,
+        -363,
+        2473
+      ],
+      "layers": [
+        {
+          "record_index": 58,
+          "name": "невидима",
+          "visible": false,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            1978,
+            1552,
+            2780,
+            2621
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 59,
+          "name": "наложение_экран",
+          "visible": false,
+          "opacity": 255,
+          "blend_mode": "scrn",
+          "bbox": [
+            1489,
+            2015,
+            3037,
+            2605
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 60,
+          "name": "уехал_по_х",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            -941,
+            1895,
+            -363,
+            2473
+          ],
+          "layers": []
+        }
+      ]
+    },
+    {
+      "record_index": 71,
+      "name": "тест_кейсы",
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": null,
+      "bbox": [
+        100,
+        100,
+        800,
+        650
+      ],
+      "layers": [
+        {
+          "record_index": 66,
+          "name": "вложенная_закрытая",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": null,
+          "bbox": [
+            100,
+            100,
+            400,
+            300
+          ],
+          "layers": [
+            {
+              "record_index": 64,
+              "name": "пустой_слой",
+              "visible": true,
+              "opacity": 255,
+              "blend_mode": "norm",
+              "bbox": [
+                0,
+                0,
+                0,
+                0
+              ],
+              "layers": []
+            },
+            {
+              "record_index": 65,
+              "name": "multiply_слой",
+              "visible": true,
+              "opacity": 255,
+              "blend_mode": "mul ",
+              "bbox": [
+                100,
+                100,
+                400,
+                300
+              ],
+              "layers": []
+            }
+          ]
+        },
+        {
+          "record_index": 67,
+          "name": "clip_слой",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            150,
+            150,
+            450,
+            350
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 68,
+          "name": "fill30_слой",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            500,
+            100,
+            800,
+            300
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 69,
+          "name": "очень_длинное_имя_слоя_кириллица_больше_31_символа",
+          "visible": true,
+          "opacity": 255,
+          "blend_mode": "norm",
+          "bbox": [
+            500,
+            400,
+            800,
+            600
+          ],
+          "layers": []
+        },
+        {
+          "record_index": 70,
+          "name": "opacity50_слой",
+          "visible": true,
+          "opacity": 128,
+          "blend_mode": "norm",
+          "bbox": [
+            100,
+            450,
+            400,
+            650
+          ],
+          "layers": []
+        }
+      ]
+    }
+  ],
+  "records": [
+    {
+      "index": 0,
+      "name": "</Layer group>",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 1,
+      "name": "Обычный слой 64",
+      "name_unicode": true,
+      "bbox": [
+        3215,
+        1899,
+        4003,
+        5864
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 2,
+      "name": "Обычный слой 66",
+      "name_unicode": true,
+      "bbox": [
+        1391,
+        1912,
+        1763,
+        6439
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 3,
+      "name": "Обычный слой 65",
+      "name_unicode": true,
+      "bbox": [
+        1285,
+        2055,
+        1601,
+        4417
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 4,
+      "name": "задние_волосы",
+      "name_unicode": true,
+      "bbox": [
+        1227,
+        1238,
+        4138,
+        3452
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 5,
+      "name": "Обычный слой 35",
+      "name_unicode": true,
+      "bbox": [
+        696,
+        1306,
+        2253,
+        3152
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 6,
+      "name": "Обычный слой 35",
+      "name_unicode": true,
+      "bbox": [
+        3052,
+        1399,
+        4610,
+        3236
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 7,
+      "name": "все что сзади",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 8,
+      "name": "</Layer group>",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 9,
+      "name": "Обычный слой 50",
+      "name_unicode": true,
+      "bbox": [
+        1787,
+        3995,
+        2737,
+        6726
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 10,
+      "name": "Обычный слой 49",
+      "name_unicode": true,
+      "bbox": [
+        1995,
+        3955,
+        3377,
+        6799
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 11,
+      "name": "Обычный слой 53",
+      "name_unicode": true,
+      "bbox": [
+        1543,
+        3614,
+        2011,
+        4526
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 12,
+      "name": "Обычный слой 54",
+      "name_unicode": true,
+      "bbox": [
+        1022,
+        4271,
+        1782,
+        4929
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 13,
+      "name": "Обычный слой 58",
+      "name_unicode": true,
+      "bbox": [
+        1434,
+        4102,
+        1961,
+        4512
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 14,
+      "name": "попо",
+      "name_unicode": true,
+      "bbox": [
+        1896,
+        3716,
+        2703,
+        4637
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 15,
+      "name": "Обычный слой 47",
+      "name_unicode": true,
+      "bbox": [
+        1693,
+        3850,
+        2332,
+        5217
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 16,
+      "name": "Обычный слой 48",
+      "name_unicode": true,
+      "bbox": [
+        1957,
+        3888,
+        2923,
+        5334
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 17,
+      "name": "Обычный слой 51",
+      "name_unicode": true,
+      "bbox": [
+        2722,
+        3774,
+        3075,
+        4503
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 18,
+      "name": "Обычный слой 52",
+      "name_unicode": true,
+      "bbox": [
+        2688,
+        4387,
+        3564,
+        5083
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 19,
+      "name": "Обычный слой 46",
+      "name_unicode": true,
+      "bbox": [
+        1718,
+        3175,
+        2179,
+        3909
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 20,
+      "name": "Обычный слой 44",
+      "name_unicode": true,
+      "bbox": [
+        1798,
+        3084,
+        2829,
+        4199
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 21,
+      "name": "Обычный слой 45",
+      "name_unicode": true,
+      "bbox": [
+        2566,
+        3240,
+        3110,
+        4012
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 22,
+      "name": "Обычный слой 38",
+      "name_unicode": true,
+      "bbox": [
+        3098,
+        2122,
+        3555,
+        2739
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 23,
+      "name": "Обычный слой 42",
+      "name_unicode": true,
+      "bbox": [
+        2119,
+        2670,
+        2598,
+        3368
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 24,
+      "name": "Обычный слой 43",
+      "name_unicode": true,
+      "bbox": [
+        2164,
+        3124,
+        2622,
+        3399
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 25,
+      "name": "тело",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 26,
+      "name": "</Layer group>",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 27,
+      "name": "Обычный слой 37",
+      "name_unicode": true,
+      "bbox": [
+        1298,
+        957,
+        3351,
+        3094
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 28,
+      "name": "Обычный слой 33",
+      "name_unicode": true,
+      "bbox": [
+        2214,
+        2780,
+        2455,
+        2970
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 29,
+      "name": "Обычный слой 30",
+      "name_unicode": true,
+      "bbox": [
+        2027,
+        2727,
+        2492,
+        2825
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 30,
+      "name": "Обычный слой 31",
+      "name_unicode": true,
+      "bbox": [
+        2129,
+        2716,
+        2301,
+        2938
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 31,
+      "name": "Обычный слой 39",
+      "name_unicode": true,
+      "bbox": [
+        1990,
+        2633,
+        2484,
+        3016
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 32,
+      "name": "Обычный слой 3",
+      "name_unicode": true,
+      "bbox": [
+        2054,
+        2601,
+        2125,
+        2705
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 33,
+      "name": "Обычный слой 40",
+      "name_unicode": true,
+      "bbox": [
+        2413,
+        2003,
+        3058,
+        2592
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 34,
+      "name": "Обычный слой 1",
+      "name_unicode": true,
+      "bbox": [
+        2477,
+        2385,
+        3113,
+        2757
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 35,
+      "name": "Обычный слой 1",
+      "name_unicode": true,
+      "bbox": [
+        2377,
+        1917,
+        3167,
+        2429
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 36,
+      "name": "Обычный слой 24",
+      "name_unicode": true,
+      "bbox": [
+        2491,
+        2084,
+        2933,
+        2567
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 37,
+      "name": "Обычный слой 29",
+      "name_unicode": true,
+      "bbox": [
+        2618,
+        2217,
+        2798,
+        2432
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 38,
+      "name": "блик1",
+      "name_unicode": true,
+      "bbox": [
+        2734,
+        2174,
+        2833,
+        2270
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 39,
+      "name": "Обычный слой 40",
+      "name_unicode": true,
+      "bbox": [
+        1568,
+        2012,
+        1999,
+        2644
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 40,
+      "name": "Обычный слой 1",
+      "name_unicode": true,
+      "bbox": [
+        1552,
+        2450,
+        1951,
+        2770
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 41,
+      "name": "Обычный слой 1",
+      "name_unicode": true,
+      "bbox": [
+        1449,
+        1919,
+        2009,
+        2488
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 42,
+      "name": "лев_глаз",
+      "name_unicode": true,
+      "bbox": [
+        1658,
+        2123,
+        1962,
+        2540
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 43,
+      "name": "лев_керст",
+      "name_unicode": true,
+      "bbox": [
+        1749,
+        2240,
+        1924,
+        2444
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 44,
+      "name": "блик2_справ",
+      "name_unicode": true,
+      "bbox": [
+        1850,
+        2195,
+        1944,
+        2286
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 45,
+      "name": "брови",
+      "name_unicode": true,
+      "bbox": [
+        1681,
+        1704,
+        2755,
+        1930
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 46,
+      "name": "румянец",
+      "name_unicode": true,
+      "bbox": [
+        1566,
+        2496,
+        3025,
+        2870
+      ],
+      "visible": true,
+      "opacity": 181,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 47,
+      "name": "рога",
+      "name_unicode": true,
+      "bbox": [
+        1100,
+        327,
+        3887,
+        2469
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 48,
+      "name": "право_вист",
+      "name_unicode": true,
+      "bbox": [
+        2345,
+        1034,
+        3386,
+        3811
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 49,
+      "name": "Обычный слой 56",
+      "name_unicode": true,
+      "bbox": [
+        2936,
+        1620,
+        3515,
+        2225
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 50,
+      "name": "висит_лево",
+      "name_unicode": true,
+      "bbox": [
+        1124,
+        1503,
+        1889,
+        3578
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 51,
+      "name": "чолка_зеленая",
+      "name_unicode": true,
+      "bbox": [
+        843,
+        947,
+        1917,
+        3184
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 52,
+      "name": "Обычный слой 57",
+      "name_unicode": true,
+      "bbox": [
+        1393,
+        1027,
+        1953,
+        1624
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 53,
+      "name": "чолка",
+      "name_unicode": true,
+      "bbox": [
+        1704,
+        886,
+        2506,
+        2221
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 54,
+      "name": "Обычный слой 59",
+      "name_unicode": true,
+      "bbox": [
+        1732,
+        924,
+        2392,
+        1657
+      ],
+      "visible": true,
+      "opacity": 54,
+      "blend_mode": "scrn",
+      "has_alpha": true
+    },
+    {
+      "index": 55,
+      "name": "Обычный слой 68",
+      "name_unicode": true,
+      "bbox": [
+        1300,
+        350,
+        3165,
+        1696
+      ],
+      "visible": true,
+      "opacity": 156,
+      "blend_mode": "sLit",
+      "has_alpha": true
+    },
+    {
+      "index": 56,
+      "name": "башка",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 57,
+      "name": "</Layer group>",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 58,
+      "name": "невидима",
+      "name_unicode": true,
+      "bbox": [
+        1978,
+        1552,
+        2780,
+        2621
+      ],
+      "visible": false,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 59,
+      "name": "наложение_экран",
+      "name_unicode": true,
+      "bbox": [
+        1489,
+        2015,
+        3037,
+        2605
+      ],
+      "visible": false,
+      "opacity": 255,
+      "blend_mode": "scrn",
+      "has_alpha": true
+    },
+    {
+      "index": 60,
+      "name": "уехал_по_х",
+      "name_unicode": true,
+      "bbox": [
+        -941,
+        1895,
+        -363,
+        2473
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 61,
+      "name": "эффектики",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 62,
+      "name": "</Layer group>",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "pass",
+      "has_alpha": true
+    },
+    {
+      "index": 63,
+      "name": "</Layer group>",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "pass",
+      "has_alpha": true
+    },
+    {
+      "index": 64,
+      "name": "пустой_слой",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 65,
+      "name": "multiply_слой",
+      "name_unicode": true,
+      "bbox": [
+        100,
+        100,
+        400,
+        300
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "mul ",
+      "has_alpha": true
+    },
+    {
+      "index": 66,
+      "name": "вложенная_закрытая",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "pass",
+      "has_alpha": true
+    },
+    {
+      "index": 67,
+      "name": "clip_слой",
+      "name_unicode": true,
+      "bbox": [
+        150,
+        150,
+        450,
+        350
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 68,
+      "name": "fill30_слой",
+      "name_unicode": true,
+      "bbox": [
+        500,
+        100,
+        800,
+        300
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 69,
+      "name": "очень_длинное_имя_слоя_кириллица_больше_31_символа",
+      "name_unicode": true,
+      "bbox": [
+        500,
+        400,
+        800,
+        600
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 70,
+      "name": "opacity50_слой",
+      "name_unicode": true,
+      "bbox": [
+        100,
+        450,
+        400,
+        650
+      ],
+      "visible": true,
+      "opacity": 128,
+      "blend_mode": "norm",
+      "has_alpha": true
+    },
+    {
+      "index": 71,
+      "name": "тест_кейсы",
+      "name_unicode": true,
+      "bbox": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "visible": true,
+      "opacity": 255,
+      "blend_mode": "pass",
+      "has_alpha": true
+    }
+  ]
+}

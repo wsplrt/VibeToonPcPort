@@ -1,0 +1,371 @@
+package com.vibetoon.desktop
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.Button
+import androidx.compose.material.Checkbox
+import androidx.compose.material.Text
+import androidx.compose.material.TextButton
+import androidx.compose.material.TextField
+import androidx.compose.material.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.vibetoon.desktop.theme.StudioPalette
+import java.awt.BorderLayout
+import java.awt.Image as AwtImage
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import javax.swing.ImageIcon
+import javax.swing.JLabel
+
+private fun scaledThumbnail(src: BufferedImage, boxW: Int, boxH: Int): AwtImage {
+    val scale = minOf(boxW.toDouble() / src.width, boxH.toDouble() / src.height)
+    val w = (src.width * scale).toInt().coerceAtLeast(1)
+    val h = (src.height * scale).toInt().coerceAtLeast(1)
+    val out = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+    val g = out.createGraphics()
+    try {
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        g.drawImage(src, 0, 0, w, h, null)
+    } finally {
+        g.dispose()
+    }
+    return out
+}
+
+/** One recent-project card: checkerboard-backed thumbnail, title, geometry, and open affordance. */
+@Composable
+private fun RecentProjectCard(entry: RecentProjectEntry, enabled: Boolean, onOpen: () -> Unit) {
+    var hovered by remember(entry.path) { mutableStateOf(false) }
+    Column(
+        Modifier.width(196.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (hovered) StudioPalette.PanelRaised else StudioPalette.Panel)
+            .border(1.dp, if (hovered) StudioPalette.Accent else StudioPalette.Border, RoundedCornerShape(4.dp))
+            .clickable(enabled = enabled) { onOpen() }
+            .padding(6.dp),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(3.dp))
+                .background(Color(0xFF1A1A1A)),
+            contentAlignment = Alignment.Center,
+        ) {
+            val thumbnail = remember(entry.path, entry.thumbnailPngBase64) {
+                RecentProjectsStore.decodeThumbnailBase64(entry.thumbnailPngBase64)
+            }
+            if (thumbnail != null) {
+                SwingPanel(
+                    factory = {
+                        JLabel().apply {
+                            layout = BorderLayout()
+                            isOpaque = false
+                            horizontalAlignment = JLabel.CENTER
+                            icon = ImageIcon(scaledThumbnail(thumbnail, 360, 200))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(100.dp),
+                )
+            } else {
+                Text("—", fontSize = 20.sp, color = StudioPalette.TextDisabled)
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            entry.title,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = StudioPalette.Text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "${entry.dimensionsLabel} · ${entry.path}",
+            fontSize = 10.sp,
+            color = StudioPalette.TextDisabled,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Start screen shown only for an interactive launch without a PSD argument.
+ * Automated smoke modes never reach here, so CI smoke captures keep their canvas.
+ */
+@Composable
+internal fun StartScreen(
+    recent: List<RecentProjectEntry>,
+    enabled: Boolean,
+    onNewProject: () -> Unit,
+    onOpenImage: () -> Unit,
+    onOpenRecent: (RecentProjectEntry) -> Unit,
+    onClearRecent: () -> Unit,
+) {
+    Row(Modifier.fillMaxSize().background(StudioPalette.Window).padding(28.dp)) {
+        Column(Modifier.width(300.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Image(painterResource("icons/vibetoon_icon.png"), contentDescription = null, modifier = Modifier.size(34.dp))
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("VibeToon", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
+                    Text("2D animation & painting studio", fontSize = 11.sp, color = StudioPalette.TextDim)
+                }
+            }
+            Spacer(Modifier.height(26.dp))
+            Text("START", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(8.dp))
+            StartScreenAction("New Project", "Ctrl+N", "Create a new canvas or animation", enabled, onNewProject)
+            Spacer(Modifier.height(8.dp))
+            StartScreenAction("Open File", "Ctrl+O", "Open a Photoshop PSD document", enabled, onOpenImage)
+            Spacer(Modifier.height(24.dp))
+            Text("WORKSPACE", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Neutral graphite workspace · steel-blue tools · multi-layer cels, " +
+                    "nested PSD groups and onion-skinned timeline.",
+                fontSize = 11.sp,
+                color = StudioPalette.TextDisabled,
+            )
+        }
+        Spacer(Modifier.width(28.dp))
+        Column(
+            Modifier.weight(1f).fillMaxSize().clip(RoundedCornerShape(4.dp))
+                .background(Color(0xFF232323)).border(1.dp, StudioPalette.Border, RoundedCornerShape(4.dp))
+                .padding(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("RECENT IMAGES", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
+                Spacer(Modifier.weight(1f))
+                if (recent.isNotEmpty()) {
+                    Text(
+                        "Clear",
+                        fontSize = 11.sp,
+                        color = StudioPalette.TextDim,
+                        modifier = Modifier.clip(RoundedCornerShape(3.dp)).clickable(enabled = enabled) { onClearRecent() }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            if (recent.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No recent images yet", fontSize = 12.sp, color = StudioPalette.TextDisabled)
+                }
+            } else {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    for (chunk in recent.chunked(2)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            for (entry in chunk) RecentProjectCard(entry, enabled) { onOpenRecent(entry) }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartScreenAction(title: String, shortcut: String, description: String, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+            .background(StudioPalette.Panel)
+            .border(1.dp, StudioPalette.BorderSoft, RoundedCornerShape(4.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = StudioPalette.Text)
+            Spacer(Modifier.height(2.dp))
+            Text(description, fontSize = 10.sp, color = StudioPalette.TextDim)
+        }
+        Text(shortcut, fontSize = 10.sp, color = StudioPalette.TextDisabled)
+    }
+}
+
+/** In-window modal used by File > New Project and the Start Screen. */
+@Composable
+internal fun NewProjectDialog(
+    initial: NewProjectConfig,
+    onCreate: (NewProjectConfig) -> Unit,
+    onDismiss: () -> Unit,
+    onTextFocus: (Boolean) -> Unit = {},
+) {
+    var name by remember { mutableStateOf(initial.name) }
+    var width by remember { mutableStateOf(initial.width.toString()) }
+    var height by remember { mutableStateOf(initial.height.toString()) }
+    var fps by remember { mutableStateOf(initial.fps) }
+    var transparent by remember { mutableStateOf(initial.transparentBackground) }
+    var presetIndex by remember { mutableStateOf(0) }
+    val parsedW = width.toIntOrNull()
+    val parsedH = height.toIntOrNull()
+    val valid = parsedW != null && parsedH != null && parsedW in 16..4096 && parsedH in 16..4096 &&
+        parsedW.toLong() * parsedH <= 16_000_000L
+    Box(Modifier.fillMaxSize().background(Color(0xA6000000)), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(min = 460.dp, max = 560.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(StudioPalette.Panel)
+                .border(1.dp, StudioPalette.BorderSoft, RoundedCornerShape(6.dp))
+                .padding(16.dp),
+        ) {
+            Text("New Project", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
+            Spacer(Modifier.height(12.dp))
+            Text("PRESET", fontSize = 10.sp, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(6.dp))
+            for ((index, preset) in NewProjectConfig.PRESETS.withIndex()) {
+                val selected = presetIndex == index
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (selected) StudioPalette.AccentSoft else Color.Transparent)
+                        .clickable {
+                            presetIndex = index
+                            width = preset.width.toString()
+                            height = preset.height.toString()
+                            fps = preset.fps
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        preset.title,
+                        fontSize = 11.sp,
+                        color = if (selected) StudioPalette.Text else StudioPalette.TextDim,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StudioField("Name", name, Modifier.weight(1f), onTextFocus) { name = it }
+                StudioField("Width", width, Modifier.width(92.dp), onTextFocus) { width = it.filter(Char::isDigit).take(4) }
+                StudioField("Height", height, Modifier.width(92.dp), onTextFocus) { height = it.filter(Char::isDigit).take(4) }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("FPS", fontSize = 10.sp, color = StudioPalette.TextDim)
+                Spacer(Modifier.width(8.dp))
+                for (choice in listOf(12, 24, 25, 30)) {
+                    StudioChip("$choice", fps == choice) { fps = choice }
+                    Spacer(Modifier.width(4.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Checkbox(checked = transparent, onCheckedChange = { transparent = it })
+                Text("Transparent", fontSize = 11.sp, color = StudioPalette.TextDim)
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("Cancel", fontSize = 12.sp) }
+                Button(
+                    onClick = {
+                        onCreate(
+                            NewProjectConfig(
+                                name = name,
+                                width = checkNotNull(parsedW),
+                                height = checkNotNull(parsedH),
+                                fps = fps,
+                                transparentBackground = transparent,
+                                backgroundArgb = if (transparent) 0x00000000 else 0xFFFFFFFF.toInt(),
+                            ).validated(),
+                        )
+                    },
+                    enabled = valid,
+                ) { Text("Create", fontSize = 12.sp) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioField(
+    label: String,
+    value: String,
+    modifier: Modifier,
+    onTextFocus: (Boolean) -> Unit,
+    onChange: (String) -> Unit,
+) {
+    Column(modifier.heightIn(min = 52.dp)) {
+        TextField(
+            value = value,
+            onValueChange = onChange,
+            singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, color = StudioPalette.Text),
+            modifier = Modifier.onFocusChanged { onTextFocus(it.isFocused) },
+            colors = TextFieldDefaults.textFieldColors(
+                textColor = StudioPalette.Text,
+                backgroundColor = StudioPalette.Sunken,
+                cursorColor = StudioPalette.AccentCel,
+                focusedIndicatorColor = StudioPalette.Accent,
+                unfocusedIndicatorColor = StudioPalette.BorderSoft,
+            ),
+        )
+        Text(label, fontSize = 10.sp, color = StudioPalette.TextDim)
+    }
+}
+
+/** Compact colour swatch used by palette and recent-colour rows. */
+@Composable
+internal fun StudioSwatch(argb: Int, selected: Boolean, size: Int, onClick: () -> Unit) {
+    Box(
+        Modifier.size(size.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(Color(argb))
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) StudioPalette.AccentCel else StudioPalette.Border,
+                shape = RoundedCornerShape(2.dp),
+            )
+            .clickable { onClick() },
+    )
+}
+
+/** Read-only legend chip (used for blend mode / pass-through badges). */
+@Composable
+internal fun StudioBadge(text: String, tone: Int = 0) {
+    val background = when (tone) {
+        1 -> StudioPalette.AccentCelSoft
+        2 -> StudioPalette.AccentSoft
+        else -> StudioPalette.PanelRaised
+    }
+    Text(
+        text,
+        fontSize = 9.sp,
+        color = if (tone == 0) StudioPalette.TextDisabled else StudioPalette.Text,
+        modifier = Modifier.clip(RoundedCornerShape(2.dp)).background(background)
+            .padding(horizontal = 4.dp, vertical = 1.dp),
+    )
+}
