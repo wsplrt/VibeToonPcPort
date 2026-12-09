@@ -518,6 +518,26 @@ internal object QrDecoder {
         return parsePayload(data, version)
     }
 
+    /**
+     * Три поисковых узора на месте? Это единственный надёжный признак версии при чтении с
+     * картинки: подсетка настоящего символа (меньшая «версия») тоже может «декодироваться»,
+     * потому что поле формата лежит рядом с началом координат и читается одинаково.
+     */
+    fun hasFinderPatterns(matrix: QrMatrix): Boolean {
+        val size = matrix.size
+        if (size < 21) return false
+        fun finder(row0: Int, col0: Int): Boolean {
+            for (dr in 0..6) {
+                for (dc in 0..6) {
+                    val expected = dr == 0 || dr == 6 || dc == 0 || dc == 6 || (dr in 2..4 && dc in 2..4)
+                    if (matrix.isDark(row0 + dr, col0 + dc) != expected) return false
+                }
+            }
+            return true
+        }
+        return finder(0, 0) && finder(0, size - 7) && finder(size - 7, 0)
+    }
+
     /** Матрица служебных модулей: та же раскладка, что и при сборке. */
     fun functionMap(size: Int, version: Int, alignment: IntArray): BooleanArray {
         val map = BooleanArray(size * size)
@@ -676,7 +696,9 @@ internal object QrImage {
         if (module < 1.0) return QrDecodeResult.Error("QR: модули слишком мелкие (${module}px)")
 
         var lastError = "нет попыток"
-        for (version in 1..QrEncoder.MAX_VERSION) {
+        // От большей версии к меньшей и с обязательными поисковыми узорами: меньшая версия —
+        // это подсетка символа, и без проверки она иногда «декодируется» в мусорные байты.
+        for (version in QrEncoder.MAX_VERSION downTo 1) {
             val size = 17 + 4 * version
             if (runStart + size * module > bitmap.width + module) {
                 lastError = "v=$version skipped by width"
@@ -703,6 +725,10 @@ internal object QrImage {
                 }
             }
             val matrix = QrMatrix(version, size, cells)
+            if (!QrDecoder.hasFinderPatterns(matrix)) {
+                lastError = "v=$version: no finder patterns"
+                continue
+            }
             when (val decoded = QrDecoder.decode(matrix)) {
                 is QrDecodeResult.Ok -> return decoded
                 is QrDecodeResult.Error -> lastError = "v=$version: ${decoded.message}"

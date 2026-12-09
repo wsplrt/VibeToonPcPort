@@ -122,6 +122,21 @@ internal class QrCodecTest {
     }
 
     @Test
+    fun finderPatternsIdentifyTheVersion() {
+        val matrix = matrixOf("x".repeat(120))   // версия 7
+        assertTrue(QrDecoder.hasFinderPatterns(matrix), "настоящий символ обязан иметь три узора")
+
+        // Подсетка того же символа (меньшая «версия») не должна выдавать себя за другой код:
+        // правый верхний и левый нижний узоры там отсутствуют.
+        val small = 25
+        val cells = BooleanArray(small * small)
+        for (row in 0 until small) {
+            for (col in 0 until small) cells[row * small + col] = matrix.isDark(row, col)
+        }
+        assertTrue(!QrDecoder.hasFinderPatterns(QrMatrix(2, small, cells)), "подсетка не должна проходить проверку")
+    }
+
+    @Test
     fun qrSurvivesPngRoundTrip() {
         val preset = BrushPreset(name = "PNG pen", diameter = 26f, interpolation = StrokeInterpolation.SOFT).quantized()
         val dir = java.nio.file.Files.createTempDirectory("qr-png")
