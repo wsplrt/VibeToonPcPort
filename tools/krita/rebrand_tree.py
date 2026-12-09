@@ -539,7 +539,7 @@ def heal_string_file_refs(root: Path, dry_run: bool) -> list[str]:
         r'"([A-Za-z0-9_./-]+[.](?:json|rc|xml|ui|qrc|png|svg|svgz|icns|ico|colors|kra|krz))"'
     )
     bare_re = re.compile(
-        r'\b([A-Za-z0-9_./-]*[Vv]ibetoon[A-Za-z0-9_./-]*[.](?:desktop|json|xmlgui|rc|ui|qrc|png|svg|svgz|ico|colors|action|kra|krz))\b'
+        r'\b([A-Za-z0-9_./-]*[Vv]ibetoon[A-Za-z0-9_./-]*[.][A-Za-z][A-Za-z0-9]{0,10})\b'
     )
     text_exts = {".cpp", ".cc", ".c", ".h", ".hpp", ".hxx", ".py", ".txt", ".cmake", ".json", ".qml", ".rc"}
 
