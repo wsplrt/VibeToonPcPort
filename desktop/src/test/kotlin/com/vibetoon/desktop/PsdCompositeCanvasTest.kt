@@ -93,11 +93,69 @@ class PsdCompositeCanvasTest {
         assertEquals(0, model.buildSceneSpec(setOf(2)).itemCount)
         assertEquals(0, (model.renderExportFrame(0).getRGB(2, 2) ushr 24) and 255)
 
-        // Re-enabling the folder brings the child back everywhere.
+        // Re-enabling the folder brings the child back everywhere: begin, layer, end.
         assertTrue(model.toggleVisibility(0))
         assertTrue(model.isEffectivelyVisible(2))
-        assertEquals(1, model.buildSceneSpec(setOf(2)).itemCount)
+        val reopened = model.buildSceneSpec(setOf(2))
+        assertEquals(3, reopened.itemCount)
+        assertEquals(EditableSessionModel.GROUP_BEGIN, reopened.ops[0])
+        assertEquals(EditableSessionModel.GROUP_END, reopened.ops[8])
         assertEquals(255, (model.renderExportFrame(0).getRGB(2, 2) ushr 24) and 255)
+    }
+
+    @Test fun foldersReachTheGpuSceneAsBeginEndMarkers() {
+        // Папка уходит в поток сцены маркерами beginGroup/endGroup: когда у группы появится
+        // маска, рендерер применит её к общему результату, а не к каждому слою по отдельности.
+        val folder = LayerInfo(1, "Folder", 0, 0, 0, 0, 1f, true, EditableSessionModel.GROUP_KIND, -1, "mul ", false, false)
+        val lower = LayerInfo(2, "lower", 0, 0, 8, 8, 1f, true, 0, 1, "norm", false, true)
+        val upper = LayerInfo(3, "upper", 0, 0, 8, 8, 1f, true, 0, 1, "norm", false, true)
+        val top = LayerInfo(4, "top", 0, 0, 8, 8, 1f, true, 0, -1, "norm", false, true)
+        val model = EditableSessionModel(
+            documentId = "folders",
+            canvasWidth = 8,
+            canvasHeight = 8,
+            compositeCanvas = true,
+            // Записи снизу вверх, дети папки лежат ниже самой папки.
+            initialLayers = listOf(
+                EditableSessionModel.LayerEntry(lower, visible = true, previewable = true),
+                EditableSessionModel.LayerEntry(upper, visible = true, previewable = true),
+                EditableSessionModel.LayerEntry(folder, visible = true, previewable = false),
+                EditableSessionModel.LayerEntry(top, visible = true, previewable = true),
+            ),
+        )
+        listOf(2, 3, 4).forEach { assertTrue(model.putInitialLayerPixels(it, solidPatch(0, 0, 8, 8, 10, 20, 30, 255).rgba)) }
+        assertTrue(model.selectLayerById(3))
+
+        val spec = model.buildSceneSpec(setOf(2, 3, 4))
+        assertEquals(5, spec.itemCount)   // begin, lower, upper, end, top
+        assertEquals(EditableSessionModel.GROUP_BEGIN, spec.ops[0])
+        assertEquals(1, spec.ops[1])                       // id папки
+        assertEquals(EditableSessionModel.GROUP_PASS, spec.ops[2])   // папка пробрасывает содержимое
+        assertEquals(1f, spec.params[6])                   // непрозрачность уже в слоях
+        assertEquals(listOf(2, 3), listOf(spec.ops[5], spec.ops[9]))   // порядок снизу вверх
+        assertEquals(EditableSessionModel.GROUP_END, spec.ops[12])
+        assertEquals(4, spec.ops[17])                      // слой вне папки остаётся сверху
+    }
+
+    @Test fun emptyAndHiddenFoldersStayOutOfTheScene() {
+        val folder = LayerInfo(1, "Folder", 0, 0, 0, 0, 1f, true, EditableSessionModel.GROUP_KIND, -1, "pass", false, false)
+        val art = LayerInfo(2, "art", 0, 0, 8, 8, 1f, true, 0, -1, "norm", false, true)
+        val model = EditableSessionModel(
+            documentId = "empty-folder",
+            canvasWidth = 8,
+            canvasHeight = 8,
+            compositeCanvas = true,
+            initialLayers = listOf(
+                EditableSessionModel.LayerEntry(folder, visible = true, previewable = false),
+                EditableSessionModel.LayerEntry(art, visible = true, previewable = true),
+            ),
+        )
+        assertTrue(model.putInitialLayerPixels(2, solidPatch(0, 0, 8, 8, 5, 5, 5, 255).rgba))
+        assertTrue(model.selectLayerById(2))
+        // Папка без детей не даёт маркеров.
+        val spec = model.buildSceneSpec(setOf(2))
+        assertEquals(1, spec.itemCount)
+        assertEquals(0, spec.ops[0])
     }
 
     @Test fun clippedLayersKeepTheirFlagInTheGpuScene() {

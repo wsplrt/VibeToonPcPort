@@ -78,6 +78,52 @@ private:
     uint64_t epoch_ = 1;
 };
 
+// ------------------------------------------------------------------ группы
+// Поток сцены — снизу вверх, как в setScene: kLayer рисует слой, kBeginGroup /
+// kEndGroup открывают и закрывают группу (папку). Флаги — те же, что у старого
+// нативного API (Renderer::Op).
+enum class SceneOp : int {
+    Layer = 0,
+    BeginGroup = 1,
+    EndGroup = 2,
+};
+
+namespace maskpolicy {
+// Маска по слою: группа kMaskSrc рисует маску в свой буфер и не накладывается,
+// следующая группа kMasked умножается на её альфу; kMaskInvert инвертирует маску.
+constexpr int kMaskSrc = 4;
+constexpr int kMasked = 8;
+constexpr int kMaskInvert = 16;
+
+// Нужен ли группе собственный буфер: маске и группе под маской — всегда,
+// остальным — при прозрачности или необычном режиме наложения.
+constexpr bool isolated(int flags, bool normalOrPass, float opacity) {
+    return (flags & (kMaskSrc | kMasked)) != 0 || !normalOrPass || opacity < 0.999f;
+}
+// Маска сама на родителя не накладывается — она ждёт группу под маской.
+constexpr bool composites(int flags) { return (flags & kMaskSrc) == 0; }
+constexpr bool inverted(int flags) { return (flags & kMasked) != 0 && (flags & kMaskInvert) != 0; }
+// Видимость пикселя: альфа маски или 1 - альфа при инверсии.
+constexpr float coverage(int flags, float maskAlpha) { return inverted(flags) ? 1.0f - maskAlpha : maskAlpha; }
+}  // namespace maskpolicy
+
+// Границы группы для её буфера: объединение прямоугольников слоёв между
+// begin/end, обрезанное холстом. Пустая группа невалидна.
+struct GroupBounds {
+    int beginIndex = -1;   // индекс begin-маркера в потоке сцены
+    Rect rect;             // область холста
+    bool valid = false;
+};
+
+// Для каждого begin-маркера считает bbox его потомков (rects — прямоугольники
+// слоёв на холсте в том же порядке потока). Сбалансированный поток обязателен:
+// незакрытые группы остаются невалидными, «лишние» end игнорируются.
+std::vector<GroupBounds> groupBounds(const std::vector<SceneOp>& ops, const std::vector<Rect>& layerRects,
+                                     int canvasWidth, int canvasHeight);
+
+// Максимальная глубина вложенности групп (0 — групп нет).
+int maxGroupDepth(const std::vector<SceneOp>& ops);
+
 // ------------------------------------------------------- клиппинг слоёв
 // Слой с клиппингом виден только там, где у ближайшего нижнего слоя без
 // клиппинга есть непрозрачные пиксели (альфа основания). Непрерывная группа

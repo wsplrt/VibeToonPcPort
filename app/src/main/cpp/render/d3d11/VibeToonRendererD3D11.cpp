@@ -41,8 +41,9 @@ cbuffer CompositeCB : register(b0) {
     float4 gLayerInfo;   // layerW, layerH, opacity, modeIndex
     float4 gMaskInfo;    // useMask, invertMask, 0, 0
     float4 gPassRect;    // x, y, w, h — область холста, которую рисует этот проход
-    float4 gClipInfo;    // useClip, clipOpacity, 0, 0
-    float4 gClipRect;    // x, y, w, h — место основания клиппинга на холсте
+    float4 gClipInfo;    // useClip, clipOpacity, invertClip, 0
+    float4 gClipRect;    // x, y, w, h — место маски/основания клиппинга на холсте
+    float4 gBaseRect;    // x, y, w, h — место текстуры gBase на холсте (холст или bbox группы)
 };
 
 float3 blendColor(int mode, float3 b, float3 s) {
@@ -76,7 +77,10 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     // Проход ограничен прямоугольником gPassRect: uv отсчитывается от его левого верхнего угла,
     // поэтому слой рисуется только по своим пикселям, а не по всему холсту.
     float2 canvasPx = gPassRect.xy + uv * gPassRect.zw;
-    float4 base = gBase.Sample(gSampler, canvasPx / gCanvasSize.xy);
+    // База — холст при обычном проходе или буфер группы: координаты считаются
+    // от её собственного прямоугольника, поэтому вложенные группы не выходят за bbox.
+    float2 baseQ = (canvasPx - gBaseRect.xy) / max(gBaseRect.zw, float2(1, 1));
+    float4 base = gBase.Sample(gSampler, baseQ);
     float2 q = (canvasPx - gQuad.xy) / max(gQuad.zw, float2(1, 1));
 
     float4 src = float4(0, 0, 0, 0);
@@ -96,7 +100,9 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
         // непрозрачность основания. Вне прямоугольника основания маска нулевая.
         const float2 clipQ = (canvasPx - gClipRect.xy) / max(gClipRect.zw, float2(1.0, 1.0));
         const bool insideClip = all(clipQ >= 0.0) && all(clipQ <= 1.0);
-        const float clipAlpha = insideClip ? saturate(gClip.Sample(gSampler, clipQ).a) : 0.0;
+        float clipAlpha = insideClip ? saturate(gClip.Sample(gSampler, clipQ).a) : 0.0;
+        // Инверсия маски группы: вне её прямоугольника покрытие полное.
+        if (gClipInfo.z > 0.5) clipAlpha = 1.0 - clipAlpha;
         sa *= clipAlpha * saturate(gClipInfo.y);
     }
     if (sa <= 0.0) return base;
@@ -258,8 +264,9 @@ struct CompositeCB {
     float layerInfo[4];
     float maskInfo[4];
     float passRect[4];   // x, y, w, h области холста для этого прохода
-    float clipInfo[4];   // useClip, clipOpacity, 0, 0
-    float clipRect[4];   // x, y, w, h основания клиппинга на холсте
+    float clipInfo[4];   // useClip, clipOpacity, invertClip, 0
+    float clipRect[4];   // x, y, w, h маски/основания клиппинга на холсте
+    float baseRect[4];   // x, y, w, h текстуры base на холсте (холст или bbox группы)
 };
 
 struct PresentCB {
@@ -982,65 +989,277 @@ bool RendererD3D11::paintDabShaped(int layerId, float cx, float cy, float radius
 }
 
 // ------------------------------------------------------------------ рендер
-bool RendererD3D11::drawLayer(const LayerRes& layer, const SceneItem& item, ID3D11ShaderResourceView* base,
-                              ID3D11ShaderResourceView* clip, const SceneItem* clipItem, std::string& error) {
-    // Прямоугольник слоя на холсте, обрезанный холстом: проход рисует только его.
-    const float left = std::max(0.0f, std::floor(item.x));
-    const float top = std::max(0.0f, std::floor(item.y));
-    const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(item.x + item.width));
-    const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(item.y + item.height));
-    if (!(right > left) || !(bottom > top)) return true;   // слой вне холста
+// Бюджет буферов групп: два bbox-буфера на уровень вложенности. Если группа не
+// влезает, она рисуется плоско — кадр остаётся корректным, память ограниченной.
+constexpr size_t kGroupBufferBudgetBytes = 96u * 1024u * 1024u;
 
+bool RendererD3D11::ensureGroupSurface(size_t depth, int width, int height, std::string& error) {
+    if (width <= 0 || height <= 0) {
+        error = "группа: пустой прямоугольник буфера";
+        return false;
+    }
+    if (groupSurfaces_.size() <= depth) groupSurfaces_.resize(depth + 1);
+    GroupSurface& surface = groupSurfaces_[depth];
+    if (surface.ready && surface.width == width && surface.height == height) return true;
+
+    surface = GroupSurface{};
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(width);
+    desc.Height = static_cast<UINT>(height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    for (int i = 0; i < 2; ++i) {
+        HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &surface.texture[i]);
+        if (FAILED(hr)) {
+            error = "группа: CreateTexture2D(" + std::to_string(width) + "x" + std::to_string(height) +
+                    "): " + hresultText(hr);
+            return false;
+        }
+        if (FAILED(device_->CreateRenderTargetView(surface.texture[i].Get(), nullptr, &surface.rtv[i]))) {
+            error = "группа: CreateRenderTargetView";
+            return false;
+        }
+        if (FAILED(device_->CreateShaderResourceView(surface.texture[i].Get(), nullptr, &surface.srv[i]))) {
+            error = "группа: CreateShaderResourceView";
+            return false;
+        }
+    }
+    surface.width = width;
+    surface.height = height;
+    surface.ready = true;
+    surface.bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u * 2u;
+    return true;
+}
+
+bool RendererD3D11::drawComposite(const Accumulator& acc, const CompositeDraw& draw, std::string& error) {
+    if (draw.texture == nullptr || acc.target == nullptr || acc.base == nullptr) return true;
+    if (acc.rect.empty()) return true;
+
+    // Проход ограничен прямоугольником элемента и bbox аккумулятора: на холсте это
+    // прежний per-layer проход, в группе — только её область, а не весь холст.
+    const vt::core::Rect limit = acc.rect;
+    const float left = std::max(static_cast<float>(limit.x0), std::floor(draw.quad[0]));
+    const float top = std::max(static_cast<float>(limit.y0), std::floor(draw.quad[1]));
+    const float right = std::min(static_cast<float>(limit.x1), std::ceil(draw.quad[0] + draw.quad[2]));
+    const float bottom = std::min(static_cast<float>(limit.y1), std::ceil(draw.quad[1] + draw.quad[3]));
+    if (!(right > left) || !(bottom > top)) return true;   // элемент вне области
+
+    // Вершинный шейдер строит треугольник по вьюпорту, поэтому координаты вьюпорта —
+    // пиксели текущего буфера (на холсте это те же пиксели, в группе — локальные).
     D3D11_VIEWPORT pass{};
-    pass.TopLeftX = left;
-    pass.TopLeftY = top;
+    pass.TopLeftX = left - static_cast<float>(limit.x0);
+    pass.TopLeftY = top - static_cast<float>(limit.y0);
     pass.Width = right - left;
     pass.Height = bottom - top;
     pass.MaxDepth = 1.0f;
     context_->RSSetViewports(1, &pass);
 
+    ID3D11RenderTargetView* rtvs[1] = {acc.target};
+    context_->OMSetRenderTargets(1, rtvs, nullptr);
+    context_->OMSetBlendState(opaqueBlend_.Get(), nullptr, 0xFFFFFFFF);
+
     CompositeCB cb{};
-    // Слой занимает на холсте прямоугольник (item.x, item.y, item.width, item.height);
-    // текстура растягивается на него целиком, поэтому координаты слоя нормализуются.
-    cb.quad[0] = item.x;
-    cb.quad[1] = item.y;
-    cb.quad[2] = item.width > 0.0f ? item.width : 1.0f;
-    cb.quad[3] = item.height > 0.0f ? item.height : 1.0f;
+    // Текстура растягивается на прямоугольник целиком: координаты нормализуются.
+    cb.quad[0] = draw.quad[0];
+    cb.quad[1] = draw.quad[1];
+    cb.quad[2] = draw.quad[2] > 0.0f ? draw.quad[2] : 1.0f;
+    cb.quad[3] = draw.quad[3] > 0.0f ? draw.quad[3] : 1.0f;
     cb.canvasSize[0] = static_cast<float>(canvasWidth_);
     cb.canvasSize[1] = static_cast<float>(canvasHeight_);
-    cb.layerInfo[0] = static_cast<float>(layer.width);
-    cb.layerInfo[1] = static_cast<float>(layer.height);
-    cb.layerInfo[2] = std::clamp(item.opacity, 0.0f, 1.0f);
-    cb.layerInfo[3] = static_cast<float>(vt::core::blendShaderIndex(item.blend));
-    cb.maskInfo[0] = item.useMask && layer.hasMask ? 1.0f : 0.0f;
-    cb.maskInfo[1] = item.invertMask ? 1.0f : 0.0f;
-    cb.clipInfo[0] = (clip != nullptr && clipItem != nullptr) ? 1.0f : 0.0f;
-    cb.clipInfo[1] = std::clamp(item.clipOpacity, 0.0f, 1.0f);
-    if (clipItem != nullptr) {
-        cb.clipRect[0] = clipItem->x;
-        cb.clipRect[1] = clipItem->y;
-        cb.clipRect[2] = clipItem->width > 0.0f ? clipItem->width : 1.0f;
-        cb.clipRect[3] = clipItem->height > 0.0f ? clipItem->height : 1.0f;
-    }
-    cb.passRect[0] = pass.TopLeftX;
-    cb.passRect[1] = pass.TopLeftY;
-    cb.passRect[2] = pass.Width;
-    cb.passRect[3] = pass.Height;
+    cb.layerInfo[0] = draw.texSize[0];
+    cb.layerInfo[1] = draw.texSize[1];
+    cb.layerInfo[2] = std::clamp(draw.opacity, 0.0f, 1.0f);
+    cb.layerInfo[3] = static_cast<float>(vt::core::blendShaderIndex(draw.blend));
+    cb.maskInfo[0] = (draw.useLayerMask && draw.layerMask != nullptr) ? 1.0f : 0.0f;
+    cb.maskInfo[1] = draw.invertLayerMask ? 1.0f : 0.0f;
+    cb.clipInfo[0] = draw.clip != nullptr ? 1.0f : 0.0f;
+    cb.clipInfo[1] = std::clamp(draw.clipOpacity, 0.0f, 1.0f);
+    cb.clipInfo[2] = draw.clipInvert ? 1.0f : 0.0f;
+    for (int i = 0; i < 4; ++i) cb.clipRect[i] = draw.clipRect[i];
+    cb.baseRect[0] = static_cast<float>(limit.x0);
+    cb.baseRect[1] = static_cast<float>(limit.y0);
+    cb.baseRect[2] = static_cast<float>(limit.width());
+    cb.baseRect[3] = static_cast<float>(limit.height());
+    // passRect — в пикселях холста: по нему восстанавливается позиция пикселя.
+    cb.passRect[0] = left;
+    cb.passRect[1] = top;
+    cb.passRect[2] = right - left;
+    cb.passRect[3] = bottom - top;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context_->Map(compositeCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-        error = "drawLayer: не удалось обновить константы композиции";
+        error = "композиция: не удалось обновить константы";
         return false;
     }
     std::memcpy(mapped.pData, &cb, sizeof(cb));
     context_->Unmap(compositeCb_.Get(), 0);
 
-    ID3D11ShaderResourceView* srvs[4] = {base, layer.srv.Get(), layer.hasMask ? layer.maskSrv.Get() : nullptr, clip};
+    ID3D11ShaderResourceView* srvs[4] = {acc.base, draw.texture,
+                                        cb.maskInfo[0] > 0.5f ? draw.layerMask : nullptr, draw.clip};
     context_->PSSetShaderResources(0, 4, srvs);
     ID3D11Buffer* cbs[1] = {compositeCb_.Get()};
     context_->PSSetConstantBuffers(0, 1, cbs);
     context_->PSSetShader(compositePs_.Get(), nullptr, 0);
     context_->Draw(3, 0);
+    return true;
+}
+
+bool RendererD3D11::drawLayer(const Accumulator& acc, const LayerRes& layer, const SceneItem& item,
+                              ID3D11ShaderResourceView* clip, const SceneItem* clipItem, std::string& error) {
+    CompositeDraw draw;
+    draw.texture = layer.srv.Get();
+    draw.quad[0] = item.x;
+    draw.quad[1] = item.y;
+    draw.quad[2] = item.width;
+    draw.quad[3] = item.height;
+    draw.texSize[0] = static_cast<float>(layer.width);
+    draw.texSize[1] = static_cast<float>(layer.height);
+    draw.opacity = item.opacity;
+    draw.blend = item.blend;
+    draw.useLayerMask = item.useMask && layer.hasMask;
+    draw.invertLayerMask = item.invertMask;
+    draw.layerMask = layer.hasMask ? layer.maskSrv.Get() : nullptr;
+    draw.clip = clip;
+    draw.clipOpacity = item.clipOpacity;
+    draw.clipInvert = false;
+    if (clipItem != nullptr) {
+        draw.clipRect[0] = clipItem->x;
+        draw.clipRect[1] = clipItem->y;
+        draw.clipRect[2] = clipItem->width > 0.0f ? clipItem->width : 1.0f;
+        draw.clipRect[3] = clipItem->height > 0.0f ? clipItem->height : 1.0f;
+    }
+    return drawComposite(acc, draw, error);
+}
+
+bool RendererD3D11::compositeRange(size_t& index, Accumulator& acc, size_t depth,
+                                   std::vector<PendingMask>& masks, std::string& error) {
+    const size_t count = scene_.size();
+    // Индекс элемента сцены по id слоя: нужен для прямоугольника основания клиппинга.
+    std::unordered_map<int, size_t> itemIndexByLayer;
+    itemIndexByLayer.reserve(count);
+    for (size_t i = 0; i < count; ++i) itemIndexByLayer.emplace(scene_[i].layerId, i);
+
+    while (index < count) {
+        const SceneItem& item = scene_[index];
+        if (item.op == vt::core::SceneOp::EndGroup) return true;   // закрывает вызывающий
+
+        if (item.op == vt::core::SceneOp::Layer) {
+            LayerRes* layer = nullptr;
+            if (!layerFor(item.layerId, &layer) || !item.visible || item.opacity <= 0.0f) {
+                ++stats_.skippedLayers;
+                ++index;
+                continue;
+            }
+            // Клиппинг: нужна текстура основания. Нет её — слой не показываем вовсе,
+            // иначе клиппированное содержимое «разлилось» бы по всему холсту.
+            LayerRes* clip = nullptr;
+            const SceneItem* clipItem = nullptr;
+            if (item.clipLayerId >= 0) {
+                // Основание должно быть в сцене и стоять ниже клиппированного слоя.
+                const auto found = itemIndexByLayer.find(item.clipLayerId);
+                if (found != itemIndexByLayer.end() && found->second < index) {
+                    clipItem = &scene_[found->second];
+                }
+                if (clipItem == nullptr || !layerFor(item.clipLayerId, &clip) || clip == nullptr) {
+                    ++stats_.skippedLayers;
+                    ++index;
+                    continue;
+                }
+            }
+            if (!drawLayer(acc, *layer, item, clip != nullptr ? clip->srv.Get() : nullptr, clipItem, error)) return false;
+            std::swap(acc.target, acc.base);   // накопленное — в только что записанном буфере
+            ++stats_.compositedLayers;
+            ++index;
+            continue;
+        }
+
+        // ---- начало группы -------------------------------------------------
+        const size_t beginIndex = index;
+        const vt::core::GroupBounds bounds = beginIndex < groupBounds_.size() ? groupBounds_[beginIndex]
+                                                                             : vt::core::GroupBounds{};
+        const bool normalOrPass = item.blend == vt::core::Blend::Normal || item.blend == vt::core::Blend::Pass;
+        const bool needsBuffer = vt::core::maskpolicy::isolated(item.flags, normalOrPass, item.opacity);
+        const size_t width = static_cast<size_t>(bounds.valid ? bounds.rect.width() : 0);
+        const size_t height = static_cast<size_t>(bounds.valid ? bounds.rect.height() : 0);
+        const size_t bytes = width * height * 4u * 2u;
+        const bool fits = bounds.valid && groupBytesInUse_ + bytes <= kGroupBufferBudgetBytes;
+        ++index;   // первый элемент внутри группы
+
+        if (!needsBuffer || !fits) {
+            // Плоский проход: группа не меняет накопление, дети рисуются в текущий буфер.
+            // Используется для обычных папок (Normal, opacity 1) и как страховка бюджета.
+            ++stats_.flatGroups;
+            const size_t masksBefore = masks.size();
+            if (!compositeRange(index, acc, depth, masks, error)) return false;
+            if (index < count) ++index;   // EndGroup
+            if (masks.size() > masksBefore) masks.resize(masksBefore);   // маска не утекает наружу
+            continue;
+        }
+
+        if (!ensureGroupSurface(depth, bounds.rect.width(), bounds.rect.height(), error)) return false;
+        GroupSurface& surface = groupSurfaces_[depth];
+        const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        context_->ClearRenderTargetView(surface.rtv[0].Get(), clear);
+        context_->ClearRenderTargetView(surface.rtv[1].Get(), clear);
+
+        groupBytesInUse_ += bytes;
+        ++stats_.groupBuffers;
+        Accumulator inner;
+        inner.target = surface.rtv[0].Get();
+        inner.base = surface.srv[1].Get();
+        inner.rect = bounds.rect;
+        const bool drawn = compositeRange(index, inner, depth + 1, masks, error);
+        groupBytesInUse_ -= bytes;
+        if (!drawn) return false;
+        if (index < count) ++index;   // EndGroup
+
+        // Результат группы — текстура, в которую писали последней.
+        ID3D11ShaderResourceView* result = inner.base;
+
+        if (!vt::core::maskpolicy::composites(item.flags)) {
+            // Группа-маска: на родителя не накладывается, ждёт группу под маской.
+            // Буфер переезжает в ожидание, чтобы следующая группа не перезаписала его.
+            PendingMask pending;
+            pending.srv = result;
+            pending.rect[0] = static_cast<float>(bounds.rect.x0);
+            pending.rect[1] = static_cast<float>(bounds.rect.y0);
+            pending.rect[2] = static_cast<float>(bounds.rect.width());
+            pending.rect[3] = static_cast<float>(bounds.rect.height());
+            pending.valid = true;
+            pending.surface = std::move(groupSurfaces_[depth]);
+            groupSurfaces_[depth] = GroupSurface{};
+            masks.push_back(std::move(pending));
+            continue;
+        }
+
+        CompositeDraw draw;
+        draw.texture = result;
+        draw.quad[0] = static_cast<float>(bounds.rect.x0);
+        draw.quad[1] = static_cast<float>(bounds.rect.y0);
+        draw.quad[2] = static_cast<float>(bounds.rect.width());
+        draw.quad[3] = static_cast<float>(bounds.rect.height());
+        draw.texSize[0] = static_cast<float>(surface.width);
+        draw.texSize[1] = static_cast<float>(surface.height);
+        draw.opacity = item.opacity;
+        draw.blend = item.blend;
+        // Группа под маской: покрытие маски умножает альфу группы (инверсия — 1 - a).
+        const bool consumesMask = (item.flags & vt::core::maskpolicy::kMasked) != 0 && !masks.empty();
+        if (consumesMask) {
+            const PendingMask& mask = masks.back();
+            draw.clip = mask.srv.Get();
+            for (int i = 0; i < 4; ++i) draw.clipRect[i] = mask.rect[i];
+            draw.clipOpacity = 1.0f;
+            draw.clipInvert = vt::core::maskpolicy::inverted(item.flags);
+        }
+        if (!drawComposite(acc, draw, error)) return false;
+        std::swap(acc.target, acc.base);
+        ++stats_.compositedLayers;
+        if (consumesMask) masks.pop_back();   // маска израсходована
+    }
     return true;
 }
 
@@ -1082,7 +1301,6 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
 
     // 2. Калька: рисуется в B — этот буфер станет базой для первого слоя.
     stats_.onionLayers = 0;
-    bool currentIsB = true;
     for (int slot = 0; slot < 2; ++slot) {
         const OnionRes& onion = onion_[slot];
         if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
@@ -1115,44 +1333,47 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         ++stats_.onionLayers;
     }
 
-    // 3. Слои снизу вверх с пинг-понгом накопителя.
+    // 3. Слои и группы снизу вверх с пинг-понгом накопителя.
     stats_.compositedLayers = 0;
     stats_.skippedLayers = 0;
-    // Индекс элемента сцены по id слоя: нужен для прямоугольника основания клиппинга.
-    std::unordered_map<int, int> itemIndexByLayer;
-    itemIndexByLayer.reserve(scene_.size());
-    for (size_t index = 0; index < scene_.size(); ++index) itemIndexByLayer.emplace(scene_[index].layerId, static_cast<int>(index));
-    for (size_t itemIndex = 0; itemIndex < scene_.size(); ++itemIndex) {
-        const SceneItem& item = scene_[itemIndex];
-        LayerRes* layer = nullptr;
-        if (!layerFor(item.layerId, &layer) || !item.visible || item.opacity <= 0.0f) {
-            ++stats_.skippedLayers;
-            continue;
-        }
-        // Клиппинг: нужна текстура основания. Нет её — слой не показываем вовсе,
-        // иначе клиппированное содержимое «разлилось» бы по всему холсту.
-        LayerRes* clip = nullptr;
-        const SceneItem* clipItem = nullptr;
-        if (item.clipLayerId >= 0) {
-            // Основание должно быть в сцене и стоять ниже клиппированного слоя.
-            const auto found = itemIndexByLayer.find(item.clipLayerId);
-            if (found != itemIndexByLayer.end() && static_cast<size_t>(found->second) < itemIndex) {
-                clipItem = &scene_[static_cast<size_t>(found->second)];
+    stats_.groupBuffers = 0;
+    stats_.flatGroups = 0;
+    groupBytesInUse_ = 0;
+
+    // Границы групп считает портируемое ядро: bbox = объединение прямоугольников
+    // потомков, обрезанное холстом. Один проход по сцене, без обхода холста.
+    {
+        std::vector<vt::core::SceneOp> ops;
+        std::vector<vt::core::Rect> rects;
+        ops.reserve(scene_.size());
+        rects.reserve(scene_.size());
+        for (const SceneItem& item : scene_) {
+            ops.push_back(item.op);
+            vt::core::Rect rect{};
+            if (item.op == vt::core::SceneOp::Layer && item.width > 0.0f && item.height > 0.0f) {
+                const vt::core::Rect raw{static_cast<int>(std::floor(item.x)), static_cast<int>(std::floor(item.y)),
+                                         static_cast<int>(std::ceil(item.x + item.width)),
+                                         static_cast<int>(std::ceil(item.y + item.height))};
+                rect = vt::core::clipToCanvas(raw, canvasWidth_, canvasHeight_);
             }
-            if (clipItem == nullptr || !layerFor(item.clipLayerId, &clip) || clip == nullptr) {
-                ++stats_.skippedLayers;
-                continue;
-            }
+            rects.push_back(rect);
         }
-        // Пишем в свободный буфер, читаем накопленное из текущего: RTV и SRV не совпадают.
-        ID3D11RenderTargetView* target = currentIsB ? canvasARtv_.Get() : canvasBRtv_.Get();
-        ID3D11ShaderResourceView* base = currentIsB ? canvasBSrv_.Get() : canvasASrv_.Get();
-        ID3D11RenderTargetView* rtvs[1] = {target};
-        context_->OMSetRenderTargets(1, rtvs, nullptr);
-        context_->OMSetBlendState(opaqueBlend_.Get(), nullptr, 0xFFFFFFFF);
-        if (!drawLayer(*layer, item, base, clip != nullptr ? clip->srv.Get() : nullptr, clipItem, error)) return false;
-        currentIsB = !currentIsB;
-        ++stats_.compositedLayers;
+        groupBounds_ = vt::core::groupBounds(ops, rects, canvasWidth_, canvasHeight_);
+    }
+
+    // Накопитель холста: пишем в A, читаем из B (там калька или пусто).
+    Accumulator acc;
+    acc.target = canvasARtv_.Get();
+    acc.base = canvasBSrv_.Get();
+    acc.rect = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
+
+    std::vector<PendingMask> masks;
+    size_t sceneIndex = 0;
+    while (sceneIndex < scene_.size()) {
+        const size_t before = sceneIndex;
+        if (!compositeRange(sceneIndex, acc, 0, masks, error)) return false;
+        // Защита от зависания на несбалансированном потоке (лишний EndGroup).
+        if (sceneIndex == before) ++sceneIndex;
     }
 
     // 4. Финальный проход: холст с камерой поверх фона -> кадр вьюпорта.
@@ -1193,7 +1414,8 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     std::memcpy(mapped.pData, &present, sizeof(present));
     context_->Unmap(presentCb_.Get(), 0);
 
-    ID3D11ShaderResourceView* canvasSrv[1] = {currentIsB ? canvasBSrv_.Get() : canvasASrv_.Get()};
+    // Финальный проход читает последний записанный аккумулятор (после пинг-понга — base).
+    ID3D11ShaderResourceView* canvasSrv[1] = {acc.base != nullptr ? acc.base : canvasASrv_.Get()};
     context_->PSSetShaderResources(0, 1, canvasSrv);
     cbs[0] = presentCb_.Get();
     context_->PSSetConstantBuffers(0, 1, cbs);
@@ -1201,8 +1423,8 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     context_->Draw(3, 0);
 
     // Снимаем привязки, чтобы текстуры можно было читать/обновлять дальше.
-    ID3D11ShaderResourceView* noneSrv[3] = {nullptr, nullptr, nullptr};
-    context_->PSSetShaderResources(0, 3, noneSrv);
+    ID3D11ShaderResourceView* noneSrv[4] = {nullptr, nullptr, nullptr, nullptr};
+    context_->PSSetShaderResources(0, 4, noneSrv);
     ID3D11RenderTargetView* noneRtv[1] = {nullptr};
     context_->OMSetRenderTargets(1, noneRtv, nullptr);
 

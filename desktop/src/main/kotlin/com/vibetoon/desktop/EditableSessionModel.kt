@@ -130,6 +130,13 @@ internal class EditableSessionModel(
         const val MAX_THUMBNAIL_ENTRIES = 600
         /** Native kind code for an open folder (see PsdLayerReader mapKind). */
         const val GROUP_KIND = 1
+        /** Op-code in the native scene stream: beginGroup / endGroup (Renderer::Op). */
+        const val GROUP_BEGIN = 1
+        const val GROUP_END = 2
+        /** Folder marker blend: pass-through (4). Folder opacity/blend are still applied per layer,
+         * so the viewport and the CPU export composite folders the same way; a group mask flag
+         * (Renderer::Op flags) is what isolates the group on the GPU. */
+        const val GROUP_PASS = 4
         const val STARTER_DOCUMENT_ID = "starter://canvas"
         const val STARTER_WIDTH = 1024
         const val STARTER_HEIGHT = 768
@@ -1385,29 +1392,89 @@ internal class EditableSessionModel(
                 info.id, info.width, info.height, 0, 0,
             )
         }
-        val visibleEntries = layerEntries.mapNotNull { entry ->
-            if (!entry.previewable || entry.info.id !in uploadedLayerIds || !isEffectivelyVisible(entry.info.id)) return@mapNotNull null
-            val opacity = effectiveLayerOpacity(entry.info.id)
-            if (opacity > 0f) entry to opacity else null
-        }
-        val count = visibleEntries.size
-        val ops = IntArray(count * 4)
-        val params = FloatArray(count * 8)
-        visibleEntries.forEachIndexed { idx, (entry, opacity) ->
+        // Слои снизу вверх и маркеры групп: открытая папка уходит в поток как beginGroup/endGroup,
+        // поэтому рендерер может применить её режим наложения (и маску, когда она появится) к
+        // общему результату, а не к каждому слою по отдельности. Непрозрачность папки уже
+        // размазана по детям через effectiveLayerOpacity, поэтому маркер несёт opacity = 1.
+        val opsBuffer = ArrayList<Int>()
+        val paramsBuffer = ArrayList<Float>()
+
+        val emittedLayers = HashSet<Int>()
+
+        fun emitLayer(entry: LayerEntry, opacity: Float) {
             val info = entry.info
-            ops[idx * 4] = 0 // kLayer
-            ops[idx * 4 + 1] = info.id
-            ops[idx * 4 + 2] = blendCodeForPsd(info.blendMode)
-            ops[idx * 4 + 3] = if (info.isClipped) 1 else 0
-            params[idx * 8] = info.width.toFloat()
-            params[idx * 8 + 1] = 0f
-            params[idx * 8 + 2] = 0f
-            params[idx * 8 + 3] = info.height.toFloat()
-            params[idx * 8 + 4] = info.x.toFloat()
-            params[idx * 8 + 5] = info.y.toFloat()
-            params[idx * 8 + 6] = opacity
-            params[idx * 8 + 7] = 0f
+            emittedLayers.add(info.id)
+            opsBuffer.add(0) // kLayer
+            opsBuffer.add(info.id)
+            opsBuffer.add(blendCodeForPsd(info.blendMode))
+            opsBuffer.add(if (info.isClipped) 1 else 0)
+            paramsBuffer.add(info.width.toFloat())
+            paramsBuffer.add(0f)
+            paramsBuffer.add(0f)
+            paramsBuffer.add(info.height.toFloat())
+            paramsBuffer.add(info.x.toFloat())
+            paramsBuffer.add(info.y.toFloat())
+            paramsBuffer.add(opacity)
+            paramsBuffer.add(0f)
         }
+
+        fun emitGroupMarker(op: Int, info: LayerInfo) {
+            opsBuffer.add(op)
+            opsBuffer.add(info.id)
+            opsBuffer.add(GROUP_PASS)
+            opsBuffer.add(0)
+            paramsBuffer.add(0f) // w
+            paramsBuffer.add(0f)
+            paramsBuffer.add(0f)
+            paramsBuffer.add(0f) // h
+            paramsBuffer.add(0f) // x
+            paramsBuffer.add(0f) // y
+            paramsBuffer.add(1f) // opacity: уже учтена в слоях
+            paramsBuffer.add(0f)
+        }
+
+        fun emitSubtree(parentId: Int) {
+            for (entry in layerEntries) {
+                if (entry.info.parentId != parentId) continue
+                val info = entry.info
+                if (info.kindCode == GROUP_KIND) {
+                    // Скрытая папка убирает всё поддерево — маркеры ей не нужны.
+                    if (!isEffectivelyVisible(info.id)) continue
+                    val opsMark = opsBuffer.size
+                    val paramsMark = paramsBuffer.size
+                    emitGroupMarker(GROUP_BEGIN, info)
+                    emitSubtree(info.id)
+                    if (opsBuffer.size == opsMark + 4) {
+                        // Пустая папка: маркер без потомков не нужен.
+                        while (opsBuffer.size > opsMark) opsBuffer.removeAt(opsBuffer.size - 1)
+                        while (paramsBuffer.size > paramsMark) paramsBuffer.removeAt(paramsBuffer.size - 1)
+                        continue
+                    }
+                    emitGroupMarker(GROUP_END, info)
+                    continue
+                }
+                if (!entry.previewable || info.id !in uploadedLayerIds) continue
+                if (!isEffectivelyVisible(info.id)) continue
+                val opacity = effectiveLayerOpacity(info.id)
+                if (opacity <= 0f) continue
+                emitLayer(entry, opacity)
+            }
+        }
+
+        emitSubtree(-1)
+        // Страховка: слой с потерянным родителем всё равно попадает в сцену.
+        for (entry in layerEntries) {
+            val info = entry.info
+            if (info.kindCode == GROUP_KIND || info.id in emittedLayers) continue
+            if (!entry.previewable || info.id !in uploadedLayerIds) continue
+            if (!isEffectivelyVisible(info.id)) continue
+            val opacity = effectiveLayerOpacity(info.id)
+            if (opacity <= 0f) continue
+            emitLayer(entry, opacity)
+        }
+        val count = opsBuffer.size / 4
+        val ops = opsBuffer.toIntArray()
+        val params = paramsBuffer.toFloatArray()
         return SceneSpec(
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight,

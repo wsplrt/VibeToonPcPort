@@ -193,6 +193,109 @@ int main() {
         check(nearColor(renderer->pixelAt(16, 16), 0, 0, 0, 8), "orphan clip leaves the opaque base untouched");
     }
 
+    // Группы: изолированная группа применяет непрозрачность к общему результату,
+    // обычная папка рисуется плоско и не тратит буферы.
+    renderer->clearLayers();
+    {
+        const std::vector<uint8_t> redFull = solid(w, h, 255, 0, 0, 255);
+        check(renderer->uploadLayer(20, w, h, redFull.data(), static_cast<size_t>(w) * 4, error), "upload group layer 20");
+        check(renderer->uploadLayer(21, w, h, redFull.data(), static_cast<size_t>(w) * 4, error), "upload group layer 21");
+
+        SceneItem begin;
+        begin.op = vt::core::SceneOp::BeginGroup;
+        begin.opacity = 0.5f;
+        SceneItem end;
+        end.op = vt::core::SceneOp::EndGroup;
+
+        SceneItem left;    // 0..40 по x
+        left.layerId = 20;
+        left.x = 0.0f;
+        left.width = 40.0f;
+        left.height = static_cast<float>(h);
+        SceneItem right;   // 24..64 по x
+        right.layerId = 21;
+        right.x = 24.0f;
+        right.width = 40.0f;
+        right.height = static_cast<float>(h);
+
+        renderer->setScene({begin, left, right, end});
+        check(renderer->render(false, error), std::string("group opacity frame: " + error).c_str());
+        check(renderer->stats().groupBuffers == 1, "opacity group uses its own buffer");
+        check(renderer->stats().flatGroups == 0, "opacity group is not flat");
+        const int single = renderer->pixelAt(10, 24);    // только левый слой
+        const int overlap = renderer->pixelAt(32, 24);   // оба слоя
+        std::printf("group single 0x%08X overlap 0x%08X\n", static_cast<unsigned>(single),
+                    static_cast<unsigned>(overlap));
+        check(nearColor(single, 255, 128, 128, 8), "group opacity applies to the merged result");
+        check(nearColor(overlap, 255, 128, 128, 8), "overlap is not double-dimmed (group is isolated)");
+
+        // Папка без непрозрачности и режима — плоский проход без буфера.
+        begin.opacity = 1.0f;
+        renderer->setScene({begin, left, right, end});
+        check(renderer->render(false, error), std::string("flat group frame: " + error).c_str());
+        check(renderer->stats().flatGroups == 1 && renderer->stats().groupBuffers == 0,
+              "plain group draws flat without a buffer");
+        check(nearColor(renderer->pixelAt(32, 24), 255, 0, 0, 8), "flat group keeps layer colors");
+    }
+
+    // Маска группы: группа-маска не накладывается, следующая группа под маской
+    // умножается на её альфу (kMaskInvert — на 1 - альфа).
+    renderer->clearLayers();
+    {
+        std::vector<uint8_t> square(static_cast<size_t>(w) * h * 4, 0);
+        for (int y = 8; y < 24; ++y) {
+            for (int x = 8; x < 24; ++x) {
+                const size_t o = (static_cast<size_t>(y) * w + x) * 4;
+                square[o] = square[o + 1] = square[o + 2] = square[o + 3] = 255;
+            }
+        }
+        check(renderer->uploadLayer(30, w, h, square.data(), static_cast<size_t>(w) * 4, error), "upload mask layer");
+        const std::vector<uint8_t> blueFull = solid(w, h, 0, 0, 255, 255);
+        check(renderer->uploadLayer(31, w, h, blueFull.data(), static_cast<size_t>(w) * 4, error), "upload masked layer");
+
+        SceneItem maskBegin;
+        maskBegin.op = vt::core::SceneOp::BeginGroup;
+        maskBegin.flags = vt::core::maskpolicy::kMaskSrc;
+        SceneItem maskedBegin;
+        maskedBegin.op = vt::core::SceneOp::BeginGroup;
+        maskedBegin.flags = vt::core::maskpolicy::kMasked;
+        SceneItem end;
+        end.op = vt::core::SceneOp::EndGroup;
+
+        SceneItem maskLayer;
+        maskLayer.layerId = 30;
+        maskLayer.width = static_cast<float>(w);
+        maskLayer.height = static_cast<float>(h);
+        SceneItem fill;
+        fill.layerId = 31;
+        fill.width = static_cast<float>(w);
+        fill.height = static_cast<float>(h);
+
+        renderer->setScene({maskBegin, maskLayer, end, maskedBegin, fill, end});
+        check(renderer->render(false, error), std::string("mask frame: " + error).c_str());
+        check(renderer->stats().groupBuffers == 2, "mask and masked groups both use buffers");
+        const int maskedIn = renderer->pixelAt(16, 16);
+        const int maskedOut = renderer->pixelAt(48, 40);
+        std::printf("mask in 0x%08X out 0x%08X\n", static_cast<unsigned>(maskedIn), static_cast<unsigned>(maskedOut));
+        check(nearColor(maskedIn, 0, 0, 255, 8), "masked group is visible inside the mask alpha");
+        check(nearColor(maskedOut, 255, 255, 255, 8), "masked group is cut by the mask alpha");
+
+        // Инверсия маски: содержимое остаётся вне маски.
+        maskedBegin.flags = vt::core::maskpolicy::kMasked | vt::core::maskpolicy::kMaskInvert;
+        renderer->setScene({maskBegin, maskLayer, end, maskedBegin, fill, end});
+        check(renderer->render(false, error), std::string("inverted mask frame: " + error).c_str());
+        const int invIn = renderer->pixelAt(16, 16);
+        const int invOut = renderer->pixelAt(48, 40);
+        std::printf("inverted mask in 0x%08X out 0x%08X\n", static_cast<unsigned>(invIn), static_cast<unsigned>(invOut));
+        check(nearColor(invIn, 255, 255, 255, 8), "inverted mask hides the group inside the mask");
+        check(nearColor(invOut, 0, 0, 255, 8), "inverted mask keeps the group outside the mask");
+
+        // Маска без группы под маской не накладывается вовсе.
+        renderer->setScene({maskBegin, maskLayer, end});
+        check(renderer->render(false, error), std::string("orphan mask frame: " + error).c_str());
+        check(nearColor(renderer->pixelAt(16, 16), 255, 255, 255, 8), "mask-only group does not composite");
+    }
+
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
