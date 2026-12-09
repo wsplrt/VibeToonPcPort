@@ -53,6 +53,15 @@ object NativeSmoke {
     external fun restoreLayerStrokePatch(host: Long, layerId: Int, generation: Long, x: Int, y: Int, width: Int, height: Int, pixels: ByteArray)
     external fun copyShaderVerified(host: Long): Boolean
     external fun replaceLayerChecked(host: Long, id: Int, width: Int, height: Int, pixels: java.nio.ByteBuffer): Int
+    // ---- презентация в окно (DXGI flip model) ----------------------------
+    // Кадр уходит прямо в swap chain окна: на двиге мыши нет Map(READ) и копии вьюпорта.
+    external fun hwndOfComponent(component: java.awt.Component): Long
+    external fun attachPresentSurface(host: Long, hwnd: Long): Boolean
+    external fun detachPresentSurface(host: Long)
+    external fun presentsToWindow(host: Long): Boolean
+    external fun renderHostPresented(host: Long): Boolean
+    external fun setCursorRing(host: Long, visible: Boolean, x: Float, y: Float, radius: Float, width: Float)
+
     external fun installPointerAdapter(canvas: java.awt.Canvas, receiver: RendererPreview): Long
     external fun removePointerAdapter(cookie: Long)
     external fun probePointerAdapter(cookie: Long): Boolean

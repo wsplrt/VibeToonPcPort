@@ -14,6 +14,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <dxgi1_3.h>   // IDXGISwapChain1/2: презентация кадра в окно
+
 #include "render/core/ComposeCore.h"
 #include "render/d3d11/D3D11Common.h"
 
@@ -117,6 +119,32 @@ public:
     // Пиксели пишутся в переданный буфер: одна копия из staging, без аллокаций на кадр.
     bool render(bool force, std::vector<uint8_t>& frame, std::string& error);
     bool render(bool force, std::string& error);   // во внутренний буфер (тесты)
+    // ---- окно (DXGI flip model) ------------------------------------------
+    // Кадр уходит прямо в swap chain окна: CPU не читает пиксели на каждый кадр, а
+    // чтение (readback) включается только для экспорта, пипетки и снимков Undo.
+    bool attachSwapChain(void* hwnd, std::string& error);
+    void detachSwapChain();
+    bool presentsToWindow() const { return swapChain_ != nullptr; }
+    // Кольцо курсора кисти рисуется в back buffer после копии кадра: AWT-оверлей
+    // в режиме окна не используется, поэтому кольцо не попадает в кадр пипетки.
+    void setCursorRing(bool visible, float x, float y, float radius, float width) {
+        ring_.visible = visible;
+        ring_.x = x;
+        ring_.y = y;
+        ring_.radius = radius;
+        ring_.width = width;
+    }
+    bool setReadbackEnabled(bool enabled) {
+        const bool changed = readbackEnabled_ != enabled;
+        readbackEnabled_ = enabled;
+        return changed;
+    }
+    bool readbackEnabled() const { return readbackEnabled_; }
+    // Копия кадра в back buffer + кольцо + Present. Без чтения пикселей в CPU.
+    bool presentFrame(std::string& error);
+    // Копия уже нарисованного кадра в CPU (пипетка, экспорт, снимок Undo): без перерисовки.
+    bool readbackFrame(std::string& error) { return readback(pixels_, error); }
+
     // Диагностический кадр без сцены (проверка устройства и выдачи пикселей).
     bool renderDiagnostic(float angleSeconds, std::vector<uint8_t>& frame, std::string& error);
     const std::vector<uint8_t>& pixels() const { return pixels_; }
@@ -134,6 +162,7 @@ public:
         int flatGroups = 0;     // группы, нарисованные плоско (без буфера)
         uint64_t redraws = 0;
         uint64_t readbacks = 0;
+        uint64_t presents = 0;
     };
     const Stats& stats() const { return stats_; }
     void resetStats() { stats_ = Stats{}; }
@@ -237,6 +266,7 @@ private:
     bool compositeRange(size_t& index, Accumulator& acc, size_t depth, std::vector<PendingMask>& masks,
                         std::string& error);
     bool readback(std::vector<uint8_t>& out, std::string& error);
+    bool drawCursorRing(ID3D11RenderTargetView* target, std::string& error);
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
@@ -297,6 +327,20 @@ private:
 
     std::vector<uint8_t> pixels_;
     uint64_t contentHash_ = 0;
+
+    // Окно: swap chain в формате кадра, чтобы кадр копировался CopyResource без конвертации.
+    struct CursorRing {
+        bool visible = false;
+        float x = 0.0f;
+        float y = 0.0f;
+        float radius = 0.0f;
+        float width = 1.0f;
+    } ring_;
+    ComPtr<IDXGISwapChain1> swapChain_;
+    int backWidth_ = 0;
+    int backHeight_ = 0;
+    bool readbackEnabled_ = true;
+    ComPtr<ID3D11PixelShader> ringPs_;
     uint64_t textureGeneration_ = 0;
     std::string shaderLog_;
     Stats stats_;

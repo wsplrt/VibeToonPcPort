@@ -56,6 +56,18 @@ import kotlinx.coroutines.withContext
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
+    // Меню/попапы/тултипы — отдельные окна (compose.layers.type=WINDOW). Иначе они рисуются
+    // внутри Compose-сцены, а нативный D3D11-холст живёт в heavyweight SwingPanel и всегда
+    // оказывается сверху: меню уходят под холст. Свойство читается только при старте Compose,
+    // поэтому ставим его до любого Compose-кода и не перетираем явный -D из командной строки.
+    if (System.getProperty("compose.layers.type") == null) {
+        System.setProperty("compose.layers.type", "WINDOW")
+    }
+    // Smoke-режимы проверяют содержимое кадра и подпись пикселей: им нужен AWT-путь,
+    // а не презентация в окно, где кадр не копируется в CPU.
+    if (args.any { it == "--renderer-smoke" || it == "--psd-smoke" || it == "--triangle-smoke" }) {
+        System.setProperty("vibetoon.present", "false")
+    }
     if (args.any { it == "--export-isolated" || it == "--export-flat-psd" ||
             it.startsWith("--export-isolated=") || it.startsWith("--export-flat-psd=") }) {
         exitProcess(exportCli(args))
