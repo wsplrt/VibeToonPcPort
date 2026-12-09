@@ -136,3 +136,16 @@ present-путь и продолжает на AWT-кадре.
 там будет строка `[resize] ResizeBuffers failed size=WxH hr=...; detaching present surface`.
 Если такой строки нет, значит падение пришло не из `ResizeBuffers`, и по ней уже видно
 размер и состояние.
+
+## 5. Сборка с исправлением краша
+
+* Коммит: `d75fe0f` (ветка `arena/58f256bc-vibetoonpcport`).
+* Прогон: **48388260509**, `build` = success, `Sprint 1 detailed result` = success.
+* Артефакт: `vibetoon-experimental-windows-x64-portable`, 86 432 783 B.
+
+Если краш повторится, пришлите:
+
+1. `hs_err_pid*.log` — по нему видно поток и модуль;
+2. вывод консоли (stderr) — ищем строки `[resize] ...`, `DesktopRenderHost: D3D11=...`.
+   Строка `[resize] ResizeBuffers failed size=WxH hr=...; detaching present surface` прямо
+   скажет, что сбой пришёл из `ResizeBuffers`, а её отсутствие — что причина в другом вызове.
