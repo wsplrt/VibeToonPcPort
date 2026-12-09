@@ -35,6 +35,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.vibetoon.desktop.theme.StudioPalette
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
