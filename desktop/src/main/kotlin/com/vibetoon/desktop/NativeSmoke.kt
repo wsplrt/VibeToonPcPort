@@ -34,6 +34,7 @@ object NativeSmoke {
     external fun clearLayers(host: Long)
     external fun readLayerPixels(host: Long, layerId: Int): ByteArray
     external fun setPaintStyle(host: Long, r: Float, g: Float, b: Float, opacity: Float, alphaLock: Boolean)
+    external fun setBrushHardness(host: Long, hardness: Float)
     external fun setCameraView(host: Long, zoom: Float, panX: Float, panY: Float, rotDeg: Float, flipX: Boolean, flipY: Boolean)
     external fun setCanvasBackground(host: Long, r: Float, g: Float, b: Float, a: Float)
     external fun sampleScreenPixel(host: Long, x: Int, y: Int): Int

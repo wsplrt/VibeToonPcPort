@@ -482,6 +482,22 @@ extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setPaint
     }
 }
 
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setBrushHardness(JNIEnv* env, jobject,
+                                                                                        jlong handle,
+                                                                                        jfloat hardness) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "null host");
+        return;
+    }
+    try {
+        std::string error;
+        if (!host->setBrushHardness(hardness, error)) fail(env, error);
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setCameraView(
     JNIEnv* env, jobject, jlong handle, jfloat zoom, jfloat panX, jfloat panY, jfloat rotDeg, jboolean flipX,
     jboolean flipY) {

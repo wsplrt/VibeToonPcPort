@@ -61,7 +61,11 @@ class RendererPreview(
     private var failed = false
     private var playing = true
     @Volatile private var timelinePlaybackActive = false
-    @Volatile private var brushCursor: Pair<Int, Int>? = null
+    // Курсор кисти: три волатильных поля вместо Pair — на движении мыши это событие в кадре,
+    // а во время мазка ещё и по событию на каждый сэмпл.
+    @Volatile private var cursorX = 0
+    @Volatile private var cursorY = 0
+    @Volatile private var cursorVisible = false
     @Volatile var activePsdPath: String? = initialPsdPath
         private set
     private var tool = StrokeTool.BRUSH // EDT only
@@ -74,6 +78,9 @@ class RendererPreview(
     // Интерполяция Soft/Strong/Off и Taper живут на EDT рядом со стабилизатором:
     // точки уже сглажены и сужены до того, как попадут в очередь рендера.
     private val strokeEngine = StrokeEngine() // EDT only
+
+    /** Жёсткость края оттиска из пресета кисти; уходит в нативный хост на начале штриха. */
+    private var brushHardness = 0.6f
     @Volatile private var cameraZoom = 1f
     @Volatile private var cameraPanX = 0f
     @Volatile private var cameraPanY = 0f
@@ -153,7 +160,12 @@ class RendererPreview(
 
     private var finishingStroke = false
     private var strokeTool = StrokeTool.BRUSH
-    private var lastPoint = 0f to 0f
+    private var lastPointX = 0f
+    private var lastPointY = 0f
+    // Горячий путь ввода: координаты события пишутся в поля, чтобы не создавать Pair
+    // (с упаковкой двух Float) на каждый сэмпл стилуса.
+    private var pendingPointX = 0f
+    private var pendingPointY = 0f
     // Ввод копится в кольцевом буфере фиксированного размера: одна задача воркера и
     // один нативный батч на пачку сэмплов вместо задачи и invokeLater на каждый сэмпл.
     private val inputQueue = StrokeSampleQueue()
@@ -229,7 +241,7 @@ class RendererPreview(
             }
 
             override fun mousePressed(e: MouseEvent) {
-                brushCursor = e.x to e.y
+                cursorX = e.x; cursorY = e.y; cursorVisible = true
                 if (closed || failed || recovering || operationLocked || !isInteractiveSession ||
                     timelinePlaybackActive || mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting) return
                 // Панорама как в Krita: средняя кнопка мыши или Space + ЛКМ. Содержимое слоёв
@@ -249,16 +261,19 @@ class RendererPreview(
                     else -> Unit
                 }
                 if (!activeLayerIsVisible) return
-                val point = pointForMouse(e) ?: return
+                if (!readPointForMouse(e)) return
                 val layer = inputPreviewLayer(latestLayerPanel) ?: return
-                if (point.first < 0f || point.second < 0f || point.first >= layer.width || point.second >= layer.height) return
+                val pointX = pendingPointX
+                val pointY = pendingPointY
+                if (pointX < 0f || pointY < 0f || pointX >= layer.width || pointY >= layer.height) return
                 canvas.requestFocusInWindow()
-                mouseDown = true; activeId = 0; activeKind = PointerKind.MOUSE; strokeTool = tool; lastPoint = point
+                mouseDown = true; activeId = 0; activeKind = PointerKind.MOUSE; strokeTool = tool
+                lastPointX = pointX; lastPointY = pointY
                 lastPressure = 1f; lastTiltX = 0f; lastTiltY = 0f
-                queueInput(PenPhase.DOWN, point)
+                queueInput(PenPhase.DOWN, pointX, pointY)
             }
             override fun mouseMoved(e: MouseEvent) {
-                brushCursor = e.x to e.y
+                cursorX = e.x; cursorY = e.y; cursorVisible = true
                 if (presentMode) {
                     pushCursorRing()
                     invalidateFrame()
@@ -267,7 +282,7 @@ class RendererPreview(
                 }
             }
             override fun mouseExited(e: MouseEvent) {
-                brushCursor = null
+                cursorVisible = false
                 if (presentMode) {
                     pushCursorRing()
                     invalidateFrame()
@@ -276,7 +291,7 @@ class RendererPreview(
                 }
             }
             override fun mouseDragged(e: MouseEvent) {
-                brushCursor = e.x to e.y
+                cursorX = e.x; cursorY = e.y; cursorVisible = true
                 if (panAnchor != null) {
                     val anchor = panAnchor ?: return
                     val image = frame ?: return
@@ -290,9 +305,13 @@ class RendererPreview(
                 }
                 if (presentMode) pushCursorRing()
                 if (!mouseDown || activeKind != PointerKind.MOUSE) return
-                val point = pointForMouse(e) ?: return cancelMouseStroke()
-                lastPoint = point
-                if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT) cancelMouseStroke() else queueInput(PenPhase.MOVE, point)
+                if (!readPointForMouse(e)) return cancelMouseStroke()
+                lastPointX = pendingPointX; lastPointY = pendingPointY
+                if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT) {
+                    cancelMouseStroke()
+                } else {
+                    queueInput(PenPhase.MOVE, pendingPointX, pendingPointY)
+                }
             }
             override fun mouseWheelMoved(e: MouseWheelEvent) {
                 if (e.wheelRotation == 0 || closed || failed || recovering || !isInteractiveSession) return
@@ -315,7 +334,12 @@ class RendererPreview(
                 }
                 if (!mouseDown || activeKind != PointerKind.MOUSE || e.button != MouseEvent.BUTTON1) return
                 mouseDown = false; finishingStroke = true
-                queueInput(PenPhase.UP, pointForMouse(e) ?: lastPoint)
+                if (readPointForMouse(e)) {
+                    lastPointX = pendingPointX; lastPointY = pendingPointY
+                    queueInput(PenPhase.UP, pendingPointX, pendingPointY)
+                } else {
+                    queueInput(PenPhase.UP, lastPointX, lastPointY)
+                }
             }
         }
         canvas.addMouseListener(mouse); canvas.addMouseMotionListener(mouse); canvas.addMouseWheelListener(mouse)
@@ -423,18 +447,24 @@ class RendererPreview(
         if (phase == 0) {
             if (timelinePlaybackActive || mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting || !activeLayerIsVisible) return
             val info = inputPreviewLayer(latestLayerPanel) ?: return
-            val p = pointFromNormalized(x, y, info) ?: return
-            if (p.first < 0f || p.second < 0f || p.first >= info.width || p.second >= info.height) return
+            if (!readPointFromNormalized(x, y, info)) return
+            if (pendingPointX < 0f || pendingPointY < 0f || pendingPointX >= info.width || pendingPointY >= info.height) return
             mouseDown = true; activeId = id; activeKind = k; strokeTool = if (eraser != 0) StrokeTool.ERASER else tool
         } else if (!mouseDown || activeId != id || activeKind != k) return
         val info = inputPreviewLayer(latestLayerPanel) ?: return cancelMouseStroke()
-        val p = pointFromNormalized(x, y, info) ?: return cancelMouseStroke()
-        lastPoint = p; lastPressure = if (k == PointerKind.PEN) pressure else if (pressure > 0f) pressure else 1f
+        if (!readPointFromNormalized(x, y, info)) return cancelMouseStroke()
+        val pointX = pendingPointX
+        val pointY = pendingPointY
+        lastPointX = pointX; lastPointY = pointY
+        lastPressure = if (k == PointerKind.PEN) pressure else if (pressure > 0f) pressure else 1f
         lastTiltX = tiltX; lastTiltY = tiltY
         when (phase) {
-            0 -> queueInput(PenPhase.DOWN, p)
-            1 -> if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT) cancelMouseStroke() else queueInput(PenPhase.MOVE, p)
-            2, 3 -> { mouseDown = false; finishingStroke = true; queueInput(if (phase == 2) PenPhase.UP else PenPhase.CANCEL, p) }
+            0 -> queueInput(PenPhase.DOWN, pointX, pointY)
+            1 -> if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT) cancelMouseStroke() else queueInput(PenPhase.MOVE, pointX, pointY)
+            2, 3 -> {
+                mouseDown = false; finishingStroke = true
+                queueInput(if (phase == 2) PenPhase.UP else PenPhase.CANCEL, pointX, pointY)
+            }
         }
     }
 
@@ -522,17 +552,6 @@ class RendererPreview(
         val frameX = k * (a00 * canvasX + a01 * canvasY) + tx
         val frameY = k * (a10 * canvasX + a11 * canvasY) + ty
         return frameX.toFloat() to frameY.toFloat()
-    }
-
-    /** Component (Swing) point -> layer-local pixels for the current camera and layer offsets. */
-    private fun componentToLayer(componentX: Float, componentY: Float, info: LayerInfo): Pair<Float, Float>? {
-        val geometry = canvasGeometry(info) ?: return null
-        return previewCameraLayerPoint(
-            componentX, componentY, geometry.componentWidth, geometry.componentHeight,
-            geometry.imageWidth, geometry.imageHeight,
-            geometry.canvasWidth, geometry.canvasHeight, geometry.layerOffsetX, geometry.layerOffsetY,
-            cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY,
-        )
     }
 
     /** Compute screen client coordinates corresponding to the center of the currently selected layer. */
@@ -638,6 +657,12 @@ class RendererPreview(
     internal fun setStrokeInterpolation(mode: StrokeInterpolation) {
         check(SwingUtilities.isEventDispatchThread())
         strokeEngine.interpolation = mode
+    }
+
+    /** Жёсткость края оттиска 0..1: мягкая кисть или резкий маркер. */
+    internal fun setBrushHardness(hardness: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (hardness.isFinite()) brushHardness = hardness.coerceIn(0f, 1f)
     }
 
     /** Taper: сужение мазка на входе и выходе. Применяется со следующего сэмпла. */
@@ -790,20 +815,34 @@ class RendererPreview(
         }
     }
 
-    private fun pointFromNormalized(nx: Float, ny: Float, info: LayerInfo): Pair<Float, Float>? {
-        val geometry = canvasGeometry(info) ?: return null
-        return componentToLayer(nx * geometry.componentWidth, ny * geometry.componentHeight, info)
+    private fun readPointFromNormalized(nx: Float, ny: Float, info: LayerInfo): Boolean {
+        val geometry = canvasGeometry(info) ?: return false
+        return readComponentPoint(nx * geometry.componentWidth, ny * geometry.componentHeight, info)
     }
 
-    private fun pointForMouse(e: MouseEvent): Pair<Float, Float>? {
-        val info = inputPreviewLayer(latestLayerPanel) ?: return null
-        return componentToLayer(e.x.toFloat(), e.y.toFloat(), info)
+    /** Пишет точку в [pendingPointX]/[pendingPointY]. false — точки нет (слой не готов). */
+    private fun readPointForMouse(e: MouseEvent): Boolean {
+        val info = inputPreviewLayer(latestLayerPanel) ?: return false
+        return readComponentPoint(e.x.toFloat(), e.y.toFloat(), info)
+    }
+
+    private fun readComponentPoint(componentX: Float, componentY: Float, info: LayerInfo): Boolean {
+        val geometry = canvasGeometry(info) ?: return false
+        val result = previewCameraLayerPoint(
+            componentX, componentY, geometry.componentWidth, geometry.componentHeight,
+            geometry.imageWidth, geometry.imageHeight,
+            geometry.canvasWidth, geometry.canvasHeight, geometry.layerOffsetX, geometry.layerOffsetY,
+            cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY,
+        ) ?: return false
+        pendingPointX = result.first
+        pendingPointY = result.second
+        return true
     }
 
     private fun cancelMouseStroke() {
         if (!mouseDown || closed) return
         mouseDown = false; finishingStroke = true
-        queueInput(PenPhase.CANCEL, lastPoint)
+        queueInput(PenPhase.CANCEL, lastPointX, lastPointY)
     }
 
     /**
@@ -811,19 +850,19 @@ class RendererPreview(
      * ставится одна задача воркера. Раньше на каждый сэмпл создавались задача, лямбда,
      * объект [PenEvent] и отдельный `invokeLater`; на 1000 Гц это была основная причина лага.
      */
-    private fun queueInput(phase: PenPhase, rawPoint: Pair<Float, Float>) {
+    private fun queueInput(phase: PenPhase, rawX: Float, rawY: Float) {
         strokeEngine.brushRadius = brushRadius
         val accepted = when (phase) {
             PenPhase.DOWN -> {
                 // Касание проходит стабилизатор без фильтра: старт мазка ровно под пером.
-                stabilizer.beginPoint(rawPoint.first, rawPoint.second)
+                stabilizer.beginPoint(rawX, rawY)
                 strokeEngine.begin(stabilizer.outX, stabilizer.outY, lastPressure)
                 // Движок мог отбросить невалидную точку — тогда шлём касание как есть.
                 if (strokeEngine.count == 0) {
                     inputQueue.offer(
                         PenPhase.DOWN,
-                        rawPoint.first.coerceIn(-1_000_000f, 1_000_000f),
-                        rawPoint.second.coerceIn(-1_000_000f, 1_000_000f),
+                        rawX.coerceIn(-1_000_000f, 1_000_000f),
+                        rawY.coerceIn(-1_000_000f, 1_000_000f),
                         lastPressure,
                         lastTiltX,
                         lastTiltY,
@@ -834,18 +873,18 @@ class RendererPreview(
                 }
             }
             PenPhase.MOVE -> {
-                stabilizer.filterPoint(rawPoint.first, rawPoint.second, stabilizerEnabled, stabilizerStrength)
+                stabilizer.filterPoint(rawX, rawY, stabilizerEnabled, stabilizerStrength)
                 strokeEngine.move(stabilizer.outX, stabilizer.outY, lastPressure)
                 drainStrokeEngine(PenPhase.MOVE)
             }
             PenPhase.UP -> {
-                stabilizer.finishPoint(rawPoint.first, rawPoint.second, stabilizerEnabled, stabilizerStrength)
+                stabilizer.finishPoint(rawX, rawY, stabilizerEnabled, stabilizerStrength)
                 strokeEngine.end(stabilizer.outX, stabilizer.outY, lastPressure)
                 drainStrokeEngine(PenPhase.MOVE) &&
                     inputQueue.offer(
                         PenPhase.UP,
-                        rawPoint.first.coerceIn(-1_000_000f, 1_000_000f),
-                        rawPoint.second.coerceIn(-1_000_000f, 1_000_000f),
+                        rawX.coerceIn(-1_000_000f, 1_000_000f),
+                        rawY.coerceIn(-1_000_000f, 1_000_000f),
                         lastPressure,
                         lastTiltX,
                         lastTiltY,
@@ -857,8 +896,8 @@ class RendererPreview(
                 stabilizer.reset()
                 inputQueue.offer(
                     PenPhase.CANCEL,
-                    rawPoint.first.coerceIn(-1_000_000f, 1_000_000f),
-                    rawPoint.second.coerceIn(-1_000_000f, 1_000_000f),
+                    rawX.coerceIn(-1_000_000f, 1_000_000f),
+                    rawY.coerceIn(-1_000_000f, 1_000_000f),
                     lastPressure,
                     lastTiltX,
                     lastTiltY,
@@ -931,7 +970,9 @@ class RendererPreview(
                 val pressure = inputSample[2]
                 val tiltX = inputSample[3]
                 val tiltY = inputSample[4]
-                val sampleRadius = inputSample[5].takeIf { it > 0f } ?: brushRadius
+                val rawRadius = inputSample[5]
+                // takeIf вернул бы Float? с упаковкой на каждый сэмпл — здесь просто сравнение.
+                val sampleRadius = if (rawRadius > 0f) rawRadius else brushRadius
                 if (workerStrokeFailed) {
                     if (phase == PenPhase.UP || phase == PenPhase.CANCEL) ended = true
                     continue
@@ -949,6 +990,7 @@ class RendererPreview(
                         if (!workerStrokeFailed) {
                             val style = paintStyle
                             NativeSmoke.setPaintStyle(handle, style.r, style.g, style.b, style.opacity, style.alphaLock)
+                            NativeSmoke.setBrushHardness(handle, brushHardness)
                             NativeSmoke.penEvent(
                                 handle, PenPhase.DOWN.wire, activeId, activeKind.wire, strokeTool.wire,
                                 x, y, pressure, tiltX, tiltY, sampleRadius,
@@ -987,7 +1029,7 @@ class RendererPreview(
                 runCatching {
                     NativeSmoke.penEvent(
                         handle, PenPhase.CANCEL.wire, activeId, activeKind.wire, strokeTool.wire,
-                        lastPoint.first, lastPoint.second, lastPressure, lastTiltX, lastTiltY, brushRadius,
+                        lastPointX, lastPointY, lastPressure, lastTiltX, lastTiltY, brushRadius,
                     )
                 }
             }
@@ -1935,8 +1977,7 @@ class RendererPreview(
     private fun pushCursorRing() {
         val handle = host
         if (!presentMode || handle == 0L) return
-        val cursor = brushCursor
-        if (cursor == null) {
+        if (!cursorVisible) {
             NativeSmoke.setCursorRing(handle, false, 0f, 0f, 0f, 0f)
             return
         }
@@ -1957,7 +1998,7 @@ class RendererPreview(
         )
         // Кольцо считаем в пикселях вьюпорта (hostWidth), AWT-координаты — логические.
         val scale = if (targetW > 0) hostWidth.toFloat() / targetW else 1f
-        NativeSmoke.setCursorRing(handle, true, cursor.first * scale, cursor.second * scale, radius * scale, 1.5f)
+        NativeSmoke.setCursorRing(handle, true, cursorX * scale, cursorY * scale, radius * scale, 1.5f)
     }
 
     private fun paintPreview(g: Graphics) {
@@ -1971,9 +2012,8 @@ class RendererPreview(
         val targetH = canvas.height.takeIf { it > 0 } ?: height
         if (image == null) { g.color = canvas.background; g.fillRect(0, 0, targetW, targetH) }
         else g.drawImage(image, 0, 0, targetW, targetH, null)
-        val pointer = brushCursor
         val layer = inputPreviewLayer(latestLayerPanel)
-        if (!timelinePlaybackActive && pointer != null && layer != null &&
+        if (!timelinePlaybackActive && cursorVisible && layer != null &&
             studioTool.strokeTool != null && targetW > 0 && targetH > 0 && image != null) {
             val radius = previewScreenBrushRadius(
                 brushRadius, targetW, targetH, image.width, image.height,
@@ -1985,9 +2025,9 @@ class RendererPreview(
             val g2 = g.create() as Graphics2D
             try {
                 g2.color = Color(0, 0, 0, 190)
-                g2.draw(Ellipse2D.Double(pointer.first - r - 1.0, pointer.second - r - 1.0, 2.0 * (r + 1.0), 2.0 * (r + 1.0)))
+                g2.draw(Ellipse2D.Double(cursorX - r - 1.0, cursorY - r - 1.0, 2.0 * (r + 1.0), 2.0 * (r + 1.0)))
                 g2.color = Color(255, 255, 255, 230)
-                g2.draw(Ellipse2D.Double(pointer.first - r, pointer.second - r, 2.0 * r, 2.0 * r))
+                g2.draw(Ellipse2D.Double(cursorX - r, cursorY - r, 2.0 * r, 2.0 * r))
             } finally { g2.dispose() }
         }
         if (message.isNotEmpty()) { g.color = awtColor("ForegroundNormal"); g.drawString(message, 12, 24) }

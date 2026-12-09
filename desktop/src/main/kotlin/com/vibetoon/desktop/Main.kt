@@ -580,8 +580,44 @@ fun main(args: Array<String>) {
         var smoothingAmount by remember { mutableStateOf(0.65f) }
         // Движок штриха: интерполяция между сэмплами пера и Taper на входе/выходе мазка.
         var strokeInterpolation by remember { mutableStateOf(StrokeInterpolation.OFF) }
-        var taperEnabled by remember { mutableStateOf(true) }
-        var taperLength by remember { mutableStateOf(18f) }
+        // Taper одним объектом: конструктор кистей правит вход и выход независимо.
+        var taperSpec by remember {
+            mutableStateOf(StrokeTaper(enabled = true, entryLength = 18f, exitLength = 18f))
+        }
+        var brushHardness by remember { mutableStateOf(0.6f) }
+        // Конструктор кистей: пресет с историей правок, библиотека на диске и QR-обмен.
+        var brushLabOpen by remember { mutableStateOf(false) }
+        var labRevision by remember { mutableStateOf(0) }
+        var labPresets by remember { mutableStateOf(listOf<BrushPreset>()) }
+        var labStatus by remember { mutableStateOf<String?>(null) }
+        var labQr by remember { mutableStateOf<QrMatrix?>(null) }
+        var labQrText by remember { mutableStateOf("") }
+        val brushStore = remember { BrushPresetStore(BrushPresetStore.defaultDirectory()) }
+        val brushLab = remember {
+            BrushLabState(
+                BrushPreset(
+                    name = "Ink pen",
+                    diameter = 16f,
+                    opacity = 1f,
+                    hardness = 0.6f,
+                    stabilizer = false,
+                    stabilizerStrength = 0.65f,
+                    interpolation = StrokeInterpolation.OFF,
+                    taper = StrokeTaper(enabled = true, entryLength = 18f, exitLength = 18f),
+                ),
+            )
+        }
+        // Правка панели применяется к движку штриха сразу: предпросмотр и холст не расходятся.
+        val applyPreset: (BrushPreset) -> Unit = { preset ->
+            brushDiameter = preset.diameter.coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
+            strokeOpacity = preset.opacity.coerceIn(BrushPreset.MIN_OPACITY, 1f)
+            brushHardness = preset.hardness
+            stabilizerEnabled = preset.stabilizer
+            smoothingAmount = preset.stabilizerStrength
+            strokeInterpolation = preset.interpolation
+            taperSpec = preset.taper
+            if (preset.tool.isPainting) studioTool = preset.tool
+        }
         var camera by remember { mutableStateOf(CameraState(1f, 0f, 0f, 0f, false, false)) }
         var onionSkin by remember { mutableStateOf(true) }
         // Расширенная калька: кадры до/после, непрозрачность, затухание и тинты (превью-оверлей).
@@ -881,6 +917,7 @@ fun main(args: Array<String>) {
                 preview?.setPaintStyle(color, strokeOpacity, alphaLock)
             }
             LaunchedEffect(brushDiameter) { preview?.setBrushDiameter(brushDiameter) }
+            LaunchedEffect(brushHardness) { preview?.setBrushHardness(brushHardness) }
             // Onion skin is a display overlay of the neighbouring frames; toggling it never edits pixels.
             LaunchedEffect(onionSkin, onionSettings) {
                 // Включённость хранится отдельным тумблером/меню, остальные параметры — в onionSettings.
@@ -891,17 +928,11 @@ fun main(args: Array<String>) {
             LaunchedEffect(stabilizerEnabled, smoothingAmount) {
                 preview?.setStabilizer(stabilizerEnabled, smoothingAmount)
             }
-            LaunchedEffect(strokeInterpolation, taperEnabled, taperLength) {
+            LaunchedEffect(strokeInterpolation, taperSpec) {
                 // Смоук-режимы сверяют пиксели кадра: движок штриха там остаётся нейтральным.
                 if (smoke || triangle) return@LaunchedEffect
                 preview?.setStrokeInterpolation(strokeInterpolation)
-                preview?.setStrokeTaper(
-                    StrokeTaper(
-                        enabled = taperEnabled,
-                        entryLength = taperLength,
-                        exitLength = taperLength,
-                    ),
-                )
+                preview?.setStrokeTaper(taperSpec)
             }
             LaunchedEffect(preview, showStart) {
                 val p = preview
@@ -1188,8 +1219,148 @@ fun main(args: Array<String>) {
                                     onStabilizer = { stabilizerEnabled = it },
                                     onSmoothing = { smoothingAmount = it },
                                     onTextFocus = { textEditing = it },
+                                    onOpenBrushLab = { brushLabOpen = !brushLabOpen },
                                 )
                                 StudioVHairline()
+                                if (brushLabOpen) {
+                                    BrushLabPanel(
+                                        preset = remember(labRevision) { brushLab.current },
+                                        enabled = interactiveReady,
+                                        canUndo = brushLab.canUndo,
+                                        canRedo = brushLab.canRedo,
+                                        presets = labPresets,
+                                        status = labStatus,
+                                        qr = labQr,
+                                        qrText = labQrText,
+                                        onUndo = {
+                                            if (brushLab.undo()) {
+                                                labRevision++
+                                                applyPreset(brushLab.current)
+                                            }
+                                        },
+                                        onRedo = {
+                                            if (brushLab.redo()) {
+                                                labRevision++
+                                                applyPreset(brushLab.current)
+                                            }
+                                        },
+                                        onClose = { brushLabOpen = false },
+                                        onEdit = { transform ->
+                                            if (brushLab.edit(transform)) {
+                                                labRevision++
+                                                applyPreset(brushLab.current)
+                                            }
+                                        },
+                                        onPickPreset = { preset ->
+                                            if (brushLab.replace(preset)) {
+                                                labRevision++
+                                                applyPreset(preset)
+                                                labStatus = "Пресет \"${preset.name}\" применён"
+                                            }
+                                        },
+                                        onSavePreset = {
+                                            val current = brushLab.current
+                                            when (val saved = brushStore.save(current)) {
+                                                is BrushPresetResult.Ok -> {
+                                                    labPresets = brushStore.list()
+                                                    labStatus = "Сохранено: ${current.name}"
+                                                }
+                                                is BrushPresetResult.Error -> labStatus = saved.message
+                                            }
+                                        },
+                                        onDeletePreset = {
+                                            val current = brushLab.current
+                                            brushStore.delete(current)
+                                            labPresets = brushStore.list()
+                                            labStatus = "Удалено из библиотеки: ${current.name}"
+                                        },
+                                        onExport = {
+                                            val current = brushLab.current
+                                            val chooser = JFileChooser().apply {
+                                                dialogTitle = "Экспорт пресета кисти"
+                                                fileFilter = FileNameExtensionFilter("Пресет кисти (*.vtbrush)", "vtbrush")
+                                                selectedFile = java.io.File(BrushPresetFormat.fileNameFor(current))
+                                            }
+                                            if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
+                                                val target = chooser.selectedFile.toPath()
+                                                labStatus = when (val written = brushStore.export(current, target)) {
+                                                    is BrushPresetResult.Ok -> "Экспортировано: ${target.fileName}"
+                                                    is BrushPresetResult.Error -> written.message
+                                                }
+                                            }
+                                        },
+                                        onImport = {
+                                            val chooser = JFileChooser().apply {
+                                                dialogTitle = "Импорт пресета кисти"
+                                                fileFilter = FileNameExtensionFilter("Пресет кисти (*.vtbrush)", "vtbrush")
+                                            }
+                                            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                                                when (val imported = brushStore.import(chooser.selectedFile.toPath())) {
+                                                    is BrushPresetResult.Ok -> {
+                                                        labPresets = brushStore.list()
+                                                        brushLab.replace(imported.preset)
+                                                        labRevision++
+                                                        applyPreset(imported.preset)
+                                                        labStatus = "Импортировано: ${imported.preset.name}"
+                                                    }
+                                                    is BrushPresetResult.Error -> labStatus = imported.message
+                                                }
+                                            }
+                                        },
+                                        onShowQr = {
+                                            labQr = when (val encoded = BrushPresetCodec.encodeQr(brushLab.current)) {
+                                                is QrEncodeResult.Ok -> encoded.matrix
+                                                is QrEncodeResult.Error -> {
+                                                    labStatus = encoded.message
+                                                    null
+                                                }
+                                            }
+                                            if (labQr != null) labQrText = BrushPresetCodec.encodeCompact(brushLab.current)
+                                        },
+                                        onSaveQrPng = {
+                                            val chooser = JFileChooser().apply {
+                                                dialogTitle = "Сохранить QR пресета"
+                                                fileFilter = FileNameExtensionFilter("PNG (*.png)", "png")
+                                                selectedFile = java.io.File("brush-qr.png")
+                                            }
+                                            if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
+                                                val target = chooser.selectedFile.toPath()
+                                                labStatus = QrPng.writePresetQr(brushLab.current, target)
+                                                    ?: "QR сохранён: ${target.fileName}"
+                                            }
+                                        },
+                                        onImportQr = {
+                                            val chooser = JFileChooser().apply {
+                                                dialogTitle = "Импорт пресета из QR (PNG)"
+                                                fileFilter = FileNameExtensionFilter("PNG (*.png)", "png")
+                                            }
+                                            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                                                when (val imported = QrPng.readPreset(chooser.selectedFile.toPath())) {
+                                                    is BrushPresetResult.Ok -> {
+                                                        brushLab.replace(imported.preset)
+                                                        labRevision++
+                                                        applyPreset(imported.preset)
+                                                        labStatus = "Из QR: ${imported.preset.name}"
+                                                    }
+                                                    is BrushPresetResult.Error -> labStatus = imported.message
+                                                }
+                                            }
+                                        },
+                                        onImportQrText = {
+                                            when (val imported = BrushPresetCodec.decodeCompact(labQrText)) {
+                                                is BrushPresetResult.Ok -> {
+                                                    brushLab.replace(imported.preset)
+                                                    labRevision++
+                                                    applyPreset(imported.preset)
+                                                    labStatus = "Из строки QR: ${imported.preset.name}"
+                                                }
+                                                is BrushPresetResult.Error -> labStatus = imported.message
+                                            }
+                                        },
+                                        onQrText = { labQrText = it },
+                                    )
+                                    StudioVHairline()
+                                }
                                 Column(Modifier.weight(1f).fillMaxHeight()) {
                                     Row(
                                         Modifier.fillMaxWidth().height(28.dp).background(StudioPalette.Surface)
@@ -1281,10 +1452,17 @@ fun main(args: Array<String>) {
                                             )
                                             StudioSliderBar(
                                                 "Taper",
-                                                if (taperEnabled) "${taperLength.toInt()} px" else "off",
-                                                if (taperEnabled) (taperLength / 64f).coerceIn(0f, 1f) else 0f,
-                                                interactiveReady && taperEnabled,
-                                                { taperLength = (it * 64f).coerceIn(0f, 64f) },
+                                                if (taperSpec.enabled) "${taperSpec.entryLength.toInt()} px" else "off",
+                                                if (taperSpec.enabled) {
+                                                    (taperSpec.entryLength / 64f).coerceIn(0f, 1f)
+                                                } else {
+                                                    0f
+                                                },
+                                                interactiveReady && taperSpec.enabled,
+                                                {
+                                                    val length = (it * 64f).coerceIn(0f, 64f)
+                                                    taperSpec = taperSpec.copy(entryLength = length, exitLength = length)
+                                                },
                                             )
                                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 // Off / Soft / Strong: достройка дуг между событиями пера.
@@ -1295,8 +1473,11 @@ fun main(args: Array<String>) {
                                                 }
                                             }
                                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                StudioChip("Taper", taperEnabled, interactiveReady) {
-                                                    taperEnabled = !taperEnabled
+                                                StudioChip("Taper", taperSpec.enabled, interactiveReady) {
+                                                    taperSpec = taperSpec.copy(enabled = !taperSpec.enabled)
+                                                }
+                                                StudioChip("Brush Lab", brushLabOpen, interactiveReady) {
+                                                    brushLabOpen = !brushLabOpen
                                                 }
                                                 StudioChip("Stabilizer", stabilizerEnabled, interactiveReady) {
                                                     stabilizerEnabled = !stabilizerEnabled

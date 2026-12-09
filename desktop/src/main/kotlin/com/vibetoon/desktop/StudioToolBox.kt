@@ -460,6 +460,7 @@ internal fun StudioToolBox(
     onStabilizer: (Boolean) -> Unit,
     onSmoothing: (Float) -> Unit,
     onTextFocus: (Boolean) -> Unit = {},
+    onOpenBrushLab: () -> Unit = {},
 ) {
     // Keep one focus signal for the window's shortcut dispatcher. Initial callbacks from newly
     // composed, unfocused fields and disposal of an unfocused dock must not clear another input.
@@ -606,6 +607,8 @@ internal fun StudioToolBox(
                 Spacer(Modifier.width(6.dp))
                 StudioChip("Stabilizer", stabilizer, enabled) { onStabilizer(!stabilizer) }
             }
+            Spacer(Modifier.height(6.dp))
+            StudioChip("Brush Lab…", false, enabled) { onOpenBrushLab() }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(
