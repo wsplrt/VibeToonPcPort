@@ -1286,22 +1286,19 @@ bool RendererD3D11::paintDabBatch(int layerId, const DabInstance* dabs, int coun
     context_->DrawInstanced(4, static_cast<UINT>(count), 0, 0);
     std::fprintf(stderr, "dabBatch: drawn\n");
 
-    std::fprintf(stderr, "dabBatch: unbinding\n");
     ID3D11RenderTargetView* none[1] = {nullptr};
     context_->OMSetRenderTargets(1, none, nullptr);
     context_->IASetInputLayout(nullptr);
-    ID3D11Buffer* noVertexBuffer[1] = {nullptr};
-    context_->IASetVertexBuffers(0, 1, noVertexBuffer, nullptr, nullptr);
+    // Вершинный буфер не снимаем: все прочие проходы работают без input layout, а
+    // IASetVertexBuffers с нулевым stride на WARP роняет процесс. Следующий батч
+    // перепривяжет буфер сам.
     if (alphaSource) {
         ID3D11ShaderResourceView* noneSrv[1] = {nullptr};
         context_->PSSetShaderResources(0, 1, noneSrv);
     }
-    std::fprintf(stderr, "dabBatch: unbound\n");
-
     ++stats_.dabBatches;
     stats_.dabInstances += static_cast<uint64_t>(count);
     dirty_.markLayer(layerId, unionRect);
-    std::fprintf(stderr, "dabBatch: marked\n");
     return true;
 }
 
