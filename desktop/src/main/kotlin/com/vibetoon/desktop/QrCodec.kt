@@ -611,7 +611,9 @@ internal object QrImage {
         val moduleScale = scale.coerceIn(1, 32)
         val border = quietZone.coerceIn(0, 16)
         val side = (matrix.size + border * 2) * moduleScale
-        val pixels = IntArray(side * side) { DARK }
+        // Фон светлый: тёмные модули только дорисовываются. (Инициализация тёмным давала
+        // полностью чёрную картинку, и декодер не мог найти поисковый узор.)
+        val pixels = IntArray(side * side) { LIGHT }
         for (row in 0 until matrix.size) {
             for (col in 0 until matrix.size) {
                 if (!matrix.isDark(row, col)) continue
@@ -706,4 +708,5 @@ internal object QrImage {
     }
 
     private const val DARK = -0x1000000
+    private const val LIGHT = -0x1
 }
