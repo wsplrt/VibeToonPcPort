@@ -8,7 +8,9 @@
 // Desktop-only bounded segment sampling, with coordinates in layer pixels.
 // This helper owns no GL state; rejected input leaves the caller's output empty.
 namespace vt::desktopstroke {
-struct Sample { float x, y, pressure; };
+// radius — абсолютный радиус оттиска в пикселях слоя. Его присылает движок штриха:
+// на входе и выходе мазка Taper уже сузил радиус. Ноль означает «взять радиус отрезка».
+struct Sample { float x, y, pressure; float radius = 0.0f; };
 constexpr int kStride = 9;
 constexpr std::size_t kMaxDabs = 32768;
 
@@ -35,10 +37,16 @@ inline bool segment(const Sample& from, const Sample& to, float radius, int widt
     if (width <= 0 || height <= 0 || !std::isfinite(radius) || radius <= 0 || radius > 2048 ||
         !std::isfinite(from.x) || !std::isfinite(from.y) || !std::isfinite(to.x) || !std::isfinite(to.y) ||
         !std::isfinite(from.pressure) || !std::isfinite(to.pressure) || from.pressure < 0 || from.pressure > 1 ||
+        !std::isfinite(from.radius) || !std::isfinite(to.radius) || from.radius < 0 || to.radius < 0 ||
+        from.radius > 2048 || to.radius > 2048 ||
         to.pressure < 0 || to.pressure > 1 || std::abs(from.x) > 1000000 || std::abs(from.y) > 1000000 ||
         std::abs(to.x) > 1000000 || std::abs(to.y) > 1000000) return false;
+    // Радиус берётся из сэмпла (Taper), иначе — общий радиус отрезка.
+    const float fromRadius = from.radius > 0.f ? from.radius : radius;
+    const float toRadius = to.radius > 0.f ? to.radius : radius;
+    const float widest = std::max(fromRadius, toRadius);
     const double dx = double(to.x) - from.x, dy = double(to.y) - from.y;
-    const double margin = double(radius) + 2;
+    const double margin = double(widest) + 2;
     double enter = 0, exit = 1;
     auto clip = [&](double p, double q) {
         if (p == 0) return q >= 0;
@@ -53,7 +61,7 @@ inline bool segment(const Sample& from, const Sample& to, float radius, int widt
     // A stationary pressure update may add opacity, while an identical UP
     // must not add a duplicate dab. The initial DOWN is sent separately.
     if (length == 0 && from.pressure == to.pressure) return true;
-    const double spacing = std::max(0.5, double(radius) * 0.5);
+    const double spacing = std::max(0.5, double(widest) * 0.5);
     const double count = std::ceil(length * (exit - enter) / spacing);
     // Includes a clipped entry dab, and avoids narrowing before validation.
     if (!std::isfinite(count) || count > double(kMaxDabs - 1)) return false;
@@ -64,7 +72,10 @@ inline bool segment(const Sample& from, const Sample& to, float radius, int widt
     out.reserve(n * kStride);
     for (std::size_t i = start; i <= steps; ++i) {
         const double t = enter + (exit - enter) * (double(i) / steps);
-        out.insert(out.end(), {float(from.x + dx * t), float(from.y + dy * t), radius,
+        // Taper: радиус оттиска линейно переходит между сэмплами и никогда не уходит в ноль,
+        // иначе на входе/выходе мазка появлялся бы разрыв.
+        out.insert(out.end(), {float(from.x + dx * t), float(from.y + dy * t),
+            std::max(0.35f, float(fromRadius + (toRadius - fromRadius) * t)),
             float(from.pressure + (to.pressure - from.pressure) * t), 0, 0, 0, 0, 0});
     }
     return true;

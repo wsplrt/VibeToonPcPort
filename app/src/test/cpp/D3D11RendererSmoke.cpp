@@ -434,6 +434,98 @@ int main() {
         check(multi[thirdDab + 3] > 200, "batch: third instance painted");
     }
 
+    // Кэш композита в аккумуляторах холста: мазок пересобирает только затронутую область,
+    // а пиксели вне неё берутся из композита прошлого кадра; смена сцены — полная пересборка.
+    {
+        renderer->clearLayers();
+        renderer->clearOnion();
+        renderer->setOnionParams(vt::d3d11::OnionLayer{}, vt::d3d11::OnionLayer{});
+        const int cw = 64, ch = 48;
+        check(renderer->resize(cw, ch, error), "cache: resize");
+        renderer->setCanvas(cw, ch);
+        renderer->setCamera(vt::core::CameraState{});       // зум 1: холст ровно в вьюпорте
+        renderer->setBackground(0.0f, 0.0f, 0.0f, 1.0f);   // фон не влияет: бумага непрозрачна
+        std::vector<uint8_t> white(static_cast<size_t>(cw) * ch * 4, 255);      // непрозрачная бумага
+        std::vector<uint8_t> blank(static_cast<size_t>(cw) * ch * 4, 0);        // пустой активный слой
+        check(renderer->uploadLayer(31, cw, ch, white.data(), static_cast<size_t>(cw) * 4, error), "cache: paper");
+        check(renderer->uploadLayer(32, cw, ch, blank.data(), static_cast<size_t>(cw) * 4, error), "cache: empty layer");
+
+        SceneItem paper;
+        paper.layerId = 31;
+        paper.width = static_cast<float>(cw);
+        paper.height = static_cast<float>(ch);
+        SceneItem active;
+        active.layerId = 32;
+        active.width = static_cast<float>(cw);
+        active.height = static_cast<float>(ch);
+        renderer->setScene({paper, active});
+        // Первый кадр после смены сцены заведомо полный: дальше проверяем именно частичную пересборку.
+        check(renderer->render(true, error), std::string("cache: first frame: " + error).c_str());
+        check(!renderer->stats().lastRedrawPartial, "cache: first frame is a full redraw");
+        check(nearColor(renderer->pixelAt(50, 40), 255, 255, 255, 4), "cache: paper visible");
+
+        check(renderer->paintDab(32, 20.0f, 20.0f, 4.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, false, false, error),
+              "cache: dab on the active layer");
+        const uint64_t partialBefore = renderer->stats().partialRedraws;
+        check(renderer->render(false, error), std::string("cache: dab frame: " + error).c_str());
+        check(renderer->stats().partialRedraws == partialBefore + 1, "cache: dab uses a partial redraw");
+        check(renderer->stats().lastRedrawPartial, "cache: dab frame is partial");
+        std::printf("cache diag: partial=%d area=%d full=%llu partial_count=%llu\n",
+                    renderer->stats().lastRedrawPartial ? 1 : 0, renderer->stats().lastRegionArea,
+                    static_cast<unsigned long long>(renderer->stats().fullRedraws),
+                    static_cast<unsigned long long>(renderer->stats().partialRedraws));
+        check(renderer->stats().lastRegionArea > 0 && renderer->stats().lastRegionArea < cw * ch,
+              "cache: partial region is smaller than the canvas");
+        check(nearColor(renderer->pixelAt(20, 20), 0, 0, 255, 48), "cache: dab is composited");
+        check(nearColor(renderer->pixelAt(52, 42), 255, 255, 255, 4),
+              "cache: pixels outside the region keep the previous composite");
+
+        // Смена сцены (скрыли активный слой) — структура изменилась, кадр полный.
+        renderer->setScene({paper});
+        const uint64_t fullBefore = renderer->stats().fullRedraws;
+        check(renderer->render(false, error), std::string("cache: scene change: " + error).c_str());
+        check(renderer->stats().fullRedraws == fullBefore + 1, "cache: scene change is a full redraw");
+        check(nearColor(renderer->pixelAt(20, 20), 255, 255, 255, 4), "cache: hidden layer leaves the composite");
+    }
+
+    // Слой со смещением: грязный прямоугольник DirtyTracker живёт в координатах СЛОЯ,
+    // поэтому область пересборки обязана переноситься в координаты холста — иначе мазок
+    // пересоберёт пустое место, а кадр не изменится (это ловил psdComposeSmoke).
+    {
+        renderer->clearLayers();
+        const int cw = 64, ch = 48;
+        renderer->setCanvas(cw, ch);
+        renderer->setCamera(vt::core::CameraState{});
+        const std::vector<uint8_t> paper(cw * ch * 4, 255);
+        const int lw = 24, lh = 18;
+        const std::vector<uint8_t> blankLayer(static_cast<size_t>(lw) * lh * 4, 0);
+        check(renderer->uploadLayer(41, cw, ch, paper.data(), static_cast<size_t>(cw) * 4, error), "offset: paper");
+        check(renderer->uploadLayer(42, lw, lh, blankLayer.data(), static_cast<size_t>(lw) * 4, error),
+              "offset: small layer");
+
+        SceneItem paperItem;
+        paperItem.layerId = 41;
+        paperItem.width = static_cast<float>(cw);
+        paperItem.height = static_cast<float>(ch);
+        SceneItem offsetLayer;   // не "small": в Windows это макрос (char)
+        offsetLayer.layerId = 42;
+        offsetLayer.x = 20.0f;
+        offsetLayer.y = 14.0f;
+        offsetLayer.width = static_cast<float>(lw);
+        offsetLayer.height = static_cast<float>(lh);
+        renderer->setScene({paperItem, offsetLayer});
+        check(renderer->render(true, error), std::string("offset: full frame: " + error).c_str());
+
+        check(renderer->paintDab(42, 12.0f, 9.0f, 4.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, false, false, error),
+              "offset: dab in layer coordinates");
+        const uint64_t partialBefore = renderer->stats().partialRedraws;
+        check(renderer->render(false, error), std::string("offset: dab frame: " + error).c_str());
+        check(renderer->stats().partialRedraws == partialBefore + 1, "offset: dab uses a partial redraw");
+        // Центр слоя (12,9) при смещении (20,14) — это пиксель холста (32,23).
+        check(nearColor(renderer->pixelAt(32, 23), 0, 0, 255, 48), "offset: dab lands at the layer offset");
+        check(nearColor(renderer->pixelAt(56, 44), 255, 255, 255, 4), "offset: outside the layer stays paper");
+    }
+
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

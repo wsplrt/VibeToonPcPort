@@ -12,7 +12,7 @@ package com.vibetoon.desktop
  * никаких блокирующих операций под ней нет.
  */
 internal class StrokeSampleQueue(private val capacity: Int = DEFAULT_CAPACITY) {
-    /** Поля одного сэмпла: x, y, давление, наклон по X, наклон по Y. */
+    /** Поля одного сэмпла: x, y, давление, наклон по X, наклон по Y, радиус оттиска. */
     private val fields = FloatArray(capacity * WIDTH)
     private val phases = ByteArray(capacity)
     private var head = 0
@@ -24,23 +24,31 @@ internal class StrokeSampleQueue(private val capacity: Int = DEFAULT_CAPACITY) {
     }
 
     /** Кладёт сэмпл в очередь. false — очередь переполнена, вызывающий решает, что делать. */
-    fun offer(phase: PenPhase, x: Float, y: Float, pressure: Float, tiltX: Float = 0f, tiltY: Float = 0f): Boolean =
-        synchronized(lock) {
-            if (count == capacity) return false
-            val index = (head + count) % capacity
-            val base = index * WIDTH
-            fields[base] = x
-            fields[base + 1] = y
-            fields[base + 2] = pressure
-            fields[base + 3] = tiltX
-            fields[base + 4] = tiltY
-            phases[index] = phase.wire.toByte()
-            count++
-            true
-        }
+    fun offer(
+        phase: PenPhase,
+        x: Float,
+        y: Float,
+        pressure: Float,
+        tiltX: Float = 0f,
+        tiltY: Float = 0f,
+        radius: Float = 0f,
+    ): Boolean = synchronized(lock) {
+        if (count == capacity) return false
+        val index = (head + count) % capacity
+        val base = index * WIDTH
+        fields[base] = x
+        fields[base + 1] = y
+        fields[base + 2] = pressure
+        fields[base + 3] = tiltX
+        fields[base + 4] = tiltY
+        fields[base + 5] = radius
+        phases[index] = phase.wire.toByte()
+        count++
+        true
+    }
 
     /**
-     * Забирает самый старый сэмпл в [out] (5 float) и возвращает проводную фазу,
+     * Забирает самый старый сэмпл в [out] (6 float) и возвращает проводную фазу,
      * либо -1, если очередь пуста.
      */
     fun poll(out: FloatArray): Int = synchronized(lock) {
@@ -65,7 +73,7 @@ internal class StrokeSampleQueue(private val capacity: Int = DEFAULT_CAPACITY) {
     val isEmpty: Boolean get() = synchronized(lock) { count == 0 }
 
     companion object {
-        const val WIDTH = 5
+        const val WIDTH = 6
         /** 4096 сэмплов — это ~4 секунды стилуса на 1000 Гц без единой аллокации. */
         const val DEFAULT_CAPACITY = 4096
     }
@@ -78,19 +86,21 @@ internal class StrokeSampleQueue(private val capacity: Int = DEFAULT_CAPACITY) {
  * пути нет ни копирования через коллекции, ни роста массивов.
  */
 internal class StrokeBatchBuffer(val capacity: Int = DEFAULT_CAPACITY) {
-    val data = FloatArray(capacity * 3)
+    /** Сэмпл пачки: x, y, давление, абсолютный радиус оттиска (Taper уже применён). */
+    val data = FloatArray(capacity * STRIDE)
     var count = 0
         private set
 
     val isEmpty: Boolean get() = count == 0
     val isFull: Boolean get() = count >= capacity
 
-    fun add(x: Float, y: Float, pressure: Float) {
+    fun add(x: Float, y: Float, pressure: Float, radius: Float = 0f) {
         if (isFull) return
-        val base = count * 3
+        val base = count * STRIDE
         data[base] = x
         data[base + 1] = y
         data[base + 2] = pressure
+        data[base + 3] = radius
         count++
     }
 
@@ -99,6 +109,9 @@ internal class StrokeBatchBuffer(val capacity: Int = DEFAULT_CAPACITY) {
     }
 
     companion object {
+        /** x, y, давление, радиус. */
+        const val STRIDE = 4
+
         /** 1024 сэмпла на вызов: JNI-переход окупается, а буфер остаётся маленьким. */
         const val DEFAULT_CAPACITY = 1024
     }

@@ -65,7 +65,26 @@ public:
     Rect takeLayer(int layerId);
 
     bool frameDirty() const { return frameDirty_; }
-    void clearFrame() { frameDirty_ = false; }
+    // Полная пересборка кадра: изменилась структура сцены, фон, камера или калька.
+    bool frameFull() const { return frameFull_; }
+    // Объединение прямоугольников изменённых слоёв В КООРДИНАТАХ СЛОЯ (смещение слоя на
+    // холсте знает только рендерер). Область холста для пересборки считает
+    // RendererD3D11::sceneDirtyRegion() — см. markLayer.
+    Rect frameRegion() const { return frameRegion_; }
+    // Слой менялся ПОСЛЕ последнего собранного кадра. Флаг слоя (layerDirty) живёт до
+    // takeLayer — он нужен Undo-патчу штриха, поэтому для пересборки кадра используется
+    // отдельная отметка времени, снимаемая clearFrame().
+    bool layerDirtySinceFrame(int layerId) const;
+    // Прямоугольник слоя, накопленный ТОЛЬКО за текущий (ещё не собранный) кадр.
+    // layerRect() хранит историю до takeLayer — она включает прошлые кадры и потому
+    // для области пересборки не годится.
+    Rect layerRectSinceFrame(int layerId) const;
+    void clearFrame() {
+        frameDirty_ = false;
+        frameFull_ = false;
+        frameRegion_ = Rect{};
+        frameEpoch_ = epoch_;
+    }
 
     // Поколение содержимого: растёт при любом изменении, используется как
     // признак «кадр надо пересобрать» без сравнения пикселей.
@@ -74,8 +93,12 @@ public:
 private:
     std::unordered_map<int, Rect> layers_;
     std::unordered_map<int, uint64_t> layerEpoch_;
+    std::unordered_map<int, Rect> layerSinceFrame_;
     bool frameDirty_ = true;
+    bool frameFull_ = true;
+    Rect frameRegion_{};
     uint64_t epoch_ = 1;
+    uint64_t frameEpoch_ = 0;   // поколение последнего собранного кадра
 };
 
 // ------------------------------------------------------------------ группы

@@ -141,6 +141,59 @@ int main() {
     tracker.clearFrame();
     assert(!tracker.frameDirty());
 
+    // Частичный кадр: markLayer объединяет области в frameRegion, полный кадр сбрасывает его.
+    DirtyTracker partial;
+    partial.clearFrame();   // clear() намеренно требует полного кадра
+    assert(!partial.frameFull() && partial.frameRegion().empty());
+    partial.markLayer(4, Rect{8, 8, 24, 20});
+    partial.markLayer(5, Rect{30, 2, 40, 12});
+    assert(!partial.frameFull());
+    assert(partial.frameRegion().x0 == 8 && partial.frameRegion().y0 == 2);
+    assert(partial.frameRegion().x1 == 40 && partial.frameRegion().y1 == 20);
+    partial.clearFrame();
+    assert(partial.frameRegion().empty() && !partial.frameFull());
+    // Структурное изменение (порядок слоёв, камера, фон) — всегда полный кадр.
+    partial.markFrame();
+    assert(partial.frameFull());
+    partial.markLayer(4, Rect{1, 1, 2, 2});
+    assert(partial.frameFull());
+    partial.clearFrame();
+    assert(!partial.frameFull() && partial.frameRegion().empty());
+    // clear() — сброс слоёв с обязательной полной пересборкой кадра.
+    partial.clear();
+    assert(partial.frameFull() && partial.frameRegion().empty());
+
+    // «Менялся с прошлого кадра»: флаг слоя (layerDirty) переживает рендер ради Undo-патча,
+    // а отметка для пересборки кадра снимается clearFrame().
+    DirtyTracker since;
+    since.clearFrame();
+    assert(!since.layerDirtySinceFrame(9));
+    since.markLayer(9, Rect{4, 4, 12, 12});
+    assert(since.layerDirtySinceFrame(9) && since.layerDirty(9));
+    since.clearFrame();                 // кадр собран
+    assert(since.layerDirty(9));        // прямоугольник для патча остался
+    assert(!since.layerDirtySinceFrame(9));   // пересобирать кадр заново не нужно
+    since.markLayer(9, Rect{20, 20, 24, 24});
+    assert(since.layerDirtySinceFrame(9));
+    // Прямоугольник кадра не тащит историю: после полного upload и мазка — только мазок.
+    const Rect sinceRect = since.layerRectSinceFrame(9);
+    assert(sinceRect.x0 == 20 && sinceRect.y0 == 20 && sinceRect.x1 == 24 && sinceRect.y1 == 24);
+    assert(since.layerRect(9).x0 == 4);          // история для патча не потеряна
+    assert(since.layerRectSinceFrame(10).empty());
+    since.markLayer(9, Rect{0, 0, 8, 8});        // вторая правка в том же кадре объединяется
+    const Rect mergedSince = since.layerRectSinceFrame(9);
+    assert(mergedSince.x0 == 0 && mergedSince.y0 == 0 && mergedSince.x1 == 24 && mergedSince.y1 == 24);
+    since.clearFrame();                          // кадр собран — прямоугольник кадра пуст
+    assert(since.layerRectSinceFrame(9).empty());
+    since.markLayer(9, Rect{30, 30, 33, 33});    // новый кадр начинает накопление заново
+    const Rect freshSince = since.layerRectSinceFrame(9);
+    assert(freshSince.x0 == 30 && freshSince.x1 == 33);
+    since.takeLayer(9);                       // Undo-патч забрал прямоугольник
+    assert(!since.layerDirty(9));
+    assert(since.layerDirtySinceFrame(9));    // но кадр ещё не пересобран
+    since.clearFrame();
+    assert(!since.layerDirtySinceFrame(9));
+
     // Пустая зона не помечает слой: экономия на кадрах без изменений.
     DirtyTracker untouched;
     untouched.markLayer(3, Rect{});

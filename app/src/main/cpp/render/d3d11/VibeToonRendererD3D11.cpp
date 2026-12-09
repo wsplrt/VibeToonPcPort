@@ -502,6 +502,9 @@ bool RendererD3D11::createDevice(bool allowWarp, std::string& error) {
         }
     }
     if (adapterName_.empty()) adapterName_ = warp_ ? "WARP" : "D3D11 device";
+    // Контекст D3D11.1 (если доступен) даёт ClearView — очистку только области пересборки.
+    context1_.Reset();
+    context_.As(&context1_);
     return true;
 }
 
@@ -658,12 +661,16 @@ bool RendererD3D11::createQuad(std::string& error) {
 // ------------------------------------------------------------------ ресурсы
 bool RendererD3D11::ensureCanvasTargets(std::string& error) {
     if (canvasWidth_ <= 0 || canvasHeight_ <= 0) return true;
+    // Новые текстуры не содержат прошлого композита: первый кадр после них — полный.
+    if (!canvasReady_ || !canvasA_ || !canvasB_) canvasValid_ = false;
     if (canvasReady_ && canvasA_ && canvasB_) {
         D3D11_TEXTURE2D_DESC existing{};
         canvasA_->GetDesc(&existing);
         if (static_cast<int>(existing.Width) == canvasWidth_ && static_cast<int>(existing.Height) == canvasHeight_) {
             return true;
         }
+        // Размер холста изменился: старый композит недействителен.
+        canvasValid_ = false;
     }
 
     auto makeTarget = [&](ComPtr<ID3D11Texture2D>& texture, ComPtr<ID3D11RenderTargetView>& rtv,
@@ -1351,22 +1358,34 @@ bool RendererD3D11::drawComposite(const Accumulator& acc, const CompositeDraw& d
 
     // Проход ограничен прямоугольником элемента и bbox аккумулятора: на холсте это
     // прежний per-layer проход, в группе — только её область, а не весь холст.
+    // Для холста дополнительно действует область пересборки кадра: вне неё пиксели
+    // накопителя уже верны, перерисовывать их не нужно. Буферы групп рисуются целиком,
+    // потому что в них локальные координаты и своя база.
+    // limit — прямоугольник аккумулятора и НАЧАЛО его системы координат (в неё переводятся
+    // вьюпорт и копия базы), pass — то, что реально перерисовывается в этом кадре.
     const vt::core::Rect limit = acc.rect;
-    const float left = std::max(static_cast<float>(limit.x0), std::floor(draw.quad[0]));
-    const float top = std::max(static_cast<float>(limit.y0), std::floor(draw.quad[1]));
-    const float right = std::min(static_cast<float>(limit.x1), std::ceil(draw.quad[0] + draw.quad[2]));
-    const float bottom = std::min(static_cast<float>(limit.y1), std::ceil(draw.quad[1] + draw.quad[3]));
+    vt::core::Rect pass = limit;
+    if (compositeClipActive_ && acc.texture == canvasA_.Get()) {
+        pass = vt::core::intersect(pass, compositeClip_);
+        if (pass.empty()) return true;
+    }
+    const float left = std::max(static_cast<float>(pass.x0), std::floor(draw.quad[0]));
+    const float top = std::max(static_cast<float>(pass.y0), std::floor(draw.quad[1]));
+    const float right = std::min(static_cast<float>(pass.x1), std::ceil(draw.quad[0] + draw.quad[2]));
+    const float bottom = std::min(static_cast<float>(pass.y1), std::ceil(draw.quad[1] + draw.quad[3]));
     if (!(right > left) || !(bottom > top)) return true;   // элемент вне области
 
     // Вершинный шейдер строит треугольник по вьюпорту, поэтому координаты вьюпорта —
     // пиксели текущего буфера (на холсте это те же пиксели, в группе — локальные).
-    D3D11_VIEWPORT pass{};
-    pass.TopLeftX = left - static_cast<float>(limit.x0);
-    pass.TopLeftY = top - static_cast<float>(limit.y0);
-    pass.Width = right - left;
-    pass.Height = bottom - top;
-    pass.MaxDepth = 1.0f;
-    context_->RSSetViewports(1, &pass);
+    D3D11_VIEWPORT viewport{};
+    // Вьюпорт — в координатах текстуры аккумулятора, поэтому смещение считается
+    // от начала limit, а не от обрезанного прямоугольника перерисовки.
+    viewport.TopLeftX = left - static_cast<float>(limit.x0);
+    viewport.TopLeftY = top - static_cast<float>(limit.y0);
+    viewport.Width = right - left;
+    viewport.Height = bottom - top;
+    viewport.MaxDepth = 1.0f;
+    context_->RSSetViewports(1, &viewport);
 
     // Копия накопленного в scratch только по прямоугольнику прохода: дальше шейдер
     // читает базу из неё, а пишет в аккумулятор, поэтому RTV и SRV не совпадают,
@@ -1593,6 +1612,33 @@ bool RendererD3D11::compositeRange(size_t& index, Accumulator& acc, size_t depth
     return true;
 }
 
+vt::core::Rect RendererD3D11::sceneDirtyRegion() {
+    vt::core::Rect region{};
+    for (const SceneItem& item : scene_) {
+        if (item.op != vt::core::SceneOp::Layer) continue;
+        if (!dirty_.layerDirtySinceFrame(item.layerId)) continue;
+        LayerRes* layer = nullptr;
+        if (!layerFor(item.layerId, &layer) || layer == nullptr) continue;
+        // Только правки текущего кадра: layerRect() помнит и прошлые кадры (upload слоя целиком),
+        // из-за чего область раздувалась до всего холста.
+        const vt::core::Rect local = dirty_.layerRectSinceFrame(item.layerId);
+        if (local.empty()) continue;
+        // Слой растягивается на элемент сцены: масштаб считается от размера текстуры.
+        const float sx = item.width > 0.0f && layer->width > 0
+                             ? item.width / static_cast<float>(layer->width)
+                             : 1.0f;
+        const float sy = item.height > 0.0f && layer->height > 0
+                             ? item.height / static_cast<float>(layer->height)
+                             : 1.0f;
+        const vt::core::Rect mapped{static_cast<int>(std::floor(item.x + local.x0 * sx)),
+                                    static_cast<int>(std::floor(item.y + local.y0 * sy)),
+                                    static_cast<int>(std::ceil(item.x + local.x1 * sx)),
+                                    static_cast<int>(std::ceil(item.y + local.y1 * sy))};
+        region = vt::core::unite(region, mapped);
+    }
+    return region;
+}
+
 bool RendererD3D11::render(bool force, std::string& error) {
     return render(force, pixels_, error);
 }
@@ -1612,10 +1658,43 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     if (!ensureFrameTarget(error)) return false;
     if (!ensureCanvasTargets(error)) return false;
 
-    // 1. Очистка обоих накопителей: A — цель первого слоя, B — база (калька или пусто).
+    // 1. Область пересборки. Аккумуляторы холста — это и есть кэш: они держат композит
+    // прошлого кадра, поэтому при мазке пересобирается только прямоугольник изменённого
+    // слоя, а слои ниже/выше переиспользуются как есть вне этой области. Полная
+    // пересборка — только когда изменилась структура сцены (setScene: порядок, видимость,
+    // прозрачность, режимы, клиппинг, группы), фон, камера, калька, размер холста или
+    // контекст устройства.
+    const bool structural = force || !canvasValid_ || dirty_.frameFull();
+    vt::core::Rect region;
+    if (structural || !context1_) {
+        region = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
+    } else {
+        region = vt::core::clipToCanvas(sceneDirtyRegion(), canvasWidth_, canvasHeight_);
+    }
+    if (region.empty()) {
+        // Изменения не попали на холст: кадр вьюпорта не меняется.
+        dirty_.clearFrame();
+        return false;
+    }
+
     const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    context_->ClearRenderTargetView(canvasARtv_.Get(), clear);
-    context_->ClearRenderTargetView(canvasBRtv_.Get(), clear);
+    const bool wholeCanvas =
+        region.x0 <= 0 && region.y0 <= 0 && region.x1 >= canvasWidth_ && region.y1 >= canvasHeight_;
+    if (wholeCanvas) {
+        context_->ClearRenderTargetView(canvasARtv_.Get(), clear);
+        context_->ClearRenderTargetView(canvasBRtv_.Get(), clear);
+        ++stats_.fullRedraws;
+    } else {
+        const D3D11_RECT clearRect{region.x0, region.y0, region.x1, region.y1};
+        context1_->ClearView(canvasARtv_.Get(), clear, &clearRect, 1);
+        context1_->ClearView(canvasBRtv_.Get(), clear, &clearRect, 1);
+        ++stats_.partialRedraws;
+    }
+    canvasValid_ = true;
+    stats_.lastRedrawPartial = !wholeCanvas;
+    stats_.lastRegionArea = region.width() * region.height();
+    compositeClip_ = region;
+    compositeClipActive_ = !wholeCanvas;
 
     ID3D11Buffer* cbs[1];
     ID3D11SamplerState* samplers[1] = {sampler_.Get()};
@@ -1639,6 +1718,19 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(onion.content[2] * scaleX));
         const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
         if (!(right > left) || !(bottom > top)) continue;
+
+        // Калька тоже подчиняется области пересборки: вне неё накопитель уже актуален.
+        float clipLeft = left;
+        float clipTop = top;
+        float clipRight = right;
+        float clipBottom = bottom;
+        if (compositeClipActive_) {
+            clipLeft = std::max(clipLeft, static_cast<float>(compositeClip_.x0));
+            clipTop = std::max(clipTop, static_cast<float>(compositeClip_.y0));
+            clipRight = std::min(clipRight, static_cast<float>(compositeClip_.x1));
+            clipBottom = std::min(clipBottom, static_cast<float>(compositeClip_.y1));
+        }
+        if (!(clipRight > clipLeft) || !(clipBottom > clipTop)) continue;
 
         D3D11_VIEWPORT onionViewport{};
         onionViewport.TopLeftX = left;
@@ -1728,6 +1820,9 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         // Защита от зависания на несбалансированном потоке (лишний EndGroup).
         if (sceneIndex == before) ++sceneIndex;
     }
+
+    compositeClipActive_ = false;
+    compositeClip_ = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
 
     // 4. Финальный проход: холст с камерой поверх фона -> кадр вьюпорта.
     ID3D11RenderTargetView* frameRtv[1] = {frameRtv_.Get()};

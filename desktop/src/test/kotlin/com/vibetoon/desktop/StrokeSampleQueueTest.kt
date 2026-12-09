@@ -61,18 +61,29 @@ class StrokeSampleQueueTest {
         assertEquals(-1, queue.poll(out))
     }
 
-    @Test fun batchBufferAccumulatesTriplesAndStopsAtCapacity() {
+    @Test fun batchBufferAccumulatesQuadsAndStopsAtCapacity() {
         val batch = StrokeBatchBuffer(capacity = 2)
         assertTrue(batch.isEmpty)
-        batch.add(1f, 2f, 0.1f)
-        batch.add(3f, 4f, 0.2f)
+        batch.add(1f, 2f, 0.1f, 5f)
+        batch.add(3f, 4f, 0.2f, 6f)
         assertTrue(batch.isFull)
-        batch.add(5f, 6f, 0.3f) // сверх ёмкости игнорируется, буфер не растёт
+        batch.add(5f, 6f, 0.3f, 7f) // сверх ёмкости игнорируется, буфер не растёт
         assertEquals(2, batch.count)
-        assertEquals(listOf(1f, 2f, 0.1f, 3f, 4f, 0.2f), batch.data.take(6))
+        assertEquals(listOf(1f, 2f, 0.1f, 5f, 3f, 4f, 0.2f, 6f), batch.data.take(8))
         batch.reset()
         assertTrue(batch.isEmpty)
         assertEquals(0, batch.count)
+    }
+
+    @Test fun queueCarriesTheTaperedRadius() {
+        val queue = StrokeSampleQueue(capacity = 2)
+        val out = FloatArray(StrokeSampleQueue.WIDTH)
+        assertTrue(queue.offer(PenPhase.MOVE, 3f, 4f, 0.5f, radius = 2.25f))
+        assertEquals(PenPhase.MOVE.wire, queue.poll(out))
+        assertEquals(3f, out[0])
+        assertEquals(4f, out[1])
+        assertEquals(0.5f, out[2])
+        assertEquals(2.25f, out[5])
     }
 
     @Test fun singleSampleQueueStillDrains() {
