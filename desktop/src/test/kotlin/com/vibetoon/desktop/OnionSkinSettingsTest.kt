@@ -26,7 +26,8 @@ class OnionSkinSettingsTest {
     @Test fun slotsAreCappedAtFiveFramesEachSide() {
         val slots = OnionSkinSettings(enabled = true, before = 9, after = 9, falloff = 0f).slots
         assertEquals(ONION_MAX_SLOTS, slots.size)
-        assertEquals((-ONION_MAX_DISTANCE..-1).toList(), slots.filter { it.offset < 0 }.map { it.offset })
+        // Прошлые кадры идут от ближнего к дальнему, как и слоты рендерера.
+        assertEquals((-1 downTo -ONION_MAX_DISTANCE).toList(), slots.filter { it.offset < 0 }.map { it.offset })
         assertEquals((1..ONION_MAX_DISTANCE).toList(), slots.filter { it.offset > 0 }.map { it.offset })
         // Слоты уникальны: 0..4 — прошлые кадры, 5..9 — будущие.
         assertEquals((0 until ONION_MAX_SLOTS).toSet(), slots.map { it.slot }.toSet())

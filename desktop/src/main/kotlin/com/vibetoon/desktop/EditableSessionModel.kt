@@ -1327,7 +1327,8 @@ internal class EditableSessionModel(
         for (move in RippleShift.orderedMoves(plan)) moveCel(layerId, move.from, move.to)
         // 3. Новая длительность, подрезка пустого хвоста, плейхед внутри таймлайна.
         frames[start].celLengths[layerId] = plan.newLength
-        val trimmed = trimTrailingEmptyFrames()
+        // Хвост режем только за пределами новой группы: иначе рост «съедался» бы сразу же.
+        val trimmed = trimTrailingEmptyFrames(keepThrough = start + plan.newLength)
         activeFrameIndex = activeFrameIndex.coerceIn(0, frames.lastIndex)
         clampCelLengths()
         invalidateAllCelThumbnails()
@@ -1359,8 +1360,8 @@ internal class EditableSessionModel(
      * Снимает пустые кадры в конце таймлайна: после укорочения группы дорожка не тащит за собой
      * пустые колонки, а общая длина пересчитывается. Кадр плейхеда и чужие рисунки не срезаются.
      */
-    private fun trimTrailingEmptyFrames(): Boolean {
-        val minimum = (activeFrameIndex + 1).coerceAtLeast(1)
+    private fun trimTrailingEmptyFrames(keepThrough: Int = 0): Boolean {
+        val minimum = maxOf(activeFrameIndex + 1, keepThrough, 1)
         var removed = false
         while (frames.size > minimum && frames.size > 1) {
             val last = frames.last()

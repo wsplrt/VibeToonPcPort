@@ -57,6 +57,8 @@ internal fun CurveEditorPanel(
 ) {
     var draft by remember(curve) { mutableStateOf(curve) }
     var selection by remember { mutableStateOf<Int?>(null) }
+    // Касательную тянем отдельно от ключа: ручка живёт правее точки на той же высоте.
+    var tangentFrame by remember { mutableStateOf<Int?>(null) }
     val frames = frameCount.coerceAtLeast(1)
     val lastFrame = (frames - 1).coerceAtLeast(1)
     Column(
@@ -108,27 +110,49 @@ internal fun CurveEditorPanel(
                         if (!enabled) return@pointerInput
                         detectDragGestures(
                             onDragStart = { position ->
-                                // Приоритет у ключа под курсором: его тащат по кадрам и значению.
-                                val hit = nearestKeyAt(
-                                    active, position.x, position.y,
-                                    size.width.toFloat(), size.height.toFloat(), frames, keyRadius,
-                                )
-                                selection = hit?.frame
+                                val width = size.width.toFloat()
+                                val height = size.height.toFloat()
+                                // Приоритет у касательной (только Custom), затем у ключа под курсором.
+                                val tangent = if (active.preset == CurvePreset.CUSTOM) {
+                                    tangentKeyAt(active, position.x, position.y, width, height, frames, keyRadius)
+                                } else {
+                                    null
+                                }
+                                val hit = nearestKeyAt(active, position.x, position.y, width, height, frames, keyRadius)
+                                tangentFrame = tangent?.frame
+                                selection = tangent?.frame ?: hit?.frame
                             },
                             onDrag = { change, _ ->
-                                val selected = selection ?: return@detectDragGestures
                                 val width = size.width.toFloat().coerceAtLeast(1f)
                                 val height = size.height.toFloat().coerceAtLeast(1f)
+                                val current = draft ?: return@detectDragGestures
+                                val tangent = tangentFrame
+                                if (tangent != null) {
+                                    // Тянем вертикальную ручку Безье: outTangent 0..1.
+                                    val key = current.keys.firstOrNull { it.frame == tangent }
+                                        ?: return@detectDragGestures
+                                    val keyX = width * key.frame.coerceIn(0, lastFrame) / lastFrame.toFloat()
+                                    val arm = (width / frames.toFloat()) * 1.6f
+                                    val value = ((change.position.x - keyX) / arm).coerceIn(0f, 1f)
+                                    draft = CurveMath.withKey(current, key.copy(outTangent = value))
+                                    return@detectDragGestures
+                                }
+                                val selected = selection ?: return@detectDragGestures
                                 val frame = ((change.position.x / width) * lastFrame).roundToInt().coerceIn(0, lastFrame)
                                 val value = (1f - change.position.y / height).coerceIn(0f, 1f)
-                                val current = draft ?: return@detectDragGestures
                                 val key = current.keys.firstOrNull { it.frame == selected } ?: return@detectDragGestures
                                 val moved = key.copy(frame = frame, value = value)
                                 draft = CurveMath.withKey(CurveMath.withoutKey(current, selected), moved)
                                 selection = frame
                             },
-                            onDragEnd = { onChange(draft) },
-                            onDragCancel = { onChange(draft) },
+                            onDragEnd = {
+                                tangentFrame = null
+                                onChange(draft)
+                            },
+                            onDragCancel = {
+                                tangentFrame = null
+                                onChange(draft)
+                            },
                         )
                     }
                     .pointerInput(active, frames, enabled) {
@@ -232,6 +256,34 @@ internal fun CurveEditorPanel(
             }
         }
     }
+}
+
+/** Ключ, чья касательная-ручка попала под курсор, или null. */
+private fun tangentKeyAt(
+    curve: AnimationCurve,
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float,
+    frames: Int,
+    radius: Float,
+): CurveKey? {
+    if (width <= 0f || height <= 0f) return null
+    val lastFrame = (frames - 1).coerceAtLeast(1)
+    val arm = (width / frames.toFloat()) * 1.6f
+    var best: CurveKey? = null
+    var bestDistance = Float.MAX_VALUE
+    for (key in curve.keys) {
+        val keyX = width * key.frame.coerceIn(0, lastFrame) / lastFrame.toFloat()
+        val keyY = height * (1f - key.value.coerceIn(0f, 1f))
+        val handleX = keyX + arm * key.outTangent.coerceIn(0f, 1f)
+        val distance = abs(handleX - x) + abs(keyY - y)
+        if (distance < bestDistance) {
+            bestDistance = distance
+            best = key
+        }
+    }
+    return if (bestDistance <= radius * 2f) best else null
 }
 
 /** Ключ под точкой (в пикселях графика) или null, если рядом ничего нет. */

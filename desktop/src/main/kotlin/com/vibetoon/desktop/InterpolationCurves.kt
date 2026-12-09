@@ -108,12 +108,14 @@ internal object CurveMath {
             CurvePreset.LINEAR -> clampT
             CurvePreset.EASE_IN, CurvePreset.EASE_OUT, CurvePreset.EASE_IN_OUT ->
                 bezierEase(clampT, p[0], p[1], p[2], p[3])
+            // Касательные ключей — вертикальные ручки Безье: outTangent тянет кривую вверх
+            // сразу после ключа, inTangent — подводит её к следующему ключу.
             CurvePreset.CUSTOM -> bezierEase(
                 clampT,
-                (0f + from.outTangent.coerceIn(0f, 1f) * 0.8f).coerceIn(0f, 1f),
-                0f,
-                (1f - to.inTangent.coerceIn(0f, 1f) * 0.8f).coerceIn(0f, 1f),
-                1f,
+                0.42f,
+                from.outTangent.coerceIn(0f, 1f),
+                0.58f,
+                1f - to.inTangent.coerceIn(0f, 1f),
             )
         }
     }

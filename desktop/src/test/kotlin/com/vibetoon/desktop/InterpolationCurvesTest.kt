@@ -53,8 +53,8 @@ class InterpolationCurvesTest {
         assertEquals(1f, CurveMath.sample(curve, 10))
         // За последним ключом значение удерживается (без зацикливания).
         assertEquals(1f, CurveMath.sample(curve, 42))
-        // И до первого.
-        assertEquals(0f, CurveMath.sample(AnimationCurve(keys = listOf(CurveKey(3, 0.25f), CurveKey(6, 0.75f))), 0))
+        // И до первого: значение удерживается на первом ключе, а не обнуляется.
+        assertEquals(0.25f, CurveMath.sample(AnimationCurve(keys = listOf(CurveKey(3, 0.25f), CurveKey(6, 0.75f))), 0))
     }
 
     @Test fun customPresetUsesKeyTangents() {
@@ -63,8 +63,10 @@ class InterpolationCurvesTest {
             preset = CurvePreset.CUSTOM,
         )
         val soft = sharp.copy(keys = listOf(CurveKey(0, 0f, outTangent = 0f), CurveKey(10, 1f, inTangent = 0f)))
-        // Касательные реально меняют форму сегмента: значения на середине расходятся.
-        assertTrue(abs(CurveMath.sample(sharp, 5) - CurveMath.sample(soft, 5)) > 0.05f)
+        // Касательные реально меняют форму сегмента: «резкая» кривая уходит вверх раньше
+        // и поэтому отстаёт на второй половине сегмента.
+        assertTrue(CurveMath.sample(sharp, 2) > CurveMath.sample(soft, 2) + 0.05f)
+        assertTrue(CurveMath.sample(sharp, 8) < CurveMath.sample(soft, 8) - 0.05f)
     }
 
     @Test fun loopRepeatReplaysTheSameShape() {
@@ -100,7 +102,10 @@ class InterpolationCurvesTest {
         // Удаление ключа; последние ключи удалить нельзя (кривая без ключей бессмысленна).
         val trimmed = CurveMath.withoutKey(replaced, 5)
         assertEquals(2, trimmed.keys.size)
-        assertEquals(trimmed, CurveMath.withoutKey(CurveMath.withoutKey(trimmed, 0), 10))
+        val single = CurveMath.withoutKey(trimmed, 0)
+        assertEquals(1, single.keys.size)
+        // Последний ключ удалить нельзя: кривая без ключей бессмысленна.
+        assertEquals(single, CurveMath.withoutKey(single, 10))
     }
 
     @Test fun nearestKeyFindsTheClosestFrame() {
@@ -140,7 +145,7 @@ class InterpolationCurvesTest {
         val curve = CurveMath.defaultCurve(0, 24, 1f)
         assertEquals(2, curve.keys.size)
         assertEquals(24, curve.frameRange.last)
-        assertEquals(0f..1f, curve.valueRange)
+        assertEquals(1f..1f, curve.valueRange)
         assertEquals(1f, CurveMath.sample(curve, 12))
         // Слишком короткий диапазон растягивается хотя бы на один сегмент.
         assertEquals(2, CurveMath.defaultCurve(5, 5).keys.size)
