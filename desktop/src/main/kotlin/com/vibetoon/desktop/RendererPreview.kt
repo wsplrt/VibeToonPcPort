@@ -16,8 +16,10 @@ import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.event.MouseWheelEvent
 import java.awt.image.BufferedImage
 import java.nio.ByteBuffer
 import java.nio.file.Path
@@ -28,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
+import kotlin.math.abs
 import kotlin.math.ceil
 
 /** Immutable brush colour state handed to the native paint pipeline for each stroke. */
@@ -76,6 +79,8 @@ class RendererPreview(
     @Volatile private var cameraFlipY = false
     @Volatile private var cameraDirty = false
     private var panAnchor: Pair<Int, Int>? = null
+    /** Space удерживается над холстом: ЛКМ временно панорамирует, как в Krita. */
+    private var spaceHeld = false
     private var panStartX = 0f
     private var panStartY = 0f
     internal var onColorPicked: ((Int) -> Unit)? = null // EDT only
@@ -191,20 +196,32 @@ class RendererPreview(
         addPropertyChangeListener("graphicsConfiguration") { cancelMouseStroke(); invalidateFrame() }
         canvas.isFocusable = true
         val mouse = object : MouseAdapter() {
+            /** Начало панорамирования: средняя кнопка, Space+ЛКМ и инструмент «рука». */
+            private fun beginPan(x: Int, y: Int) {
+                panAnchor = x to y
+                panStartX = cameraPanX
+                panStartY = cameraPanY
+                canvas.cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.MOVE_CURSOR)
+            }
+
             override fun mousePressed(e: MouseEvent) {
                 brushCursor = e.x to e.y
-                if (e.button != MouseEvent.BUTTON1 || closed || failed || recovering || operationLocked || !isInteractiveSession ||
+                if (closed || failed || recovering || operationLocked || !isInteractiveSession ||
                     timelinePlaybackActive || mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting) return
+                // Панорама как в Krita: средняя кнопка мыши или Space + ЛКМ. Содержимое слоёв
+                // не меняется — двигается только камера вьюпорта.
+                if (e.button == MouseEvent.BUTTON2 || (e.button == MouseEvent.BUTTON1 && spaceHeld)) {
+                    beginPan(e.x, e.y)
+                    return
+                }
+                if (e.button != MouseEvent.BUTTON1) return
                 when (studioTool) {
                     StudioTool.EYEDROPPER -> { pickColorAt(e.x, e.y); return }
-                    StudioTool.ZOOM -> { zoomBy(if (e.isAltDown || e.isShiftDown) 1f / 1.25f else 1.25f); return }
-                    StudioTool.HAND -> {
-                        panAnchor = e.x to e.y
-                        panStartX = cameraPanX
-                        panStartY = cameraPanY
-                        canvas.cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.MOVE_CURSOR)
+                    StudioTool.ZOOM -> {
+                        zoomAround(e.x, e.y, if (e.isAltDown || e.isShiftDown) 1f / 1.25f else 1.25f)
                         return
                     }
+                    StudioTool.HAND -> { beginPan(e.x, e.y); return }
                     else -> Unit
                 }
                 if (!activeLayerIsVisible) return
@@ -226,7 +243,7 @@ class RendererPreview(
             }
             override fun mouseDragged(e: MouseEvent) {
                 brushCursor = e.x to e.y
-                if (studioTool == StudioTool.HAND) {
+                if (panAnchor != null) {
                     val anchor = panAnchor ?: return
                     val image = frame ?: return
                     val compW = canvas.width.takeIf { it > 0 } ?: width
@@ -242,10 +259,23 @@ class RendererPreview(
                 lastPoint = point
                 if (queuedPenEvents >= 128) cancelMouseStroke() else queueInput(PenPhase.MOVE, point)
             }
+            override fun mouseWheelMoved(e: MouseWheelEvent) {
+                if (e.wheelRotation == 0 || closed || failed || recovering || !isInteractiveSession) return
+                // Вверх по колесу (rotation < 0) приближает; шаг 15 % за щелчок.
+                var factor = 1f
+                val steps = abs(e.wheelRotation)
+                repeat(steps) { factor *= if (e.wheelRotation < 0) 1.15f else 1f / 1.15f }
+                zoomAround(e.x, e.y, factor)
+            }
+
             override fun mouseReleased(e: MouseEvent) {
                 if (panAnchor != null) {
                     panAnchor = null
-                    canvas.cursor = java.awt.Cursor.getDefaultCursor()
+                    canvas.cursor = if (spaceHeld) {
+                        java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.MOVE_CURSOR)
+                    } else {
+                        java.awt.Cursor.getDefaultCursor()
+                    }
                     return
                 }
                 if (!mouseDown || activeKind != PointerKind.MOUSE || e.button != MouseEvent.BUTTON1) return
@@ -253,12 +283,43 @@ class RendererPreview(
                 queueInput(PenPhase.UP, pointForMouse(e) ?: lastPoint)
             }
         }
-        canvas.addMouseListener(mouse); canvas.addMouseMotionListener(mouse)
-        canvas.addFocusListener(object : FocusAdapter() { override fun focusLost(e: FocusEvent) = cancelMouseStroke() })
+        canvas.addMouseListener(mouse); canvas.addMouseMotionListener(mouse); canvas.addMouseWheelListener(mouse)
+        canvas.addFocusListener(object : FocusAdapter() {
+            override fun focusLost(e: FocusEvent) {
+                // Потеря фокуса не должна оставлять «залипшую» панораму по Space.
+                spaceHeld = false
+                cancelMouseStroke()
+            }
+        })
     }
+
+    /**
+     * Space над холстом включает временную панораму и не уходит в глобальный шорткат
+     * «Play/Pause». Вне холста Space работает как раньше.
+     */
+    private val spaceDispatcher = java.awt.KeyEventDispatcher { event -> handleSpaceKey(event) }
+
+    private fun handleSpaceKey(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.VK_SPACE) return false
+        if (event.isControlDown || event.isAltDown || event.isMetaDown) return false
+        if (event.id == KeyEvent.KEY_RELEASED) {
+            if (!spaceHeld) return false
+            spaceHeld = false
+            if (panAnchor == null) canvas.cursor = java.awt.Cursor.getDefaultCursor()
+            return true
+        }
+        if (event.id != KeyEvent.KEY_PRESSED) return false
+        if (closed || !isShowing || !pointerOverCanvas()) return false
+        spaceHeld = true
+        if (panAnchor == null) canvas.cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.MOVE_CURSOR)
+        return true
+    }
+
+    private fun pointerOverCanvas(): Boolean = runCatching { canvas.mousePosition != null }.getOrDefault(false)
 
     override fun addNotify() {
         super.addNotify()
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(spaceDispatcher)
         SwingUtilities.invokeLater { ensurePointerAdapterInstalled() }
     }
 
@@ -270,7 +331,12 @@ class RendererPreview(
         }
     }
 
-    override fun removeNotify() { cancelMouseStroke(); detachPointer(); super.removeNotify() }
+    override fun removeNotify() {
+        cancelMouseStroke()
+        detachPointer()
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(spaceDispatcher)
+        super.removeNotify()
+    }
 
     private fun detachPointer() {
         check(SwingUtilities.isEventDispatchThread())
@@ -561,6 +627,36 @@ class RendererPreview(
         check(SwingUtilities.isEventDispatchThread())
         if (!factor.isFinite() || factor <= 0f) return
         setCameraZoom(cameraZoom * factor)
+    }
+
+    /**
+     * Зум колесом с привязкой к курсору: точка холста под мышью остаётся на месте.
+     *
+     * Камера отображает точку кадра в экран как `экран = центр + zoom * смещение + pan`,
+     * а pan хранится в пикселях кадра (как и в перетаскивании). Чтобы удержать точку под
+     * курсором, pan пересчитывается как `p1 = p0 + (1 - f) * (s - центр - p0)`, где
+     * `f = новыйZoom / старыйZoom`.
+     */
+    internal fun zoomAround(screenX: Int, screenY: Int, factor: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!factor.isFinite() || factor <= 0f) return
+        val image = frame ?: return
+        val compW = canvas.width.takeIf { it > 0 } ?: width
+        val compH = canvas.height.takeIf { it > 0 } ?: height
+        if (compW <= 0 || compH <= 0) return
+        val oldZoom = cameraZoom
+        val nextZoom = clampZoom(oldZoom * factor)
+        // Курсор в пикселях кадра: именно в этих единицах живёт pan.
+        val sx = screenX.toDouble() * image.width / compW
+        val sy = screenY.toDouble() * image.height / compH
+        val anchored = ZoomAnchor.panAfterZoom(cameraPanX, cameraPanY, oldZoom, nextZoom, sx, sy, image.width, image.height)
+            ?: return
+        cameraZoom = nextZoom
+        cameraPanX = anchored.first.coerceIn(-1_000_000f, 1_000_000f)
+        cameraPanY = anchored.second.coerceIn(-1_000_000f, 1_000_000f)
+        cameraDirty = true
+        publishCamera()
+        invalidateFrame()
     }
 
     private fun setPan(panX: Float, panY: Float) {
