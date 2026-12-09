@@ -13,8 +13,9 @@
 namespace {
 
 // Флаги сцены те же, что у прежнего GL-рендерера (render/Renderer.h, render/MaskPolicy.h).
+// kFlagClipped/kFlagMaskSrc/Masked/MaskInvert = 1/4/8/16; на маркере группы живут
+// маски (vt::core::maskpolicy), на слое — клиппинг и собственная маска слоя.
 constexpr int kFlagClipped = 1;
-constexpr int kFlagMaskSrc = 4;
 constexpr int kFlagMasked = 8;
 constexpr int kFlagMaskInvert = 16;
 constexpr int kMaxLayerSide = 16384;   // предел текстуры D3D11 FL11_0
@@ -211,25 +212,67 @@ bool DesktopRenderHost::configureScene(int canvasWidth, int canvasHeight, const 
         generation_ = 0;
     }
 
-    // Плоская сцена: слои рисуются в порядке массива, маркеры групп пропускаются.
-    // Клиппинг считается отдельно (см. resolveClips): клиппированный слой берёт
-    // альфу ближайшего нижнего слоя без клиппинга.
-    std::vector<vt::d3d11::SceneItem> items;
-    std::vector<bool> clippedFlags;
-    items.reserve(static_cast<size_t>(itemCount));
-    clippedFlags.reserve(static_cast<size_t>(itemCount));
+    // Сцена: слои снизу вверх и маркеры групп (begin/end). Группа получает свой
+    // буфер, если у неё маска, прозрачность < 1 или режим наложения, отличный от
+    // Normal/Pass; обычные папки рисуются плоско и не тратят память.
+    constexpr int kMaxGroupDepth = 8;   // глубина вложенности: буфер на уровень
+    std::vector<vt::core::SceneOp> opStream;
+    opStream.reserve(static_cast<size_t>(itemCount));
+    int openGroups = 0;
+    bool balanced = true;
     for (int i = 0; i < itemCount; ++i) {
         const int op = ops[i * 4];
-        if (op != 0) continue;   // beginGroup/endGroup: композиция плоская, группы не рисуют
-        const int layerId = ops[i * 4 + 1];
+        vt::core::SceneOp code = vt::core::SceneOp::Layer;
+        if (op == 1) {
+            code = vt::core::SceneOp::BeginGroup;
+            ++openGroups;
+        } else if (op == 2) {
+            code = vt::core::SceneOp::EndGroup;
+            if (openGroups <= 0) {
+                balanced = false;
+            } else {
+                --openGroups;
+            }
+        } else if (op != 0) {
+            balanced = false;   // неизвестный код: сцена плоская
+        }
+        opStream.push_back(code);
+    }
+    if (openGroups != 0) balanced = false;
+    if (vt::core::maxGroupDepth(opStream) > kMaxGroupDepth) balanced = false;
+    // Несбалансированный поток групп не может быть отрисован корректно — падаем
+    // в плоскую композицию (изображение целиком, без буферов групп).
+    if (!balanced) opStream.assign(opStream.size(), vt::core::SceneOp::Layer);
+
+    std::vector<vt::d3d11::SceneItem> items;
+    std::vector<size_t> layerItems;   // индексы слоёв в items (для клиппинга)
+    std::vector<bool> clippedFlags;
+    items.reserve(opStream.size());
+    layerItems.reserve(opStream.size());
+    clippedFlags.reserve(opStream.size());
+    for (int i = 0; i < itemCount; ++i) {
+        const vt::core::SceneOp code = opStream[static_cast<size_t>(i)];
         const int blend = ops[i * 4 + 2];
         const int flags = ops[i * 4 + 3];
-        if ((flags & kFlagMaskSrc) != 0) continue;   // слой-маска не накладывается напрямую
+        if (code != vt::core::SceneOp::Layer) {
+            // Маркер группы: непрозрачность, режим и флаги маски — на нём.
+            vt::d3d11::SceneItem marker;
+            marker.op = code;
+            marker.layerId = -1;
+            marker.flags = flags;
+            marker.blend = vt::core::blendFromStudioCode(blend);
+            marker.opacity = std::clamp(params[i * 8 + 6], 0.0f, 1.0f);
+            items.push_back(marker);
+            continue;
+        }
+        const int layerId = ops[i * 4 + 1];
         const float w = params[i * 8];
         const float h = params[i * 8 + 3];
         if (!(w > 0.0f) || !(h > 0.0f)) continue;
         vt::d3d11::SceneItem item;
+        item.op = vt::core::SceneOp::Layer;
         item.layerId = layerId;
+        item.flags = flags;
         item.blend = vt::core::blendFromStudioCode(blend);
         item.opacity = std::clamp(params[i * 8 + 6], 0.0f, 1.0f);
         item.visible = item.opacity > 0.0f;
@@ -239,27 +282,31 @@ bool DesktopRenderHost::configureScene(int canvasWidth, int canvasHeight, const 
         item.y = params[i * 8 + 5];
         item.width = w;
         item.height = h;
+        layerItems.push_back(items.size());
         items.push_back(item);
+        // Слой-маска (kFlagMaskSrc) рисуется внутри своей группы: он и есть маска.
         clippedFlags.push_back((flags & kFlagClipped) != 0);
     }
 
     // Клиппинг: -1 — слой без клиппинга, иначе id и непрозрачность основания.
     // Слой с клиппингом без основания не рисуется (как в CPU-композиторе экспорта).
     const std::vector<vt::core::ClipRef> clips = vt::core::resolveClips(clippedFlags);
-    for (size_t i = 0; i < items.size() && i < clips.size(); ++i) {
+    for (size_t i = 0; i < layerItems.size() && i < clips.size(); ++i) {
+        vt::d3d11::SceneItem& item = items[layerItems[i]];
         if (!clips[i].clipped) continue;
-        const int base = clips[i].baseIndex;
-        if (base < 0 || static_cast<size_t>(base) >= items.size()) {
-            items[i].visible = false;
+        const int base = clips[i].baseIndex;   // индекс в списке слоёв
+        if (base < 0 || static_cast<size_t>(base) >= layerItems.size()) {
+            item.visible = false;
             continue;
         }
         // Скрытое или полностью прозрачное основание не рисует и клиппированный слой.
-        if (!items[static_cast<size_t>(base)].visible || items[static_cast<size_t>(base)].opacity <= 0.0f) {
-            items[i].visible = false;
+        const vt::d3d11::SceneItem& baseItem = items[layerItems[static_cast<size_t>(base)]];
+        if (!baseItem.visible || baseItem.opacity <= 0.0f) {
+            item.visible = false;
             continue;
         }
-        items[i].clipLayerId = items[static_cast<size_t>(base)].layerId;
-        items[i].clipOpacity = items[static_cast<size_t>(base)].opacity;
+        item.clipLayerId = baseItem.layerId;
+        item.clipOpacity = baseItem.opacity;
     }
     renderer_->setCanvas(canvasWidth, canvasHeight);
     renderer_->setScene(std::move(items));

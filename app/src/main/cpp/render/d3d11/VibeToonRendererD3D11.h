@@ -19,8 +19,11 @@
 
 namespace vt::d3d11 {
 
-// Один элемент сцены: слой холста. op: 0 — слой; группы (1/2) хост раскрывает сам.
+// Один элемент сцены: слой холста или маркер группы (begin/end).
 struct SceneItem {
+    // kLayer рисует слой, kBeginGroup/kEndGroup открывают и закрывают группу.
+    vt::core::SceneOp op = vt::core::SceneOp::Layer;
+    int flags = 0;   // флаги группы/слоя: vt::core::maskpolicy::*
     int layerId = -1;
     vt::core::Blend blend = vt::core::Blend::Normal;
     float opacity = 1.0f;
@@ -124,6 +127,8 @@ public:
         int compositedLayers = 0;
         int skippedLayers = 0;
         int onionLayers = 0;
+        int groupBuffers = 0;   // группы, нарисованные в собственный буфер
+        int flatGroups = 0;     // группы, нарисованные плоско (без буфера)
         uint64_t redraws = 0;
         uint64_t readbacks = 0;
     };
@@ -168,8 +173,63 @@ private:
     bool ensureScratch(int width, int height, std::string& error);
 
     bool layerFor(int layerId, LayerRes** out);
-    bool drawLayer(const LayerRes& layer, const SceneItem& item, ID3D11ShaderResourceView* base,
-                   ID3D11ShaderResourceView* clip, const SceneItem* clipItem, std::string& error);
+
+    // Аккумулятор композиции: единственная полная картинка (texture) и её
+    // scratch-копия. Проход копирует в scratch только свой прямоугольник и читает
+    // базу оттуда, поэтому RTV и SRV не совпадают, а заполнение не растёт:
+    // цена прохода — прямоугольник элемента, а не холст.
+    // rect — место буферов на холсте (весь холст или bbox группы).
+    struct Accumulator {
+        ID3D11Texture2D* texture = nullptr;
+        ID3D11RenderTargetView* rtv = nullptr;
+        ID3D11ShaderResourceView* srv = nullptr;
+        ID3D11Texture2D* scratch = nullptr;
+        ID3D11ShaderResourceView* scratchSrv = nullptr;
+        vt::core::Rect rect;
+    };
+
+    // Пара текстур одного уровня группы (bbox): пинг-понг внутри группы.
+    struct GroupSurface {
+        ComPtr<ID3D11Texture2D> texture[2];
+        ComPtr<ID3D11ShaderResourceView> srv[2];
+        ComPtr<ID3D11RenderTargetView> rtv[2];
+        int width = 0;
+        int height = 0;
+        bool ready = false;
+        size_t bytes = 0;
+    };
+
+    // Готовая маска группы (kMaskSrc) в ожидании группы под маской.
+    struct PendingMask {
+        ComPtr<ID3D11ShaderResourceView> srv;
+        float rect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        bool valid = false;
+        GroupSurface surface;   // владение буфером маски, пока она не израсходована
+    };
+
+    // Один проход композиции: текстура на прямоугольник холста с режимом, маской и клипом.
+    struct CompositeDraw {
+        ID3D11ShaderResourceView* texture = nullptr;
+        float quad[4] = {0.0f, 0.0f, 1.0f, 1.0f};   // x, y, w, h на холсте
+        float texSize[2] = {1.0f, 1.0f};
+        float opacity = 1.0f;
+        vt::core::Blend blend = vt::core::Blend::Normal;
+        bool useLayerMask = false;
+        bool invertLayerMask = false;
+        ID3D11ShaderResourceView* layerMask = nullptr;
+        ID3D11ShaderResourceView* clip = nullptr;   // альфа-маска (основание клипа или маска группы)
+        float clipRect[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        float clipOpacity = 1.0f;
+        bool clipInvert = false;
+    };
+
+    bool ensureGroupSurface(size_t depth, int width, int height, std::string& error);
+    bool drawComposite(const Accumulator& acc, const CompositeDraw& draw, std::string& error);
+    bool drawLayer(const Accumulator& acc, const LayerRes& layer, const SceneItem& item, ID3D11ShaderResourceView* clip,
+                   const SceneItem* clipItem, std::string& error);
+    // Рисует элементы [index..] до конца или до EndGroup (его не потребляет).
+    bool compositeRange(size_t& index, Accumulator& acc, size_t depth, std::vector<PendingMask>& masks,
+                        std::string& error);
     bool readback(std::vector<uint8_t>& out, std::string& error);
 
     ComPtr<ID3D11Device> device_;
@@ -216,6 +276,9 @@ private:
 
     std::unordered_map<int, LayerRes> layers_;
     std::vector<SceneItem> scene_;
+    std::vector<GroupSurface> groupSurfaces_;        // по глубине вложенности групп
+    std::vector<vt::core::GroupBounds> groupBounds_;  // bbox групп на текущий кадр
+    size_t groupBytesInUse_ = 0;                      // занятый бюджет буферов групп
     OnionRes onion_[2];
     vt::core::DirtyTracker dirty_;
     vt::core::CameraState camera_;

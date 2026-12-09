@@ -149,6 +149,51 @@ Rect DirtyTracker::takeLayer(int layerId) {
     return rect;
 }
 
+// --------------------------------------------------------------- группы
+std::vector<GroupBounds> groupBounds(const std::vector<SceneOp>& ops, const std::vector<Rect>& layerRects,
+                                     int canvasWidth, int canvasHeight) {
+    std::vector<GroupBounds> bounds(ops.size());
+    std::vector<size_t> stack;
+    auto addToOpen = [&](const Rect& r) {
+        if (r.empty()) return;
+        for (size_t index : stack) {
+            Rect& acc = bounds[index].rect;
+            acc = acc.empty() ? r : unite(acc, r);
+        }
+    };
+    for (size_t i = 0; i < ops.size(); ++i) {
+        if (ops[i] == SceneOp::BeginGroup) {
+            stack.push_back(i);
+            bounds[i].beginIndex = static_cast<int>(i);
+        } else if (ops[i] == SceneOp::EndGroup) {
+            if (stack.empty()) continue;   // лишний end: игнорируем
+            const size_t begin = stack.back();
+            stack.pop_back();
+            Rect& rect = bounds[begin].rect;
+            rect = clipToCanvas(rect, canvasWidth, canvasHeight);
+            bounds[begin].valid = !rect.empty();
+            if (!stack.empty()) addToOpen(rect);
+        } else {
+            addToOpen(i < layerRects.size() ? layerRects[i] : Rect{});
+        }
+    }
+    return bounds;
+}
+
+int maxGroupDepth(const std::vector<SceneOp>& ops) {
+    int depth = 0;
+    int maxDepth = 0;
+    for (const SceneOp op : ops) {
+        if (op == SceneOp::BeginGroup) {
+            ++depth;
+            if (depth > maxDepth) maxDepth = depth;
+        } else if (op == SceneOp::EndGroup && depth > 0) {
+            --depth;
+        }
+    }
+    return maxDepth;
+}
+
 // ------------------------------------------------------------- клиппинг
 std::vector<ClipRef> resolveClips(const std::vector<bool>& clipped) {
     std::vector<ClipRef> refs(clipped.size());

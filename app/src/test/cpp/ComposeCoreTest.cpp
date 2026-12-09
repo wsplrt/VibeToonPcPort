@@ -45,6 +45,52 @@ int main() {
     assert(fullCanvas(1024, 768).x1 == 1024 && fullCanvas(1024, 768).y1 == 768);
     assert(fullCanvas(0, 0).empty());
 
+    // Группы: bbox считается по потомкам и обрезается холстом.
+    {
+        const std::vector<SceneOp> ops = {SceneOp::Layer, SceneOp::BeginGroup, SceneOp::Layer, SceneOp::BeginGroup,
+                                          SceneOp::Layer, SceneOp::EndGroup, SceneOp::EndGroup, SceneOp::Layer};
+        const std::vector<Rect> rects = {Rect{0, 0, 10, 10}, Rect{}, Rect{20, 0, 30, 12}, Rect{}, Rect{-50, -50, 5, 5},
+                                         Rect{}, Rect{}, Rect{40, 20, 60, 40}};
+        const std::vector<GroupBounds> bounds = groupBounds(ops, rects, 64, 48);
+        assert(bounds.size() == ops.size());
+        // Внешняя группа: слой 20..30 и вложенная группа (-50..5 обрезана до 0).
+        assert(bounds[1].valid && bounds[1].beginIndex == 1);
+        assert(bounds[1].rect.x0 == 0 && bounds[1].rect.y0 == 0);
+        assert(bounds[1].rect.x1 == 30 && bounds[1].rect.y1 == 12);
+        // Вложенная группа: только её собственный слой.
+        assert(bounds[3].valid);
+        assert(bounds[3].rect.x0 == 0 && bounds[3].rect.y0 == 0);
+        assert(bounds[3].rect.x1 == 5 && bounds[3].rect.y1 == 5);
+        // Группа без потомков невалидна и не рисуется.
+        const std::vector<GroupBounds> empty = groupBounds({SceneOp::BeginGroup, SceneOp::EndGroup}, {}, 64, 48);
+        assert(!empty[0].valid);
+        // Несбалансированный поток: незакрытая группа невалидна, лишний end игнорируется.
+        const std::vector<GroupBounds> broken = groupBounds({SceneOp::BeginGroup, SceneOp::Layer}, {Rect{0, 0, 4, 4}}, 64, 48);
+        assert(!broken[0].valid);
+        assert(groupBounds({SceneOp::EndGroup}, {}, 64, 48).empty() == false);
+
+        assert(maxGroupDepth({}) == 0);
+        assert(maxGroupDepth({SceneOp::Layer}) == 0);
+        assert(maxGroupDepth(ops) == 2);
+        assert(maxGroupDepth({SceneOp::EndGroup, SceneOp::BeginGroup}) == 1);
+    }
+
+    // Маски групп: изоляция, наложение и инверсия.
+    {
+        assert(maskpolicy::isolated(maskpolicy::kMasked, true, 1.0f));
+        assert(maskpolicy::isolated(maskpolicy::kMaskSrc, true, 1.0f));
+        assert(!maskpolicy::isolated(0, true, 1.0f));
+        assert(maskpolicy::isolated(0, false, 1.0f));          // не Normal/Pass
+        assert(maskpolicy::isolated(0, true, 0.5f));           // прозрачность
+        assert(!maskpolicy::composites(maskpolicy::kMaskSrc));
+        assert(maskpolicy::composites(maskpolicy::kMasked));
+        assert(!maskpolicy::inverted(maskpolicy::kMasked));
+        assert(maskpolicy::inverted(maskpolicy::kMasked | maskpolicy::kMaskInvert));
+        assert(!maskpolicy::inverted(maskpolicy::kMaskInvert));   // инверсия только у группы под маской
+        assert(near(maskpolicy::coverage(maskpolicy::kMasked, 0.25f), 0.25f));
+        assert(near(maskpolicy::coverage(maskpolicy::kMasked | maskpolicy::kMaskInvert, 0.25f), 0.75f));
+    }
+
     // Клиппинг слоёв: непрерывная группа клиппированных слоёв делит одно основание,
     // а слой с клиппингом без основания не получает базы вовсе.
     {
