@@ -1,0 +1,93 @@
+name: VibeToon Windows build
+
+on:
+  push:
+    branches:
+      - main
+      - "arena/**"
+      - "feat/**"
+  pull_request:
+  workflow_dispatch:
+
+env:
+  BUILD_DIR: build
+  DIST_NAME: VibeToon-windows-x64
+
+jobs:
+  windows:
+    name: Windows x64 (C++20 + OpenGL + Dear ImGui)
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (CMake + Ninja + MSVC)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S . -B $env:BUILD_DIR -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DVIBETOON_BUILD_TESTS=ON
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --build $env:BUILD_DIR --config Release --parallel
+
+      - name: Run core tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem -Path $env:BUILD_DIR -Filter vibetoon_tests.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "vibetoon_tests.exe не найден" }
+          & $exe.FullName
+          if ($LASTEXITCODE -ne 0) { throw "тесты ядра провалились" }
+
+      - name: Package portable archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem -Path $env:BUILD_DIR -Filter VibeToon.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "VibeToon.exe не найден" }
+          $binDir = $exe.Directory.FullName
+          Write-Host "exe: $($exe.FullName) ($($exe.Length) байт)"
+
+          $stage = Join-Path $env:RUNNER_TEMP $env:DIST_NAME
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item $exe.FullName $stage
+          Copy-Item (Join-Path $binDir 'resources') $stage -Recurse -Force
+          $root = $env:GITHUB_WORKSPACE
+          Copy-Item (Join-Path $root 'vibetoon-branding\vibetoon.ico') $stage
+          Copy-Item (Join-Path $root 'LICENSE') $stage
+          Copy-Item (Join-Path $root 'THIRD_PARTY_NOTICES.md') $stage
+          Copy-Item (Join-Path $root 'README.md') $stage
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE "$env:DIST_NAME.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
+
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          $size = (Get-Item $zip).Length
+          "SHA256=$hash" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "SIZE=$size" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          Write-Host "архив: $zip ($size байт), sha256 $hash"
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibeToon-windows-x64
+          path: VibeToon-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Verify branding assets are present
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($f in @('vibetoon-branding/vibetoon.ico', 'resources/vibetoon-icon-256.png', 'resources/vibetoon-icon-64.png')) {
+            if (-not (Test-Path $f)) { throw "нет обязательного ассета: $f" }
+          }
+          Write-Host "ассеты брендинга на месте"

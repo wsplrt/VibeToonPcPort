@@ -1,0 +1,11 @@
+# Бинарные ассеты брендинга храним как есть.
+*.ico binary
+*.png binary
+*.zip binary
+
+# Исходники и скрипты — LF в репозитории, CRLF на Windows-чекауте.
+
+*.hpp text eol=lf
+*.h text eol=lf
+*.cpp text
+*.ps1 text eol=crlf

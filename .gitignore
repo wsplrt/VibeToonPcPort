@@ -1,2 +1,21 @@
-# CMake smoke build output
-/angle-smoke/out/
+
+# --- VibeToon CMake build ---
+/build/
+/build-*/
+build/
+out/
+dist/
+
+# CMake user files
+CMakeUserPresets.json
+
+# Runtime artifacts
+*.zip
+*.exe
+*.pdb
+*.ilk
+*.obj
+
+# Python tooling
+__pycache__/
+/legacy/

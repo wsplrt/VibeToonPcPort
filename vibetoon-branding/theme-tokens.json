@@ -1,0 +1,33 @@
+{
+  "name": "VibeToon Graphite Blue",
+  "colors": {
+    "background_canvas": "#14171B",
+    "background_window": "#1A1E23",
+    "background_panel": "#20252B",
+    "background_panel_alt": "#262C33",
+    "background_dock": "#1E2329",
+    "background_input": "#171B20",
+    "border": "#333B45",
+    "border_strong": "#3F4956",
+    "accent": "#4C7FB0",
+    "accent_hover": "#5E93C6",
+    "accent_active": "#3E6A94",
+    "accent_dim": "#2C4E6E",
+    "text": "#DCE2E8",
+    "text_dim": "#93A0AE",
+    "text_disabled": "#6B7581",
+    "checker_light": "#2A3037",
+    "checker_dark": "#232930",
+    "onion_prev": "#B45A5A",
+    "onion_next": "#5AB47A",
+    "success": "#5FA97A",
+    "warning": "#C89B4A",
+    "danger": "#B45A5A"
+  },
+  "metrics": {
+    "rounding": 5,
+    "rounding_small": 4,
+    "frame_border": 3,
+    "border_thickness": 1
+  }
+}
