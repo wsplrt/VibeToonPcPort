@@ -50,6 +50,9 @@ public:
     // Координаты приходят в пикселях слоя; путь WM_POINTER и синтетические события общий.
     bool penEvent(int phase, int pointerId, int pointerType, int tool, float x, float y, float pressure,
                   float tiltX, float tiltY, float radius, std::string& error);
+    // Продолжение активного штриха пачкой сэмплов (x, y, давление): один JNI-вызов и один
+    // instanced draw call на всю пачку. Состояние DOWN/UP остаётся у penEvent.
+    bool penMoveBatch(const float* xyp, int count, std::string& error);
     int replaceLayerChecked(int id, int width, int height, const unsigned char* rgba, std::string& error);
     int64_t textureGeneration() const { return generation_; }
     int64_t layerGeneration(int layerId) const;
@@ -88,6 +91,9 @@ private:
     bool captureStrokeBefore(std::string& error);
     bool commitStrokePatch(int phase, std::string& error);
     bool blitRect(int layerId, int x, int y, int w, int h, const unsigned char* rgba, std::string& error);
+    bool appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error);
+    bool flushStrokeDabs(std::string& error);
+    bool strokeSampleDabs(const vt::desktopstroke::Sample& sample, float radius, std::string& error);
 
     std::unique_ptr<vt::d3d11::RendererD3D11> renderer_;
     std::thread::id owner_;
@@ -116,6 +122,12 @@ private:
     float paintR_ = 0.9f, paintG_ = 0.2f, paintB_ = 0.2f, paintOpacity_ = 1.0f;
     bool paintAlphaLock_ = false;
     vt::desktopstroke::Sample previousStrokeSample_{};
+    // Переиспользуемые буферы штриха: ни одна пачка не аллоцирует память на шаг указателя.
+    std::vector<vt::d3d11::RendererD3D11::DabInstance> strokeDabs_;
+    std::vector<float> strokeSegmentDabs_;
+    float strokeRadius_ = 12.0f;
+    float strokeTiltX_ = 0.0f;
+    float strokeTiltY_ = 0.0f;
     std::vector<uint8_t> strokeBefore_;
     std::vector<uint8_t> pendingPatch_;
 
