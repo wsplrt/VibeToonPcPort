@@ -65,7 +65,16 @@ public:
     Rect takeLayer(int layerId);
 
     bool frameDirty() const { return frameDirty_; }
-    void clearFrame() { frameDirty_ = false; }
+    // Полная пересборка кадра: изменилась структура сцены, фон, камера или калька.
+    bool frameFull() const { return frameFull_; }
+    // Объединение прямоугольников слоёв, изменённых с прошлого кадра: только эта область
+    // холста должна быть пересобрана (мазок перерисовывает активный слой, а не стек).
+    Rect frameRegion() const { return frameRegion_; }
+    void clearFrame() {
+        frameDirty_ = false;
+        frameFull_ = false;
+        frameRegion_ = Rect{};
+    }
 
     // Поколение содержимого: растёт при любом изменении, используется как
     // признак «кадр надо пересобрать» без сравнения пикселей.
@@ -75,6 +84,8 @@ private:
     std::unordered_map<int, Rect> layers_;
     std::unordered_map<int, uint64_t> layerEpoch_;
     bool frameDirty_ = true;
+    bool frameFull_ = true;
+    Rect frameRegion_{};
     uint64_t epoch_ = 1;
 };
 

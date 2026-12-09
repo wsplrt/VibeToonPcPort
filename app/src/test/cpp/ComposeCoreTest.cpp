@@ -141,6 +141,28 @@ int main() {
     tracker.clearFrame();
     assert(!tracker.frameDirty());
 
+    // Частичный кадр: markLayer объединяет области в frameRegion, полный кадр сбрасывает его.
+    DirtyTracker partial;
+    partial.clearFrame();   // clear() намеренно требует полного кадра
+    assert(!partial.frameFull() && partial.frameRegion().empty());
+    partial.markLayer(4, Rect{8, 8, 24, 20});
+    partial.markLayer(5, Rect{30, 2, 40, 12});
+    assert(!partial.frameFull());
+    assert(partial.frameRegion().x0 == 8 && partial.frameRegion().y0 == 2);
+    assert(partial.frameRegion().x1 == 40 && partial.frameRegion().y1 == 20);
+    partial.clearFrame();
+    assert(partial.frameRegion().empty() && !partial.frameFull());
+    // Структурное изменение (порядок слоёв, камера, фон) — всегда полный кадр.
+    partial.markFrame();
+    assert(partial.frameFull());
+    partial.markLayer(4, Rect{1, 1, 2, 2});
+    assert(partial.frameFull());
+    partial.clearFrame();
+    assert(!partial.frameFull() && partial.frameRegion().empty());
+    // clear() — сброс слоёв с обязательной полной пересборкой кадра.
+    partial.clear();
+    assert(partial.frameFull() && partial.frameRegion().empty());
+
     // Пустая зона не помечает слой: экономия на кадрах без изменений.
     DirtyTracker untouched;
     untouched.markLayer(3, Rect{});

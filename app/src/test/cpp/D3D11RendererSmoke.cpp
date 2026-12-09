@@ -434,6 +434,55 @@ int main() {
         check(multi[thirdDab + 3] > 200, "batch: third instance painted");
     }
 
+    // Кэш композита в аккумуляторах холста: мазок пересобирает только затронутую область,
+    // а пиксели вне неё берутся из композита прошлого кадра; смена сцены — полная пересборка.
+    {
+        renderer->clearLayers();
+        renderer->clearOnion();
+        renderer->setOnionParams(vt::d3d11::OnionLayer{}, vt::d3d11::OnionLayer{});
+        const int cw = 64, ch = 48;
+        check(renderer->resize(cw, ch, error), "cache: resize");
+        renderer->setCanvas(cw, ch);
+        renderer->setCamera(vt::core::CameraState{});       // зум 1: холст ровно в вьюпорте
+        renderer->setBackground(0.0f, 0.0f, 0.0f, 1.0f);   // фон не влияет: бумага непрозрачна
+        std::vector<uint8_t> white(static_cast<size_t>(cw) * ch * 4, 255);      // непрозрачная бумага
+        std::vector<uint8_t> blank(static_cast<size_t>(cw) * ch * 4, 0);        // пустой активный слой
+        check(renderer->uploadLayer(31, cw, ch, white.data(), static_cast<size_t>(cw) * 4, error), "cache: paper");
+        check(renderer->uploadLayer(32, cw, ch, blank.data(), static_cast<size_t>(cw) * 4, error), "cache: empty layer");
+
+        SceneItem paper;
+        paper.layerId = 31;
+        paper.width = static_cast<float>(cw);
+        paper.height = static_cast<float>(ch);
+        SceneItem active;
+        active.layerId = 32;
+        active.width = static_cast<float>(cw);
+        active.height = static_cast<float>(ch);
+        renderer->setScene({paper, active});
+        check(renderer->render(false, error), std::string("cache: first frame: " + error).c_str());
+        check(!renderer->stats().lastRedrawPartial, "cache: first frame is a full redraw");
+        check(nearColor(renderer->pixelAt(50, 40), 255, 255, 255, 4), "cache: paper visible");
+
+        check(renderer->paintDab(32, 20.0f, 20.0f, 4.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, false, false, error),
+              "cache: dab on the active layer");
+        const uint64_t partialBefore = renderer->stats().partialRedraws;
+        check(renderer->render(false, error), std::string("cache: dab frame: " + error).c_str());
+        check(renderer->stats().partialRedraws == partialBefore + 1, "cache: dab uses a partial redraw");
+        check(renderer->stats().lastRedrawPartial, "cache: dab frame is partial");
+        check(renderer->stats().lastRegionArea > 0 && renderer->stats().lastRegionArea < cw * ch,
+              "cache: partial region is smaller than the canvas");
+        check(nearColor(renderer->pixelAt(20, 20), 0, 0, 255, 48), "cache: dab is composited");
+        check(nearColor(renderer->pixelAt(52, 42), 255, 255, 255, 4),
+              "cache: pixels outside the region keep the previous composite");
+
+        // Смена сцены (скрыли активный слой) — структура изменилась, кадр полный.
+        renderer->setScene({paper});
+        const uint64_t fullBefore = renderer->stats().fullRedraws;
+        check(renderer->render(false, error), std::string("cache: scene change: " + error).c_str());
+        check(renderer->stats().fullRedraws == fullBefore + 1, "cache: scene change is a full redraw");
+        check(nearColor(renderer->pixelAt(20, 20), 255, 255, 255, 4), "cache: hidden layer leaves the composite");
+    }
+
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

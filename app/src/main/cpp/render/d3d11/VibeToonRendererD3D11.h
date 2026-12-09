@@ -179,6 +179,11 @@ public:
         uint64_t presents = 0;
         uint64_t dabBatches = 0;
         uint64_t dabInstances = 0;
+        // Инкрементальная пересборка холста: сколько кадров было полными, сколько — по области.
+        uint64_t fullRedraws = 0;
+        uint64_t partialRedraws = 0;
+        int lastRegionArea = 0;        // пиксели пересобранной области последнего кадра
+        bool lastRedrawPartial = false;
     };
     const Stats& stats() const { return stats_; }
     void resetStats() { stats_ = Stats{}; }
@@ -287,6 +292,8 @@ private:
 
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
+    // D3D11.1: ClearView нужен для очистки только затронутой области холста.
+    ComPtr<ID3D11DeviceContext1> context1_;
     D3D_FEATURE_LEVEL featureLevel_ = D3D_FEATURE_LEVEL_11_0;
     bool warp_ = false;
     std::string adapterName_;
@@ -321,6 +328,11 @@ private:
     ComPtr<ID3D11RenderTargetView> canvasBRtv_;
     ComPtr<ID3D11ShaderResourceView> canvasBSrv_;
     bool canvasReady_ = false;
+    // Аккумуляторы холста держат композит прошлого кадра: вне области перерисовки
+    // пиксели не трогаются, поэтому мазок не пересобирает весь стек слоёв.
+    bool canvasValid_ = false;
+    vt::core::Rect compositeClip_{};        // область пересборки на текущий кадр
+    bool compositeClipActive_ = false;
 
     ComPtr<ID3D11Texture2D> frame_;
     ComPtr<ID3D11RenderTargetView> frameRtv_;

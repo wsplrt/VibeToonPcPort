@@ -116,6 +116,7 @@ void DirtyTracker::markLayer(int layerId, const Rect& dirty) {
     auto it = layers_.find(layerId);
     layers_[layerId] = (it == layers_.end()) ? dirty : unite(it->second, dirty);
     layerEpoch_[layerId] = ++epoch_;
+    frameRegion_ = frameDirty_ && !frameFull_ ? unite(frameRegion_, dirty) : dirty;
     frameDirty_ = true;
 }
 
@@ -126,11 +127,14 @@ void DirtyTracker::markLayerFull(int layerId, int width, int height) {
 void DirtyTracker::markFrame() {
     ++epoch_;
     frameDirty_ = true;
+    frameFull_ = true;
 }
 
 void DirtyTracker::clear() {
     layers_.clear();
     frameDirty_ = false;
+    frameFull_ = true;
+    frameRegion_ = Rect{};
     ++epoch_;
 }
 
