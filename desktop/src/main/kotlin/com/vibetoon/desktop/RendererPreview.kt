@@ -71,6 +71,9 @@ class RendererPreview(
     private val stabilizer = StrokeStabilizer() // EDT only
     @Volatile private var stabilizerEnabled = false
     @Volatile private var stabilizerStrength = 0.65f
+    // Интерполяция Soft/Strong/Off и Taper живут на EDT рядом со стабилизатором:
+    // точки уже сглажены и сужены до того, как попадут в очередь рендера.
+    private val strokeEngine = StrokeEngine() // EDT only
     @Volatile private var cameraZoom = 1f
     @Volatile private var cameraPanX = 0f
     @Volatile private var cameraPanY = 0f
@@ -156,7 +159,8 @@ class RendererPreview(
     private val inputQueue = StrokeSampleQueue()
     private val inputSample = FloatArray(StrokeSampleQueue.WIDTH)
     private val moveBatch = StrokeBatchBuffer()
-    private val moveBuffer: ByteBuffer = ByteBuffer.allocateDirect(StrokeBatchBuffer.DEFAULT_CAPACITY * 3 * 4)
+    private val moveBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(StrokeBatchBuffer.DEFAULT_CAPACITY * StrokeBatchBuffer.STRIDE * 4)
         .order(java.nio.ByteOrder.nativeOrder())
     private val moveFloats: java.nio.FloatBuffer = moveBuffer.asFloatBuffer()
     @Volatile private var drainScheduled = false
@@ -630,6 +634,18 @@ class RendererPreview(
             activeCanvasWidth to activeCanvasHeight
         } else null
 
+    /** Интерполяция между сэмплами пера: Off / Soft / Strong (эталон VibeToon_app). */
+    internal fun setStrokeInterpolation(mode: StrokeInterpolation) {
+        check(SwingUtilities.isEventDispatchThread())
+        strokeEngine.interpolation = mode
+    }
+
+    /** Taper: сужение мазка на входе и выходе. Применяется со следующего сэмпла. */
+    internal fun setStrokeTaper(taper: StrokeTaper) {
+        check(SwingUtilities.isEventDispatchThread())
+        strokeEngine.taper = taper
+    }
+
     /** Forward-only stroke stabilizer; committed stamps are never altered retroactively. */
     internal fun setStabilizer(enabled: Boolean, strength: Float) {
         check(SwingUtilities.isEventDispatchThread())
@@ -638,11 +654,29 @@ class RendererPreview(
         if (!enabled) stabilizer.reset()
     }
 
-    private fun stabilized(phase: PenPhase, point: Pair<Float, Float>): Pair<Float, Float> = when (phase) {
-        PenPhase.DOWN -> stabilizer.begin(point.first, point.second)
-        PenPhase.MOVE -> stabilizer.filterMove(point.first, point.second, stabilizerEnabled, stabilizerStrength)
-        PenPhase.UP -> stabilizer.finish(point.first, point.second, stabilizerEnabled, stabilizerStrength)
-        PenPhase.CANCEL -> { stabilizer.reset(); point }
+    /** Выдаёт готовые сэмплы движка в очередь: первый получает [firstPhase], остальные — MOVE. */
+    private fun drainStrokeEngine(firstPhase: PenPhase): Boolean {
+        var i = 0
+        var phase = firstPhase
+        while (i < strokeEngine.count) {
+            val x = strokeEngine.samples[i]
+            val y = strokeEngine.samples[i + 1]
+            val pressure = strokeEngine.samples[i + 2]
+            val radius = strokeEngine.samples[i + 3]
+            i += StrokeEngine.STRIDE
+            if (!inputQueue.offer(
+                    phase,
+                    x.coerceIn(-1_000_000f, 1_000_000f),
+                    y.coerceIn(-1_000_000f, 1_000_000f),
+                    pressure,
+                    lastTiltX,
+                    lastTiltY,
+                    radius,
+                )
+            ) return false
+            phase = PenPhase.MOVE
+        }
+        return true
     }
 
     internal fun cameraState(): CameraState =
@@ -778,20 +812,64 @@ class RendererPreview(
      * объект [PenEvent] и отдельный `invokeLater`; на 1000 Гц это была основная причина лага.
      */
     private fun queueInput(phase: PenPhase, rawPoint: Pair<Float, Float>) {
-        val point = stabilized(phase, rawPoint)
-        if (!inputQueue.offer(
-                phase,
-                point.first.coerceIn(-1_000_000f, 1_000_000f),
-                point.second.coerceIn(-1_000_000f, 1_000_000f),
-                lastPressure,
-                lastTiltX,
-                lastTiltY,
-            )
-        ) {
+        strokeEngine.brushRadius = brushRadius
+        val accepted = when (phase) {
+            PenPhase.DOWN -> {
+                // Касание проходит стабилизатор без фильтра: старт мазка ровно под пером.
+                stabilizer.beginPoint(rawPoint.first, rawPoint.second)
+                strokeEngine.begin(stabilizer.outX, stabilizer.outY, lastPressure)
+                // Движок мог отбросить невалидную точку — тогда шлём касание как есть.
+                if (strokeEngine.count == 0) {
+                    inputQueue.offer(
+                        PenPhase.DOWN,
+                        rawPoint.first.coerceIn(-1_000_000f, 1_000_000f),
+                        rawPoint.second.coerceIn(-1_000_000f, 1_000_000f),
+                        lastPressure,
+                        lastTiltX,
+                        lastTiltY,
+                        brushRadius,
+                    )
+                } else {
+                    drainStrokeEngine(PenPhase.DOWN)
+                }
+            }
+            PenPhase.MOVE -> {
+                stabilizer.filterPoint(rawPoint.first, rawPoint.second, stabilizerEnabled, stabilizerStrength)
+                strokeEngine.move(stabilizer.outX, stabilizer.outY, lastPressure)
+                drainStrokeEngine(PenPhase.MOVE)
+            }
+            PenPhase.UP -> {
+                stabilizer.finishPoint(rawPoint.first, rawPoint.second, stabilizerEnabled, stabilizerStrength)
+                strokeEngine.end(stabilizer.outX, stabilizer.outY, lastPressure)
+                drainStrokeEngine(PenPhase.MOVE) &&
+                    inputQueue.offer(
+                        PenPhase.UP,
+                        rawPoint.first.coerceIn(-1_000_000f, 1_000_000f),
+                        rawPoint.second.coerceIn(-1_000_000f, 1_000_000f),
+                        lastPressure,
+                        lastTiltX,
+                        lastTiltY,
+                        brushRadius,
+                    )
+            }
+            PenPhase.CANCEL -> {
+                strokeEngine.reset()
+                stabilizer.reset()
+                inputQueue.offer(
+                    PenPhase.CANCEL,
+                    rawPoint.first.coerceIn(-1_000_000f, 1_000_000f),
+                    rawPoint.second.coerceIn(-1_000_000f, 1_000_000f),
+                    lastPressure,
+                    lastTiltX,
+                    lastTiltY,
+                    brushRadius,
+                )
+            }
+        }
+        if (!accepted) {
             // Переполнение очереди: штрих отменяется, как и при перегрузке раньше.
+            strokeEngine.reset()
             if (phase != PenPhase.CANCEL) cancelMouseStroke()
-            scheduleDrain()
-            return
         }
         scheduleDrain()
     }
@@ -826,7 +904,7 @@ class RendererPreview(
         if (moveBatch.isEmpty) return
         if (handle != 0L) {
             moveFloats.clear()
-            moveFloats.put(moveBatch.data, 0, moveBatch.count * 3)
+            moveFloats.put(moveBatch.data, 0, moveBatch.count * StrokeBatchBuffer.STRIDE)
             NativeSmoke.penMoveBatch(handle, moveBuffer, moveBatch.count)
         }
         moveBatch.reset()
@@ -853,13 +931,14 @@ class RendererPreview(
                 val pressure = inputSample[2]
                 val tiltX = inputSample[3]
                 val tiltY = inputSample[4]
+                val sampleRadius = inputSample[5].takeIf { it > 0f } ?: brushRadius
                 if (workerStrokeFailed) {
                     if (phase == PenPhase.UP || phase == PenPhase.CANCEL) ended = true
                     continue
                 }
                 if (phase == PenPhase.MOVE) {
                     // Все MOVE подряд уходят одной пачкой: JNI-переход не на каждый сэмпл.
-                    moveBatch.add(x, y, pressure)
+                    moveBatch.add(x, y, pressure, sampleRadius)
                     if (moveBatch.isFull) flushMoveBatch(handle)
                     continue
                 }
@@ -872,13 +951,13 @@ class RendererPreview(
                             NativeSmoke.setPaintStyle(handle, style.r, style.g, style.b, style.opacity, style.alphaLock)
                             NativeSmoke.penEvent(
                                 handle, PenPhase.DOWN.wire, activeId, activeKind.wire, strokeTool.wire,
-                                x, y, pressure, tiltX, tiltY, brushRadius,
+                                x, y, pressure, tiltX, tiltY, sampleRadius,
                             )
                         }
                     }
                     PenPhase.MOVE -> NativeSmoke.penEvent(
                         handle, PenPhase.MOVE.wire, activeId, activeKind.wire, strokeTool.wire,
-                        x, y, pressure, tiltX, tiltY, brushRadius,
+                        x, y, pressure, tiltX, tiltY, sampleRadius,
                     )
                     PenPhase.UP -> {
                         NativeSmoke.penEvent(

@@ -774,7 +774,7 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
 
     if (phase == 0 || phase == 1 || phase == 2) {
         if (phase == 0) {
-            previousStrokeSample_ = sample;
+            previousStrokeSample_ = vt::desktopstroke::Sample{x, y, opacity, radius};
             if (!appendStrokeDab(x, y, radius, opacity, error) || !flushStrokeDabs(error)) {
                 strokeActive_ = false;
                 return false;
@@ -868,12 +868,16 @@ bool DesktopRenderHost::penMoveBatch(const float* xyp, int count, std::string& e
         error = "Stroke batch too large";
         return false;
     }
+    // Сэмпл пачки: (x, y, давление, абсолютный радиус). Радиус уже сужен Taper на входе/выходе.
+    constexpr int kBatchStride = 4;
     for (int i = 0; i < count; ++i) {
-        const float x = xyp[static_cast<size_t>(i) * 3];
-        const float y = xyp[static_cast<size_t>(i) * 3 + 1];
-        const float pressure = xyp[static_cast<size_t>(i) * 3 + 2];
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(pressure) || std::abs(x) > 1000000.0f ||
-            std::abs(y) > 1000000.0f || pressure < 0.0f || pressure > 1.0f) {
+        const float x = xyp[static_cast<size_t>(i) * kBatchStride];
+        const float y = xyp[static_cast<size_t>(i) * kBatchStride + 1];
+        const float pressure = xyp[static_cast<size_t>(i) * kBatchStride + 2];
+        const float sampleRadius = xyp[static_cast<size_t>(i) * kBatchStride + 3];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(pressure) || !std::isfinite(sampleRadius) ||
+            std::abs(x) > 1000000.0f || std::abs(y) > 1000000.0f || pressure < 0.0f || pressure > 1.0f ||
+            sampleRadius <= 0.0f || sampleRadius > 2048.0f) {
             error = "Invalid pen event";
             return false;
         }
@@ -881,7 +885,7 @@ bool DesktopRenderHost::penMoveBatch(const float* xyp, int count, std::string& e
         const float opacity = strokeTool_ == 2 && strokeType_ == 0
                                   ? vt::desktopstroke::markerOpacity(effective, strokeTiltX_, strokeTiltY_)
                                   : effective;
-        const vt::desktopstroke::Sample sample{x, y, opacity};
+        const vt::desktopstroke::Sample sample{x, y, opacity, sampleRadius};
         if (!strokeSampleDabs(sample, strokeRadius_, error)) {
             strokeActive_ = false;
             return false;

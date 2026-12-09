@@ -578,6 +578,10 @@ fun main(args: Array<String>) {
         var alphaLock by remember { mutableStateOf(false) }
         var stabilizerEnabled by remember { mutableStateOf(false) }
         var smoothingAmount by remember { mutableStateOf(0.65f) }
+        // Движок штриха: интерполяция между сэмплами пера и Taper на входе/выходе мазка.
+        var strokeInterpolation by remember { mutableStateOf(StrokeInterpolation.OFF) }
+        var taperEnabled by remember { mutableStateOf(true) }
+        var taperLength by remember { mutableStateOf(18f) }
         var camera by remember { mutableStateOf(CameraState(1f, 0f, 0f, 0f, false, false)) }
         var onionSkin by remember { mutableStateOf(true) }
         // Расширенная калька: кадры до/после, непрозрачность, затухание и тинты (превью-оверлей).
@@ -886,6 +890,18 @@ fun main(args: Array<String>) {
             LaunchedEffect(studioTool) { preview?.setStudioTool(studioTool) }
             LaunchedEffect(stabilizerEnabled, smoothingAmount) {
                 preview?.setStabilizer(stabilizerEnabled, smoothingAmount)
+            }
+            LaunchedEffect(strokeInterpolation, taperEnabled, taperLength) {
+                // Смоук-режимы сверяют пиксели кадра: движок штриха там остаётся нейтральным.
+                if (smoke || triangle) return@LaunchedEffect
+                preview?.setStrokeInterpolation(strokeInterpolation)
+                preview?.setStrokeTaper(
+                    StrokeTaper(
+                        enabled = taperEnabled,
+                        entryLength = taperLength,
+                        exitLength = taperLength,
+                    ),
+                )
             }
             LaunchedEffect(preview, showStart) {
                 val p = preview
@@ -1253,7 +1269,7 @@ fun main(args: Array<String>) {
                                         modifier = Modifier.weight(1f),
                                     )
                                     StudioHairline()
-                                    Column(Modifier.fillMaxWidth().height(132.dp).background(StudioPalette.Panel)) {
+                                    Column(Modifier.fillMaxWidth().height(168.dp).background(StudioPalette.Panel)) {
                                         StudioDockHeader("Tool Options")
                                         Column(Modifier.padding(horizontal = 8.dp)) {
                                             StudioSliderBar(
@@ -1263,9 +1279,25 @@ fun main(args: Array<String>) {
                                                 interactiveReady,
                                                 { smoothingAmount = it },
                                             )
-                                            StudioSliderBar("Samples", "2", 0.2f, false, {})
-                                            StudioSliderBar("Delay", "0 ms", 0f, false, {})
+                                            StudioSliderBar(
+                                                "Taper",
+                                                if (taperEnabled) "${taperLength.toInt()} px" else "off",
+                                                if (taperEnabled) (taperLength / 64f).coerceIn(0f, 1f) else 0f,
+                                                interactiveReady && taperEnabled,
+                                                { taperLength = (it * 64f).coerceIn(0f, 64f) },
+                                            )
                                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                // Off / Soft / Strong: достройка дуг между событиями пера.
+                                                for (mode in StrokeInterpolation.entries) {
+                                                    StudioChip(mode.label, strokeInterpolation == mode, interactiveReady) {
+                                                        strokeInterpolation = mode
+                                                    }
+                                                }
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                StudioChip("Taper", taperEnabled, interactiveReady) {
+                                                    taperEnabled = !taperEnabled
+                                                }
                                                 StudioChip("Stabilizer", stabilizerEnabled, interactiveReady) {
                                                     stabilizerEnabled = !stabilizerEnabled
                                                 }

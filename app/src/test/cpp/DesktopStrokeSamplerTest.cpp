@@ -40,6 +40,24 @@ int main() {
     assert(!segment(Sample{0,0,1},Sample{100000,0,1},.01f,100000,1,out) && out.empty());
     assert(segment(Sample{0,0,1},Sample{16383.5f,0,1},.01f,16384,1,out));
     assert(out.size() <= kMaxDabs*kStride);
+    // Taper: радиус берётся из сэмпла и линейно переходит между соседями.
+    {
+        const Sample tapered{0, 0, 1, 2.0f}, full{20, 0, 1, 8.0f};
+        assert(segment(tapered, full, 8, 64, 64, out));
+        assert(!out.empty() && out.size() % kStride == 0);
+        assert(out[2] > 2.0f && out[2] < 8.0f);                             // первый оттиск уже сужен
+        assert(std::abs(out[out.size() - kStride + 2] - 8.0f) < .001f);     // последний — полный радиус
+        for (size_t i = kStride; i < out.size(); i += kStride) {
+            assert(out[i + 2] >= out[i - kStride + 2] - .001f);             // монотонный рост
+        }
+        // Нулевой радиус означает «взять радиус отрезка», а не нулевой оттиск.
+        assert(segment(Sample{0, 0, 1}, Sample{20, 0, 1}, 6, 64, 64, out));
+        assert(!out.empty() && std::abs(out[2] - 6.0f) < .001f);
+        // Радиус никогда не уходит в ноль: кончик мазка остаётся видимым.
+        assert(segment(Sample{0, 0, 1, 0.0001f}, Sample{20, 0, 1, 0.0001f}, 8, 64, 64, out));
+        assert(!out.empty() && out[2] >= 0.35f);
+        std::cout << "DesktopStrokeSampler taper tests OK\n";
+    }
     std::mt19937 random(20261207);
     std::uniform_real_distribution<float> coord(-1500,1500), opacity(0,1), rad(.5f,100.f);
     for (int caseNo = 0; caseNo < 10000; ++caseNo) {
