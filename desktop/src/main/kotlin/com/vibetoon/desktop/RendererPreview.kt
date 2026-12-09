@@ -1410,6 +1410,9 @@ class RendererPreview(
 
     /** Worker only: отдаёт кадры кальки в GPU со своим тинтом и прозрачностью. */
     private fun uploadOnionFrames(host: Long, pair: OnionImages) {
+        // Во время штриха текстуры кальки не трогаем: хост это запрещает, а повторная
+        // попытка случится на следующем пересчёте revision.
+        if (strokePending()) return
         uploadOnionFrame(host, 0, pair.previous, ONION_PREV_TINT)
         uploadOnionFrame(host, 1, pair.next, ONION_NEXT_TINT)
     }
@@ -1418,6 +1421,15 @@ class RendererPreview(
         if (image == null || host == 0L) return
         if (!onionFrameFits(image.width, image.height)) return
         val buffer = rgbaBytes(image)
+        // Калька — украшение предпросмотра: её ошибка не должна ронять кадр.
+        try {
+            sendOnionFrame(host, slot, image, buffer, tint)
+        } catch (failure: Throwable) {
+            System.err.println("Onion frame ${slot} skipped: ${failure.javaClass.simpleName}: ${failure.message}")
+        }
+    }
+
+    private fun sendOnionFrame(host: Long, slot: Int, image: BufferedImage, buffer: java.nio.ByteBuffer, tint: Int) {
         NativeSmoke.uploadOnionFrame(
             host, slot, image.width, image.height, buffer, image.width * 4,
             ((tint shr 16) and 0xFF) / 255f,

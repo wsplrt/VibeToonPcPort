@@ -5,16 +5,22 @@
 #error "render/d3d11 собирается только под Windows"
 #endif
 
+// До подключения windows.h: иначе min/max превращаются в макросы.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+
+#include <windows.h>
+
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi.h>
 #include <wrl/client.h>
 
 #include <string>
-
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 
 namespace vt::d3d11 {
 

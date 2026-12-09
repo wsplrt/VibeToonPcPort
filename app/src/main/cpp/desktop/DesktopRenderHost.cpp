@@ -6,10 +6,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <sstream>
-#include <unordered_set>
 
 namespace {
 
