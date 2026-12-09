@@ -538,6 +538,9 @@ def heal_string_file_refs(root: Path, dry_run: bool) -> list[str]:
     ref_re = re.compile(
         r'"([A-Za-z0-9_./-]+[.](?:json|rc|xml|ui|qrc|png|svg|svgz|icns|ico|colors|kra|krz))"'
     )
+    bare_re = re.compile(
+        r'\b([A-Za-z0-9_./-]*[Vv]ibetoon[A-Za-z0-9_./-]*[.](?:desktop|json|xmlgui|rc|ui|qrc|png|svg|svgz|ico|colors|action|kra|krz))\b'
+    )
     text_exts = {".cpp", ".cc", ".c", ".h", ".hpp", ".hxx", ".py", ".txt", ".cmake", ".json", ".qml", ".rc"}
 
     files: dict[str, Path] = {}
@@ -562,8 +565,10 @@ def heal_string_file_refs(root: Path, dry_run: bool) -> list[str]:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        for match in ref_re.finditer(text):
-            ref = match.group(1)
+        refs = [m.group(1) for m in ref_re.finditer(text)]
+        # CMake often names data files without quotes: install(PROGRAMS vibetoon_x.desktop ...)
+        refs += [m.group(1) for m in bare_re.finditer(text)]
+        for ref in refs:
             base = ref.replace("\\", "/").rsplit("/", 1)[-1]
             if base in files:
                 continue
