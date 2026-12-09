@@ -1,0 +1,151 @@
+// VibeToon — портируемое ядро композиции холста.
+// Здесь нет ни одного вызова GPU: только отображение кодов смешивания студии на
+// индексы шейдеров, учёт грязных прямоугольников слоёв и планирование кальки.
+// Этот файл собирается и тестируется на любой платформе (в т.ч. в Linux-CI),
+// а Direct3D 11-рендерер использует его как единственный источник правды.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace vt::core {
+
+// ---------------------------------------------------------------- коды студии
+// Совпадают с Renderer::Blend (render/Renderer.h) и StudioLayersDock.
+enum class Blend : int {
+    Normal = 0,
+    Multiply = 1,
+    Screen = 2,
+    Overlay = 3,
+    Pass = 4,
+    SoftLight = 5,
+    Add = 6,
+    Darken = 7,
+    Lighten = 8,
+    ColorDodge = 9,
+    ColorBurn = 10,
+};
+
+// Код из сцены -> режим. Неизвестный код считается Normal (как в GL-пути).
+Blend blendFromStudioCode(int code);
+// Индекс функции смешивания в HLSL (совпадает с порядком в шейдере композиции).
+int blendShaderIndex(Blend blend);
+const char* blendName(Blend blend);
+
+// -------------------------------------------------------------- грязные зоны
+struct Rect {
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // x1/y1 — исключающие границы
+
+    bool empty() const { return x1 <= x0 || y1 <= y0; }
+    int width() const { return empty() ? 0 : x1 - x0; }
+    int height() const { return empty() ? 0 : y1 - y0; }
+};
+
+Rect unite(const Rect& a, const Rect& b);
+Rect intersect(const Rect& a, const Rect& b);
+Rect clipToCanvas(const Rect& r, int width, int height);
+Rect fullCanvas(int width, int height);
+// Прямоугольник по центру мазка (для частичной выгрузки в текстуру слоя).
+Rect dabBounds(float cx, float cy, float radius);
+
+// Учёт изменений: слой грязный, если хотя бы один пиксель изменился.
+class DirtyTracker {
+public:
+    void markLayer(int layerId, const Rect& dirty);
+    void markLayerFull(int layerId, int width, int height);
+    void markFrame();
+    void clear();
+
+    bool layerDirty(int layerId) const;
+    Rect layerRect(int layerId) const;
+    // Забирает накопленный прямоугольник и снимает флаг у слоя.
+    Rect takeLayer(int layerId);
+
+    bool frameDirty() const { return frameDirty_; }
+    void clearFrame() { frameDirty_ = false; }
+
+    // Поколение содержимого: растёт при любом изменении, используется как
+    // признак «кадр надо пересобрать» без сравнения пикселей.
+    uint64_t epoch() const { return epoch_; }
+
+private:
+    std::unordered_map<int, Rect> layers_;
+    std::unordered_map<int, uint64_t> layerEpoch_;
+    bool frameDirty_ = true;
+    uint64_t epoch_ = 1;
+};
+
+// ---------------------------------------------------------------- калька
+struct OnionParams {
+    bool enabled = false;
+    int previousCount = 1;
+    int nextCount = 1;
+    float opacity = 0.35f;
+};
+
+struct OnionPlan {
+    int previousFrame = -1;  // -1 — кадра нет
+    int nextFrame = -1;
+    float previousAlpha = 0.0f;
+    float nextAlpha = 0.0f;
+};
+
+// Что показать под активным кадром. Вне диапазона [0, frameCount) — -1.
+OnionPlan planOnion(const OnionParams& params, int activeFrame, int frameCount);
+
+// ------------------------------------------------------------- камера холста
+struct CameraState {
+    float zoom = 1.0f;
+    float panX = 0.0f;
+    float panY = 0.0f;
+    float rotationDeg = 0.0f;
+    bool flipX = false;
+    bool flipY = false;
+};
+
+struct CanvasRect {
+    float x = 0.0f, y = 0.0f, width = 0.0f, height = 0.0f;
+    bool contains(float px, float py) const {
+        return px >= x && py >= y && px < x + width && py < y + height;
+    }
+};
+
+// Прямоугольник холста на экране: экран = центр + (p - центр) * zoom + pan.
+CanvasRect canvasOnScreen(const CameraState& camera, int canvasWidth, int canvasHeight, int viewportWidth,
+                          int viewportHeight);
+
+// Экранная точка -> пиксель холста; false, если точка вне холста.
+bool screenToCanvas(const CameraState& camera, int canvasWidth, int canvasHeight, int viewportWidth,
+                    int viewportHeight, float screenX, float screenY, float* canvasX, float* canvasY);
+
+// Зум колесом к курсору: возвращает новую камеру, точка под курсором остаётся на месте.
+CameraState zoomAtCursor(const CameraState& camera, float wheelSteps, float cursorX, float cursorY,
+                         int viewportWidth, int viewportHeight, float minZoom = 0.05f, float maxZoom = 16.0f);
+
+// Вписать холст во вьюпорт с полем.
+CameraState fitCanvas(int canvasWidth, int canvasHeight, int viewportWidth, int viewportHeight, float margin);
+
+// ------------------------------------------------------- готовый кадр (RGBA)
+// Пиксель из буфера кадра (RGBA8, сверху вниз) как ARGB; 0 вне кадра.
+int argbAt(const std::vector<uint8_t>& rgba, int width, int height, int x, int y);
+// FNV-1a по содержимому кадра: подпись «кадр не изменился» без сравнения массивов.
+uint64_t contentHash(const uint8_t* data, size_t size);
+
+// ------------------------------------------------------------------- OKLab
+// Задел под шейдерные градиенты в OKLab/OKLCh: перевод используется и в
+// HLSL-шейдере (та же матрица), и в тестах, чтобы значения не разъезжались.
+struct OkLab {
+    float l = 0.0f, a = 0.0f, b = 0.0f;
+};
+struct OkLCh {
+    float l = 0.0f, c = 0.0f, h = 0.0f;  // h в радианах
+};
+
+OkLab linearSrgbToOklab(float r, float g, float b);
+OkLCh oklabToOklch(const OkLab& lab);
+OkLab oklchToOklab(const OkLCh& lch);
+
+}  // namespace vt::core

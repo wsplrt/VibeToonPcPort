@@ -1,26 +1,17 @@
 param(
-    [string]$NativeDir = 'out/native/Release',
-    [string]$AngleDir = 'vcpkg_installed/x64-windows'
+    [string]$NativeDir = 'out/native/Release'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 Set-Location $root
 $native = (Resolve-Path -LiteralPath $NativeDir).Path
-$angle = (Resolve-Path -LiteralPath $AngleDir).Path
+# Direct3D 11 приходит из Windows SDK и системных d3d11/dxgi/d3dcompiler: внешних GPU-DLL нет.
 $inputs = [ordered]@{
     'vibetoon_native.dll' = (Join-Path $native 'vibetoon_native.dll')
-    'libEGL.dll' = (Join-Path $native 'libEGL.dll')
-    'libGLESv2.dll' = (Join-Path $native 'libGLESv2.dll')
-    'libz.dll' = (Join-Path $angle 'bin/libz.dll')
     'LICENSE' = (Join-Path $root 'LICENSE')
     'THIRD_PARTY_NOTICES.txt' = (Join-Path $root 'THIRD_PARTY_NOTICES.txt')
     'Check-Runtime.ps1' = (Join-Path $root 'tools/windows/Check-Runtime.ps1')
     'README-RUNTIME.txt' = (Join-Path $root 'tools/windows/README-RUNTIME.txt')
-    'licenses/ANGLE.txt' = (Join-Path $angle 'share/angle/copyright')
-    'licenses/ANGLE-xxHash.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/angle-xxhash/LICENSE')
-    'licenses/Zlib-vcpkg.txt' = (Join-Path $angle 'share/zlib/copyright')
-    'licenses/Chromium.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/chromium/LICENSE')
-    'licenses/Chromium-zlib.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/chromium-zlib/LICENSE')
     'licenses/PSD-SDK.txt' = (Join-Path $root 'app/src/main/cpp/third_party/psd_sdk/LICENSE')
     'licenses/JCodec.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/jcodec/LICENSE')
     'licenses/JSR305.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/jsr305/LICENSE')
@@ -43,7 +34,7 @@ foreach ($generated in @($resourcesRoot, $app)) {
 }
 $resources = (Join-Path $resourcesRoot 'common')
 New-Item -ItemType Directory -Force $resources | Out-Null
-foreach ($dll in @('vibetoon_native.dll', 'libEGL.dll', 'libGLESv2.dll')) { Copy-Item -LiteralPath $inputs[$dll] -Destination (Join-Path $resources $dll) }
+foreach ($dll in @('vibetoon_native.dll')) { Copy-Item -LiteralPath $inputs[$dll] -Destination (Join-Path $resources $dll) }
 & .\gradlew.bat :desktop:createDistributable --no-daemon
 if ($LASTEXITCODE -ne 0) { throw "createDistributable failed: $LASTEXITCODE" }
 $exe = (Join-Path $app 'VibeToonPreview.exe')
@@ -53,10 +44,10 @@ if (!(Test-Path -LiteralPath (Join-Path $app 'runtime/bin/jawt.dll') -PathType L
 $packagedNative = @(Get-ChildItem -LiteralPath $app -Recurse -Filter 'vibetoon_native.dll' -File)
 if ($packagedNative.Count -ne 1) { throw "Expected exactly one bundled JNI DLL, found $($packagedNative.Count)" }
 if ((Get-FileHash -LiteralPath $packagedNative[0].FullName -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $inputs['vibetoon_native.dll'] -Algorithm SHA256).Hash) { throw 'Bundled JNI DLL differs from input' }
-foreach ($name in @('libEGL.dll', 'libGLESv2.dll', 'libz.dll', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'Check-Runtime.ps1', 'README-RUNTIME.txt')) { Copy-Item -LiteralPath $inputs[$name] -Destination (Join-Path $app $name) -Force }
+foreach ($name in @('LICENSE', 'THIRD_PARTY_NOTICES.txt', 'Check-Runtime.ps1', 'README-RUNTIME.txt')) { Copy-Item -LiteralPath $inputs[$name] -Destination (Join-Path $app $name) -Force }
 $licenses = Join-Path $app 'licenses'
 New-Item -ItemType Directory -Force $licenses | Out-Null
-foreach ($name in @('licenses/ANGLE.txt', 'licenses/ANGLE-xxHash.txt', 'licenses/Zlib-vcpkg.txt', 'licenses/Chromium.txt', 'licenses/Chromium-zlib.txt', 'licenses/PSD-SDK.txt', 'licenses/JCodec.txt', 'licenses/JSR305.txt', 'licenses/Apache-2.0.txt', 'licenses/Commons-Compress-NOTICE.txt', 'licenses/Commons-IO-NOTICE.txt', 'licenses/Commons-Lang-NOTICE.txt', 'licenses/Commons-Codec-NOTICE.txt', 'licenses/Catppuccin.txt', 'licenses/Tabler.txt')) {
+foreach ($name in @('licenses/PSD-SDK.txt', 'licenses/JCodec.txt', 'licenses/JSR305.txt', 'licenses/Apache-2.0.txt', 'licenses/Commons-Compress-NOTICE.txt', 'licenses/Commons-IO-NOTICE.txt', 'licenses/Commons-Lang-NOTICE.txt', 'licenses/Commons-Codec-NOTICE.txt', 'licenses/Catppuccin.txt', 'licenses/Tabler.txt')) {
     Copy-Item -LiteralPath $inputs[$name] -Destination (Join-Path $app $name) -Force
 }
 # Verify every copied top-level DLL and legal file against its source, not merely existence.

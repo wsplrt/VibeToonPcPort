@@ -4,7 +4,8 @@ project(vibetoon_native LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Windows S1 renderer-only build. The Android build below remains unchanged.
+# Windows-сборка: холст рисует Direct3D 11-рендерер, EGL/ANGLE не используются.
+# Android-ветка ниже не меняется.
 if(WIN32)
     # FindJNI can interpret raw Windows backslashes in JAVA_HOME as escapes.
     if(DEFINED JAVA_HOME AND NOT "${JAVA_HOME}" STREQUAL "")
@@ -16,21 +17,30 @@ if(WIN32)
         set(ENV{JAVA_HOME} "${_java_home_env}")
     endif()
     find_package(JNI REQUIRED)
-    find_package(unofficial-angle CONFIG REQUIRED)
-    find_path(KHRONOS_INCLUDE_DIR NAMES EGL/egl.h
-        HINTS "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include" REQUIRED)
+    # Канва рисуется встроенным Direct3D 11 / DXGI-конвейером: никаких EGL/ANGLE и
+    # промежуточных OpenGL-контекстов. d3dcompiler компилирует HLSL на старте.
     add_library(vibetoon_native SHARED
-        desktop/DesktopBridge.cpp desktop/DesktopGlHost.cpp desktop/WinPointer.cpp jni/RenderBridge.cpp
-        render/GlUtil.cpp render/Renderer.cpp render/Paint.cpp render/UploadQueue.cpp)
-    target_include_directories(vibetoon_native PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR} ${JNI_INCLUDE_DIRS} ${KHRONOS_INCLUDE_DIR})
+        desktop/DesktopBridge.cpp desktop/DesktopRenderHost.cpp desktop/WinPointer.cpp
+        jni/RenderBridge.cpp
+        render/core/ComposeCore.cpp render/core/PendingUploads.cpp render/d3d11/VibeToonRendererD3D11.cpp)
+    target_include_directories(vibetoon_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${JNI_INCLUDE_DIRS})
     target_link_libraries(vibetoon_native PRIVATE
-        unofficial::angle::libEGL unofficial::angle::libGLESv2 ${JAVA_AWT_LIBRARY} comctl32 user32)
+        d3d11 dxgi d3dcompiler ${JAVA_AWT_LIBRARY} comctl32 user32)
     target_compile_definitions(vibetoon_native PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0602)
-    add_executable(angle_window_smoke desktop/AngleSmoke.cpp)
-    target_include_directories(angle_window_smoke PRIVATE ${KHRONOS_INCLUDE_DIR})
-    target_link_libraries(angle_window_smoke PRIVATE unofficial::angle::libEGL unofficial::angle::libGLESv2 user32)
     enable_testing()
+    # Портативное ядро композиции собирается и проверяется без GPU.
+    add_executable(ComposeCoreTest ../../test/cpp/ComposeCoreTest.cpp render/core/ComposeCore.cpp
+        render/core/PendingUploads.cpp)
+    target_include_directories(ComposeCoreTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(ComposeCoreTest PRIVATE /UNDEBUG)
+    add_test(NAME ComposeCore COMMAND ComposeCoreTest)
+    # D3D11 smoke: устройство (WARP на CI), текстуры слоёв, мазок, композиция, калька, readback.
+    add_executable(D3D11RendererSmoke ../../test/cpp/D3D11RendererSmoke.cpp
+        render/core/ComposeCore.cpp render/d3d11/VibeToonRendererD3D11.cpp)
+    target_include_directories(D3D11RendererSmoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(D3D11RendererSmoke PRIVATE d3d11 dxgi d3dcompiler)
+    target_compile_definitions(D3D11RendererSmoke PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    add_test(NAME D3D11RendererSmoke COMMAND D3D11RendererSmoke)
     add_executable(PaintBackupPolicyTest ../../test/cpp/PaintBackupPolicyTest.cpp)
     target_include_directories(PaintBackupPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     # The test uses assert(); Release builds must not disable it.
@@ -90,16 +100,16 @@ target_include_directories(psd_sdk PUBLIC ${PSD_SDK_ROOT} PRIVATE ${PSD_SDK_ROOT
 target_compile_options(psd_sdk PRIVATE -w -O2 -DNDEBUG)
 
 # ---- наша нативная библиотека (имя = System.loadLibrary("vibetoon_native")) ----
+# Переносимые части (ядро композиции и очередь загрузок) собираются и здесь;
+# GPU-бэкенд этого проекта — Direct3D 11, он доступен только на Windows.
 add_library(vibetoon_native SHARED
     jni/PsdBridge.cpp
     jni/RenderBridge.cpp
-    render/GlUtil.cpp
-    render/Renderer.cpp
-    render/Paint.cpp
-    render/UploadQueue.cpp
+    render/core/ComposeCore.cpp
+    render/core/PendingUploads.cpp
     psd/PsdSession.cpp
     psd/AndroidFile.cpp
     psd/PsdLayerReader.cpp)
 target_include_directories(vibetoon_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(vibetoon_native PRIVATE -Wall -Wextra)
-target_link_libraries(vibetoon_native PRIVATE psd_sdk log android GLESv3 EGL jnigraphics)
+target_link_libraries(vibetoon_native PRIVATE psd_sdk log jnigraphics)

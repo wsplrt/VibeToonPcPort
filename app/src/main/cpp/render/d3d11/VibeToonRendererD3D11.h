@@ -1,0 +1,230 @@
+// VibeToon — нативное ядро рендера холста на Direct3D 11.
+//
+// Всё состояние холста живёт в видеопамяти: слои (RGBA8 premultiplied), их маски
+// (R8), накопитель композиции и кадр вьюпорта. CPU забирает пиксели только когда
+// холст реально изменился (dirty-флаг), и делает это через одну переиспользуемую
+// staging-текстуру — без аллокаций на кадр и без лишних GPU→CPU копий.
+#pragma once
+
+#if defined(_WIN32)
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "render/core/ComposeCore.h"
+#include "render/d3d11/D3D11Common.h"
+
+namespace vt::d3d11 {
+
+// Один элемент сцены: слой холста. op: 0 — слой; группы (1/2) хост раскрывает сам.
+struct SceneItem {
+    int layerId = -1;
+    vt::core::Blend blend = vt::core::Blend::Normal;
+    float opacity = 1.0f;
+    bool visible = true;
+    bool useMask = false;
+    bool invertMask = false;
+    // Место слоя на холсте в пикселях холста: текстура слоя растягивается на этот прямоугольник.
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+};
+
+struct OnionLayer {
+    bool active = false;
+    float tint[3] = {1.0f, 1.0f, 1.0f};
+    float alpha = 0.0f;
+};
+
+class RendererD3D11 {
+public:
+    // Создаёт устройство: сначала аппаратное, затем WARP (headless CI без GPU).
+    static bool create(std::unique_ptr<RendererD3D11>& out, std::string& error, bool allowWarp = true);
+    ~RendererD3D11();
+
+    RendererD3D11(const RendererD3D11&) = delete;
+    RendererD3D11& operator=(const RendererD3D11&) = delete;
+
+    bool valid() const { return device_ != nullptr; }
+    bool usingWarp() const { return warp_; }
+    const std::string& adapterName() const { return adapterName_; }
+
+    // ---- геометрия ------------------------------------------------------
+    bool resize(int width, int height, std::string& error);
+    void setCanvas(int width, int height);
+    void setCamera(const vt::core::CameraState& camera) { camera_ = camera; dirty_.markFrame(); }
+    void setBackground(float r, float g, float b, float a);
+    int width() const { return viewportWidth_; }
+    int height() const { return viewportHeight_; }
+    int canvasWidth() const { return canvasWidth_; }
+    int canvasHeight() const { return canvasHeight_; }
+    const vt::core::CameraState& camera() const { return camera_; }
+    const vt::core::DirtyTracker& dirty() const { return dirty_; }
+
+    // ---- слои ------------------------------------------------------------
+    // RGBA8 premultiplied, построчно top-down. Повторная загрузка того же размера
+    // переиспользует текстуру (без пересоздания и без переаллокаций).
+    bool uploadLayer(int layerId, int width, int height, const uint8_t* rgba, size_t stride, std::string& error);
+    bool uploadMask(int layerId, int width, int height, const uint8_t* alpha, size_t stride, std::string& error);
+    bool layerSize(int layerId, int* width, int* height) const;
+    bool readLayer(int layerId, std::vector<uint8_t>& out, int& width, int& height, std::string& error);
+    void dropLayer(int layerId);
+    // Сбрасывает накопленный прямоугольник изменений слоя (начало нового штриха).
+    void clearLayerDirty(int layerId) { dirty_.takeLayer(layerId); }
+    void clearLayers();
+    size_t layerCount() const { return layers_.size(); }
+    uint64_t textureGeneration() const { return textureGeneration_; }
+
+    // ---- сцена ------------------------------------------------------------
+    void setScene(std::vector<SceneItem> items) {
+        scene_ = std::move(items);
+        dirty_.markFrame();
+    }
+
+    // ---- калька ------------------------------------------------------------
+    // Каждый кадр кальки — готовый композит (RGBA8 premultiplied) в отдельной текстуре.
+    bool uploadOnion(int slot, int width, int height, const uint8_t* rgba, size_t stride, std::string& error);
+    void setOnionParams(const OnionLayer& previous, const OnionLayer& next);
+    void clearOnion();
+
+    // ---- кисть ------------------------------------------------------------
+    // Рисует «оттиск» в текстуру активного слоя через RTV: цвет premultiplied,
+    // мягкий край по smoothstep, ластик — умножение альфы на (1 - покрытие).
+    // alphaLock держит альфу слоя: цвет меняется, но прозрачность не растёт.
+    bool paintDab(int layerId, float cx, float cy, float radius, float hardness, float r, float g, float b, float a,
+                  bool erase, bool alphaLock, std::string& error);
+
+    // ---- рендер и выдача кадра -------------------------------------------
+    // Возвращает true, если кадр был перерисован (иначе пиксели прежние).
+    // Пиксели пишутся в переданный буфер: одна копия из staging, без аллокаций на кадр.
+    bool render(bool force, std::vector<uint8_t>& frame, std::string& error);
+    bool render(bool force, std::string& error);   // во внутренний буфер (тесты)
+    // Диагностический кадр без сцены (проверка устройства и выдачи пикселей).
+    bool renderDiagnostic(float angleSeconds, std::vector<uint8_t>& frame, std::string& error);
+    const std::vector<uint8_t>& pixels() const { return pixels_; }
+    // Подпись содержимого последнего кадра: сравнение без копирования пикселей.
+    uint64_t contentHash() const { return contentHash_; }
+    int pixelAt(int x, int y) const;  // ARGB, 0 если вне кадра
+    bool needsRedraw() const { return dirty_.frameDirty(); }
+
+    // Диагностика для smoke-теста и логов.
+    struct Stats {
+        int compositedLayers = 0;
+        int skippedLayers = 0;
+        int onionLayers = 0;
+        uint64_t redraws = 0;
+        uint64_t readbacks = 0;
+    };
+    const Stats& stats() const { return stats_; }
+    void resetStats() { stats_ = Stats{}; }
+
+    const std::string& lastShaderLog() const { return shaderLog_; }
+
+private:
+    RendererD3D11() = default;
+
+    struct LayerRes {
+        ComPtr<ID3D11Texture2D> texture;
+        ComPtr<ID3D11ShaderResourceView> srv;
+        ComPtr<ID3D11RenderTargetView> rtv;
+        ComPtr<ID3D11Texture2D> mask;
+        ComPtr<ID3D11ShaderResourceView> maskSrv;
+        int width = 0;
+        int height = 0;
+        bool hasMask = false;
+        int maskWidth = 0;
+        int maskHeight = 0;
+    };
+
+    struct OnionRes {
+        ComPtr<ID3D11Texture2D> texture;
+        ComPtr<ID3D11ShaderResourceView> srv;
+        int width = 0;
+        int height = 0;
+        bool ready = false;
+        OnionLayer params;
+    };
+
+    bool createDevice(bool allowWarp, std::string& error);
+    bool createSampler(std::string& error);
+    bool createBlendStates(std::string& error);
+    bool createShaders(std::string& error);
+    bool createQuad(std::string& error);
+    bool ensureCanvasTargets(std::string& error);
+    bool ensureFrameTarget(std::string& error);
+    bool ensureStaging(std::string& error);
+    bool ensureScratch(int width, int height, std::string& error);
+
+    bool layerFor(int layerId, LayerRes** out);
+    bool drawLayer(const LayerRes& layer, const SceneItem& item, ID3D11ShaderResourceView* base,
+                   std::string& error);
+    bool readback(std::vector<uint8_t>& out, std::string& error);
+
+    ComPtr<ID3D11Device> device_;
+    ComPtr<ID3D11DeviceContext> context_;
+    D3D_FEATURE_LEVEL featureLevel_ = D3D_FEATURE_LEVEL_11_0;
+    bool warp_ = false;
+    std::string adapterName_;
+
+    ComPtr<ID3D11VertexShader> quadVs_;
+    // Вершинный буфер не нужен: вершины строятся в VS по SV_VertexID.
+    ComPtr<ID3D11PixelShader> compositePs_;
+    ComPtr<ID3D11PixelShader> presentPs_;
+    ComPtr<ID3D11PixelShader> onionPs_;
+    ComPtr<ID3D11PixelShader> dabPs_;
+    ComPtr<ID3D11PixelShader> trianglePs_;
+    ComPtr<ID3D11PixelShader> dabAlphaLockPs_;
+    ComPtr<ID3D11Buffer> compositeCb_;
+    ComPtr<ID3D11Buffer> presentCb_;
+    ComPtr<ID3D11Buffer> dabCb_;
+    ComPtr<ID3D11SamplerState> sampler_;
+    ComPtr<ID3D11BlendState> opaqueBlend_;
+    ComPtr<ID3D11BlendState> alphaBlend_;
+    ComPtr<ID3D11BlendState> eraseBlend_;
+
+    ComPtr<ID3D11Texture2D> canvasA_;
+    ComPtr<ID3D11RenderTargetView> canvasARtv_;
+    ComPtr<ID3D11ShaderResourceView> canvasASrv_;
+    ComPtr<ID3D11Texture2D> canvasB_;
+    ComPtr<ID3D11RenderTargetView> canvasBRtv_;
+    ComPtr<ID3D11ShaderResourceView> canvasBSrv_;
+    bool canvasReady_ = false;
+
+    ComPtr<ID3D11Texture2D> frame_;
+    ComPtr<ID3D11RenderTargetView> frameRtv_;
+    ComPtr<ID3D11ShaderResourceView> frameSrv_;
+    ComPtr<ID3D11Texture2D> staging_;
+    bool frameReady_ = false;
+    bool stagingReady_ = false;
+    ComPtr<ID3D11Texture2D> scratch_;
+    ComPtr<ID3D11ShaderResourceView> scratchSrv_;
+    int scratchWidth_ = 0;
+    int scratchHeight_ = 0;
+    bool scratchReady_ = false;
+
+    std::unordered_map<int, LayerRes> layers_;
+    std::vector<SceneItem> scene_;
+    OnionRes onion_[2];
+    vt::core::DirtyTracker dirty_;
+    vt::core::CameraState camera_;
+    float background_[4] = {0.09f, 0.10f, 0.12f, 1.0f};
+
+    int viewportWidth_ = 0;
+    int viewportHeight_ = 0;
+    int canvasWidth_ = 0;
+    int canvasHeight_ = 0;
+
+    std::vector<uint8_t> pixels_;
+    uint64_t contentHash_ = 0;
+    uint64_t textureGeneration_ = 0;
+    std::string shaderLog_;
+    Stats stats_;
+};
+
+}  // namespace vt::d3d11
+
+#endif  // _WIN32

@@ -1,0 +1,1204 @@
+#include "render/d3d11/VibeToonRendererD3D11.h"
+
+#if defined(_WIN32)
+
+#include <algorithm>
+#include <cstring>
+
+namespace vt::d3d11 {
+namespace {
+
+// ---------------------------------------------------------------- HLSL
+const char* kCommonVs = R"(
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+// Полноэкранный треугольник: три вершины по SV_VertexID, без вершинного буфера.
+VSOut VSMain(uint id : SV_VertexID) {
+    VSOut o;
+    float2 uv = float2((id << 1) & 2, id & 2);
+    o.uv = uv;
+    o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+
+)";
+
+const char* kCompositePs = R"(
+Texture2D<float4> gBase  : register(t0);
+Texture2D<float4> gLayer : register(t1);
+Texture2D<float>  gMask  : register(t2);
+SamplerState gSampler    : register(s0);
+
+cbuffer CompositeCB : register(b0) {
+    float4 gQuad;        // x, y, w, h — место слоя на холсте в пикселях холста
+    float4 gCanvasSize;  // w, h холста
+    float4 gLayerInfo;   // layerW, layerH, opacity, modeIndex
+    float4 gMaskInfo;    // useMask, invertMask, 0, 0
+};
+
+float3 blendColor(int mode, float3 b, float3 s) {
+    // Порядок совпадает с vt::core::blendShaderIndex().
+    if (mode == 1) return b * s;                                     // Multiply
+    if (mode == 2) return 1.0 - (1.0 - b) * (1.0 - s);               // Screen
+    if (mode == 3) {                                                 // Overlay
+        return lerp(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(0.5, b));
+    }
+    if (mode == 4) {                                                 // Soft Light (W3C)
+        float3 d = lerp(sqrt(b), ((16.0 * b - 12.0) * b + 4.0) * b, step(b, float3(0.25)));
+        return lerp(b - (1.0 - 2.0 * s) * b * (1.0 - b), b + (2.0 * s - 1.0) * (d - b), step(0.5, s));
+    }
+    if (mode == 5) return min(b + s, 1.0);                           // Add / Linear Dodge
+    if (mode == 6) return min(b, s);                                 // Darken
+    if (mode == 7) return max(b, s);                                 // Lighten
+    if (mode == 8) {                                                 // Color Dodge
+        return lerp(min(1.0, b / max(1.0 - s, 1e-5)), 1.0, step(0.9999, s));
+    }
+    if (mode == 9) {                                                 // Color Burn
+        return lerp(1.0 - min(1.0, (1.0 - b) / max(s, 1e-5)), 0.0, step(s, 0.0001));
+    }
+    return s;                                                        // Normal / Pass
+}
+
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float4 base = gBase.Sample(gSampler, uv);
+
+    // Канва -> пиксели холста -> нормализованные координаты внутри слоя.
+    float2 canvasPx = uv * gCanvasSize.xy;
+    float2 q = (canvasPx - gQuad.xy) / max(gQuad.zw, float2(1, 1));
+
+    float4 src = float4(0, 0, 0, 0);
+    if (all(q >= 0.0) && all(q <= 1.0)) {
+        src = gLayer.Sample(gSampler, q);
+    }
+
+    float maskValue = 1.0;
+    if (gMaskInfo.x > 0.5) {
+        maskValue = saturate(gMask.Sample(gSampler, uv).r);
+        if (gMaskInfo.y > 0.5) maskValue = 1.0 - maskValue;
+    }
+
+    float sa = saturate(src.a * gLayerInfo.z * maskValue);
+    if (sa <= 0.0) return base;
+
+    // Premultiplied -> straight для смешивания по формулам W3C.
+    float3 s = src.rgb / max(src.a, 1e-5);
+    float3 b = base.rgb / max(base.a, 1e-5);
+    float3 blended = blendColor((int)gLayerInfo.w, b, s);
+
+    float3 outRgb = s * sa * (1.0 - base.a) + b * base.a * (1.0 - sa) + blended * sa * base.a;
+    float outA = sa + base.a * (1.0 - sa);
+    return float4(outRgb, outA);   // снова premultiplied
+}
+)";
+
+const char* kPresentPs = R"(
+Texture2D<float4> gCanvas : register(t0);
+SamplerState gSampler    : register(s0);
+
+cbuffer PresentCB : register(b0) {
+    float4 gCanvasRect;   // x, y, w, h на экране
+    float4 gViewport;     // w, h, 0, 0
+    float4 gBackground;   // цвет «бумаги» холста
+    float4 gCamera;       // поворот в радианах, flipX, flipY, 0
+    float4 gOutside;      // цвет вокруг холста
+};
+
+float2 canvasUvFromScreen(float2 screenPx) {
+    float2 center = gCanvasRect.xy + gCanvasRect.zw * 0.5;
+    float2 p = screenPx - center;
+    float s = sin(-gCamera.x);
+    float c = cos(-gCamera.x);
+    p = float2(p.x * c - p.y * s, p.x * s + p.y * c);
+    return (p + gCanvasRect.zw * 0.5) / max(gCanvasRect.zw, float2(1, 1));
+}
+
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float2 screenPx = uv * gViewport.xy;
+    float2 canvasUv = canvasUvFromScreen(screenPx);
+    if (any(canvasUv < 0.0) || any(canvasUv > 1.0)) {
+        return gOutside;
+    }
+    // Отражение вида: контент зеркалится внутри места холста.
+    if (gCamera.y > 0.0) canvasUv.x = 1.0 - canvasUv.x;
+    if (gCamera.z > 0.0) canvasUv.y = 1.0 - canvasUv.y;
+    // Слои лежат на «бумаге» холста, бумага — поверх цвета вокруг холста.
+    float4 canvas = gCanvas.Sample(gSampler, canvasUv);
+    return float4(canvas.rgb + gBackground.rgb * (1.0 - canvas.a), 1.0);
+}
+)";
+
+const char* kOnionPs = R"(
+Texture2D<float4> gFrame : register(t0);
+SamplerState gSampler   : register(s0);
+
+cbuffer OnionCB : register(b0) {
+    float4 gTint;   // rgb + alpha
+};
+
+// Калька рисуется в системе холста: камера (зум/панорама/поворот) применяется
+// на финальном проходе вместе со слоями.
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float4 texel = gFrame.Sample(gSampler, uv);
+    float3 straight = texel.rgb / max(texel.a, 1e-5);
+    float3 tinted = lerp(straight, gTint.rgb * (0.35 + 0.65 * dot(straight, float3(0.299, 0.587, 0.114))), 0.7);
+    float a = texel.a * gTint.a;
+    return float4(tinted * a, a);   // premultiplied
+}
+)";
+
+// Диагностический режим (бывшая «треугольник»-проба): рисуем без сцены и без слоёв,
+// чтобы можно было проверить устройство и путь выдачи кадра на пустом хосте.
+// Мазок с фиксацией альфы: берём текущую альфу слоя из копии области (gBase)
+// и не даём ей вырасти — «alpha lock» из панели инструментов.
+const char* kDabAlphaLockPs = R"(
+Texture2D<float4> gBase : register(t0);
+SamplerState gSampler   : register(s0);
+
+cbuffer DabCB : register(b0) {
+    float4 gDabCenter;
+    float4 gDabRect;
+    float4 gDabColor;
+    float4 gDabParams;
+};
+
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float2 canvasPx = gDabRect.xy + uv * gDabRect.zw;
+    float dist = length(canvasPx - gDabCenter.xy);
+    float inner = gDabCenter.z * saturate(gDabCenter.w);
+    float coverage = 1.0 - smoothstep(inner, max(gDabCenter.z, inner + 1e-3), dist);
+    float4 base = gBase.Sample(gSampler, canvasPx / max(gDabParams.xy, float2(1, 1)));
+    if (coverage <= 0.0) return float4(0, 0, 0, 0);
+    float a = min(base.a, coverage * gDabColor.a);
+    return float4(gDabColor.rgb * a, a);
+}
+)";
+
+const char* kTrianglePs = R"(
+cbuffer PresentCB : register(b0) {
+    float4 gCanvasRect;   // x - угол поворота в секундах
+    float4 gViewport;     // w, h
+    float4 gBackground;
+    float4 gCamera;
+};
+
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float2 screenPx = uv * gViewport.xy;
+    // Экранные координаты -> NDC с сохранением пропорций кадра.
+    float2 ndc = (screenPx / max(gViewport.xy, float2(1, 1))) * 2.0 - 1.0;
+    ndc.x *= gViewport.x / max(gViewport.y, 1.0);
+    float a = gCanvasRect.x;
+    float2 p = float2(ndc.x * cos(a) - ndc.y * sin(a), ndc.x * sin(a) + ndc.y * cos(a));
+
+    // Треугольник: три полуплоскости.
+    const float2 v0 = float2(0.0, 0.8);
+    const float2 v1 = float2(-0.8, -0.8);
+    const float2 v2 = float2(0.8, -0.8);
+    float w0 = (p.x - v0.x) * (v1.y - v0.y) - (p.y - v0.y) * (v1.x - v0.x);
+    float w1 = (p.x - v1.x) * (v2.y - v1.y) - (p.y - v1.y) * (v2.x - v1.x);
+    float w2 = (p.x - v2.x) * (v0.y - v2.y) - (p.y - v2.y) * (v0.x - v2.x);
+    bool inside = (w0 >= 0 && w1 >= 0 && w2 >= 0) || (w0 <= 0 && w1 <= 0 && w2 <= 0);
+    if (!inside) return gBackground;
+    return float4(0.2, 0.7, 0.9, 1.0);
+}
+)";
+
+const char* kDabPs = R"(
+cbuffer DabCB : register(b0) {
+    float4 gDabCenter;  // xy - центр в пикселях холста, z - радиус, w - жёсткость
+    float4 gDabRect;    // x, y, w, h прямоугольника оттиска
+    float4 gDabColor;   // rgba (straight)
+    float4 gDabParams;  // canvasW, canvasH, erase, 0
+};
+
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float2 canvasPx = gDabRect.xy + uv * gDabRect.zw;
+    float dist = length(canvasPx - gDabCenter.xy);
+    float inner = gDabCenter.z * saturate(gDabCenter.w);
+    float coverage = 1.0 - smoothstep(inner, max(gDabCenter.z, inner + 1e-3), dist);
+    if (coverage <= 0.0) { if (gDabParams.z > 0.5) return float4(1, 1, 1, 0); return float4(0, 0, 0, 0); }
+
+    if (gDabParams.z > 0.5) {
+        return float4(1, 1, 1, coverage * gDabColor.a);  // ластик: множитель (1 - a)
+    }
+    float a = coverage * gDabColor.a;
+    return float4(gDabColor.rgb * a, a);                 // premultiplied
+}
+)";
+
+// Цвет вокруг холста (рабочее поле вьюпорта).
+constexpr float kOutsideColor[4] = {0.09f, 0.10f, 0.12f, 1.0f};
+
+struct CompositeCB {
+    float quad[4];
+    float canvasSize[4];
+    float layerInfo[4];
+    float maskInfo[4];
+};
+
+struct PresentCB {
+    float canvasRect[4];
+    float viewport[4];
+    float background[4];   // цвет бумаги холста
+    float camera[4];
+    float outside[4];      // цвет вокруг холста
+};
+
+struct OnionCB {
+    float tint[4];
+};
+
+struct DabCB {
+    float center[4];
+    float rect[4];
+    float color[4];
+    float params[4];
+};
+
+bool compile(const char* source, const char* entry, const char* target, ID3DBlob** blob, std::string& error) {
+    UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+    ComPtr<ID3DBlob> errors;
+    const HRESULT hr = D3DCompile(source, std::strlen(source), "vibetoon.hlsl", nullptr, nullptr, entry, target,
+                                  flags, 0, blob, &errors);
+    if (FAILED(hr)) {
+        error = std::string("HLSL ") + entry + ": " + hresultText(hr);
+        if (errors) error += std::string(" | ") + static_cast<const char*>(errors->GetBufferPointer());
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------ создание
+bool RendererD3D11::create(std::unique_ptr<RendererD3D11>& out, std::string& error, bool allowWarp) {
+    auto renderer = std::unique_ptr<RendererD3D11>(new RendererD3D11());
+    if (!renderer->createDevice(allowWarp, error)) return false;
+    if (!renderer->createSampler(error)) return false;
+    if (!renderer->createBlendStates(error)) return false;
+    if (!renderer->createShaders(error)) return false;
+    if (!renderer->createQuad(error)) return false;
+    out = std::move(renderer);
+    return true;
+}
+
+bool RendererD3D11::createDevice(bool allowWarp, std::string& error) {
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    const D3D_DRIVER_TYPE drivers[] = {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+    HRESULT hr = E_FAIL;
+
+    for (int i = 0; i < 2; ++i) {
+        if (i == 1 && !allowWarp) break;
+        D3D_FEATURE_LEVEL obtained = D3D_FEATURE_LEVEL_11_0;
+        hr = D3D11CreateDevice(nullptr, drivers[i], nullptr, flags, levels, 2, D3D11_SDK_VERSION, &device_, &obtained,
+                               &context_);
+        if (SUCCEEDED(hr)) {
+            featureLevel_ = obtained;
+            warp_ = (i == 1);
+            break;
+        }
+        device_.Reset();
+        context_.Reset();
+    }
+
+    if (FAILED(hr) || !device_) {
+        error = "D3D11CreateDevice: " + hresultText(hr);
+        return false;
+    }
+
+    ComPtr<IDXGIDevice> dxgiDevice;
+    if (SUCCEEDED(device_.As(&dxgiDevice))) {
+        ComPtr<IDXGIAdapter> adapter;
+        if (SUCCEEDED(dxgiDevice->GetAdapter(&adapter))) {
+            DXGI_ADAPTER_DESC desc{};
+            if (SUCCEEDED(adapter->GetDesc(&desc))) {
+                char name[256] = {0};
+                WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name, sizeof(name) - 1, nullptr, nullptr);
+                adapterName_ = name;
+            }
+        }
+    }
+    if (adapterName_.empty()) adapterName_ = warp_ ? "WARP" : "D3D11 device";
+    return true;
+}
+
+bool RendererD3D11::createSampler(std::string& error) {
+    D3D11_SAMPLER_DESC desc{};
+    desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    desc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    desc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    desc.MaxLOD = D3D11_FLOAT32_MAX;
+    const HRESULT hr = device_->CreateSamplerState(&desc, &sampler_);
+    if (FAILED(hr)) {
+        error = "CreateSamplerState: " + hresultText(hr);
+        return false;
+    }
+    return true;
+}
+
+bool RendererD3D11::createBlendStates(std::string& error) {
+    // Непрозрачный режим: композиция считается в шейдере, аппаратное смешивание не нужно.
+    {
+        D3D11_BLEND_DESC desc{};
+        desc.RenderTarget[0].BlendEnable = FALSE;
+        desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        const HRESULT hr = device_->CreateBlendState(&desc, &opaqueBlend_);
+        if (FAILED(hr)) {
+            error = "CreateBlendState(opaque): " + hresultText(hr);
+            return false;
+        }
+    }
+
+    // Premultiplied over: результат = src + dst * (1 - srcA).
+    {
+        D3D11_BLEND_DESC desc{};
+        desc.RenderTarget[0].BlendEnable = TRUE;
+        desc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        const HRESULT hr = device_->CreateBlendState(&desc, &alphaBlend_);
+        if (FAILED(hr)) {
+            error = "CreateBlendState(alpha): " + hresultText(hr);
+            return false;
+        }
+    }
+
+    // Ластик: dst *= (1 - srcA) и для цвета, и для альфы.
+    {
+        D3D11_BLEND_DESC desc{};
+        desc.RenderTarget[0].BlendEnable = TRUE;
+        desc.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
+        desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+        desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        const HRESULT hr = device_->CreateBlendState(&desc, &eraseBlend_);
+        if (FAILED(hr)) {
+            error = "CreateBlendState(erase): " + hresultText(hr);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool RendererD3D11::createShaders(std::string& error) {
+    ComPtr<ID3DBlob> vsBlob;
+    if (!compile(kCommonVs, "VSMain", "vs_5_0", &vsBlob, error)) return false;
+    HRESULT hr = device_->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &quadVs_);
+    if (FAILED(hr)) {
+        error = "CreateVertexShader: " + hresultText(hr);
+        return false;
+    }
+
+    auto pixelShader = [&](const char* source, ComPtr<ID3D11PixelShader>& shader) {
+        ComPtr<ID3DBlob> blob;
+        std::string compileError;
+        if (!compile(source, "PSMain", "ps_5_0", &blob, compileError)) {
+            error = compileError;
+            shaderLog_ = compileError;
+            return false;
+        }
+        const HRESULT result =
+            device_->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader);
+        if (FAILED(result)) {
+            error = "CreatePixelShader: " + hresultText(result);
+            return false;
+        }
+        return true;
+    };
+
+    if (!pixelShader(kCompositePs, compositePs_)) return false;
+    if (!pixelShader(kPresentPs, presentPs_)) return false;
+    if (!pixelShader(kOnionPs, onionPs_)) return false;
+    if (!pixelShader(kDabPs, dabPs_)) return false;
+    if (!pixelShader(kTrianglePs, trianglePs_)) return false;
+    if (!pixelShader(kDabAlphaLockPs, dabAlphaLockPs_)) return false;
+
+    auto constantBuffer = [&](size_t size, ComPtr<ID3D11Buffer>& buffer) {
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = static_cast<UINT>((size + 15) & ~size_t(15));
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        const HRESULT result = device_->CreateBuffer(&desc, nullptr, &buffer);
+        if (FAILED(result)) error = "CreateBuffer(constants): " + hresultText(result);
+        return SUCCEEDED(result);
+    };
+
+    if (!constantBuffer(sizeof(CompositeCB), compositeCb_)) return false;
+    if (!constantBuffer(sizeof(DabCB), dabCb_)) return false;
+    // Финальный проход и калька используют один и тот же буфер констант.
+    const size_t overlaySize = sizeof(PresentCB);   // буфер общий: PresentCB крупнее OnionCB
+    if (!constantBuffer(overlaySize, presentCb_)) return false;
+    return true;
+}
+
+bool RendererD3D11::createQuad(std::string& error) {
+    // Вершины не нужны: полноэкранный треугольник строится в VS по SV_VertexID.
+    (void)error;
+    return true;
+}
+
+// ------------------------------------------------------------------ ресурсы
+bool RendererD3D11::ensureCanvasTargets(std::string& error) {
+    if (canvasWidth_ <= 0 || canvasHeight_ <= 0) return true;
+    if (canvasReady_ && canvasA_ && canvasB_) {
+        D3D11_TEXTURE2D_DESC existing{};
+        canvasA_->GetDesc(&existing);
+        if (static_cast<int>(existing.Width) == canvasWidth_ && static_cast<int>(existing.Height) == canvasHeight_) {
+            return true;
+        }
+    }
+
+    auto makeTarget = [&](ComPtr<ID3D11Texture2D>& texture, ComPtr<ID3D11RenderTargetView>& rtv,
+                          ComPtr<ID3D11ShaderResourceView>& srv) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(canvasWidth_);
+        desc.Height = static_cast<UINT>(canvasHeight_);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &texture);
+        if (FAILED(hr)) {
+            error = "CreateTexture2D(canvas): " + hresultText(hr);
+            return false;
+        }
+        if (FAILED(device_->CreateRenderTargetView(texture.Get(), nullptr, &rtv))) {
+            error = "CreateRenderTargetView(canvas)";
+            return false;
+        }
+        if (FAILED(device_->CreateShaderResourceView(texture.Get(), nullptr, &srv))) {
+            error = "CreateShaderResourceView(canvas)";
+            return false;
+        }
+        return true;
+    };
+
+    if (!makeTarget(canvasA_, canvasARtv_, canvasASrv_)) return false;
+    if (!makeTarget(canvasB_, canvasBRtv_, canvasBSrv_)) return false;
+    canvasReady_ = true;
+    dirty_.markFrame();
+    return true;
+}
+
+bool RendererD3D11::ensureFrameTarget(std::string& error) {
+    if (viewportWidth_ <= 0 || viewportHeight_ <= 0) return true;
+    if (frameReady_) {
+        D3D11_TEXTURE2D_DESC existing{};
+        frame_->GetDesc(&existing);
+        if (static_cast<int>(existing.Width) == viewportWidth_ &&
+            static_cast<int>(existing.Height) == viewportHeight_) {
+            return true;
+        }
+    }
+
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(viewportWidth_);
+    desc.Height = static_cast<UINT>(viewportHeight_);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &frame_);
+    if (FAILED(hr)) {
+        error = "CreateTexture2D(frame): " + hresultText(hr);
+        return false;
+    }
+    if (FAILED(device_->CreateRenderTargetView(frame_.Get(), nullptr, &frameRtv_))) {
+        error = "CreateRenderTargetView(frame)";
+        return false;
+    }
+    if (FAILED(device_->CreateShaderResourceView(frame_.Get(), nullptr, &frameSrv_))) {
+        error = "CreateShaderResourceView(frame)";
+        return false;
+    }
+    frameReady_ = true;
+    stagingReady_ = false;
+    dirty_.markFrame();
+    return true;
+}
+
+bool RendererD3D11::ensureScratch(int width, int height, std::string& error) {
+    if (scratchReady_ && scratchWidth_ == width && scratchHeight_ == height && scratch_) return true;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(width);
+    desc.Height = static_cast<UINT>(height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &scratch_);
+    if (FAILED(hr)) {
+        error = "CreateTexture2D(scratch): " + hresultText(hr);
+        return false;
+    }
+    if (FAILED(device_->CreateShaderResourceView(scratch_.Get(), nullptr, &scratchSrv_))) {
+        error = "CreateShaderResourceView(scratch)";
+        return false;
+    }
+    scratchWidth_ = width;
+    scratchHeight_ = height;
+    scratchReady_ = true;
+    return true;
+}
+
+bool RendererD3D11::ensureStaging(std::string& error) {
+    if (stagingReady_) return true;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(viewportWidth_);
+    desc.Height = static_cast<UINT>(viewportHeight_);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    const HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &staging_);
+    if (FAILED(hr)) {
+        error = "CreateTexture2D(staging): " + hresultText(hr);
+        return false;
+    }
+    stagingReady_ = true;
+    return true;
+}
+
+bool RendererD3D11::resize(int width, int height, std::string& error) {
+    width = std::max(1, width);
+    height = std::max(1, height);
+    if (width == viewportWidth_ && height == viewportHeight_ && frameReady_) return true;
+    viewportWidth_ = width;
+    viewportHeight_ = height;
+    frameReady_ = false;
+    stagingReady_ = false;
+    pixels_.assign(static_cast<size_t>(width) * height * 4, 0);
+    return ensureFrameTarget(error);
+}
+
+void RendererD3D11::setCanvas(int width, int height) {
+    width = std::max(1, width);
+    height = std::max(1, height);
+    if (width == canvasWidth_ && height == canvasHeight_) return;
+    canvasWidth_ = width;
+    canvasHeight_ = height;
+    canvasReady_ = false;
+    std::string ignored;
+    ensureCanvasTargets(ignored);
+    dirty_.markFrame();
+}
+
+void RendererD3D11::setBackground(float r, float g, float b, float a) {
+    background_[0] = r;
+    background_[1] = g;
+    background_[2] = b;
+    background_[3] = a;
+    dirty_.markFrame();
+}
+
+// -------------------------------------------------------------------- слои
+bool RendererD3D11::layerFor(int layerId, LayerRes** out) {
+    auto it = layers_.find(layerId);
+    if (it == layers_.end()) return false;
+    *out = &it->second;
+    return true;
+}
+
+bool RendererD3D11::uploadLayer(int layerId, int width, int height, const uint8_t* rgba, size_t stride,
+                                std::string& error) {
+    if (width <= 0 || height <= 0 || !rgba) {
+        error = "uploadLayer: некорректные размеры или буфер";
+        return false;
+    }
+    LayerRes& layer = layers_[layerId];
+    const bool recreate = layer.width != width || layer.height != height || !layer.texture;
+
+    if (recreate) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(width);
+        desc.Height = static_cast<UINT>(height);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &layer.texture);
+        if (FAILED(hr)) {
+            error = "uploadLayer: CreateTexture2D " + hresultText(hr);
+            return false;
+        }
+        if (FAILED(device_->CreateShaderResourceView(layer.texture.Get(), nullptr, &layer.srv)) ||
+            FAILED(device_->CreateRenderTargetView(layer.texture.Get(), nullptr, &layer.rtv))) {
+            error = "uploadLayer: не удалось создать SRV/RTV слоя";
+            return false;
+        }
+        layer.width = width;
+        layer.height = height;
+        ++textureGeneration_;
+    }
+
+    // Построчная копия только когда stride не совпадает с плотной упаковкой.
+    const size_t row = static_cast<size_t>(width) * 4;
+    if (stride == row) {
+        context_->UpdateSubresource(layer.texture.Get(), 0, nullptr, rgba, static_cast<UINT>(row), 0);
+    } else {
+        std::vector<uint8_t> packed(row * static_cast<size_t>(height));
+        for (int y = 0; y < height; ++y) {
+            std::memcpy(packed.data() + static_cast<size_t>(y) * row, rgba + static_cast<size_t>(y) * stride, row);
+        }
+        context_->UpdateSubresource(layer.texture.Get(), 0, nullptr, packed.data(), static_cast<UINT>(row), 0);
+    }
+
+    dirty_.markLayer(layerId, vt::core::fullCanvas(width, height));
+    return true;
+}
+
+bool RendererD3D11::uploadMask(int layerId, int width, int height, const uint8_t* alpha, size_t stride,
+                               std::string& error) {
+    auto it = layers_.find(layerId);
+    if (it == layers_.end()) {
+        error = "uploadMask: слой не загружен";
+        return false;
+    }
+    if (width <= 0 || height <= 0 || !alpha) {
+        error = "uploadMask: некорректные размеры или буфер";
+        return false;
+    }
+    LayerRes& layer = it->second;
+    if (!layer.mask || layer.maskWidth != width || layer.maskHeight != height) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(width);
+        desc.Height = static_cast<UINT>(height);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        const HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &layer.mask);
+        if (FAILED(hr)) {
+            error = "uploadMask: CreateTexture2D " + hresultText(hr);
+            return false;
+        }
+        if (FAILED(device_->CreateShaderResourceView(layer.mask.Get(), nullptr, &layer.maskSrv))) {
+            error = "uploadMask: CreateShaderResourceView";
+            return false;
+        }
+        layer.maskWidth = width;
+        layer.maskHeight = height;
+    }
+    const size_t row = static_cast<size_t>(width);
+    if (stride == row) {
+        context_->UpdateSubresource(layer.mask.Get(), 0, nullptr, alpha, static_cast<UINT>(row), 0);
+    } else {
+        std::vector<uint8_t> packed(row * static_cast<size_t>(height));
+        for (int y = 0; y < height; ++y) {
+            std::memcpy(packed.data() + static_cast<size_t>(y) * row, alpha + static_cast<size_t>(y) * stride, row);
+        }
+        context_->UpdateSubresource(layer.mask.Get(), 0, nullptr, packed.data(), static_cast<UINT>(row), 0);
+    }
+    layer.hasMask = true;
+    dirty_.markFrame();
+    return true;
+}
+
+bool RendererD3D11::layerSize(int layerId, int* width, int* height) const {
+    auto it = layers_.find(layerId);
+    if (it == layers_.end()) return false;
+    if (width) *width = it->second.width;
+    if (height) *height = it->second.height;
+    return true;
+}
+
+bool RendererD3D11::readLayer(int layerId, std::vector<uint8_t>& out, int& width, int& height, std::string& error) {
+    auto it = layers_.find(layerId);
+    if (it == layers_.end()) {
+        error = "readLayer: слой не загружен";
+        return false;
+    }
+    LayerRes& layer = it->second;
+    D3D11_TEXTURE2D_DESC desc{};
+    layer.texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    ComPtr<ID3D11Texture2D> staging;
+    HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &staging);
+    if (FAILED(hr)) {
+        error = "readLayer: staging " + hresultText(hr);
+        return false;
+    }
+    context_->CopyResource(staging.Get(), layer.texture.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    hr = context_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) {
+        error = "readLayer: Map " + hresultText(hr);
+        return false;
+    }
+    width = layer.width;
+    height = layer.height;
+    out.assign(static_cast<size_t>(width) * height * 4, 0);
+    for (int y = 0; y < height; ++y) {
+        std::memcpy(out.data() + static_cast<size_t>(y) * width * 4,
+                    static_cast<const uint8_t*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch,
+                    static_cast<size_t>(width) * 4);
+    }
+    context_->Unmap(staging.Get(), 0);
+    return true;
+}
+
+void RendererD3D11::dropLayer(int layerId) {
+    if (layers_.erase(layerId) > 0) dirty_.markFrame();
+}
+
+void RendererD3D11::clearLayers() {
+    layers_.clear();
+    dirty_.markFrame();
+}
+
+// ------------------------------------------------------------------- калька
+bool RendererD3D11::uploadOnion(int slot, int width, int height, const uint8_t* rgba, size_t stride,
+                                std::string& error) {
+    if (slot < 0 || slot > 1) {
+        error = "uploadOnion: слот 0 (предыдущий) или 1 (следующий)";
+        return false;
+    }
+    if (width <= 0 || height <= 0 || !rgba) {
+        error = "uploadOnion: некорректные размеры или буфер";
+        return false;
+    }
+    OnionRes& target = onion_[slot];
+    if (!target.texture || target.width != width || target.height != height) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(width);
+        desc.Height = static_cast<UINT>(height);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &target.texture);
+        if (FAILED(hr)) {
+            error = "uploadOnion: CreateTexture2D " + hresultText(hr);
+            return false;
+        }
+        if (FAILED(device_->CreateShaderResourceView(target.texture.Get(), nullptr, &target.srv))) {
+            error = "uploadOnion: CreateShaderResourceView";
+            return false;
+        }
+        target.width = width;
+        target.height = height;
+    }
+    const size_t row = static_cast<size_t>(width) * 4;
+    if (stride == row) {
+        context_->UpdateSubresource(target.texture.Get(), 0, nullptr, rgba, static_cast<UINT>(row), 0);
+    } else {
+        std::vector<uint8_t> packed(row * static_cast<size_t>(height));
+        for (int y = 0; y < height; ++y) {
+            std::memcpy(packed.data() + static_cast<size_t>(y) * row, rgba + static_cast<size_t>(y) * stride, row);
+        }
+        context_->UpdateSubresource(target.texture.Get(), 0, nullptr, packed.data(), static_cast<UINT>(row), 0);
+    }
+    target.ready = true;
+    dirty_.markFrame();
+    return true;
+}
+
+void RendererD3D11::setOnionParams(const OnionLayer& previous, const OnionLayer& next) {
+    onion_[0].params = previous;
+    onion_[1].params = next;
+    dirty_.markFrame();
+}
+
+void RendererD3D11::clearOnion() {
+    onion_[0].ready = onion_[1].ready = false;
+    dirty_.markFrame();
+}
+
+// -------------------------------------------------------------------- кисть
+bool RendererD3D11::paintDab(int layerId, float cx, float cy, float radius, float hardness, float r, float g,
+                             float b, float a, bool erase, bool alphaLock, std::string& error) {
+    LayerRes* layer = nullptr;
+    if (!layerFor(layerId, &layer)) {
+        error = "paintDab: слой не загружен";
+        return false;
+    }
+    const vt::core::Rect bounds =
+        vt::core::clipToCanvas(vt::core::dabBounds(cx, cy, radius + 1.0f), layer->width, layer->height);
+    if (bounds.empty()) return true;
+
+    D3D11_VIEWPORT viewport{};
+    viewport.TopLeftX = static_cast<float>(bounds.x0);
+    viewport.TopLeftY = static_cast<float>(bounds.y0);
+    viewport.Width = static_cast<float>(bounds.width());
+    viewport.Height = static_cast<float>(bounds.height());
+    viewport.MinDepth = 0.0f;
+    viewport.MaxDepth = 1.0f;
+
+    DabCB cb{};
+    cb.center[0] = cx;
+    cb.center[1] = cy;
+    cb.center[2] = std::max(0.5f, radius);
+    cb.center[3] = std::clamp(hardness, 0.0f, 1.0f);
+    cb.rect[0] = static_cast<float>(bounds.x0);
+    cb.rect[1] = static_cast<float>(bounds.y0);
+    cb.rect[2] = static_cast<float>(bounds.width());
+    cb.rect[3] = static_cast<float>(bounds.height());
+    cb.color[0] = r;
+    cb.color[1] = g;
+    cb.color[2] = b;
+    cb.color[3] = std::clamp(a, 0.0f, 1.0f);
+    cb.params[0] = static_cast<float>(layer->width);
+    cb.params[1] = static_cast<float>(layer->height);
+    cb.params[2] = erase ? 1.0f : 0.0f;
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->Map(dabCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        error = "paintDab: не удалось обновить константы";
+        return false;
+    }
+    std::memcpy(mapped.pData, &cb, sizeof(cb));
+    context_->Unmap(dabCb_.Get(), 0);
+
+    // Alpha lock: копия области слоя нужна как источник альфы в шейдере.
+    ComPtr<ID3D11ShaderResourceView> alphaSource;
+    if (alphaLock && !erase) {
+        if (!ensureScratch(layer->width, layer->height, error)) return false;
+        const D3D11_BOX box{static_cast<UINT>(bounds.x0), static_cast<UINT>(bounds.y0), 0,
+                            static_cast<UINT>(bounds.x1), static_cast<UINT>(bounds.y1), 1};
+        context_->CopySubresourceRegion(scratch_.Get(), 0, box.left, box.top, 0, layer->texture.Get(), 0, &box);
+        alphaSource = scratchSrv_;
+    }
+
+    ID3D11RenderTargetView* rtvs[1] = {layer->rtv.Get()};
+    context_->OMSetRenderTargets(1, rtvs, nullptr);
+    context_->RSSetViewports(1, &viewport);
+    context_->OMSetBlendState(erase ? eraseBlend_.Get() : alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(quadVs_.Get(), nullptr, 0);
+    context_->PSSetShader(alphaSource ? dabAlphaLockPs_.Get() : dabPs_.Get(), nullptr, 0);
+    if (alphaSource) {
+        ID3D11ShaderResourceView* srvs[1] = {alphaSource.Get()};
+        context_->PSSetShaderResources(0, 1, srvs);
+    }
+    ID3D11Buffer* cbs[1] = {dabCb_.Get()};
+    context_->PSSetConstantBuffers(0, 1, cbs);
+    ID3D11SamplerState* samplers[1] = {sampler_.Get()};
+    context_->PSSetSamplers(0, 1, samplers);
+    context_->Draw(3, 0);
+
+    ID3D11RenderTargetView* none[1] = {nullptr};
+    context_->OMSetRenderTargets(1, none, nullptr);
+    if (alphaSource) {
+        ID3D11ShaderResourceView* noneSrv[1] = {nullptr};
+        context_->PSSetShaderResources(0, 1, noneSrv);
+    }
+
+    dirty_.markLayer(layerId, bounds);
+    return true;
+}
+
+// ------------------------------------------------------------------ рендер
+bool RendererD3D11::drawLayer(const LayerRes& layer, const SceneItem& item, ID3D11ShaderResourceView* base,
+                              std::string& error) {
+    CompositeCB cb{};
+    // Слой занимает на холсте прямоугольник (item.x, item.y, item.width, item.height);
+    // текстура растягивается на него целиком, поэтому координаты слоя нормализуются.
+    cb.quad[0] = item.x;
+    cb.quad[1] = item.y;
+    cb.quad[2] = item.width > 0.0f ? item.width : 1.0f;
+    cb.quad[3] = item.height > 0.0f ? item.height : 1.0f;
+    cb.canvasSize[0] = static_cast<float>(canvasWidth_);
+    cb.canvasSize[1] = static_cast<float>(canvasHeight_);
+    cb.layerInfo[0] = static_cast<float>(layer.width);
+    cb.layerInfo[1] = static_cast<float>(layer.height);
+    cb.layerInfo[2] = std::clamp(item.opacity, 0.0f, 1.0f);
+    cb.layerInfo[3] = static_cast<float>(vt::core::blendShaderIndex(item.blend));
+    cb.maskInfo[0] = item.useMask && layer.hasMask ? 1.0f : 0.0f;
+    cb.maskInfo[1] = item.invertMask ? 1.0f : 0.0f;
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->Map(compositeCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        error = "drawLayer: не удалось обновить константы композиции";
+        return false;
+    }
+    std::memcpy(mapped.pData, &cb, sizeof(cb));
+    context_->Unmap(compositeCb_.Get(), 0);
+
+    ID3D11ShaderResourceView* srvs[3] = {base, layer.srv.Get(), layer.hasMask ? layer.maskSrv.Get() : nullptr};
+    context_->PSSetShaderResources(0, 3, srvs);
+    ID3D11Buffer* cbs[1] = {compositeCb_.Get()};
+    context_->PSSetConstantBuffers(0, 1, cbs);
+    context_->PSSetShader(compositePs_.Get(), nullptr, 0);
+    context_->Draw(3, 0);
+    return true;
+}
+
+bool RendererD3D11::render(bool force, std::string& error) {
+    return render(force, pixels_, error);
+}
+
+bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string& error) {
+    if (!device_ || !context_) {
+        error = "рендерер не инициализирован";
+        return false;
+    }
+    if (viewportWidth_ <= 0 || viewportHeight_ <= 0) return false;
+    if (!force && !dirty_.frameDirty()) return false;   // кадр не изменился: CPU ничего не получает
+
+    if (canvasWidth_ <= 0 || canvasHeight_ <= 0) {
+        error = "render: холст не задан (setCanvas)";
+        return false;
+    }
+    if (!ensureFrameTarget(error)) return false;
+    if (!ensureCanvasTargets(error)) return false;
+
+    // 1. Очистка обоих накопителей: A — цель первого слоя, B — база (калька или пусто).
+    const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    context_->ClearRenderTargetView(canvasARtv_.Get(), clear);
+    context_->ClearRenderTargetView(canvasBRtv_.Get(), clear);
+
+    D3D11_VIEWPORT canvasViewport{};
+    canvasViewport.Width = static_cast<float>(canvasWidth_);
+    canvasViewport.Height = static_cast<float>(canvasHeight_);
+    canvasViewport.MaxDepth = 1.0f;
+
+    ID3D11Buffer* cbs[1];
+    ID3D11SamplerState* samplers[1] = {sampler_.Get()};
+    context_->PSSetSamplers(0, 1, samplers);
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(quadVs_.Get(), nullptr, 0);
+
+    // 2. Калька: рисуется в B — этот буфер станет базой для первого слоя.
+    stats_.onionLayers = 0;
+    bool currentIsB = true;
+    for (int slot = 0; slot < 2; ++slot) {
+        const OnionRes& onion = onion_[slot];
+        if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
+
+        ID3D11RenderTargetView* rtvs[1] = {canvasBRtv_.Get()};
+        context_->OMSetRenderTargets(1, rtvs, nullptr);
+        context_->RSSetViewports(1, &canvasViewport);
+        context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+
+        OnionCB cb{};
+        cb.tint[0] = onion.params.tint[0];
+        cb.tint[1] = onion.params.tint[1];
+        cb.tint[2] = onion.params.tint[2];
+        cb.tint[3] = onion.params.alpha;
+
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            error = "калька: не удалось обновить константы";
+            return false;
+        }
+        std::memcpy(mapped.pData, &cb, sizeof(cb));
+        context_->Unmap(presentCb_.Get(), 0);
+
+        ID3D11ShaderResourceView* srvs[1] = {onion.srv.Get()};
+        context_->PSSetShaderResources(0, 1, srvs);
+        cbs[0] = presentCb_.Get();
+        context_->PSSetConstantBuffers(0, 1, cbs);
+        context_->PSSetShader(onionPs_.Get(), nullptr, 0);
+        context_->Draw(3, 0);
+        ++stats_.onionLayers;
+    }
+
+    // 3. Слои снизу вверх с пинг-понгом накопителя.
+    stats_.compositedLayers = 0;
+    stats_.skippedLayers = 0;
+    for (const SceneItem& item : scene_) {
+        LayerRes* layer = nullptr;
+        if (!layerFor(item.layerId, &layer) || !item.visible || item.opacity <= 0.0f) {
+            ++stats_.skippedLayers;
+            continue;
+        }
+        // Пишем в свободный буфер, читаем накопленное из текущего: RTV и SRV не совпадают.
+        ID3D11RenderTargetView* target = currentIsB ? canvasARtv_.Get() : canvasBRtv_.Get();
+        ID3D11ShaderResourceView* base = currentIsB ? canvasBSrv_.Get() : canvasASrv_.Get();
+        ID3D11RenderTargetView* rtvs[1] = {target};
+        context_->OMSetRenderTargets(1, rtvs, nullptr);
+        context_->RSSetViewports(1, &canvasViewport);
+        context_->OMSetBlendState(opaqueBlend_.Get(), nullptr, 0xFFFFFFFF);
+        if (!drawLayer(*layer, item, base, error)) return false;
+        currentIsB = !currentIsB;
+        ++stats_.compositedLayers;
+    }
+
+    // 4. Финальный проход: холст с камерой поверх фона -> кадр вьюпорта.
+    ID3D11RenderTargetView* frameRtv[1] = {frameRtv_.Get()};
+    context_->OMSetRenderTargets(1, frameRtv, nullptr);
+    D3D11_VIEWPORT viewport{};
+    viewport.Width = static_cast<float>(viewportWidth_);
+    viewport.Height = static_cast<float>(viewportHeight_);
+    viewport.MaxDepth = 1.0f;
+    context_->RSSetViewports(1, &viewport);
+    context_->ClearRenderTargetView(frameRtv_.Get(), kOutsideColor);
+    context_->OMSetBlendState(opaqueBlend_.Get(), nullptr, 0xFFFFFFFF);
+
+    const vt::core::CanvasRect rect =
+        vt::core::canvasOnScreen(camera_, canvasWidth_, canvasHeight_, viewportWidth_, viewportHeight_);
+
+    PresentCB present{};
+    present.canvasRect[0] = rect.x;
+    present.canvasRect[1] = rect.y;
+    present.canvasRect[2] = rect.width;
+    present.canvasRect[3] = rect.height;
+    present.viewport[0] = static_cast<float>(viewportWidth_);
+    present.viewport[1] = static_cast<float>(viewportHeight_);
+    present.background[0] = background_[0];
+    present.background[1] = background_[1];
+    present.background[2] = background_[2];
+    present.background[3] = background_[3];
+    std::memcpy(present.outside, kOutsideColor, sizeof(present.outside));
+    present.camera[0] = camera_.rotationDeg * 0.017453292519943295f;
+    present.camera[1] = camera_.flipX ? 1.0f : 0.0f;
+    present.camera[2] = camera_.flipY ? 1.0f : 0.0f;
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        error = "финальный проход: не удалось обновить константы";
+        return false;
+    }
+    std::memcpy(mapped.pData, &present, sizeof(present));
+    context_->Unmap(presentCb_.Get(), 0);
+
+    ID3D11ShaderResourceView* canvasSrv[1] = {currentIsB ? canvasBSrv_.Get() : canvasASrv_.Get()};
+    context_->PSSetShaderResources(0, 1, canvasSrv);
+    cbs[0] = presentCb_.Get();
+    context_->PSSetConstantBuffers(0, 1, cbs);
+    context_->PSSetShader(presentPs_.Get(), nullptr, 0);
+    context_->Draw(3, 0);
+
+    // Снимаем привязки, чтобы текстуры можно было читать/обновлять дальше.
+    ID3D11ShaderResourceView* noneSrv[3] = {nullptr, nullptr, nullptr};
+    context_->PSSetShaderResources(0, 3, noneSrv);
+    ID3D11RenderTargetView* noneRtv[1] = {nullptr};
+    context_->OMSetRenderTargets(1, noneRtv, nullptr);
+
+    if (!readback(frame, error)) return false;
+    dirty_.clearFrame();
+    ++stats_.redraws;
+    return true;
+}
+
+bool RendererD3D11::renderDiagnostic(float angleSeconds, std::vector<uint8_t>& frame, std::string& error) {
+    if (!device_ || !context_) {
+        error = "рендерер не инициализирован";
+        return false;
+    }
+    if (viewportWidth_ <= 0 || viewportHeight_ <= 0) return false;
+    if (!ensureFrameTarget(error)) return false;
+
+    ID3D11RenderTargetView* rtvs[1] = {frameRtv_.Get()};
+    context_->OMSetRenderTargets(1, rtvs, nullptr);
+    D3D11_VIEWPORT viewport{};
+    viewport.Width = static_cast<float>(viewportWidth_);
+    viewport.Height = static_cast<float>(viewportHeight_);
+    viewport.MaxDepth = 1.0f;
+    context_->RSSetViewports(1, &viewport);
+    context_->ClearRenderTargetView(frameRtv_.Get(), kOutsideColor);
+    context_->OMSetBlendState(opaqueBlend_.Get(), nullptr, 0xFFFFFFFF);
+
+    PresentCB cb{};
+    cb.canvasRect[0] = angleSeconds;
+    cb.viewport[0] = static_cast<float>(viewportWidth_);
+    cb.viewport[1] = static_cast<float>(viewportHeight_);
+    cb.background[0] = background_[0];
+    cb.background[1] = background_[1];
+    cb.background[2] = background_[2];
+    cb.background[3] = background_[3];
+    std::memcpy(cb.outside, kOutsideColor, sizeof(cb.outside));
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        error = "диагностический кадр: не удалось обновить константы";
+        return false;
+    }
+    std::memcpy(mapped.pData, &cb, sizeof(cb));
+    context_->Unmap(presentCb_.Get(), 0);
+
+    ID3D11SamplerState* samplers[1] = {sampler_.Get()};
+    context_->PSSetSamplers(0, 1, samplers);
+    ID3D11Buffer* cbs[1] = {presentCb_.Get()};
+    context_->PSSetConstantBuffers(0, 1, cbs);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(quadVs_.Get(), nullptr, 0);
+    context_->PSSetShader(trianglePs_.Get(), nullptr, 0);
+    context_->Draw(3, 0);
+
+    ID3D11RenderTargetView* noneRtv[1] = {nullptr};
+    context_->OMSetRenderTargets(1, noneRtv, nullptr);
+
+    if (!readback(frame, error)) return false;
+    dirty_.clearFrame();
+    ++stats_.redraws;
+    return true;
+}
+
+bool RendererD3D11::readback(std::vector<uint8_t>& out, std::string& error) {
+    if (!ensureStaging(error)) return false;
+    context_->CopyResource(staging_.Get(), frame_.Get());
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    const HRESULT hr = context_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) {
+        error = "readback: Map " + hresultText(hr);
+        return false;
+    }
+    // Буфер переиспользуется между кадрами: аллокаций на кадр нет.
+    const size_t rowBytes = static_cast<size_t>(viewportWidth_) * 4;
+    const size_t total = rowBytes * static_cast<size_t>(viewportHeight_);
+    if (out.size() != total) out.resize(total);
+    const uint8_t* source = static_cast<const uint8_t*>(mapped.pData);
+    if (static_cast<size_t>(mapped.RowPitch) == rowBytes) {
+        std::memcpy(out.data(), source, total);
+    } else {
+        for (int y = 0; y < viewportHeight_; ++y) {
+            std::memcpy(out.data() + static_cast<size_t>(y) * rowBytes,
+                        source + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
+        }
+    }
+    context_->Unmap(staging_.Get(), 0);
+    contentHash_ = vt::core::contentHash(out.data(), total);
+    ++stats_.readbacks;
+    return true;
+}
+
+int RendererD3D11::pixelAt(int x, int y) const {
+    return vt::core::argbAt(pixels_, viewportWidth_, viewportHeight_, x, y);
+}
+
+RendererD3D11::~RendererD3D11() {
+    if (context_) {
+        context_->ClearState();
+        context_->Flush();
+    }
+    layers_.clear();
+    onion_[0] = OnionRes{};
+    onion_[1] = OnionRes{};
+}
+
+}  // namespace vt::d3d11
+
+#endif  // _WIN32

@@ -149,7 +149,7 @@ class RendererPreview(
     private var frame: BufferedImage? = null
     private var message = "Starting ANGLE..."
     private val samples = ArrayDeque<Double>()
-    @Volatile internal var frameSignature = 0
+    @Volatile internal var frameSignature = 0L
         private set
     @Volatile var framesCompleted = 0
         private set
@@ -1117,6 +1117,7 @@ class RendererPreview(
         onionRevision.incrementAndGet()
         if (!enabled) {
             paintedOnionImages = OnionImages(null, null)
+            invalidateFrame()
             canvas.repaint()
         } else {
             invalidateFrame()
@@ -1341,27 +1342,38 @@ class RendererPreview(
                             if (active != null && !triangle) {
                                 val activeIndex = active.activeFramePosition
                                 OnionImages(
-                                    if (activeIndex > 0) renderOnionFrame(active, activeIndex - 1, ONION_PREV_TINT) else null,
-                                    if (activeIndex < active.frameCount - 1) renderOnionFrame(active, activeIndex + 1, ONION_NEXT_TINT) else null,
+                                    if (activeIndex > 0) active.renderExportFrame(activeIndex - 1) else null,
+                                    if (activeIndex < active.frameCount - 1) active.renderExportFrame(activeIndex + 1) else null,
                                 )
                             } else OnionImages(null, null)
                         }
                         // Publish both neighbours together. If composition fails transiently, retain the
                         // last complete pair rather than flashing a missing onion on stroke/frame changes.
-                        rendered.getOrNull()?.let { onionImages = it; onionBuiltRevision = revision }
+                        val pair = rendered.getOrNull()
+                        if (pair != null) {
+                            onionImages = pair
+                            onionBuiltRevision = revision
+                            uploadOnionFrames(host, pair)
+                        }
                     }
                 } else if (onionImages.previous != null || onionImages.next != null) {
                     onionImages = OnionImages(null, null)
                     onionBuiltRevision = -1 // Rebuild when playback ends or the project tab returns.
+                    NativeSmoke.clearOnionFrames(host)
                 }
-                val data = if (triangle) NativeSmoke.renderTriangleHost(host, angle) else NativeSmoke.renderHost(host)
-                check(data.size == pixelWidth * pixelHeight + 1) { "Invalid JNI frame length" }
-                val needsMore = data.last() != 0
-                val signature = java.util.Arrays.hashCode(data)
-                val image = BufferedImage(pixelWidth, pixelHeight, BufferedImage.TYPE_INT_ARGB)
-                val pixels = (image.raster.dataBuffer as java.awt.image.DataBufferInt).data
-                System.arraycopy(data, 0, pixels, 0, pixels.size)
-                val onionsForFrame = if (drawOnion) onionImages else OnionImages(null, null)
+                // Кадр приходит прямым буфером: копии пикселей в int[] больше нет.
+                var needsMore = false
+                val image = if (triangle) {
+                    val data = NativeSmoke.renderTriangleHost(host, angle)
+                    check(data.size == pixelWidth * pixelHeight + 1) { "Invalid JNI frame length" }
+                    needsMore = data.last() != 0
+                    argbFrameImage(data, pixelWidth, pixelHeight)
+                } else {
+                    frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
+                }
+                val signature = NativeSmoke.frameHash(host)
+                // Калька рисуется видеокартой под слоями: AWT-оверлей больше не нужен.
+                val onionsForFrame = OnionImages(null, null)
                 val elapsed = (System.nanoTime() - started) / 1_000_000.0
                 SwingUtilities.invokeLater {
                     if (!closed && !failed) {
@@ -1396,10 +1408,24 @@ class RendererPreview(
         }
     }
 
-    /** Worker only: renders a neighbouring frame for the onion overlay, bounded by ONION_MAX_PIXELS. */
-    private fun renderOnionFrame(model: EditableSessionModel, index: Int, tint: Int): BufferedImage? =
-        if (!onionFrameFits(model.canvasWidth, model.canvasHeight)) null
-        else tintOnionFrame(model.renderExportFrame(index), tint, ONION_ALPHA)
+    /** Worker only: отдаёт кадры кальки в GPU со своим тинтом и прозрачностью. */
+    private fun uploadOnionFrames(host: Long, pair: OnionImages) {
+        uploadOnionFrame(host, 0, pair.previous, ONION_PREV_TINT)
+        uploadOnionFrame(host, 1, pair.next, ONION_NEXT_TINT)
+    }
+
+    private fun uploadOnionFrame(host: Long, slot: Int, image: BufferedImage?, tint: Int) {
+        if (image == null || host == 0L) return
+        if (!onionFrameFits(image.width, image.height)) return
+        val buffer = rgbaBytes(image)
+        NativeSmoke.uploadOnionFrame(
+            host, slot, image.width, image.height, buffer, image.width * 4,
+            ((tint shr 16) and 0xFF) / 255f,
+            ((tint shr 8) and 0xFF) / 255f,
+            (tint and 0xFF) / 255f,
+            ONION_ALPHA,
+        )
+    }
 
     private fun projectToComponentTransform(frameImage: BufferedImage, targetW: Int, targetH: Int): AffineTransform? {
         val canvasW = activeCanvasWidth

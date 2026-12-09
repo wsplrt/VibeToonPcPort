@@ -4,21 +4,10 @@ These components are NOT covered by the VibeToon LICENSE; each keeps its own
 license and required notices, which must be preserved in every distribution.
 This inventory is incomplete and is not a release-ready licensing audit.
 
-1. ANGLE (libEGL.dll, libGLESv2.dll) - OpenGL ES on Direct3D
-   Copyright The ANGLE Project Authors
-   License: BSD 3-Clause
-   The pinned vcpkg port installs ANGLE's own LICENSE as share/angle/copyright;
-   that file alone does NOT establish inclusion of ANGLE's third-party notices.
-   The port manifest declares zlib, egl-registry and opengl-registry; its
-   portfile also fetches Chromium's third_party/zlib separately; the build
-   system compiles its compression wrapper and xxHash and links ZLIB::ZLIB.
-   The portable script includes libz.dll and the vcpkg zlib copyright. The
-   actual PE imports and all embedded third-party notices still require audit.
-   xxHash 0.8.2, copyright 2012-2014 Yann Collet, BSD 2-Clause; source and text:
-   https://github.com/google/angle/tree/d9fc4a372074b1079c193c422fc4a180e79b6636/src/common/third_party/xxhash
-   desktop/src/main/resources/licenses/angle-xxhash/LICENSE
-   Sources: https://github.com/microsoft/vcpkg/tree/aa51188912cc6622d21fef9663697914f94e2855/ports/angle
-   and https://github.com/microsoft/vcpkg/tree/aa51188912cc6622d21fef9663697914f94e2855/ports/zlib
+1. Direct3D 11, DXGI and D3DCompiler (d3d11.dll, dxgi.dll, d3dcompiler_47.dll)
+   are Windows system components. They are imported, not redistributed, and
+   are covered by the Microsoft Windows SDK / DirectX license terms shipped
+   with Windows. No third-party GPU translation layer is bundled.
 
 2. vcpkg (build tool only, not distributed) - MIT License.
 
@@ -84,28 +73,7 @@ This inventory is incomplete and is not a release-ready licensing audit.
     WiX is downloaded by Compose packaging as a build tool; an installer has
     not been built or audited.
 
-11. zlib vcpkg port 1.4 (license: Zlib, see share/zlib/copyright in the
-    pinned vcpkg install), declared by ANGLE's manifest. Build uses the dynamic
-    x64-windows triplet and ANGLE's build system links ZLIB::ZLIB. Windows CI
-    47424571805 dumpbin confirms libGLESv2.dll imports libz.dll; packaging
-    checks the copied libz.dll against that vcpkg installation. Confirm the
-    shipped version, provenance and all related obligations before release. ANGLE
-    also fetches Chromium's zlib source at 4028ebf8710ee39d2286cb0f847f9b95c59f84d8.
-    That source's README reports zlib 1.3.1; its LICENSE says 1.2.12, copyright
-    1995-2022 Jean-loup Gailly and Mark Adler; the original text is included at
-    desktop/src/main/resources/licenses/chromium-zlib/LICENSE. ANGLE's build
-    explicitly compiles google/compression_utils_portable.cc from that tree;
-    its header says Copyright 2019 The Chromium Authors and refers to Chromium's
-    BSD-style root LICENSE. The matching upstream Chromium root commit recorded
-    in the zlib revision is da752eb2a3660cf1bf8dac620f6380b89dd953a7; its root
-    license is desktop/src/main/resources/licenses/chromium/LICENSE. Its wrapper
-    source blob matches that zlib tree. Sources:
-    https://github.com/chromium-cheri/zlib/tree/4028ebf8710ee39d2286cb0f847f9b95c59f84d8
-    https://github.com/chromium/chromium/tree/da752eb2a3660cf1bf8dac620f6380b89dd953a7
-    Verify binary inclusion and other notices independently; EGL registry and
-    OpenGL registry headers and their notices remain to be audited.
-
-12. Windows CI 47424571805 PE imports include Microsoft Visual C++ runtime
+11. Windows CI 47424571805 PE imports include Microsoft Visual C++ runtime
     DLLs MSVCP140, VCRUNTIME140 and VCRUNTIME140_1 and UCRT API sets. They
     were present on the hosted runner; this package does not bundle or install
     a redistributable. Clean-system prerequisites, distribution permissions,

@@ -1,0 +1,52 @@
+name: D3D11 Renderer Smoke
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'app/src/main/cpp/render/**'
+      - 'app/src/test/cpp/ComposeCoreTest.cpp'
+      - 'app/src/test/cpp/D3D11RendererSmoke.cpp'
+      - 'app/src/main/cpp/CMakeLists.txt'
+      - '.github/workflows/d3d11-renderer-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run the D3D11 renderer smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = Join-Path $env:RUNNER_TEMP 'd3d11-smoke.txt'
+          function Note([string] $text) { Write-Host $text; Add-Content -Path $log -Value $text -Encoding utf8 }
+          function Run([string] $label, [scriptblock] $command) {
+            Note "`n=== $label ==="
+            $ErrorActionPreference = 'Continue'
+            & $command 2>&1 | ForEach-Object { "$_" | Tee-Object -FilePath $log -Append }
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            Note "EXIT $label = $code"
+            if ($code -ne 0) { throw "$label failed with exit code $code" }
+          }
+          Set-Content $log 'D3D11 renderer smoke' -Encoding utf8
+          if (!$env:JAVA_HOME_17_X64) { throw 'JDK 17 unavailable' }
+          $env:JAVA_HOME = $env:JAVA_HOME_17_X64.Replace('\', '/')
+          $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+          # vcpkg больше не нужен: Direct3D 11, DXGI и D3DCompiler идут с Windows SDK.
+          Run 'configure' { cmake -S app/src/main/cpp -B out/d3d11 -G 'Visual Studio 17 2022' -A x64 "-DJAVA_HOME=$($env:JAVA_HOME)" }
+          Run 'build native' { cmake --build out/d3d11 --config Release --target D3D11RendererSmoke }
+          Run 'build compose core test' { cmake --build out/d3d11 --config Release --target ComposeCoreTest }
+          # Портативное ядро: раскладка режимов смешивания, грязные зоны, камера, OKLab.
+          Run 'compose core' { ctest --test-dir out/d3d11 -C Release -R '^ComposeCore$' --output-on-failure --no-tests=error }
+          # Устройство (при отсутствии GPU автоматически WARP), текстуры слоёв, мазок,
+          # двухслойная композиция, аппаратная калька и чтение кадра обратно.
+          Run 'D3D11 renderer smoke' { ctest --test-dir out/d3d11 -C Release -R '^D3D11RendererSmoke$' --output-on-failure --no-tests=error }
+      - name: Upload smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: d3d11-renderer-smoke-log
+          path: ${{ runner.temp }}/d3d11-smoke.txt
