@@ -496,16 +496,16 @@ bool DesktopRenderHost::uploadOnionFrame(int slot, int width, int height, const 
     layer.tint[1] = tintG;
     layer.tint[2] = tintB;
     layer.alpha = std::clamp(alpha, 0.0f, 1.0f);
-    if (slot == 0) onionPrevious_ = layer;
-    else onionNext_ = layer;
-    renderer_->setOnionParams(onionPrevious_, onionNext_);
+    if (slot >= 0 && slot < vt::core::kMaxOnionSlots) {
+        onionSlots_[slot] = layer;
+        renderer_->setOnionSlot(slot, onionSlots_[slot]);
+    }
     return true;
 }
 
 void DesktopRenderHost::clearOnionFrames() {
     if (!onOwnerThread()) return;   // нет буфера ошибок: просто игнорируем чужой поток
-    onionPrevious_ = vt::d3d11::OnionLayer{};
-    onionNext_ = vt::d3d11::OnionLayer{};
+    for (vt::d3d11::OnionLayer& slot : onionSlots_) slot = vt::d3d11::OnionLayer{};
     if (renderer_) renderer_->clearOnion();
 }
 

@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <vector>
 
 namespace {
 bool near(float a, float b, float eps = 1e-4f) { return std::fabs(a - b) <= eps; }
@@ -156,6 +157,41 @@ int main() {
     assert(planOnion(onion, 0, 10).previousFrame == -1);
     assert(planOnion(onion, 9, 10).nextFrame == -1);
     assert(planOnion(onion, 0, 0).previousFrame == -1);
+
+    // Расширенная калька: окно 1..5 кадров, затухание по удалённости и слоты.
+    assert(near(onionSlotAlpha(0.5f, 1, 0.5f), 0.5f));
+    assert(near(onionSlotAlpha(0.5f, 2, 0.5f), 0.25f));
+    assert(near(onionSlotAlpha(0.5f, 3, 0.5f), 0.125f));
+    assert(near(onionSlotAlpha(0.5f, 1, 0.0f), 0.5f));       // без затухания все кадры равны
+    assert(near(onionSlotAlpha(0.5f, 5, 0.0f), 0.5f));
+    assert(onionSlotAlpha(0.5f, 0, 0.5f) == 0.0f);            // вне окна слотов нет
+    assert(onionSlotAlpha(0.5f, kMaxOnionDistance + 1, 0.5f) == 0.0f);
+    assert(onionSlotAlpha(1.5f, 1, 0.5f) == 1.0f);            // базовая альфа клампится
+    assert(onionSlotAlpha(0.01f, 5, 0.9f) == 0.0f);           // ниже 1/255 не рисуется
+    assert(near(onionSlotAlpha(2.0f / 255.0f, 1, 0.0f), 2.0f / 255.0f));
+    // falloff = 1 гасит всё дальше ближнего кадра.
+    const std::vector<OnionSlot> sharp = onionSlots(kMaxOnionDistance, kMaxOnionDistance, 0.4f, 1.0f);
+    assert(sharp.size() == 2);
+    assert(sharp.front().offset == -1 && sharp.back().offset == 1);
+
+    // Раскладка слотов: «до» -> слот d-1 со смещением -d, «после» -*- kMaxOnionDistance + d - 1.
+    const std::vector<OnionSlot> wide = onionSlots(3, 2, 0.5f, 0.5f);
+    assert(wide.size() == 5);
+    assert(wide[0].slot == 0 && wide[0].offset == -1);
+    assert(wide[1].slot == 1 && wide[1].offset == -2);
+    assert(wide[2].slot == 2 && wide[2].offset == -3);
+    assert(wide[3].slot == kMaxOnionDistance && wide[3].offset == 1);
+    assert(wide[4].slot == kMaxOnionDistance + 1 && wide[4].offset == 2);
+    // Дальние кадры бледнее ближних, а «до» и «после» на одинаковом расстоянии равны.
+    assert(wide[0].alpha > wide[1].alpha && wide[1].alpha > wide[2].alpha);
+    assert(near(wide[0].alpha, wide[3].alpha));
+    // Окно ограничено, отрицательные/огромные значения клампятся.
+    assert(onionSlots(kMaxOnionDistance, kMaxOnionDistance, 0.5f, 0.0f).size() ==
+           static_cast<size_t>(kMaxOnionSlots));
+    assert(onionSlots(-3, -1, 0.5f, 0.5f).empty());
+    assert(onionSlots(99, 99, 0.5f, 0.0f).size() == static_cast<size_t>(kMaxOnionSlots));
+    // Нулевая базовая альфа — слотов нет вовсе.
+    assert(onionSlots(kMaxOnionDistance, kMaxOnionDistance, 0.0f, 0.5f).empty());
 
     // Камера: вписывание, отображение и зум к курсору.
     const CameraState fit = fitCanvas(1024, 768, 1024, 768, 0.05f);

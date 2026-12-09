@@ -111,8 +111,7 @@ private:
     std::vector<uint8_t> strokeBefore_;
     std::vector<uint8_t> pendingPatch_;
 
-    vt::d3d11::OnionLayer onionPrevious_{};
-    vt::d3d11::OnionLayer onionNext_{};
+    vt::d3d11::OnionLayer onionSlots_[vt::core::kMaxOnionSlots]{};
 
     int previewLayer_ = 0;
     int previewWidth_ = 0, previewHeight_ = 0;

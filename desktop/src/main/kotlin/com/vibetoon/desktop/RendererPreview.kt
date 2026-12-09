@@ -117,12 +117,23 @@ class RendererPreview(
         private set
     @Volatile internal var latestTimelineSnapshot: EditableSessionModel.TimelineSnapshot? = null
     /** Onion skin is a display overlay only; it never changes layer pixels or exported frames. */
-    @Volatile internal var onionSkinEnabled = false
+    @Volatile internal var onionSettings = OnionSkinSettings()
+        private set
+    internal val onionSkinEnabled: Boolean get() = onionSettings.enabled
     private val onionRevision = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var onionBuiltRevision = -1
-    private data class OnionImages(val previous: BufferedImage?, val next: BufferedImage?)
-    private var onionImages = OnionImages(null, null) // render worker cache
-    private var paintedOnionImages = OnionImages(null, null) // EDT; published with matching frame
+    private data class OnionSlotImage(val offset: Int, val image: BufferedImage)
+    /** Сколько слотов кальки сейчас загружено: пиксели живут только до загрузки в GPU. */
+    private data class OnionImages(val count: Int = 0)
+    private var onionImages = OnionImages() // render worker cache
+    private var paintedOnionImages = OnionImages() // EDT; published with matching frame
+
+    /** Качество рендера во время Play: Auto/100 %, 75 % или 50 % (на паузе всегда 100 %). */
+    @Volatile internal var playResolution = PlayResolution.AUTO
+        private set
+    // Кэш композитных кадров воспроизведения: только рабочий поток рендера.
+    private val playFrameCache = PlaybackFrameCache<BufferedImage>(bytesOf = { it.width.toLong() * it.height * 4L })
+    private var contentRevision = 0L
     @Volatile private var passThroughIds: Set<Int> = emptySet()
         private set
 
@@ -504,6 +515,8 @@ class RendererPreview(
             cancelMouseStroke()
             canvas.repaint()
         } else {
+            // Пауза: кэш понижённого разрешения больше не нужен, кадр пересобирается в 100 %.
+            worker.execute { playFrameCache.invalidateAll() }
             invalidateFrame()
         }
     }
@@ -790,6 +803,7 @@ class RendererPreview(
                 if (!workerTerminalFailure && model != null) {
                     val applied = if (redo) model.redoEdit() else model.undoEdit()
                     if (applied != null) {
+                        invalidatePlaybackCache()
                         when (val act = applied.action) {
                             is EditableSessionModel.EditAction.Stroke -> {
                                 if (applied.switchedFrame || !uploadedLayerGenerations.containsKey(act.layerId)) {
@@ -805,6 +819,10 @@ class RendererPreview(
                             is EditableSessionModel.EditAction.ToggleVisibility,
                             is EditableSessionModel.EditAction.ReorderLayers,
                             is EditableSessionModel.EditAction.LayerOpacity -> {
+                                applySceneConfiguration(model)
+                            }
+                            is EditableSessionModel.EditAction.LayerCurve -> {
+                                // Кривая меняет только непрозрачность слоя: сцену пересобираем без текстур.
                                 applySceneConfiguration(model)
                             }
                             is EditableSessionModel.EditAction.LayerStructure -> {
@@ -1043,6 +1061,7 @@ class RendererPreview(
                 if (mutation(model)) {
                     if (reloadTextures) syncSessionToHost(model, reloadAllTextures = true)
                     else applySceneConfiguration(model)
+                    invalidatePlaybackCache()
                     onionRevision.incrementAndGet()
                     publishLayers(LayerPanelState.from(layerState))
                     publishStrokeAvailability()
@@ -1054,6 +1073,24 @@ class RendererPreview(
         }
         return true
     }
+
+    /**
+     * Меняет длительность группы рисунков с автоподтяжкой следующих кадров: одна запись истории,
+     * поэтому `Ctrl+Z` возвращает и длину, и позиции сдвинутых кадров.
+     */
+    internal fun resizeCelGroup(layerId: Int, frameIndex: Int, newLength: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.resizeCelGroup(layerId, frameIndex, newLength) }
+
+    /** Кнопки `+1`/`-1` у группы рисунков. */
+    internal fun stepCelGroupLength(layerId: Int, frameIndex: Int, delta: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.stepCelGroupLength(layerId, frameIndex, delta) }
+
+    /** Устанавливает кривую слоя (null снимает анимацию) одной записью Undo. */
+    internal fun setLayerCurve(layerId: Int, curve: AnimationCurve?): Boolean =
+        mutateSession(reloadTextures = false) { it.setLayerCurve(layerId, curve) }
+
+    /** Текущая кривая слоя — для панели редактора кривых. */
+    internal fun layerCurve(layerId: Int): AnimationCurve? = session?.layerCurve(layerId)
 
     /** Editable per-layer opacity (0..1); composed by the renderer and by every export path. */
     internal fun setLayerOpacity(index: Int, opacity: Float): Boolean =
@@ -1111,17 +1148,39 @@ class RendererPreview(
 
     /** Turns the onion-skin overlay on/off and refreshes the cached previous/next frame images. */
     internal fun setOnionSkin(enabled: Boolean) {
+        setOnionSettings(onionSettings.copy(enabled = enabled))
+    }
+
+    /**
+     * Расширенная калька: число кадров до/после, общая непрозрачность, затухание и тинты.
+     * Настройки влияют только на превью: кадры, слои и экспорт не меняются.
+     */
+    internal fun setOnionSettings(settings: OnionSkinSettings) {
         check(SwingUtilities.isEventDispatchThread())
-        if (onionSkinEnabled == enabled) return
-        onionSkinEnabled = enabled
+        val next = settings.clamped
+        if (next == onionSettings) return
+        val wasEnabled = onionSettings.enabled
+        onionSettings = next
         onionRevision.incrementAndGet()
-        if (!enabled) {
-            paintedOnionImages = OnionImages(null, null)
-            invalidateFrame()
-            canvas.repaint()
+        if (!next.enabled) {
+            paintedOnionImages = OnionImages()
+            if (wasEnabled) {
+                invalidateFrame()
+                canvas.repaint()
+            }
         } else {
             invalidateFrame()
         }
+    }
+
+    /** Play Resolution: Auto (100 %), 75 % или 50 % во время воспроизведения. */
+    internal fun setPlayResolution(resolution: PlayResolution) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (playResolution == resolution) return
+        playResolution = resolution
+        // Смена качества сбрасывает кэш: кадры другого размера в нём бесполезны.
+        worker.execute { playFrameCache.invalidateAll() }
+        if (timelinePlaybackActive) invalidateFrame()
     }
 
     enum class WorkingTimelineAction { PREVIOUS, NEXT, NEXT_WRAP, SEEK, ADD_BLANK, DUPLICATE, HOLD, DELETE, UNDO, REDO }
@@ -1161,6 +1220,7 @@ class RendererPreview(
                         else -> false
                     }
                     onionRevision.incrementAndGet()
+                    if (!navigation) invalidatePlaybackCache()
                     syncSessionToHost(model, reloadAllTextures = !navigation, navigation = navigation)
                     if (!navigation) publishLayers(LayerPanelState.from(layerState))
                     publishStrokeAvailability(navigation = navigation)
@@ -1287,6 +1347,12 @@ class RendererPreview(
         requestFrame()
     }
 
+    /** Рабочий поток: правка содержимого делает кэшированные кадры воспроизведения недействительными. */
+    private fun invalidatePlaybackCache() {
+        contentRevision++
+        playFrameCache.invalidateAll()
+    }
+
     private fun requestFrame() {
         val compW = canvas.width.takeIf { it > 0 } ?: width
         val compH = canvas.height.takeIf { it > 0 } ?: height
@@ -1294,8 +1360,11 @@ class RendererPreview(
         dirty = false
         busy = true
         val transform = (canvas.graphicsConfiguration ?: graphicsConfiguration)?.defaultTransform
-        val pixelWidth = ceil(compW * (transform?.scaleX ?: 1.0)).toInt().coerceIn(1, 4096)
-        val pixelHeight = ceil(compH * (transform?.scaleY ?: 1.0)).toInt().coerceIn(1, 4096)
+        // Play Resolution: во время воспроизведения кадр считается в понижённом разрешении,
+        // на паузе сразу возвращается полное качество (масштаб 1.0).
+        val playScale = if (timelinePlaybackActive && !triangle) playResolution.scale else 1.0f
+        val pixelWidth = ceil(compW * (transform?.scaleX ?: 1.0) * playScale).toInt().coerceIn(1, 4096)
+        val pixelHeight = ceil(compH * (transform?.scaleY ?: 1.0) * playScale).toInt().coerceIn(1, 4096)
         val angle = (System.nanoTime() / 1_000_000_000.0).toFloat()
         worker.execute {
             if (workerTerminalFailure) return@execute
@@ -1325,6 +1394,26 @@ class RendererPreview(
                     NativeSmoke.resizeHost(host, pixelWidth, pixelHeight)
                     hostWidth = pixelWidth; hostHeight = pixelHeight
                 }
+                // Кэш кадров воспроизведения: кадр, уже посчитанный при этой ревизии содержимого и
+                // в этом размере, публикуется без обращения к GPU (цикл Play не пересобирает кадры).
+                val cacheKeyFrame = session?.activeFramePosition ?: -1
+                val cacheActive = timelinePlaybackActive && !triangle && cacheKeyFrame >= 0
+                if (cacheActive) {
+                    val cached = playFrameCache.get(cacheKeyFrame, contentRevision, pixelWidth, pixelHeight)
+                    if (cached != null) {
+                        SwingUtilities.invokeLater {
+                            if (!closed && !failed) {
+                                busy = false
+                                frame = cached
+                                frameSignature = NativeSmoke.frameHash(host)
+                                framesCompleted++
+                                canvas.repaint()
+                                if (dirty) requestFrame()
+                            }
+                        }
+                        return@execute
+                    }
+                }
                 if (cameraDirty) {
                     // The triangle diagnostic host has no scene renderer, so camera sync only applies to
                     // the interactive preview.
@@ -1333,31 +1422,37 @@ class RendererPreview(
                     }
                     cameraDirty = false
                 }
-                val drawOnion = onionSkinEnabled && !timelinePlaybackActive && !isolateSelectedLayer
+                val onionPlan = onionSettings.slots
+                val drawOnion = onionSettings.enabled && onionPlan.isNotEmpty() && !timelinePlaybackActive &&
+                    !isolateSelectedLayer
                 if (drawOnion) {
                     val revision = onionRevision.get()
                     if (onionBuiltRevision != revision) {
                         val active = session
                         val rendered = runCatching {
                             if (active != null && !triangle) {
-                                val activeIndex = active.activeFramePosition
-                                OnionImages(
-                                    if (activeIndex > 0) active.renderExportFrame(activeIndex - 1) else null,
-                                    if (activeIndex < active.frameCount - 1) active.renderExportFrame(activeIndex + 1) else null,
-                                )
-                            } else OnionImages(null, null)
+                                // До пяти кадров в каждую сторону: каждый сосед композитится один раз
+                                // и сразу уходит в свой слот рендерера со своим тинтом и затуханием.
+                                val built = ArrayList<OnionSlotImage>(onionPlan.size)
+                                for ((offset, frameIndex) in active.onionReferenceSlots(
+                                    onionSettings.before,
+                                    onionSettings.after,
+                                )) {
+                                    built.add(OnionSlotImage(offset, active.renderExportFrame(frameIndex)))
+                                }
+                                built
+                            } else emptyList()
                         }
-                        // Publish both neighbours together. If composition fails transiently, retain the
-                        // last complete pair rather than flashing a missing onion on stroke/frame changes.
-                        val pair = rendered.getOrNull()
-                        if (pair != null) {
-                            onionImages = pair
+                        // Publish the whole set together. If composition fails transiently, retain the
+                        // last complete set rather than flashing a missing onion on stroke/frame changes.
+                        val built = rendered.getOrNull()
+                        if (built != null) {
                             onionBuiltRevision = revision
-                            uploadOnionFrames(host, pair)
+                            onionImages = OnionImages(uploadOnionFrames(host, built))
                         }
                     }
-                } else if (onionImages.previous != null || onionImages.next != null) {
-                    onionImages = OnionImages(null, null)
+                } else if (onionImages.count > 0) {
+                    onionImages = OnionImages()
                     onionBuiltRevision = -1 // Rebuild when playback ends or the project tab returns.
                     NativeSmoke.clearOnionFrames(host)
                 }
@@ -1372,8 +1467,11 @@ class RendererPreview(
                     frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
                 }
                 val signature = NativeSmoke.frameHash(host)
+                if (cacheActive) {
+                    playFrameCache.put(cacheKeyFrame, contentRevision, pixelWidth, pixelHeight, image)
+                }
                 // Калька рисуется видеокартой под слоями: AWT-оверлей больше не нужен.
-                val onionsForFrame = OnionImages(null, null)
+                val onionsForFrame = OnionImages()
                 val elapsed = (System.nanoTime() - started) / 1_000_000.0
                 SwingUtilities.invokeLater {
                     if (!closed && !failed) {
@@ -1408,34 +1506,52 @@ class RendererPreview(
         }
     }
 
-    /** Worker only: отдаёт кадры кальки в GPU со своим тинтом и прозрачностью. */
-    private fun uploadOnionFrames(host: Long, pair: OnionImages) {
+    /**
+     * Worker only: раскладывает соседние кадры по слотам кальки. Слот, смещение, тинт и
+     * прозрачность берутся из [OnionSkinSettings.slots]: дальние кадры бледнее, у прошлых
+     * и будущих кадров разные тинты.
+     */
+    private fun uploadOnionFrames(host: Long, images: List<OnionSlotImage>): Int {
         // Во время штриха текстуры кальки не трогаем: хост это запрещает, а повторная
         // попытка случится на следующем пересчёте revision.
-        if (strokePending()) return
-        uploadOnionFrame(host, 0, pair.previous, ONION_PREV_TINT)
-        uploadOnionFrame(host, 1, pair.next, ONION_NEXT_TINT)
+        if (strokePending() || host == 0L) return 0
+        val byOffset = images.associateBy { it.offset }
+        var uploaded = 0
+        for (plan in onionSettings.slots) {
+            val slotImage = byOffset[plan.offset] ?: continue
+            if (uploadOnionFrame(host, plan.slot, slotImage.image, plan.tint, plan.alpha)) uploaded++
+        }
+        return uploaded
     }
 
-    private fun uploadOnionFrame(host: Long, slot: Int, image: BufferedImage?, tint: Int) {
-        if (image == null || host == 0L) return
-        if (!onionFrameFits(image.width, image.height)) return
+    private fun uploadOnionFrame(host: Long, slot: Int, image: BufferedImage?, tint: Int, alpha: Float): Boolean {
+        if (image == null || host == 0L) return false
+        if (!onionFrameFits(image.width, image.height)) return false
         val buffer = rgbaBytes(image)
         // Калька — украшение предпросмотра: её ошибка не должна ронять кадр.
-        try {
-            sendOnionFrame(host, slot, image, buffer, tint)
+        return try {
+            sendOnionFrame(host, slot, image, buffer, tint, alpha)
+            true
         } catch (failure: Throwable) {
             System.err.println("Onion frame ${slot} skipped: ${failure.javaClass.simpleName}: ${failure.message}")
+            false
         }
     }
 
-    private fun sendOnionFrame(host: Long, slot: Int, image: BufferedImage, buffer: java.nio.ByteBuffer, tint: Int) {
+    private fun sendOnionFrame(
+        host: Long,
+        slot: Int,
+        image: BufferedImage,
+        buffer: java.nio.ByteBuffer,
+        tint: Int,
+        alpha: Float,
+    ) {
         NativeSmoke.uploadOnionFrame(
             host, slot, image.width, image.height, buffer, image.width * 4,
             ((tint shr 16) and 0xFF) / 255f,
             ((tint shr 8) and 0xFF) / 255f,
             (tint and 0xFF) / 255f,
-            ONION_ALPHA,
+            alpha.coerceIn(0f, 1f),
         )
     }
 
@@ -1474,19 +1590,6 @@ class RendererPreview(
         val targetH = canvas.height.takeIf { it > 0 } ?: height
         if (image == null) { g.color = canvas.background; g.fillRect(0, 0, targetW, targetH) }
         else g.drawImage(image, 0, 0, targetW, targetH, null)
-        // Onion images are in project coordinates: use the same fit/camera affine as pointer input
-        // rather than stretching them across the entire Swing viewport.
-        if (image != null && onionSkinEnabled && !timelinePlaybackActive && !isolateSelectedLayer) {
-            val pair = paintedOnionImages
-            val transform = projectToComponentTransform(image, targetW, targetH)
-            if (transform != null && (pair.previous != null || pair.next != null)) {
-                val g2 = g.create() as Graphics2D
-                try {
-                    pair.previous?.let { g2.drawImage(it, transform, null) }
-                    pair.next?.let { g2.drawImage(it, transform, null) }
-                } finally { g2.dispose() }
-            }
-        }
         val pointer = brushCursor
         val layer = inputPreviewLayer(latestLayerPanel)
         if (!timelinePlaybackActive && pointer != null && layer != null &&

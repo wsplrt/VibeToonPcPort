@@ -211,6 +211,35 @@ std::vector<ClipRef> resolveClips(const std::vector<bool>& clipped) {
 }
 
 // ------------------------------------------------------------------- onion
+float onionSlotAlpha(float baseAlpha, int distance, float falloff) {
+    if (distance < 1 || distance > kMaxOnionDistance) return 0.0f;
+    if (!(baseAlpha > 0.0f)) return 0.0f;
+    const float base = std::min(baseAlpha, 1.0f);
+    const float decay = std::clamp(falloff, 0.0f, 1.0f);
+    float alpha = base;
+    for (int step = 1; step < distance; ++step) alpha *= (1.0f - decay);
+    // Значения ниже одного шага квантования 8-битной альфы не рисуются.
+    return alpha >= 1.0f / 255.0f ? alpha : 0.0f;
+}
+
+std::vector<OnionSlot> onionSlots(int before, int after, float baseAlpha, float falloff) {
+    const int back = std::clamp(before, 0, kMaxOnionDistance);
+    const int forward = std::clamp(after, 0, kMaxOnionDistance);
+    std::vector<OnionSlot> slots;
+    slots.reserve(static_cast<size_t>(back + forward));
+    for (int distance = 1; distance <= back; ++distance) {
+        const float alpha = onionSlotAlpha(baseAlpha, distance, falloff);
+        if (alpha <= 0.0f) continue;
+        slots.push_back(OnionSlot{distance - 1, -distance, alpha});
+    }
+    for (int distance = 1; distance <= forward; ++distance) {
+        const float alpha = onionSlotAlpha(baseAlpha, distance, falloff);
+        if (alpha <= 0.0f) continue;
+        slots.push_back(OnionSlot{kMaxOnionDistance + distance - 1, distance, alpha});
+    }
+    return slots;
+}
+
 OnionPlan planOnion(const OnionParams& params, int activeFrame, int frameCount) {
     OnionPlan plan;
     if (!params.enabled || frameCount <= 0) return plan;

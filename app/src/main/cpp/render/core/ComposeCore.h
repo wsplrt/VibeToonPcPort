@@ -138,6 +138,24 @@ struct ClipRef {
 std::vector<ClipRef> resolveClips(const std::vector<bool>& clipped);
 
 // ---------------------------------------------------------------- калька
+// Расширенная калька: до/после текущего кадра с затуханием по удалённости.
+// Слоты рендерера: 0..kMaxOnionDistance-1 — кадры «до», дальше — «после».
+constexpr int kMaxOnionDistance = 5;
+constexpr int kMaxOnionSlots = kMaxOnionDistance * 2;
+
+struct OnionSlot {
+    int slot = 0;      // индекс слота в рендерере
+    int offset = 0;    // смещение в кадрах: -1 — предыдущий, +2 — через два
+    float alpha = 0.0f;
+};
+
+// Прозрачность кальки на расстоянии distance (1..kMaxOnionDistance): базовое
+// значение, убывающее на falloff на каждый следующий кадр. Ноль — слот не нужен.
+float onionSlotAlpha(float baseAlpha, int distance, float falloff);
+// Раскладка слотов: сначала «до» от ближнего к дальнему, затем «после».
+// before/after обрезаются до 0..kMaxOnionDistance, baseAlpha — до 0..1.
+std::vector<OnionSlot> onionSlots(int before, int after, float baseAlpha, float falloff);
+
 struct OnionParams {
     bool enabled = false;
     int previousCount = 1;
