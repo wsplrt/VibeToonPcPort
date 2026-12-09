@@ -74,7 +74,10 @@ internal class QrCodecTest {
         val matrix = matrixOf(payload)
         val bitmap = matrix.toBitmap(scale = 5, quietZone = 4)
         val decoded = QrImage.sample(bitmap)
-        assertTrue(decoded is QrDecodeResult.Ok, "картинка должна читаться: $decoded")
+        assertTrue(
+            decoded is QrDecodeResult.Ok,
+            "image read failed: " + (decoded as? QrDecodeResult.Error)?.message,
+        )
         assertEquals(payload, String((decoded as QrDecodeResult.Ok).payload, Charsets.UTF_8))
     }
 
@@ -104,7 +107,10 @@ internal class QrCodecTest {
 
         val bitmap = matrix.toBitmap(scale = 4)
         val fromImage = BrushPresetCodec.decodeQr(bitmap)
-        assertTrue(fromImage is BrushPresetResult.Ok, "картинка QR должна читаться: $fromImage")
+        assertTrue(
+            fromImage is BrushPresetResult.Ok,
+            "image read failed: " + (fromImage as? BrushPresetResult.Error)?.message,
+        )
         assertEquals(preset, (fromImage as BrushPresetResult.Ok).preset)
 
         // И финальная сверка с файлом .vtbrush.
@@ -125,7 +131,10 @@ internal class QrCodecTest {
             assertTrue(written == null, "PNG должен записаться: $written")
             assertTrue(java.nio.file.Files.size(path) > 0)
             val loaded = QrPng.readPreset(path)
-            assertTrue(loaded is BrushPresetResult.Ok, "PNG с QR должен читаться: $loaded")
+            assertTrue(
+                loaded is BrushPresetResult.Ok,
+                "png read failed: " + (loaded as? BrushPresetResult.Error)?.message,
+            )
             assertEquals(preset, (loaded as BrushPresetResult.Ok).preset)
         } finally {
             dir.toFile().deleteRecursively()

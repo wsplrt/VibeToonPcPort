@@ -675,9 +675,13 @@ internal object QrImage {
         val module = runLength / 7.0
         if (module < 1.0) return QrDecodeResult.Error("QR: модули слишком мелкие (${module}px)")
 
+        var lastError = "нет попыток"
         for (version in 1..QrEncoder.MAX_VERSION) {
             val size = 17 + 4 * version
-            if (runStart + size * module > bitmap.width + module) continue
+            if (runStart + size * module > bitmap.width + module) {
+                lastError = "v=$version skipped by width"
+                continue
+            }
             if (originY + size * module > bitmap.height + module) continue
             val cells = BooleanArray(size * size)
             for (row in 0 until size) {
@@ -701,10 +705,13 @@ internal object QrImage {
             val matrix = QrMatrix(version, size, cells)
             when (val decoded = QrDecoder.decode(matrix)) {
                 is QrDecodeResult.Ok -> return decoded
-                is QrDecodeResult.Error -> continue
+                is QrDecodeResult.Error -> lastError = "v=$version: ${decoded.message}"
             }
         }
-        return QrDecodeResult.Error("QR: не удалось прочитать код с картинки")
+        return QrDecodeResult.Error(
+            "QR: не удалось прочитать код с картинки (module=$module, origin=$runStart,$originY, " +
+                "image=${bitmap.width}x${bitmap.height}, last=$lastError)",
+        )
     }
 
     private const val DARK = -0x1000000
