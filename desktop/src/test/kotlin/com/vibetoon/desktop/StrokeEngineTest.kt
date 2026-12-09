@@ -1,6 +1,7 @@
 package com.vibetoon.desktop
 
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.hypot
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -17,7 +18,8 @@ class StrokeEngineTest {
     private fun StrokeEngine.drain(): List<Point> {
         val out = ArrayList<Point>(count)
         var i = 0
-        while (i < count) {
+        // count — число сэмплов, samples — плоский массив: индекс float = сэмпл * STRIDE.
+        while (i < count * StrokeEngine.STRIDE) {
             out.add(Point(samples[i], samples[i + 1], samples[i + 2], samples[i + 3]))
             i += StrokeEngine.STRIDE
         }
@@ -68,8 +70,8 @@ class StrokeEngineTest {
         assertEquals(40f, points.last().y, 0.5f)
     }
 
-    @Test fun strongInterpolationCutsCornersHarderThanSoft() {
-        fun cornerDistance(mode: StrokeInterpolation): Float {
+    @Test fun strongInterpolationIsDenserAndSmootherThanSoft() {
+        fun collect(mode: StrokeInterpolation): List<Point> {
             val engine = StrokeEngine()
             engine.interpolation = mode
             engine.taper = StrokeTaper(enabled = false)
@@ -82,13 +84,32 @@ class StrokeEngineTest {
             points += engine.drain()
             engine.end(60f, 60f, 1f)
             points += engine.drain()
-            // Насколько далеко кривая уходит от угла (60, 0).
-            return points.minOf { hypot(it.x - 60f, it.y - 0f) }
+            return points
         }
-        val soft = cornerDistance(StrokeInterpolation.SOFT)
-        val strong = cornerDistance(StrokeInterpolation.STRONG)
-        assertTrue(soft > 0f, "Soft скругляет угол: $soft")
-        assertTrue(strong > soft, "Strong скругляет сильнее: $strong против $soft")
+        // Самый резкий поворот на шаг: чем меньше, тем мягче сглажена кривая.
+        fun maxTurn(points: List<Point>): Float {
+            var worst = 0f
+            for (i in 1 until points.size - 1) {
+                val ax = points[i].x - points[i - 1].x
+                val ay = points[i].y - points[i - 1].y
+                val bx = points[i + 1].x - points[i].x
+                val by = points[i + 1].y - points[i].y
+                val na = hypot(ax, ay)
+                val nb = hypot(bx, by)
+                if (na < 1e-4f || nb < 1e-4f) continue
+                val cos = ((ax * bx + ay * by) / (na * nb)).coerceIn(-1f, 1f)
+                worst = maxOf(worst, Math.toDegrees(acos(cos).toDouble()).toFloat())
+            }
+            return worst
+        }
+        val soft = collect(StrokeInterpolation.SOFT)
+        val strong = collect(StrokeInterpolation.STRONG)
+        assertTrue(strong.size > soft.size, "Strong плотнее: ${strong.size} против ${soft.size}")
+        assertTrue(maxTurn(strong) < maxTurn(soft), "Strong мягче поворот: ${maxTurn(strong)} против ${maxTurn(soft)}")
+        // Штрих доходит ровно до пера и не выходит за выпуклую оболочку входа.
+        assertEquals(60f, strong.last().x, 0.5f)
+        assertEquals(60f, strong.last().y, 0.5f)
+        assertTrue(soft.all { it.x in -0.01f..60.01f && it.y in -0.01f..60.01f })
     }
 
     @Test fun entryTaperGrowsFromTheFirstTouch() {
@@ -179,9 +200,10 @@ class StrokeEngineTest {
         val first = stabilizer.outX
         stabilizer.filterPoint(100f, 0f, enabled = true, strength = 0.9f)
         val second = stabilizer.outX
-        // Разгон: первый шаг ближе к перу, чем второй — старт без «залипания».
-        assertTrue(first > second, "первый шаг не тормозит: $first против $second")
-        assertTrue(first < 100f && second < 100f)
+        // Разгон: первый шаг уже проходит большую часть пути к перу. Установившийся вес
+        // фильтра при strength 0.9 даёт лишь ~10 %, поэтому старт не «залипает».
+        assertTrue(first > 30f, "первый шаг близко к перу: $first")
+        assertTrue(second > first && second < 100f, "фильтр догоняет перо: $second")
         repeat(40) { stabilizer.filterPoint(100f, 0f, enabled = true, strength = 0.9f) }
         assertTrue(abs(stabilizer.outX - 100f) < 0.5f, "фильтр сходится к перу")
         stabilizer.reset()

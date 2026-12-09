@@ -140,14 +140,8 @@ internal class StrokeEngine(private val capacity: Int = DEFAULT_CAPACITY) {
         if (moves) {
             when (interpolation) {
                 StrokeInterpolation.OFF -> pushTapered(x, y, lastPressure, advance(x, y), immediate = false)
-                StrokeInterpolation.SOFT -> {
-                    chain1.push(x, y, SOFT_SPACING)
-                    drainChain1()
-                }
-                StrokeInterpolation.STRONG -> {
-                    chain1.push(x, y, STRONG_SPACING)
-                    drainChain1()
-                }
+                StrokeInterpolation.SOFT -> closeChain(x, y, SOFT_SPACING)
+                StrokeInterpolation.STRONG -> closeChain(x, y, STRONG_SPACING)
             }
         }
         flushTail(releasing = true)
@@ -173,6 +167,17 @@ internal class StrokeEngine(private val capacity: Int = DEFAULT_CAPACITY) {
             val last = tailHead + tailCount - 1
             return tail[last * 4 + 3].coerceAtMost(totalLength) - tail[tailHead * 4 + 3]
         }
+
+    /**
+     * Дуга квадратичного сплайна заканчивается в середине последнего отрезка, поэтому в конце
+     * штриха кривая «догоняется» повторным push той же точки: мазок доходит ровно до пера.
+     */
+    private fun closeChain(x: Float, y: Float, spacing: Float) {
+        chain1.push(x, y, spacing)
+        drainChain1()
+        chain1.push(x, y, spacing)
+        drainChain1()
+    }
 
     private fun drainChain1() {
         var i = 0
