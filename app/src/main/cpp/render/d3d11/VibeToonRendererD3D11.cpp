@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 
 namespace vt::d3d11 {
 namespace {
@@ -31,6 +32,7 @@ const char* kCompositePs = R"(
 Texture2D<float4> gBase  : register(t0);
 Texture2D<float4> gLayer : register(t1);
 Texture2D<float>  gMask  : register(t2);
+Texture2D<float4> gClip  : register(t3);   // текстура основания клиппинга (нужна только его альфа)
 SamplerState gSampler    : register(s0);
 
 cbuffer CompositeCB : register(b0) {
@@ -39,6 +41,8 @@ cbuffer CompositeCB : register(b0) {
     float4 gLayerInfo;   // layerW, layerH, opacity, modeIndex
     float4 gMaskInfo;    // useMask, invertMask, 0, 0
     float4 gPassRect;    // x, y, w, h — область холста, которую рисует этот проход
+    float4 gClipInfo;    // useClip, clipOpacity, 0, 0
+    float4 gClipRect;    // x, y, w, h — место основания клиппинга на холсте
 };
 
 float3 blendColor(int mode, float3 b, float3 s) {
@@ -87,6 +91,14 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     }
 
     float sa = saturate(src.a * gLayerInfo.z * maskValue);
+    if (gClipInfo.x > 0.5) {
+        // Клиппинг слоя: альфа основания (в его собственных координатах) умножается на
+        // непрозрачность основания. Вне прямоугольника основания маска нулевая.
+        const float2 clipQ = (canvasPx - gClipRect.xy) / max(gClipRect.zw, float2(1.0, 1.0));
+        const bool insideClip = all(clipQ >= 0.0) && all(clipQ <= 1.0);
+        const float clipAlpha = insideClip ? saturate(gClip.Sample(gSampler, clipQ).a) : 0.0;
+        sa *= clipAlpha * saturate(gClipInfo.y);
+    }
     if (sa <= 0.0) return base;
 
     // Premultiplied -> straight для смешивания по формулам W3C.
@@ -246,6 +258,8 @@ struct CompositeCB {
     float layerInfo[4];
     float maskInfo[4];
     float passRect[4];   // x, y, w, h области холста для этого прохода
+    float clipInfo[4];   // useClip, clipOpacity, 0, 0
+    float clipRect[4];   // x, y, w, h основания клиппинга на холсте
 };
 
 struct PresentCB {
@@ -969,7 +983,7 @@ bool RendererD3D11::paintDabShaped(int layerId, float cx, float cy, float radius
 
 // ------------------------------------------------------------------ рендер
 bool RendererD3D11::drawLayer(const LayerRes& layer, const SceneItem& item, ID3D11ShaderResourceView* base,
-                              std::string& error) {
+                              ID3D11ShaderResourceView* clip, const SceneItem* clipItem, std::string& error) {
     // Прямоугольник слоя на холсте, обрезанный холстом: проход рисует только его.
     const float left = std::max(0.0f, std::floor(item.x));
     const float top = std::max(0.0f, std::floor(item.y));
@@ -1000,6 +1014,14 @@ bool RendererD3D11::drawLayer(const LayerRes& layer, const SceneItem& item, ID3D
     cb.layerInfo[3] = static_cast<float>(vt::core::blendShaderIndex(item.blend));
     cb.maskInfo[0] = item.useMask && layer.hasMask ? 1.0f : 0.0f;
     cb.maskInfo[1] = item.invertMask ? 1.0f : 0.0f;
+    cb.clipInfo[0] = (clip != nullptr && clipItem != nullptr) ? 1.0f : 0.0f;
+    cb.clipInfo[1] = std::clamp(item.clipOpacity, 0.0f, 1.0f);
+    if (clipItem != nullptr) {
+        cb.clipRect[0] = clipItem->x;
+        cb.clipRect[1] = clipItem->y;
+        cb.clipRect[2] = clipItem->width > 0.0f ? clipItem->width : 1.0f;
+        cb.clipRect[3] = clipItem->height > 0.0f ? clipItem->height : 1.0f;
+    }
     cb.passRect[0] = pass.TopLeftX;
     cb.passRect[1] = pass.TopLeftY;
     cb.passRect[2] = pass.Width;
@@ -1013,8 +1035,8 @@ bool RendererD3D11::drawLayer(const LayerRes& layer, const SceneItem& item, ID3D
     std::memcpy(mapped.pData, &cb, sizeof(cb));
     context_->Unmap(compositeCb_.Get(), 0);
 
-    ID3D11ShaderResourceView* srvs[3] = {base, layer.srv.Get(), layer.hasMask ? layer.maskSrv.Get() : nullptr};
-    context_->PSSetShaderResources(0, 3, srvs);
+    ID3D11ShaderResourceView* srvs[4] = {base, layer.srv.Get(), layer.hasMask ? layer.maskSrv.Get() : nullptr, clip};
+    context_->PSSetShaderResources(0, 4, srvs);
     ID3D11Buffer* cbs[1] = {compositeCb_.Get()};
     context_->PSSetConstantBuffers(0, 1, cbs);
     context_->PSSetShader(compositePs_.Get(), nullptr, 0);
@@ -1096,11 +1118,31 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     // 3. Слои снизу вверх с пинг-понгом накопителя.
     stats_.compositedLayers = 0;
     stats_.skippedLayers = 0;
-    for (const SceneItem& item : scene_) {
+    // Индекс элемента сцены по id слоя: нужен для прямоугольника основания клиппинга.
+    std::unordered_map<int, int> itemIndexByLayer;
+    itemIndexByLayer.reserve(scene_.size());
+    for (size_t index = 0; index < scene_.size(); ++index) itemIndexByLayer.emplace(scene_[index].layerId, static_cast<int>(index));
+    for (size_t itemIndex = 0; itemIndex < scene_.size(); ++itemIndex) {
+        const SceneItem& item = scene_[itemIndex];
         LayerRes* layer = nullptr;
         if (!layerFor(item.layerId, &layer) || !item.visible || item.opacity <= 0.0f) {
             ++stats_.skippedLayers;
             continue;
+        }
+        // Клиппинг: нужна текстура основания. Нет её — слой не показываем вовсе,
+        // иначе клиппированное содержимое «разлилось» бы по всему холсту.
+        LayerRes* clip = nullptr;
+        const SceneItem* clipItem = nullptr;
+        if (item.clipLayerId >= 0) {
+            // Основание должно быть в сцене и стоять ниже клиппированного слоя.
+            const auto found = itemIndexByLayer.find(item.clipLayerId);
+            if (found != itemIndexByLayer.end() && static_cast<size_t>(found->second) < itemIndex) {
+                clipItem = &scene_[static_cast<size_t>(found->second)];
+            }
+            if (clipItem == nullptr || !layerFor(item.clipLayerId, &clip) || clip == nullptr) {
+                ++stats_.skippedLayers;
+                continue;
+            }
         }
         // Пишем в свободный буфер, читаем накопленное из текущего: RTV и SRV не совпадают.
         ID3D11RenderTargetView* target = currentIsB ? canvasARtv_.Get() : canvasBRtv_.Get();
@@ -1108,7 +1150,7 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         ID3D11RenderTargetView* rtvs[1] = {target};
         context_->OMSetRenderTargets(1, rtvs, nullptr);
         context_->OMSetBlendState(opaqueBlend_.Get(), nullptr, 0xFFFFFFFF);
-        if (!drawLayer(*layer, item, base, error)) return false;
+        if (!drawLayer(*layer, item, base, clip != nullptr ? clip->srv.Get() : nullptr, clipItem, error)) return false;
         currentIsB = !currentIsB;
         ++stats_.compositedLayers;
     }

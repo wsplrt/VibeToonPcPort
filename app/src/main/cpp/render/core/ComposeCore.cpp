@@ -149,6 +149,22 @@ Rect DirtyTracker::takeLayer(int layerId) {
     return rect;
 }
 
+// ------------------------------------------------------------- клиппинг
+std::vector<ClipRef> resolveClips(const std::vector<bool>& clipped) {
+    std::vector<ClipRef> refs(clipped.size());
+    int base = -1;
+    for (size_t i = 0; i < clipped.size(); ++i) {
+        refs[i].clipped = clipped[i];
+        if (!clipped[i]) {
+            base = static_cast<int>(i);
+            refs[i].baseIndex = -1;
+            continue;
+        }
+        refs[i].baseIndex = base;
+    }
+    return refs;
+}
+
 // ------------------------------------------------------------------- onion
 OnionPlan planOnion(const OnionParams& params, int activeFrame, int frameCount) {
     OnionPlan plan;

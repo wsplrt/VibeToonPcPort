@@ -45,6 +45,28 @@ int main() {
     assert(fullCanvas(1024, 768).x1 == 1024 && fullCanvas(1024, 768).y1 == 768);
     assert(fullCanvas(0, 0).empty());
 
+    // Клиппинг слоёв: непрерывная группа клиппированных слоёв делит одно основание,
+    // а слой с клиппингом без основания не получает базы вовсе.
+    {
+        const std::vector<ClipRef> refs = resolveClips({false, true, true, false, true});
+        assert(refs.size() == 5);
+        assert(!refs[0].clipped && refs[0].baseIndex == -1);
+        assert(refs[1].clipped && refs[1].baseIndex == 0);
+        assert(refs[2].clipped && refs[2].baseIndex == 0);
+        assert(!refs[3].clipped && refs[3].baseIndex == -1);
+        assert(refs[4].clipped && refs[4].baseIndex == 3);
+
+        const std::vector<ClipRef> orphans = resolveClips({true, true, false, true});
+        assert(orphans[0].clipped && orphans[0].baseIndex == -1);   // основание не может быть клиппированным
+        assert(orphans[1].clipped && orphans[1].baseIndex == -1);
+        assert(!orphans[2].clipped && orphans[2].baseIndex == -1);
+        assert(orphans[3].clipped && orphans[3].baseIndex == 2);
+
+        assert(resolveClips({}).empty());
+        assert(resolveClips({false}).at(0).baseIndex == -1);
+        assert(resolveClips({false, false}).at(1).baseIndex == -1);
+    }
+
     // Оттиск кисти: прямоугольник шире радиуса на пиксель запаса.
     const Rect dab = dabBounds(100.5f, 200.5f, 10.0f);
     assert(dab.x0 == 90 && dab.y0 == 190);
