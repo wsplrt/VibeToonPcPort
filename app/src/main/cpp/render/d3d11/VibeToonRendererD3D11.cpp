@@ -38,6 +38,7 @@ cbuffer CompositeCB : register(b0) {
     float4 gCanvasSize;  // w, h холста
     float4 gLayerInfo;   // layerW, layerH, opacity, modeIndex
     float4 gMaskInfo;    // useMask, invertMask, 0, 0
+    float4 gPassRect;    // x, y, w, h — область холста, которую рисует этот проход
 };
 
 float3 blendColor(int mode, float3 b, float3 s) {
@@ -68,10 +69,10 @@ float3 blendColor(int mode, float3 b, float3 s) {
 }
 
 float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    float4 base = gBase.Sample(gSampler, uv);
-
-    // Канва -> пиксели холста -> нормализованные координаты внутри слоя.
-    float2 canvasPx = uv * gCanvasSize.xy;
+    // Проход ограничен прямоугольником gPassRect: uv отсчитывается от его левого верхнего угла,
+    // поэтому слой рисуется только по своим пикселям, а не по всему холсту.
+    float2 canvasPx = gPassRect.xy + uv * gPassRect.zw;
+    float4 base = gBase.Sample(gSampler, canvasPx / gCanvasSize.xy);
     float2 q = (canvasPx - gQuad.xy) / max(gQuad.zw, float2(1, 1));
 
     float4 src = float4(0, 0, 0, 0);
@@ -81,7 +82,7 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
     float maskValue = 1.0;
     if (gMaskInfo.x > 0.5) {
-        maskValue = saturate(gMask.Sample(gSampler, uv).r);
+        maskValue = saturate(gMask.Sample(gSampler, canvasPx / gCanvasSize.xy).r);
         if (gMaskInfo.y > 0.5) maskValue = 1.0 - maskValue;
     }
 
@@ -244,6 +245,7 @@ struct CompositeCB {
     float canvasSize[4];
     float layerInfo[4];
     float maskInfo[4];
+    float passRect[4];   // x, y, w, h области холста для этого прохода
 };
 
 struct PresentCB {
@@ -968,6 +970,21 @@ bool RendererD3D11::paintDabShaped(int layerId, float cx, float cy, float radius
 // ------------------------------------------------------------------ рендер
 bool RendererD3D11::drawLayer(const LayerRes& layer, const SceneItem& item, ID3D11ShaderResourceView* base,
                               std::string& error) {
+    // Прямоугольник слоя на холсте, обрезанный холстом: проход рисует только его.
+    const float left = std::max(0.0f, std::floor(item.x));
+    const float top = std::max(0.0f, std::floor(item.y));
+    const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(item.x + item.width));
+    const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(item.y + item.height));
+    if (!(right > left) || !(bottom > top)) return true;   // слой вне холста
+
+    D3D11_VIEWPORT pass{};
+    pass.TopLeftX = left;
+    pass.TopLeftY = top;
+    pass.Width = right - left;
+    pass.Height = bottom - top;
+    pass.MaxDepth = 1.0f;
+    context_->RSSetViewports(1, &pass);
+
     CompositeCB cb{};
     // Слой занимает на холсте прямоугольник (item.x, item.y, item.width, item.height);
     // текстура растягивается на него целиком, поэтому координаты слоя нормализуются.
@@ -983,6 +1000,10 @@ bool RendererD3D11::drawLayer(const LayerRes& layer, const SceneItem& item, ID3D
     cb.layerInfo[3] = static_cast<float>(vt::core::blendShaderIndex(item.blend));
     cb.maskInfo[0] = item.useMask && layer.hasMask ? 1.0f : 0.0f;
     cb.maskInfo[1] = item.invertMask ? 1.0f : 0.0f;
+    cb.passRect[0] = pass.TopLeftX;
+    cb.passRect[1] = pass.TopLeftY;
+    cb.passRect[2] = pass.Width;
+    cb.passRect[3] = pass.Height;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context_->Map(compositeCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -1086,7 +1107,6 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         ID3D11ShaderResourceView* base = currentIsB ? canvasBSrv_.Get() : canvasASrv_.Get();
         ID3D11RenderTargetView* rtvs[1] = {target};
         context_->OMSetRenderTargets(1, rtvs, nullptr);
-        context_->RSSetViewports(1, &canvasViewport);
         context_->OMSetBlendState(opaqueBlend_.Get(), nullptr, 0xFFFFFFFF);
         if (!drawLayer(*layer, item, base, error)) return false;
         currentIsB = !currentIsB;
