@@ -614,14 +614,17 @@ bool RendererD3D11::createShaders(std::string& error) {
         error = "CreateVertexShader(dab batch)";
         return false;
     }
+    // Семантика INST с индексом 0..2: в HLSL это INST0/INST1/INST2 (имя + индекс),
+    // поэтому в layout имя без цифры, а номер задаётся SemanticIndex.
     const D3D11_INPUT_ELEMENT_DESC dabElements[3] = {
-        {"INST0", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
-        {"INST1", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
-        {"INST2", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"INST", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"INST", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"INST", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1},
     };
-    if (FAILED(device_->CreateInputLayout(dabElements, 3, dabVsBlob->GetBufferPointer(), dabVsBlob->GetBufferSize(),
-                                         &dabLayout_))) {
-        error = "CreateInputLayout(dab batch)";
+    const HRESULT layoutHr = device_->CreateInputLayout(dabElements, 3, dabVsBlob->GetBufferPointer(),
+                                                       dabVsBlob->GetBufferSize(), &dabLayout_);
+    if (FAILED(layoutHr)) {
+        error = "CreateInputLayout(dab batch): " + hresultText(layoutHr);
         return false;
     }
 
