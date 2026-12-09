@@ -1529,9 +1529,9 @@ class RendererPreview(
         if (!onionFrameFits(image.width, image.height)) return false
         val buffer = rgbaBytes(image)
         // Калька — украшение предпросмотра: её ошибка не должна ронять кадр.
-        try {
+        return try {
             sendOnionFrame(host, slot, image, buffer, tint, alpha)
-            return true
+            true
         } catch (failure: Throwable) {
             System.err.println("Onion frame ${slot} skipped: ${failure.javaClass.simpleName}: ${failure.message}")
             false
