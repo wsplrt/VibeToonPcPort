@@ -174,18 +174,18 @@ private:
 
     bool layerFor(int layerId, LayerRes** out);
 
-    // Аккумулятор композиции: пара буферов и слот, в котором лежит накопленное.
-    // Пишем всегда в свободный слот, читаем из занятого — RTV и SRV не совпадают.
+    // Аккумулятор композиции: единственная полная картинка (texture) и её
+    // scratch-копия. Проход копирует в scratch только свой прямоугольник и читает
+    // базу оттуда, поэтому RTV и SRV не совпадают, а заполнение не растёт:
+    // цена прохода — прямоугольник элемента, а не холст.
     // rect — место буферов на холсте (весь холст или bbox группы).
     struct Accumulator {
-        ID3D11RenderTargetView* rtv[2] = {nullptr, nullptr};
-        ID3D11ShaderResourceView* srv[2] = {nullptr, nullptr};
+        ID3D11Texture2D* texture = nullptr;
+        ID3D11RenderTargetView* rtv = nullptr;
+        ID3D11ShaderResourceView* srv = nullptr;
+        ID3D11Texture2D* scratch = nullptr;
+        ID3D11ShaderResourceView* scratchSrv = nullptr;
         vt::core::Rect rect;
-        bool second = true;   // накопленное — в слоте srv[second]
-
-        ID3D11RenderTargetView* target() const { return rtv[second ? 0 : 1]; }
-        ID3D11ShaderResourceView* base() const { return srv[second ? 1 : 0]; }
-        void flip() { second = !second; }
     };
 
     // Пара текстур одного уровня группы (bbox): пинг-понг внутри группы.
