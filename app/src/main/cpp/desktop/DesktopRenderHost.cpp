@@ -756,7 +756,10 @@ bool DesktopRenderHost::blitRect(int layerId, int x, int y, int w, int h, const 
     std::vector<uint8_t> pixels;
     int width = 0, height = 0;
     if (!renderer_->readLayer(layerId, pixels, width, height, error)) return false;
-    if (x + w > width || y + h > height) {
+    // int64: x/y приходят из JVM и могут быть Integer.MAX_VALUE, где int переполняется.
+    const int64_t right = int64_t(x) + int64_t(w);
+    const int64_t bottom = int64_t(y) + int64_t(h);
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || right > int64_t(width) || bottom > int64_t(height)) {
         error = "Invalid stroke patch";
         return false;
     }
