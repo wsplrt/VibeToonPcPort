@@ -1361,26 +1361,31 @@ bool RendererD3D11::drawComposite(const Accumulator& acc, const CompositeDraw& d
     // Для холста дополнительно действует область пересборки кадра: вне неё пиксели
     // накопителя уже верны, перерисовывать их не нужно. Буферы групп рисуются целиком,
     // потому что в них локальные координаты и своя база.
-    vt::core::Rect limit = acc.rect;
+    // limit — прямоугольник аккумулятора и НАЧАЛО его системы координат (в неё переводятся
+    // вьюпорт и копия базы), pass — то, что реально перерисовывается в этом кадре.
+    const vt::core::Rect limit = acc.rect;
+    vt::core::Rect pass = limit;
     if (compositeClipActive_ && acc.texture == canvasA_.Get()) {
-        limit = vt::core::intersect(limit, compositeClip_);
-        if (limit.empty()) return true;
+        pass = vt::core::intersect(pass, compositeClip_);
+        if (pass.empty()) return true;
     }
-    const float left = std::max(static_cast<float>(limit.x0), std::floor(draw.quad[0]));
-    const float top = std::max(static_cast<float>(limit.y0), std::floor(draw.quad[1]));
-    const float right = std::min(static_cast<float>(limit.x1), std::ceil(draw.quad[0] + draw.quad[2]));
-    const float bottom = std::min(static_cast<float>(limit.y1), std::ceil(draw.quad[1] + draw.quad[3]));
+    const float left = std::max(static_cast<float>(pass.x0), std::floor(draw.quad[0]));
+    const float top = std::max(static_cast<float>(pass.y0), std::floor(draw.quad[1]));
+    const float right = std::min(static_cast<float>(pass.x1), std::ceil(draw.quad[0] + draw.quad[2]));
+    const float bottom = std::min(static_cast<float>(pass.y1), std::ceil(draw.quad[1] + draw.quad[3]));
     if (!(right > left) || !(bottom > top)) return true;   // элемент вне области
 
     // Вершинный шейдер строит треугольник по вьюпорту, поэтому координаты вьюпорта —
     // пиксели текущего буфера (на холсте это те же пиксели, в группе — локальные).
-    D3D11_VIEWPORT pass{};
-    pass.TopLeftX = left - static_cast<float>(limit.x0);
-    pass.TopLeftY = top - static_cast<float>(limit.y0);
-    pass.Width = right - left;
-    pass.Height = bottom - top;
-    pass.MaxDepth = 1.0f;
-    context_->RSSetViewports(1, &pass);
+    D3D11_VIEWPORT viewport{};
+    // Вьюпорт — в координатах текстуры аккумулятора, поэтому смещение считается
+    // от начала limit, а не от обрезанного прямоугольника перерисовки.
+    viewport.TopLeftX = left - static_cast<float>(limit.x0);
+    viewport.TopLeftY = top - static_cast<float>(limit.y0);
+    viewport.Width = right - left;
+    viewport.Height = bottom - top;
+    viewport.MaxDepth = 1.0f;
+    context_->RSSetViewports(1, &viewport);
 
     // Копия накопленного в scratch только по прямоугольнику прохода: дальше шейдер
     // читает базу из неё, а пишет в аккумулятор, поэтому RTV и SRV не совпадают,
