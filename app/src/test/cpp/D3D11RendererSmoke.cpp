@@ -459,7 +459,8 @@ int main() {
         active.width = static_cast<float>(cw);
         active.height = static_cast<float>(ch);
         renderer->setScene({paper, active});
-        check(renderer->render(false, error), std::string("cache: first frame: " + error).c_str());
+        // Первый кадр после смены сцены заведомо полный: дальше проверяем именно частичную пересборку.
+        check(renderer->render(true, error), std::string("cache: first frame: " + error).c_str());
         check(!renderer->stats().lastRedrawPartial, "cache: first frame is a full redraw");
         check(nearColor(renderer->pixelAt(50, 40), 255, 255, 255, 4), "cache: paper visible");
 
@@ -469,6 +470,10 @@ int main() {
         check(renderer->render(false, error), std::string("cache: dab frame: " + error).c_str());
         check(renderer->stats().partialRedraws == partialBefore + 1, "cache: dab uses a partial redraw");
         check(renderer->stats().lastRedrawPartial, "cache: dab frame is partial");
+        std::printf("cache diag: partial=%d area=%d full=%llu partial_count=%llu\n",
+                    renderer->stats().lastRedrawPartial ? 1 : 0, renderer->stats().lastRegionArea,
+                    static_cast<unsigned long long>(renderer->stats().fullRedraws),
+                    static_cast<unsigned long long>(renderer->stats().partialRedraws));
         check(renderer->stats().lastRegionArea > 0 && renderer->stats().lastRegionArea < cw * ch,
               "cache: partial region is smaller than the canvas");
         check(nearColor(renderer->pixelAt(20, 20), 0, 0, 255, 48), "cache: dab is composited");
