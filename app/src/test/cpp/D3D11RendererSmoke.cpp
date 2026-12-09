@@ -15,6 +15,9 @@ int failures = 0;
 
 void check(bool condition, const char* what) {
     if (condition) return;
+    // Дублируем в stdout workflow-командой: в CI аннотация видна без логов раннера.
+    std::printf("::error ::FAILED: %s\n", what);
+    std::fflush(stdout);
     std::fprintf(stderr, "FAILED: %s\n", what);
     ++failures;
 }
@@ -233,8 +236,10 @@ int main() {
         begin.opacity = 1.0f;
         renderer->setScene({begin, left, right, end});
         check(renderer->render(false, error), std::string("flat group frame: " + error).c_str());
+        std::printf("flat groups %d buffers %d\n", renderer->stats().flatGroups, renderer->stats().groupBuffers);
         check(renderer->stats().flatGroups == 1 && renderer->stats().groupBuffers == 0,
               "plain group draws flat without a buffer");
+        std::printf("flat pixel 0x%08X\n", static_cast<unsigned>(renderer->pixelAt(32, 24)));
         check(nearColor(renderer->pixelAt(32, 24), 255, 0, 0, 8), "flat group keeps layer colors");
     }
 
@@ -293,6 +298,8 @@ int main() {
         // Маска без группы под маской не накладывается вовсе.
         renderer->setScene({maskBegin, maskLayer, end});
         check(renderer->render(false, error), std::string("orphan mask frame: " + error).c_str());
+        std::printf("orphan mask pixel 0x%08X groups %d\n", static_cast<unsigned>(renderer->pixelAt(16, 16)),
+                    renderer->stats().groupBuffers);
         check(nearColor(renderer->pixelAt(16, 16), 255, 255, 255, 8), "mask-only group does not composite");
     }
 
