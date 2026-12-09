@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -1197,6 +1198,7 @@ bool RendererD3D11::paintDabBatch(int layerId, const DabInstance* dabs, int coun
         error = "paintDabBatch: слой не загружен";
         return false;
     }
+    std::fprintf(stderr, "dabBatch: entry count=%d layer=%dx%d\n", count, layer->width, layer->height);
     if (dabs == nullptr || count <= 0) return true;
     if (count > 65536) {
         error = "paintDabBatch: слишком большой пакет";
@@ -1230,8 +1232,10 @@ bool RendererD3D11::paintDabBatch(int layerId, const DabInstance* dabs, int coun
         alphaSource = scratchSrv_;
     }
 
+    std::fprintf(stderr, "dabBatch: union %d,%d..%d,%d\n", unionRect.x0, unionRect.y0, unionRect.x1, unionRect.y1);
     const size_t bytes = static_cast<size_t>(count) * sizeof(DabInstance);
     if (!ensureDabInstances(bytes, error)) return false;
+    std::fprintf(stderr, "dabBatch: instances ready bytes=%zu vb=%p\n", bytes, static_cast<void*>(dabInstances_.Get()));
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context_->Map(dabInstances_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
         error = "пакет оттисков: не удалось заполнить инстансы";
@@ -1276,7 +1280,11 @@ bool RendererD3D11::paintDabBatch(int layerId, const DabInstance* dabs, int coun
         ID3D11ShaderResourceView* srvs[1] = {alphaSource.Get()};
         context_->PSSetShaderResources(0, 1, srvs);
     }
+    std::fprintf(stderr, "dabBatch: drawing (vs=%p ps=%p layout=%p cb=%p)\n",
+                 static_cast<void*>(dabVs_.Get()), static_cast<void*>(dabBatchPs_.Get()),
+                 static_cast<void*>(dabLayout_.Get()), static_cast<void*>(dabBatchCb_.Get()));
     context_->DrawInstanced(4, static_cast<UINT>(count), 0, 0);
+    std::fprintf(stderr, "dabBatch: drawn\n");
 
     ID3D11RenderTargetView* none[1] = {nullptr};
     context_->OMSetRenderTargets(1, none, nullptr);
