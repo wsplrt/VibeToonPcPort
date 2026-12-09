@@ -29,7 +29,16 @@ jobs:
             $code = $LASTEXITCODE
             $ErrorActionPreference = 'Stop'
             Note "EXIT $label = $code"
-            if ($code -ne 0) { throw "$label failed with exit code $code" }
+            if ($code -ne 0) {
+              # Логи прогона недоступны извне, поэтому первые ошибки дублируем
+              # аннотациями: они читаются через check-runs/annotations.
+              Get-Content $log | Where-Object { $_ -match 'error [A-Z]+[0-9]+|error:|fatal error|CMake Error' } |
+                Select-Object -First 8 | ForEach-Object {
+                  $text = ($_ -replace '%', '%25') -replace "`r", ''
+                  Write-Host "::error::$text"
+                }
+              throw "$label failed with exit code $code"
+            }
           }
           Set-Content $log 'D3D11 renderer smoke' -Encoding utf8
           if (!$env:JAVA_HOME_17_X64) { throw 'JDK 17 unavailable' }
