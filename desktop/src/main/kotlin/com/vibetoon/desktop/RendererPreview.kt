@@ -50,7 +50,7 @@ class RendererPreview(
     private val layerIndex: Int? = null,
     private val enableStarterCanvas: Boolean = false,
 ) : JPanel() {
-    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vibetoon-gl").apply { isDaemon = true } }
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vibetoon-render").apply { isDaemon = true } }
     private val closedLatch = CountDownLatch(1)
     private var closed = false // EDT only
     private var busy = false

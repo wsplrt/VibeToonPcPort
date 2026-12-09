@@ -94,6 +94,10 @@ bool DesktopRenderHost::resize(int width, int height, std::string& error) {
 
 bool DesktopRenderHost::showLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride,
                                   std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     // Одиночный слой становится и холстом, и сценой: диагностический путь «показать картинку».
     renderer_->setCanvas(width, height);
     if (!uploadLayer(layerId, width, height, rgba, stride, error)) return false;
@@ -115,6 +119,10 @@ bool DesktopRenderHost::showLayer(int layerId, int width, int height, const unsi
 
 bool DesktopRenderHost::uploadLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride,
                                     std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -151,6 +159,10 @@ bool DesktopRenderHost::uploadLayer(int layerId, int width, int height, const un
 bool DesktopRenderHost::configureScene(int canvasWidth, int canvasHeight, const int* ops, const float* params,
                                        int itemCount, int activeLayerId, int activeWidth, int activeHeight,
                                        std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -232,6 +244,10 @@ bool DesktopRenderHost::configureScene(int canvasWidth, int canvasHeight, const 
 }
 
 bool DesktopRenderHost::dropLayers(const int* ids, int count, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -262,6 +278,10 @@ bool DesktopRenderHost::dropLayers(const int* ids, int count, std::string& error
 }
 
 bool DesktopRenderHost::clearAllLayers(std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -285,6 +305,10 @@ bool DesktopRenderHost::clearAllLayers(std::string& error) {
 }
 
 bool DesktopRenderHost::readLayerPixels(int layerId, std::vector<uint8_t>& out, int& w, int& h, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -299,6 +323,10 @@ bool DesktopRenderHost::readLayerPixels(int layerId, std::vector<uint8_t>& out, 
 }
 
 bool DesktopRenderHost::setPaintStyle(float r, float g, float b, float opacity, bool alphaLock, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -317,6 +345,10 @@ bool DesktopRenderHost::setPaintStyle(float r, float g, float b, float opacity, 
 
 bool DesktopRenderHost::setCameraView(float zoom, float panX, float panY, float rotDeg, bool flipX, bool flipY,
                                       std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -343,6 +375,10 @@ bool DesktopRenderHost::setCameraView(float zoom, float panX, float panY, float 
 }
 
 bool DesktopRenderHost::setCanvasBackground(float r, float g, float b, float a, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -370,6 +406,10 @@ int DesktopRenderHost::sampleScreenPixel(int x, int y, std::string& error) {
 
 bool DesktopRenderHost::uploadOnionFrame(int slot, int width, int height, const unsigned char* rgba, size_t stride,
                                          float tintR, float tintG, float tintB, float alpha, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -393,12 +433,17 @@ bool DesktopRenderHost::uploadOnionFrame(int slot, int width, int height, const 
 }
 
 void DesktopRenderHost::clearOnionFrames() {
+    if (!onOwnerThread()) return;   // нет буфера ошибок: просто игнорируем чужой поток
     onionPrevious_ = vt::d3d11::OnionLayer{};
     onionNext_ = vt::d3d11::OnionLayer{};
     if (renderer_) renderer_->clearOnion();
 }
 
 bool DesktopRenderHost::renderFrame(bool& needsMore, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -426,6 +471,10 @@ bool DesktopRenderHost::renderFrame(bool& needsMore, std::string& error) {
 }
 
 bool DesktopRenderHost::render(std::vector<unsigned char>& pixels, bool& needsMore, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!renderFrame(needsMore, error)) return false;
     const std::vector<uint8_t>& frame = frameBuffers_[frontBuffer_];
     pixels.assign(frame.begin(), frame.end());
@@ -433,6 +482,10 @@ bool DesktopRenderHost::render(std::vector<unsigned char>& pixels, bool& needsMo
 }
 
 bool DesktopRenderHost::renderTriangle(std::vector<unsigned char>& pixels, float angle, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -452,6 +505,10 @@ bool DesktopRenderHost::renderTriangle(std::vector<unsigned char>& pixels, float
 
 int DesktopRenderHost::replaceLayerChecked(int id, int width, int height, const unsigned char* rgba,
                                            std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return 0;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return -99;
@@ -497,6 +554,10 @@ int64_t DesktopRenderHost::layerGeneration(int layerId) const {
 }
 
 bool DesktopRenderHost::copyShaderVerified(std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -507,6 +568,10 @@ bool DesktopRenderHost::copyShaderVerified(std::string& error) {
 }
 
 bool DesktopRenderHost::injectContextLossForSmoke(std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!onOwnerThread()) {
         error = "render host called from wrong thread";
         return false;
@@ -530,6 +595,10 @@ bool DesktopRenderHost::captureStrokeBefore(std::string& error) {
 
 bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int tool, float x, float y,
                                  float pressure, float tiltX, float tiltY, float radius, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
@@ -699,6 +768,10 @@ bool DesktopRenderHost::blitRect(int layerId, int x, int y, int w, int h, const 
 
 bool DesktopRenderHost::restoreStrokePatch(int64_t generation, int x, int y, int w, int h, const unsigned char* rgba,
                                            size_t size, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!hasPreviewLayer_) {
         error = "Stale texture generation or active stroke";
         return false;
@@ -708,6 +781,10 @@ bool DesktopRenderHost::restoreStrokePatch(int64_t generation, int x, int y, int
 
 bool DesktopRenderHost::restoreLayerStrokePatch(int layerId, int64_t generation, int x, int y, int w, int h,
                                                 const unsigned char* rgba, size_t size, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
     if (!initialized_ || !renderer_) {
         error = "renderer is not initialized";
         return false;
