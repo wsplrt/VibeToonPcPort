@@ -261,6 +261,29 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 }
 )";
 
+// Кольцо курсора кисти: рисуется в back buffer поверх готового кадра, поэтому
+// не попадает ни в кадр пипетки, ни в экспорт. Геометрия — тот же полноэкранный
+// треугольник с ограниченным viewport'ом вокруг кольца.
+const char* kRingPs = R"(
+cbuffer DabCB : register(b0) {
+    float4 gDabCenter;  // xy - центр в пикселях вьюпорта, z - радиус, w - толщина
+    float4 gDabRect;    // x, y, w, h прямоугольника кольца в пикселях вьюпорта
+    float4 gDabColor;   // rgba (straight)
+    float4 gDabParams;  // не используется
+};
+
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float2 px = gDabRect.xy + uv * gDabRect.zw;
+    const float outer = max(gDabCenter.z, 0.5);
+    const float inner = max(outer - max(gDabCenter.w, 1.0), 0.0);
+    const float r = length(px - gDabCenter.xy);
+    // Антиалиасное кольцо: снаружи гаснет за 1 пиксель, изнутри — тоже за 1 пиксель.
+    float a = (1.0 - smoothstep(outer - 1.0, outer, r)) * smoothstep(inner - 1.0, inner, r);
+    a *= gDabColor.a;
+    return float4(gDabColor.rgb * a, a);   // premultiplied: blend alphaBlend_ (ONE / INV_SRC_ALPHA)
+}
+)";
+
 // Цвет вокруг холста (рабочее поле вьюпорта).
 constexpr float kOutsideColor[4] = {0.09f, 0.10f, 0.12f, 1.0f};
 
@@ -495,6 +518,7 @@ bool RendererD3D11::createShaders(std::string& error) {
     if (!pixelShader(kDabPs, dabPs_)) return false;
     if (!pixelShader(kTrianglePs, trianglePs_)) return false;
     if (!pixelShader(kDabAlphaLockPs, dabAlphaLockPs_)) return false;
+    if (!pixelShader(kRingPs, ringPs_)) return false;
 
     auto constantBuffer = [&](size_t size, ComPtr<ID3D11Buffer>& buffer) {
         D3D11_BUFFER_DESC desc{};
@@ -660,6 +684,17 @@ bool RendererD3D11::resize(int width, int height, std::string& error) {
     frameReady_ = false;
     stagingReady_ = false;
     pixels_.assign(static_cast<size_t>(width) * height * 4, 0);
+    if (swapChain_) {
+        // Back buffer'ы обязаны совпадать по размеру с кадром, иначе CopyResource не пройдёт.
+        const HRESULT hr = swapChain_->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height),
+                                                    DXGI_FORMAT_UNKNOWN, 0);
+        if (FAILED(hr)) {
+            error = "swap chain: ResizeBuffers " + hresultText(hr);
+            return false;
+        }
+        backWidth_ = width;
+        backHeight_ = height;
+    }
     return ensureFrameTarget(error);
 }
 
@@ -1509,7 +1544,8 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     ID3D11RenderTargetView* noneRtv[1] = {nullptr};
     context_->OMSetRenderTargets(1, noneRtv, nullptr);
 
-    if (!readback(frame, error)) return false;
+    // Кадр посчитан. В режиме окна пиксели в CPU не читаются: их отдаёт presentFrame.
+    if (readbackEnabled_ && !readback(frame, error)) return false;
     dirty_.clearFrame();
     ++stats_.redraws;
     return true;
@@ -1566,6 +1602,185 @@ bool RendererD3D11::renderDiagnostic(float angleSeconds, std::vector<uint8_t>& f
     if (!readback(frame, error)) return false;
     dirty_.clearFrame();
     ++stats_.redraws;
+    return true;
+}
+
+bool RendererD3D11::attachSwapChain(void* hwnd, std::string& error) {
+    if (!device_ || !context_) {
+        error = "рендерер не инициализирован";
+        return false;
+    }
+    if (swapChain_) return true;
+    if (hwnd == nullptr || !IsWindow(static_cast<HWND>(hwnd))) {
+        error = "swap chain: некорректный HWND";
+        return false;
+    }
+    ComPtr<IDXGIDevice> dxgiDevice;
+    HRESULT hr = device_.As(&dxgiDevice);
+    if (FAILED(hr)) {
+        error = "swap chain: IDXGIDevice " + hresultText(hr);
+        return false;
+    }
+    ComPtr<IDXGIAdapter> adapter;
+    hr = dxgiDevice->GetAdapter(&adapter);
+    if (FAILED(hr)) {
+        error = "swap chain: GetAdapter " + hresultText(hr);
+        return false;
+    }
+    ComPtr<IDXGIFactory2> factory;
+    hr = adapter->GetParent(IID_PPV_ARGS(&factory));
+    if (FAILED(hr)) {
+        error = "swap chain: IDXGIFactory2 " + hresultText(hr);
+        return false;
+    }
+
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = static_cast<UINT>(std::max(1, viewportWidth_));
+    desc.Height = static_cast<UINT>(std::max(1, viewportHeight_));
+    // Формат совпадает с текстурой кадра (R8G8B8A8_UNORM), поэтому презентация — это
+    // CopyResource без конвертации и без чтения пикселей в CPU.
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.Stereo = FALSE;
+    desc.SampleDesc.Count = 1;
+    desc.SampleDesc.Quality = 0;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    desc.Flags = 0;
+
+    hr = factory->CreateSwapChainForHwnd(device_.Get(), static_cast<HWND>(hwnd), &desc, nullptr, nullptr, &swapChain_);
+    if (FAILED(hr)) {
+        error = "swap chain: CreateSwapChainForHwnd " + hresultText(hr);
+        swapChain_.Reset();
+        return false;
+    }
+    // Alt+Enter не должен переводить студийное окно в полноэкранный режим.
+    factory->MakeWindowAssociation(static_cast<HWND>(hwnd), DXGI_MWA_NO_ALT_ENTER);
+    // Минимальная очередь кадров: подписчик не должен копить лаг за курсором.
+    ComPtr<IDXGISwapChain2> chain2;
+    if (SUCCEEDED(swapChain_.As(&chain2))) chain2->SetMaximumFrameLatency(1);
+
+    backWidth_ = viewportWidth_;
+    backHeight_ = viewportHeight_;
+    // Пиксели в CPU до первого явного запроса не нужны.
+    readbackEnabled_ = false;
+    dirty_.markFrame();
+    return true;
+}
+
+void RendererD3D11::detachSwapChain() {
+    if (swapChain_ && context_) context_->ClearState();
+    swapChain_.Reset();
+    backWidth_ = 0;
+    backHeight_ = 0;
+    readbackEnabled_ = true;
+}
+
+bool RendererD3D11::drawCursorRing(ID3D11RenderTargetView* target, std::string& error) {
+    if (!target || !ringPs_) return true;
+    const float radius = std::max(ring_.radius, 1.0f);
+    const int pad = static_cast<int>(ring_.width) + 2;
+    const int x0 = std::max(0, static_cast<int>(ring_.x - radius) - pad);
+    const int y0 = std::max(0, static_cast<int>(ring_.y - radius) - pad);
+    const int x1 = std::min(backWidth_, static_cast<int>(ring_.x + radius) + pad);
+    const int y1 = std::min(backHeight_, static_cast<int>(ring_.y + radius) + pad);
+    if (x1 <= x0 || y1 <= y0) return true;
+
+    D3D11_VIEWPORT viewport{};
+    viewport.TopLeftX = static_cast<float>(x0);
+    viewport.TopLeftY = static_cast<float>(y0);
+    viewport.Width = static_cast<float>(x1 - x0);
+    viewport.Height = static_cast<float>(y1 - y0);
+    viewport.MinDepth = 0.0f;
+    viewport.MaxDepth = 1.0f;
+
+    DabCB cb{};
+    cb.center[0] = ring_.x;
+    cb.center[1] = ring_.y;
+    cb.center[2] = radius;
+    cb.center[3] = std::max(ring_.width, 1.0f);
+    cb.rect[0] = static_cast<float>(x0);
+    cb.rect[1] = static_cast<float>(y0);
+    cb.rect[2] = static_cast<float>(x1 - x0);
+    cb.rect[3] = static_cast<float>(y1 - y0);
+    // Кольцо светлое с тёмной подложкой читается и на белой бумаге, и на тёмном фоне.
+    cb.color[0] = 0.98f;
+    cb.color[1] = 0.98f;
+    cb.color[2] = 0.98f;
+    cb.color[3] = 0.9f;
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->Map(dabCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        error = "кольцо курсора: не удалось обновить константы";
+        return false;
+    }
+    std::memcpy(mapped.pData, &cb, sizeof(cb));
+    context_->Unmap(dabCb_.Get(), 0);
+
+    ID3D11RenderTargetView* rtvs[1] = {target};
+    context_->OMSetRenderTargets(1, rtvs, nullptr);
+    context_->RSSetViewports(1, &viewport);
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(quadVs_.Get(), nullptr, 0);
+    ID3D11Buffer* cbs[1] = {dabCb_.Get()};
+    context_->PSSetConstantBuffers(0, 1, cbs);
+    ID3D11ShaderResourceView* noSrv[1] = {nullptr};
+    context_->PSSetShaderResources(0, 1, noSrv);
+    context_->PSSetShader(ringPs_.Get(), nullptr, 0);
+    context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+    context_->Draw(3, 0);
+    ID3D11RenderTargetView* none[1] = {nullptr};
+    context_->OMSetRenderTargets(1, none, nullptr);
+    return true;
+}
+
+bool RendererD3D11::presentFrame(std::string& error) {
+    if (!swapChain_) {
+        error = "swap chain не подключён";
+        return false;
+    }
+    if (!frame_ || !frameRtv_) {
+        error = "present: кадр ещё не нарисован";
+        return false;
+    }
+    ComPtr<ID3D11Texture2D> backBuffer;
+    HRESULT hr = swapChain_->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+    if (FAILED(hr)) {
+        error = "Present: GetBuffer " + hresultText(hr);
+        return false;
+    }
+    D3D11_TEXTURE2D_DESC backDesc{};
+    backBuffer->GetDesc(&backDesc);
+    backWidth_ = static_cast<int>(backDesc.Width);
+    backHeight_ = static_cast<int>(backDesc.Height);
+
+    ComPtr<ID3D11RenderTargetView> backRtv;
+    hr = device_->CreateRenderTargetView(backBuffer.Get(), nullptr, &backRtv);
+    if (FAILED(hr)) {
+        error = "Present: CreateRenderTargetView " + hresultText(hr);
+        return false;
+    }
+    // Кадр уже посчитан в frame_: копия целиком на видеокарте, без чтения в CPU.
+    context_->CopyResource(backBuffer.Get(), frame_.Get());
+    if (ring_.visible && !drawCursorRing(backRtv.Get(), error)) return false;
+    // Flip model требует отпустить back buffer до Present.
+    backRtv.Reset();
+    backBuffer.Reset();
+
+    const HRESULT presented = swapChain_->Present(1, 0);
+    if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET) {
+        error = "Present: устройство потеряно";
+        return false;
+    }
+    if (presented == DXGI_STATUS_OCCLUDED) return true;   // окно скрыто — кадр не потерян
+    if (FAILED(presented)) {
+        error = "Present: " + hresultText(presented);
+        return false;
+    }
+    ++stats_.presents;
     return true;
 }
 

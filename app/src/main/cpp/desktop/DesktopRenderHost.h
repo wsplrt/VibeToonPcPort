@@ -27,6 +27,14 @@ public:
     bool render(std::vector<unsigned char>& pixels, bool& needsMore, std::string& error);
     // Кадр без копирования: пиксели остаются во внутреннем буфере, их отдаёт frameData().
     bool renderFrame(bool& needsMore, std::string& error);
+    // ---- презентация в окно (DXGI flip model) ----------------------------
+    // Пока окно подключено, кадр уходит прямо в swap chain: Map(READ) и копия
+    // всего вьюпорта в CPU на двиге мыши не выполняются. Пиксели читаются
+    // обратно только по явному запросу (экспорт, пипетка, снимок Undo).
+    bool attachPresentSurface(void* hwnd, std::string& error);
+    void detachPresentSurface();
+    bool presentsToWindow() const;
+    void setCursorRing(bool visible, float x, float y, float radius, float width);
     bool renderTriangle(std::vector<unsigned char>& pixels, float angle, std::string& error);
     bool showLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error);
     bool uploadLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error);

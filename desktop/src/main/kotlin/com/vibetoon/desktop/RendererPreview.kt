@@ -81,6 +81,12 @@ class RendererPreview(
     private var panAnchor: Pair<Int, Int>? = null
     /** Space удерживается над холстом: ЛКМ временно панорамирует, как в Krita. */
     private var spaceHeld = false
+    /** Режим окна: кадр презентуется swap chain'ом, AWT пиксели холста не рисует. */
+    @Volatile private var presentMode = false
+    /** HWND тяжелого AWT-Canvas, снятый с EDT через JAWT. */
+    @Volatile private var presentHwnd = 0L
+    /** Аварийный выключатель режима окна: одного отказа достаточно, чтобы вернуться на AWT. */
+    @Volatile private var presentSwapsEnabled = System.getProperty("vibetoon.present", "true") != "false"
     private var panStartX = 0f
     private var panStartY = 0f
     internal var onColorPicked: ((Int) -> Unit)? = null // EDT only
@@ -235,11 +241,21 @@ class RendererPreview(
             }
             override fun mouseMoved(e: MouseEvent) {
                 brushCursor = e.x to e.y
-                canvas.repaint()
+                if (presentMode) {
+                    pushCursorRing()
+                    invalidateFrame()
+                } else {
+                    canvas.repaint()
+                }
             }
             override fun mouseExited(e: MouseEvent) {
                 brushCursor = null
-                canvas.repaint()
+                if (presentMode) {
+                    pushCursorRing()
+                    invalidateFrame()
+                } else {
+                    canvas.repaint()
+                }
             }
             override fun mouseDragged(e: MouseEvent) {
                 brushCursor = e.x to e.y
@@ -254,6 +270,7 @@ class RendererPreview(
                     setPan(panStartX + dx, panStartY + dy)
                     return
                 }
+                if (presentMode) pushCursorRing()
                 if (!mouseDown || activeKind != PointerKind.MOUSE) return
                 val point = pointForMouse(e) ?: return cancelMouseStroke()
                 lastPoint = point
@@ -320,6 +337,12 @@ class RendererPreview(
     override fun addNotify() {
         super.addNotify()
         java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(spaceDispatcher)
+        // HWND снимается только с EDT и только у показанного компонента.
+        SwingUtilities.invokeLater {
+            if (!closed && presentHwnd == 0L) {
+                presentHwnd = runCatching { NativeSmoke.hwndOfComponent(canvas) }.getOrDefault(0L)
+            }
+        }
         SwingUtilities.invokeLater { ensurePointerAdapterInstalled() }
     }
 
@@ -1486,6 +1509,13 @@ class RendererPreview(
                         publishStrokeAvailability()
                     }
                     cameraDirty = true
+                    if (!triangle && presentHwnd != 0L && presentSwapsEnabled) {
+                        // Режим окна: кадр уходит на экран без чтения пикселей в CPU.
+                        presentMode = runCatching {
+                            NativeSmoke.attachPresentSurface(host, presentHwnd)
+                        }.getOrDefault(false)
+                        if (!presentMode) presentSwapsEnabled = false
+                    }
                 } else if (hostWidth != pixelWidth || hostHeight != pixelHeight) {
                     NativeSmoke.resizeHost(host, pixelWidth, pixelHeight)
                     hostWidth = pixelWidth; hostHeight = pixelHeight
@@ -1493,7 +1523,7 @@ class RendererPreview(
                 // Кэш кадров воспроизведения: кадр, уже посчитанный при этой ревизии содержимого и
                 // в этом размере, публикуется без обращения к GPU (цикл Play не пересобирает кадры).
                 val cacheKeyFrame = session?.activeFramePosition ?: -1
-                val cacheActive = timelinePlaybackActive && !triangle && cacheKeyFrame >= 0
+                val cacheActive = timelinePlaybackActive && !triangle && !presentMode && cacheKeyFrame >= 0
                 if (cacheActive) {
                     val cached = playFrameCache.get(cacheKeyFrame, contentRevision, pixelWidth, pixelHeight)
                     if (cached != null) {
@@ -1553,16 +1583,24 @@ class RendererPreview(
                     NativeSmoke.clearOnionFrames(host)
                 }
                 // Кадр приходит прямым буфером: копии пикселей в int[] больше нет.
+                if (presentMode) {
+                    // Кадр рисуется и сразу уходит в окно; пиксели в JVM не копируются.
+                    NativeSmoke.renderHostPresented(host)
+                }
                 var needsMore = false
                 val image = if (triangle) {
                     val data = NativeSmoke.renderTriangleHost(host, angle)
                     check(data.size == pixelWidth * pixelHeight + 1) { "Invalid JNI frame length" }
                     needsMore = data.last() != 0
                     argbFrameImage(data, pixelWidth, pixelHeight)
+                } else if (presentMode) {
+                    // В режиме окна пиксели нужны только для размеров кадра (координаты
+                    // мыши, рамка, преобразования): берём их один раз, дальше не читаем.
+                    frame ?: frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
                 } else {
                     frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
                 }
-                val signature = NativeSmoke.frameHash(host)
+                val signature = if (presentMode) 0L else NativeSmoke.frameHash(host)
                 if (cacheActive) {
                     playFrameCache.put(cacheKeyFrame, contentRevision, pixelWidth, pixelHeight, image)
                 }
@@ -1590,6 +1628,13 @@ class RendererPreview(
                 }
             } catch (e: Throwable) {
                 logPreviewRelatedFailures(e)
+                if (presentMode) {
+                    // Отказ present-пути не должен уносить сессию: возвращаемся на AWT-кадр.
+                    presentMode = false
+                    presentSwapsEnabled = false
+                    runCatching { NativeSmoke.detachPresentSurface(host) }
+                    frame = null
+                }
                 val closeFailure = psdCloseFailureDetail(closeTracker, e)
                 if (closeFailure != null) { publishRendererFailure(closeFailure); return@execute }
                 if (recoverAfterLoss(e)) {
@@ -1680,7 +1725,45 @@ class RendererPreview(
         )
     }
 
+    /**
+     * Кольцо курсора кисти в режиме окна рисует D3D в back buffer: AWT больше не владеет
+     * пикселями холста, поэтому кольцо уходит в нативный рендерер теми же координатами
+     * вьюпорта, что и раньше использовались для AWT-отрисовки.
+     */
+    private fun pushCursorRing() {
+        val handle = host
+        if (!presentMode || handle == 0L) return
+        val cursor = brushCursor
+        if (cursor == null) {
+            NativeSmoke.setCursorRing(handle, false, 0f, 0f, 0f, 0f)
+            return
+        }
+        val image = frame ?: return
+        val targetW = canvas.width.takeIf { it > 0 } ?: width
+        val targetH = canvas.height.takeIf { it > 0 } ?: height
+        if (targetW <= 0 || targetH <= 0) return
+        val layer = inputPreviewLayer(latestLayerPanel) ?: return
+        if (studioTool.strokeTool == null) {
+            NativeSmoke.setCursorRing(handle, false, 0f, 0f, 0f, 0f)
+            return
+        }
+        val radius = previewScreenBrushRadius(
+            brushRadius, targetW, targetH, image.width, image.height,
+            if (compositeSession) activeCanvasWidth else layer.width,
+            if (compositeSession) activeCanvasHeight else layer.height,
+            cameraZoom,
+        )
+        // Кольцо считаем в пикселях вьюпорта (hostWidth), AWT-координаты — логические.
+        val scale = if (targetW > 0) hostWidth.toFloat() / targetW else 1f
+        NativeSmoke.setCursorRing(handle, true, cursor.first * scale, cursor.second * scale, radius * scale, 1.5f)
+    }
+
     private fun paintPreview(g: Graphics) {
+        if (presentMode) {
+            // Пиксели холста принадлежат swap chain'у; AWT только передаёт позицию кольца.
+            pushCursorRing()
+            return
+        }
         val image = frame
         val targetW = canvas.width.takeIf { it > 0 } ?: width
         val targetH = canvas.height.takeIf { it > 0 } ?: height

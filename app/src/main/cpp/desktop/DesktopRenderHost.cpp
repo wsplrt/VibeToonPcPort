@@ -471,6 +471,15 @@ int DesktopRenderHost::sampleScreenPixel(int x, int y, std::string& error) {
         lostFailure(error);
         return 0;
     }
+    if (renderer_->presentsToWindow()) {
+        // Пипетка — единственный путь, которому нужны пиксели в CPU. Кадр уже нарисован,
+        // поэтому читаем его без перерисовки и не включаем readback в горячем пути.
+        std::string ignored;
+        if (renderer_->readbackFrame(ignored)) {
+            return vt::core::argbAt(renderer_->pixels(), width_, height_, x, y);
+        }
+        return 0;
+    }
     return vt::core::argbAt(frameBuffers_[frontBuffer_], width_, height_, x, y);
 }
 
@@ -520,24 +529,66 @@ bool DesktopRenderHost::renderFrame(bool& needsMore, std::string& error) {
     }
     if (contextLost_) return lostFailure(error);
     needsMore = false;
+    const bool presenting = renderer_->presentsToWindow();
     const int back = frontBuffer_ ^ 1;
     bool redrawn = false;
     if (triangleHost_) {
         if (!renderer_->renderDiagnostic(0.0f, frameBuffers_[back], error)) return false;
         redrawn = true;
+    } else if (presenting) {
+        // В режиме окна кадр остаётся на видеокарте: во внутренний буфер пикселей не читаем.
+        redrawn = renderer_->render(!frameValid_, error);
+        if (!redrawn && !error.empty()) return false;
     } else {
         redrawn = renderer_->render(!frameValid_, frameBuffers_[back], error);
-        if (!redrawn) {
-            if (!error.empty()) return false;
-            return true;   // кадр не менялся: буферы не трогаем
-        }
+        if (!redrawn && !error.empty()) return false;
     }
+    if (presenting) {
+        // Даже неизменившийся кадр презентуется: мог сдвинуться курсор кисти, и кольцо
+        // рисуется уже в back buffer, не меняя содержимого холста.
+        if (!renderer_->presentFrame(error)) return false;
+        if (redrawn) {
+            redrewLastFrame_ = true;
+            frameValid_ = true;
+            ++frameCounter_;
+        }
+        return true;
+    }
+    if (!redrawn) return true;   // кадр не менялся: буферы не трогаем
     redrewLastFrame_ = true;
     frameValid_ = true;
     frontBuffer_ = back;
     frameHash_ = renderer_->contentHash();
     ++frameCounter_;
     return true;
+}
+
+bool DesktopRenderHost::attachPresentSurface(void* hwnd, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (!renderer_->attachSwapChain(hwnd, error)) return false;
+    // Пиксели в CPU нужны только по запросу; кадр презентуется напрямую.
+    renderer_->setReadbackEnabled(false);
+    frameValid_ = false;
+    return true;
+}
+
+void DesktopRenderHost::detachPresentSurface() {
+    if (renderer_) renderer_->detachSwapChain();
+}
+
+bool DesktopRenderHost::presentsToWindow() const {
+    return renderer_ && renderer_->presentsToWindow();
+}
+
+void DesktopRenderHost::setCursorRing(bool visible, float x, float y, float radius, float width) {
+    if (renderer_) renderer_->setCursorRing(visible, x, y, radius, width);
 }
 
 bool DesktopRenderHost::render(std::vector<unsigned char>& pixels, bool& needsMore, std::string& error) {

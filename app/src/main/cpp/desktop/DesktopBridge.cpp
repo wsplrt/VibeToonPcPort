@@ -1,3 +1,8 @@
+#if defined(_WIN32)
+#include <windows.h>
+#include <jawt.h>
+#include <jawt_md.h>
+#endif
 #include <jni.h>
 
 #include <cstdint>
@@ -130,6 +135,79 @@ extern "C" JNIEXPORT jintArray JNICALL Java_com_vibetoon_desktop_NativeSmoke_ren
 }
 
 // Кадр без копирования: прямой ByteBuffer поверх переиспользуемого буфера пикселей хоста.
+// HWND тяжёлого AWT-компонента через JAWT — тот же путь, что у адаптера указателя.
+// Вызывается с EDT: рисование Swing требует блокировки поверхности.
+extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_hwndOfComponent(JNIEnv* env, jobject,
+                                                                                        jobject component) {
+    if (!component) { fail(env, "null component"); return 0; }
+    JAWT awt{}; awt.version = JAWT_VERSION_1_4;
+    if (!JAWT_GetAWT(env, &awt)) { fail(env, "JAWT unavailable"); return 0; }
+    JAWT_DrawingSurface* surface = awt.GetDrawingSurface(env, component);
+    if (!surface) { fail(env, "No heavyweight drawing surface"); return 0; }
+    jlong hwnd = 0;
+    const jint lock = surface->Lock(surface);
+    if (!(lock & JAWT_LOCK_ERROR)) {
+        JAWT_DrawingSurfaceInfo* info = surface->GetDrawingSurfaceInfo(surface);
+        if (info) {
+            auto* win = static_cast<JAWT_Win32DrawingSurfaceInfo*>(info->platformInfo);
+            if (win) hwnd = reinterpret_cast<jlong>(win->hwnd);
+            surface->FreeDrawingSurfaceInfo(info);
+        }
+        surface->Unlock(surface);
+    }
+    awt.FreeDrawingSurface(surface);
+    if (!hwnd) { fail(env, "No HWND for component"); return 0; }
+    return hwnd;
+}
+
+// Подключение swap chain к окну холста: кадр дальше уходит на экран без readback.
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_attachPresentSurface(
+    JNIEnv* env, jobject, jlong handle, jlong hwnd) {
+    auto* host = from(handle);
+    if (!host) { fail(env, "null host"); return JNI_FALSE; }
+    std::string error;
+    if (!host->attachPresentSurface(reinterpret_cast<void*>(hwnd), error)) {
+        fail(env, error);
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_detachPresentSurface(JNIEnv*, jobject,
+                                                                                             jlong handle) {
+    auto* host = from(handle);
+    if (host) host->detachPresentSurface();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_presentsToWindow(JNIEnv*, jobject,
+                                                                                            jlong handle) {
+    auto* host = from(handle);
+    return host && host->presentsToWindow() ? JNI_TRUE : JNI_FALSE;
+}
+
+// Кадр рисуется и презентуется сразу в окно. Пиксели в JVM не отдаются.
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_renderHostPresented(JNIEnv* env,
+                                                                                               jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) { fail(env, "null host"); return JNI_FALSE; }
+    try {
+        bool needsMore = false;
+        std::string error;
+        if (!host->renderFrame(needsMore, error)) { fail(env, error); return JNI_FALSE; }
+        return JNI_TRUE;
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+        return JNI_FALSE;
+    }
+}
+
+// Кольцо курсора кисти рисуется в back buffer: в режиме окна AWT-оверлей не нужен.
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setCursorRing(
+    JNIEnv*, jobject, jlong handle, jboolean visible, jfloat x, jfloat y, jfloat radius, jfloat width) {
+    auto* host = from(handle);
+    if (host) host->setCursorRing(visible == JNI_TRUE, x, y, radius, width);
+}
+
 extern "C" JNIEXPORT jobject JNICALL Java_com_vibetoon_desktop_NativeSmoke_renderHostDirect(JNIEnv* env, jobject,
                                                                                             jlong handle) {
     auto* host = from(handle);
