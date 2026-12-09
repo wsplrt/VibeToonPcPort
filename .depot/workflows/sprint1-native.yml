@@ -1,0 +1,284 @@
+# Миграция с GitHub Actions для Depot CI.
+# Файл собран вручную (depot ci migrate требует токен), исходник — .github/workflows/sprint1-native.yml не тронут.
+# Вернуть штатную миграцию: depot ci migrate --overwrite
+name: Sprint 1 Windows build
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'app/src/main/cpp/**'
+      - 'app/src/test/cpp/**'
+      - 'desktop/**'
+      - 'domain/**'
+      - 'tools/psd/**'
+      - 'tools/fixtures/**'
+      - 'tools/windows/**'
+      - 'THIRD_PARTY_NOTICES.txt'
+      - 'docs/windows/fixtures/**'
+      - 'gradle/**'
+      - 'gradlew*'
+      - '*gradle*'
+      - 'vcpkg.json'
+      - '.github/workflows/sprint1-native.yml'
+      - '.gitattributes'
+permissions:
+  contents: read
+  checks: write
+jobs:
+  build:
+    runs-on: depot-windows-2022-8
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        id: build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = Join-Path $env:RUNNER_TEMP 'sprint1-result.txt'
+          $vcpkg = Join-Path $env:RUNNER_TEMP 'vcpkg-sprint1'
+          $baseline = 'aa51188912cc6622d21fef9663697914f94e2855'
+          function Note([string] $text) { Write-Host $text; Add-Content -Path $log -Value $text -Encoding utf8 }
+          function Run([string] $label, [scriptblock] $command) {
+            Note "`n=== $label ==="
+            $ErrorActionPreference = 'Continue'
+            & $command 2>&1 | ForEach-Object { "$_" | Tee-Object -FilePath $log -Append }
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            Note "EXIT $label = $code"
+            if ($code -ne 0) { throw "$label failed with exit code $code" }
+          }
+          Set-Content $log 'Sprint 1 Windows build' -Encoding utf8
+          try {
+            if (!$env:JAVA_HOME_17_X64) { throw 'JDK 17 unavailable' }
+            $env:JAVA_HOME = $env:JAVA_HOME_17_X64.Replace('\', '/')
+            $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+            Run 'Java' { java -version }
+            Run 'clone vcpkg' { git clone --no-checkout https://github.com/microsoft/vcpkg.git $vcpkg }
+            Run 'checkout baseline' { git -C $vcpkg checkout --detach $baseline }
+            $head = (git -C $vcpkg rev-parse HEAD).Trim()
+            if ($LASTEXITCODE -ne 0 -or $head -ne $baseline) { throw "Wrong baseline $head" }
+            Note "VCPKG HEAD: $head"
+            Run 'bootstrap vcpkg' { & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics }
+            Run 'install vcpkg manifest' { & (Join-Path $vcpkg 'vcpkg.exe') install --triplet x64-windows "--x-manifest-root=$env:GITHUB_WORKSPACE" --disable-metrics }
+            $installed = Join-Path $env:GITHUB_WORKSPACE 'vcpkg_installed'
+            Note 'Native GPU backend: Direct3D 11 (Windows SDK; без внешних GPU-DLL)'
+            Run 'configure' { cmake -S app/src/main/cpp -B out/native -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_MANIFEST_DIR=$env:GITHUB_WORKSPACE" "-DVCPKG_INSTALLED_DIR=$installed" '-DVCPKG_TARGET_TRIPLET=x64-windows' "-DJAVA_HOME=$($env:JAVA_HOME.Replace('\', '/'))" }
+            Run 'build native' { cmake --build out/native --config Release }
+            Run 'policy test' { ctest --test-dir out/native -C Release -R '^PaintBackupPolicy$' --output-on-failure --no-tests=error }
+            Run 'stroke undo budget policy' { ctest --test-dir out/native -C Release -R '^PaintUndoBudget$' --output-on-failure --no-tests=error }
+            Run 'pointer normalization policy' { ctest --test-dir out/native -C Release -R '^PointerPolicy$' --output-on-failure --no-tests=error }
+            Run 'desktop stroke sampler policy' { ctest --test-dir out/native -C Release -R '^DesktopStrokeSampler$' --output-on-failure --no-tests=error }
+            # Портативное ядро композиции и очередь загрузок проверяются без GPU.
+            Run 'compose core policy' { ctest --test-dir out/native -C Release -R '^ComposeCore$' --output-on-failure --no-tests=error }
+            # Устройство D3D11 (WARP на раннере), текстуры слоёв, мазок, композиция, калька, readback.
+            Run 'D3D11 renderer smoke' { ctest --test-dir out/native -C Release -R '^D3D11RendererSmoke$' --output-on-failure --no-tests=error }
+            Run 'Win32File sparse and Unicode test' { ctest --test-dir out/native -C Release -R '^Win32File$' --output-on-failure --no-tests=error }
+            Run 'PSD header rejection test' { ctest --test-dir out/native -C Release -R '^PsdHeaderWin32$' --output-on-failure --no-tests=error }
+            Run 'download pinned PSD fixture' { python tools/fixtures/fetch_test_psd.py }
+            Run 'install stress fixture generator' { python -m pip install 'psd-tools==1.10.13' 'Pillow==11.3.0' }
+            Run 'generate stress PSD fixture' { python tools/fixtures/generate_stress_psd.py }
+            Run 'validate stress reference' { python tools/fixtures/check_stress_reference.py }
+            Run 'PSD fixture dimensions and layer count' { & out/native/Release/PsdFixtureTest.exe fixtures/psd/test.psd }
+            Run 'PSD independent metadata comparison' { python tools/psd/run_compare.py out/native/Release/psd_dump.exe fixtures/psd/test.psd docs/windows/fixtures/test-psd-layers.reference.json }
+            Run 'generate alpha metadata fixture' { python tools/fixtures/generate_alpha_metadata_psd.py }
+            Run 'generate flat composite PSD fixture' { python tools/fixtures/generate_flat_composite_psd.py }
+            Run 'PSD alpha present and absent comparison' { python tools/psd/run_compare.py out/native/Release/psd_dump.exe fixtures/psd/alpha-metadata.psd out/alpha-metadata-reference.json }
+            $bin = Join-Path $installed 'x64-windows/bin'
+            if (Test-Path -LiteralPath $bin) { Copy-Item (Join-Path $bin '*.dll') 'out/native/Release/' }
+            $env:PATH = "$env:GITHUB_WORKSPACE/out/native/Release;$env:PATH"
+            Run 'compile JNI Java smoke' { javac -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/NativeSmoke.java }
+            Run 'compile PSD JNI smoke' { javac -encoding UTF-8 -d out/jni-test desktop/jni-smoke/java/com/vibetoon/nativebridge/LayerInfo.java desktop/jni-smoke/java/com/vibetoon/nativebridge/RenderNative.java desktop/jni-smoke/java/com/vibetoon/nativebridge/PsdNative.java desktop/jni-smoke/java/com/vibetoon/desktop/PsdJniSmoke.java }
+            $stressHash = (Get-Content docs/windows/fixtures/stress-60.reference.json -Raw -Encoding utf8 | ConvertFrom-Json).rgba_premultiplied_sha256
+            Run 'PSD JNI stress smoke' { java -cp out/jni-test com.vibetoon.desktop.PsdJniSmoke "$env:GITHUB_WORKSPACE/out/native/Release" fixtures/psd/test.psd fixtures/psd/stress-60.psd $stressHash fixtures/psd/stress-60.hashes.txt fixtures/psd/alpha-metadata.psd }
+            Run 'compile PSD host smoke' { javac -encoding UTF-8 -cp out/jni-test -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/PsdHostSmoke.java }
+            Run 'PSD host drawFrame smoke' { java -cp out/jni-test com.vibetoon.desktop.PsdHostSmoke "$env:GITHUB_WORKSPACE/out/native/Release" fixtures/psd/stress-60.psd }
+            Run 'compile synthetic pen host smoke' { javac -cp out/jni-test -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/PenHostSmoke.java }
+            Run 'synthetic pen host stroke smoke' { java -cp out/jni-test com.vibetoon.desktop.PenHostSmoke "$env:GITHUB_WORKSPACE/out/native/Release" }
+            Run 'JNI ping' { java -cp out/jni-test com.vibetoon.desktop.NativeSmoke "$env:GITHUB_WORKSPACE/out/native/Release" }
+            Run 'D3D11 host renderer smoke' { java -cp out/jni-test com.vibetoon.desktop.NativeSmoke "$env:GITHUB_WORKSPACE/out/native/Release" --renderer }
+            Run 'Gradle desktop assemble' { .\gradlew.bat :desktop:assemble --no-daemon }
+            Run 'Domain JVM tests' { .\gradlew.bat :domain:test --no-daemon }
+            Run 'Desktop runtime dependency inventory' { .\gradlew.bat :desktop:dependencies --configuration runtimeClasspath --no-daemon }
+            Run 'Desktop JVM tests' { .\gradlew.bat :desktop:test --no-daemon }
+            Run 'LayerInfo JVM descriptor' { javap -s -classpath desktop/build/classes/kotlin/main com.vibetoon.nativebridge.LayerInfo }
+            $descriptors = & javap -s -classpath desktop/build/classes/kotlin/main com.vibetoon.nativebridge.LayerInfo
+            if (!($descriptors -match '\(ILjava/lang/String;IIIIFZIILjava/lang/String;ZZ\)V') -or !($descriptors -match '\(ILjava/lang/String;IIIIFZIILjava/lang/String;Z\)V')) { throw 'LayerInfo JNI or compatibility constructor descriptor mismatch' }
+            Run 'Compose triangle and renderer smoke' { .\gradlew.bat :desktop:triangleComposeSmoke :desktop:rendererComposeSmoke :desktop:psdComposeSmoke --no-daemon }
+            Run 'Read-only flat PSD preview process smoke' { .\gradlew.bat :desktop:flatPsdPreviewSmoke --no-daemon }
+            Run 'Package manifest regression tests' { python tools/windows/test_package_manifest.py }
+            # Exercise the capture script's deterministic failure path without requiring a desktop.
+            $captureFailure = & pwsh -NoProfile -File tools/windows/capture-preview.ps1 -Exe (Join-Path $env:RUNNER_TEMP 'missing preview.exe') -Psd 'missing.psd' -Output (Join-Path $env:RUNNER_TEMP 'unused.png') 2>&1
+            $captureFailureCode = $LASTEXITCODE
+            $captureFailure | ForEach-Object { Note "CAPTURE FAILURE TEST: $_" }
+            if ($captureFailureCode -ne 2 -or !($captureFailure -match 'Screenshot unavailable:')) { throw "Capture failure test failed: $captureFailureCode" }
+            Note 'Capture failure-path regression passed; no desktop was required'
+            # Validate input paths with spaces as well as the relocated app path below.
+            $packageInputs = Join-Path $env:RUNNER_TEMP 'portable package inputs'
+            $nativeInput = Join-Path $packageInputs 'native release'
+            foreach ($dir in @($nativeInput)) {
+              New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            }
+            foreach ($dll in @('vibetoon_native.dll')) {
+              Copy-Item -LiteralPath (Join-Path 'out/native/Release' $dll) -Destination $nativeInput
+            }
+            Run 'Create experimental portable' { pwsh -NoProfile -File tools/windows/package-portable.ps1 -NativeDir $nativeInput }
+            $portable = Join-Path $env:GITHUB_WORKSPACE 'desktop/build/compose/binaries/main/app/VibeToonPreview'
+            foreach ($file in @('VibeToonPreview.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'runtime/bin/jawt.dll', 'Check-Runtime.ps1', 'README-RUNTIME.txt', 'licenses/PSD-SDK.txt', 'licenses/JCodec.txt', 'licenses/JSR305.txt', 'licenses/Apache-2.0.txt', 'licenses/Commons-Compress-NOTICE.txt', 'SHA256SUMS.txt')) {
+              if (!(Test-Path (Join-Path $portable $file))) { throw "Portable missing $file" }
+            }
+            if (!(Get-ChildItem $portable -Recurse -Filter vibetoon_native.dll)) { throw 'Portable native DLL missing' }
+            # Show actual PE imports to distinguish JAWT, system D3D11/DXGI/D3DCompiler and CRT dependencies.
+            $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'Visual Studio C++ toolchain not found' }
+            $dumpbin = Get-ChildItem (Join-Path $vs 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe') | Sort-Object FullName -Descending | Select-Object -First 1
+            if (!$dumpbin) { throw 'dumpbin missing' }
+            foreach ($binary in @('out/native/Release/vibetoon_native.dll')) {
+              Run "PE imports $binary" { & $dumpbin.FullName /DEPENDENTS $binary }
+            }
+            $python = (Get-Command python).Source
+            # Copy the whole image to a path with spaces and verify every manifest entry.
+            $relocated = Join-Path $env:RUNNER_TEMP 'portable image with spaces'
+            Copy-Item -LiteralPath $portable -Destination $relocated -Recurse
+            if (!(Test-Path -LiteralPath (Join-Path $relocated 'VibeToonPreview.exe'))) { throw 'Relocated portable launcher missing' }
+            Run 'Relocated portable SHA-256 inventory' { & $python tools/windows/check_package_manifest.py $relocated }
+            $portable = $relocated
+            # Exercise quoting using both input and output paths with spaces, outside the app directory.
+            $smoke = Join-Path $env:RUNNER_TEMP 'portable export smoke'
+            New-Item -ItemType Directory -Force $smoke | Out-Null
+            $source = Join-Path $smoke 'source layer.psd'
+            Copy-Item 'fixtures/psd/stress-60.psd' $source -Force
+            # Do not inherit the developer native DLL path or external JDK.
+            $env:PATH = "$env:SystemRoot/system32;$env:SystemRoot"
+            $exe = Join-Path $portable 'VibeToonPreview.exe'
+            $windowsPowerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            $preflight = Join-Path $portable 'Check-Runtime.ps1'
+            Run 'Portable system runtime preflight' { & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File $preflight }
+            $selfTestOutput = & $windowsPowerShell -NoProfile -ExecutionPolicy Bypass -File $preflight -SelfTestMissingDll
+            $selfTestCode = $LASTEXITCODE
+            $selfTestOutput | ForEach-Object { Note "PREFLIGHT SELF-TEST: $_" }
+            if ($selfTestCode -ne 2 -or !($selfTestOutput -match 'SIMULATED missing-library diagnostic')) { throw "Runtime preflight self-test failed: $selfTestCode" }
+            Note 'Simulated missing-library preflight diagnostic passed (does not prove an actual absent MSVC/UCRT scenario)'
+            function PortableExport([string] $format, [string] $out, [int] $expected) {
+              $stdout = Join-Path $smoke "$format-stdout.txt"
+              $stderr = Join-Path $smoke "$format-stderr.txt"
+              $p = Start-Process -FilePath $exe -WorkingDirectory $portable -ArgumentList @("--export-isolated=$format", "`"--psd=$source`"", '--layer=first', "`"--out=$out`"") -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+              $completed = $p.WaitForExit(120000)
+              if (!$completed) {
+                & taskkill /PID $p.Id /T /F | Out-Host
+                $p.WaitForExit()
+              }
+              if (Test-Path $stdout) { Get-Content $stdout | ForEach-Object { Note "PORTABLE $format STDOUT: $_" } }
+              if (Test-Path $stderr) { Get-Content $stderr | ForEach-Object { Note "PORTABLE $format STDERR: $_" } }
+              if (!$completed) { throw "Portable $format timed out (possible GUI launch or stalled export)" }
+              if ($p.ExitCode -ne $expected) { throw "Portable $format exit $($p.ExitCode), expected $expected" }
+            }
+            foreach ($format in @('png', 'zip', 'gif', 'mov')) {
+              $output = Join-Path $smoke "layer.$format"
+              PortableExport $format $output 0
+              if (!(Test-Path -LiteralPath $output -PathType Leaf)) { throw "Portable $format output missing" }
+            }
+            $png = Join-Path $smoke 'layer.png'
+            $before = (Get-FileHash -LiteralPath $png -Algorithm SHA256).Hash
+            PortableExport 'png' $png 2
+            if ((Get-FileHash -LiteralPath $png -Algorithm SHA256).Hash -ne $before) { throw 'Portable overwrite failure modified the file' }
+            Run 'Independent portable export structure smoke' { & $python tools/windows/check_portable_exports.py $smoke }
+            # Explicit opt-in flat export: synthetic fixture, not a claim of full PSD support.
+            $flatSource = Join-Path $smoke 'flat source.psd'
+            Copy-Item 'fixtures/psd/flat-composite.psd' $flatSource -Force
+            $flatOutput = Join-Path $smoke 'flat output.png'
+            $flatStdout = Join-Path $smoke 'flat-stdout.txt'
+            $flatStderr = Join-Path $smoke 'flat-stderr.txt'
+            $flat = Start-Process -FilePath $exe -WorkingDirectory $portable -ArgumentList @('--export-flat-psd=png', "`"--psd=$flatSource`"", "`"--out=$flatOutput`"") -RedirectStandardOutput $flatStdout -RedirectStandardError $flatStderr -PassThru
+            if (!$flat.WaitForExit(120000)) { & taskkill /PID $flat.Id /T /F | Out-Host; throw 'Flat PSD portable export timed out' }
+            if (Test-Path $flatStdout) { Get-Content $flatStdout | ForEach-Object { Note "FLAT EXPORT STDOUT: $_" } }
+            if (Test-Path $flatStderr) { Get-Content $flatStderr | ForEach-Object { Note "FLAT EXPORT STDERR: $_" } }
+            if ($flat.ExitCode -ne 0 -or !(Test-Path -LiteralPath $flatOutput)) { throw "Flat PSD portable export failed: $($flat.ExitCode)" }
+            Run 'Flat PSD portable PNG pixel smoke' { & $python tools/fixtures/check_flat_composite_png.py $flatOutput }
+            # Preserve a downloadable experimental portable package. Verify the archive after
+            # extraction to a path with spaces; upload only after all required smokes pass.
+            $archiveSource = Join-Path $env:GITHUB_WORKSPACE 'desktop/build/compose/binaries/main/app/VibeToonPreview'
+            $archive = Join-Path $env:RUNNER_TEMP 'VibeToonPreview-portable-windows-x64.zip'
+            $unpacked = Join-Path $env:RUNNER_TEMP 'portable archive verification with spaces'
+            Compress-Archive -LiteralPath $archiveSource -DestinationPath $archive -CompressionLevel Optimal -Force
+            Expand-Archive -LiteralPath $archive -DestinationPath $unpacked -Force
+            $archiveRoot = Join-Path $unpacked 'VibeToonPreview'
+            if (!(Test-Path -LiteralPath (Join-Path $archiveRoot 'VibeToonPreview.exe') -PathType Leaf)) { throw 'Archived launcher missing' }
+            Run 'Archived portable SHA-256 inventory' { & $python tools/windows/check_package_manifest.py $archiveRoot }
+            $archiveOutput = Join-Path $smoke 'archive flat output.png'
+            $archiveStdout = Join-Path $smoke 'archive-flat-stdout.txt'
+            $archiveStderr = Join-Path $smoke 'archive-flat-stderr.txt'
+            $archiveExe = Join-Path $archiveRoot 'VibeToonPreview.exe'
+            $archiveProcess = Start-Process -FilePath $archiveExe -WorkingDirectory $archiveRoot -ArgumentList @('--export-flat-psd=png', "`"--psd=$flatSource`"", "`"--out=$archiveOutput`"") -RedirectStandardOutput $archiveStdout -RedirectStandardError $archiveStderr -PassThru
+            if (!$archiveProcess.WaitForExit(120000)) { & taskkill /PID $archiveProcess.Id /T /F | Out-Host; throw 'Archived flat PSD export timed out' }
+            if (Test-Path $archiveStdout) { Get-Content $archiveStdout | ForEach-Object { Note "ARCHIVED FLAT STDOUT: $_" } }
+            if (Test-Path $archiveStderr) { Get-Content $archiveStderr | ForEach-Object { Note "ARCHIVED FLAT STDERR: $_" } }
+            if ($archiveProcess.ExitCode -ne 0 -or !(Test-Path -LiteralPath $archiveOutput)) { throw "Archived flat PSD export failed: $($archiveProcess.ExitCode)" }
+            Run 'Archived portable flat PNG pixel smoke' { & $python tools/fixtures/check_flat_composite_png.py $archiveOutput }
+            Note "Verified experimental portable archive: $archive"
+            Note 'Portable four-format and overwrite process smokes passed'
+            Note 'RESULT: build, policy, JNI, pbuffer and Compose process smokes passed; visual, actual DPI and physical GPU tests NOT performed.'
+          } catch { Note "RESULT: NOT PASSED: $($_.Exception.Message)"; throw }
+      - name: Attempt prototype UI screenshot
+        if: steps.build.outcome == 'success'
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'portable image with spaces/VibeToonPreview.exe'
+          $psd = Join-Path $env:RUNNER_TEMP 'portable export smoke/source layer.psd'
+          $image = Join-Path $env:RUNNER_TEMP 'vibetoon-prototype-screenshot.png'
+          $captureOutput = & pwsh -NoProfile -File tools/windows/capture-preview.ps1 -Exe $exe -Psd $psd -Output $image 2>&1
+          $captureCode = $LASTEXITCODE
+          $log = Join-Path $env:RUNNER_TEMP 'sprint1-result.txt'
+          $captureOutput | ForEach-Object { Write-Host "$_"; Add-Content -Path $log -Value "SCREENSHOT: $_" -Encoding utf8 }
+          Add-Content -Path $log -Value "SCREENSHOT EXIT: $captureCode" -Encoding utf8
+          if ($captureCode -ne 0) { Write-Warning 'CI desktop screenshot unavailable; manual Windows capture remains open.' }
+          $global:LASTEXITCODE = 0 # Screenshot is best effort; it must not mask export/build results.
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outcome == 'success'
+        with:
+          name: vibetoon-experimental-windows-x64-portable
+          path: ${{ runner.temp }}/VibeToonPreview-portable-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outcome == 'success'
+        with:
+          name: prototype-ui-screenshot-unverified
+          path: ${{ runner.temp }}/vibetoon-prototype-screenshot.png
+          if-no-files-found: warn
+      - name: Publish detailed result
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'sprint1-result.txt'
+          $text = if (Test-Path $log) { Get-Content $log -Raw } else { 'No build log was produced.' }
+          # Keep domain test outcomes visible even when a verbose dependency tree truncates the log.
+          # Symlink markers distinguish a real assertion from the test's early return.
+          $focus = @(($text -split "`n") | Where-Object { $_ -match 'StagedZipTest >|ZIP_SYMLINK_|EXIT Domain JVM tests' })
+          $focusText = ($focus -join "`n")
+          if ($focusText.Length -gt 6000) { $focusText = $focusText.Substring(0, 6000) + "`n[Focused results truncated]" }
+          $nativeFocus = @(($text -split "`n") | Where-Object { $_ -match 'EXIT (stroke undo budget policy|pointer normalization policy|desktop stroke sampler policy|synthetic pen host stroke smoke|Compose triangle and renderer smoke|Archived portable SHA-256 inventory|Archived portable flat PNG pixel smoke)|Stroke patch undo/redo|Oversize stroke rolled back|Synthetic JNI pressure|Zero-pressure mouse fallback|Starter canvas interactive drawing|Synthetic mouse stroke history|Synthetic marker|Synthetic sparse|Synthetic pointer adapter loss|Synthetic invalid selection preserves|PSD selection, layer-switch stroke retention' })
+          $nativeText = ($nativeFocus -join "`n")
+          if ($nativeText.Length -gt 4000) { $nativeText = $nativeText.Substring(0, 4000) + "`n[Native focused results truncated]" }
+          if ($text.Length -gt 40000) { $text = "[Earlier output truncated; see artifact]`n" + $text.Substring($text.Length - 40000) }
+          $text = "Domain test observations (if available):`n$focusText`n`nNative/Compose observations (if available):`n$nativeText`n`n$text"
+          $conclusion = if ($env:BUILD_OUTCOME -eq 'success') { 'success' } else { 'failure' }
+          $body = @{ name = 'Sprint 1 detailed result'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = $conclusion; output = @{ title = "Sprint 1 build: $conclusion"; summary = "``````text`n$text`n``````" } } | ConvertTo-Json -Depth 6 -Compress
+          $bodyFile = Join-Path $env:RUNNER_TEMP 'sprint1-check.json'
+          [IO.File]::WriteAllText($bodyFile, $body, [Text.UTF8Encoding]::new($false))
+          gh api --method POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input $bodyFile
+          if ($LASTEXITCODE -ne 0) { throw 'Check-run publication failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sprint1-diagnostics
+          path: |
+            ${{ runner.temp }}/sprint1-result.txt
+            ${{ runner.temp }}/vcpkg-sprint1/buildtrees/**/*.log
+          if-no-files-found: warn
