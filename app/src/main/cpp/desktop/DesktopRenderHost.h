@@ -91,6 +91,8 @@ private:
     bool triangleHost_ = false;
     bool frameValid_ = false;
     bool redrewLastFrame_ = false;
+    std::string adapterName_;        // имя адаптера D3D11 для диагностики
+    bool warp_ = false;              // устройство создано на WARP (нет GPU)
     bool copyShaderReady_ = false;   // HLSL мазка считается «прогретым» после первого оттиска
     uint64_t frameCounter_ = 0;
     uint64_t frameHash_ = 0;

@@ -58,14 +58,15 @@ bool DesktopRenderHost::initialize(int width, int height, std::string& error, bo
     std::unique_ptr<vt::d3d11::RendererD3D11> renderer;
     if (!vt::d3d11::RendererD3D11::create(renderer, error)) return false;
     renderer_ = std::move(renderer);
+    adapterName_ = renderer_->adapterName();
+    warp_ = renderer_->usingWarp();
     maxTextureSize_ = std::min(kMaxLayerSide, 16384);
     triangleHost_ = triangle;
     if (!resize(width, height, error)) return false;
     renderer_->setCanvas(1024, 768);
     renderer_->setBackground(0.93f, 0.93f, 0.93f, 1.0f);
     initialized_ = true;
-    std::fprintf(stderr, "DesktopRenderHost: D3D11=%s warp=%d\n", renderer_->adapterName().c_str(),
-                 renderer_->usingWarp() ? 1 : 0);
+    std::fprintf(stderr, "DesktopRenderHost: D3D11=%s warp=%d\n", adapterName_.c_str(), warp_ ? 1 : 0);
     return true;
 }
 
