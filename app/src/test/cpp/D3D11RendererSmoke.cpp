@@ -142,6 +142,55 @@ int main() {
     const int paper = renderer->pixelAt(w / 2, h / 2);
     check(paper != outside, "canvas paper differs from the viewport background");
 
+    // Расширенная калька: несколько кадров до/после, затухание и проход только по
+    // прямоугольнику содержимого (пустые поля холста не шейдерятся).
+    renderer->setOnionParams(vt::d3d11::OnionLayer{}, vt::d3d11::OnionLayer{});
+    renderer->clearOnion();
+    // Базовая линия без кальки: к ней сравниваем пиксели после расширенной кальки.
+    check(renderer->render(false, error), "no-onion baseline render");
+    const int baselineCenter = renderer->pixelAt(32, 24);
+    const int baselineCorner = renderer->pixelAt(6, 6);
+    {
+        // Кадр с синим квадратом только в 40..52 x 28..40: остальное прозрачно.
+        std::vector<uint8_t> patch(static_cast<size_t>(w) * h * 4, 0);
+        for (int y = 28; y < 40; ++y) {
+            for (int x = 40; x < 52; ++x) {
+                const size_t o = (static_cast<size_t>(y) * w + x) * 4;
+                patch[o + 2] = 255;
+                patch[o + 3] = 255;
+            }
+        }
+        check(renderer->uploadOnion(0, w, h, patch.data(), static_cast<size_t>(w) * 4, error), "upload onion slot 0");
+        check(renderer->uploadOnion(1, w, h, patch.data(), static_cast<size_t>(w) * 4, error), "upload onion slot 1");
+        const std::vector<vt::core::OnionSlot> slots = vt::core::onionSlots(2, 0, 0.6f, 0.5f);
+        check(slots.size() == 2, "onion slots laid out");
+        for (const vt::core::OnionSlot& slot : slots) {
+            vt::d3d11::OnionLayer layer;
+            layer.active = true;
+            layer.alpha = slot.alpha;
+            layer.tint[0] = 0.88f;   // тёплый красный, как у предыдущих кадров
+            layer.tint[1] = 0.34f;
+            layer.tint[2] = 0.24f;
+            renderer->setOnionSlot(slot.slot, layer);
+        }
+        check(renderer->render(false, error), "extended onion frame render");
+        check(renderer->stats().onionLayers == 2, "both onion slots drawn");
+        const int inside = renderer->pixelAt(46, 34);
+        const int outsideContent = renderer->pixelAt(56, 44);
+        const int outsideCanvas = renderer->pixelAt(6, 6);
+        std::printf("onion inside 0x%08X empty-canvas 0x%08X outside-canvas 0x%08X\n",
+                    static_cast<unsigned>(inside), static_cast<unsigned>(outsideContent),
+                    static_cast<unsigned>(outsideCanvas));
+        check(inside != baselineCenter, "onion is drawn where the frame has content");
+        check(outsideContent == baselineCenter, "empty canvas inside the frame is left alone");
+        check(outsideCanvas == baselineCorner, "onion never leaves the canvas");
+
+        // Ближний кадр ярче дальнего: затухание по удалённости.
+        check(slots[0].alpha > slots[1].alpha, "onion alpha falls off with distance");
+        for (const vt::core::OnionSlot& slot : slots) renderer->setOnionSlot(slot.slot, vt::d3d11::OnionLayer{});
+        renderer->clearOnion();
+    }
+
     // Клиппинг слоя: виден только там, где у основания (слоя ниже) есть альфа.
     renderer->clearOnion();
     renderer->setOnionParams(vt::d3d11::OnionLayer{}, vt::d3d11::OnionLayer{});

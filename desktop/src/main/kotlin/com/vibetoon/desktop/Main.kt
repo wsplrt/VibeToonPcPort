@@ -568,6 +568,10 @@ fun main(args: Array<String>) {
         var smoothingAmount by remember { mutableStateOf(0.65f) }
         var camera by remember { mutableStateOf(CameraState(1f, 0f, 0f, 0f, false, false)) }
         var onionSkin by remember { mutableStateOf(true) }
+        // Расширенная калька: кадры до/после, непрозрачность, затухание и тинты (превью-оверлей).
+        var onionSettings by remember { mutableStateOf(OnionSkinSettings(enabled = true)) }
+        // Качество рендера во время Play: 100 % на паузе, Auto/75/50 в воспроизведении.
+        var playResolution by remember { mutableStateOf(PlayResolution.AUTO) }
         var sceneName by remember { mutableStateOf("Scene 1") }
         var collapsedGroups by remember { mutableStateOf(setOf<Int>()) }
         var showStart by remember { mutableStateOf(!smoke && !triangle && initialPsdPath == null) }
@@ -862,7 +866,11 @@ fun main(args: Array<String>) {
             }
             LaunchedEffect(brushDiameter) { preview?.setBrushDiameter(brushDiameter) }
             // Onion skin is a display overlay of the neighbouring frames; toggling it never edits pixels.
-            LaunchedEffect(onionSkin) { preview?.setOnionSkin(onionSkin) }
+            LaunchedEffect(onionSkin, onionSettings) {
+                // Включённость хранится отдельным тумблером/меню, остальные параметры — в onionSettings.
+                preview?.setOnionSettings(onionSettings.copy(enabled = onionSkin))
+            }
+            LaunchedEffect(playResolution) { preview?.setPlayResolution(playResolution) }
             LaunchedEffect(studioTool) { preview?.setStudioTool(studioTool) }
             LaunchedEffect(stabilizerEnabled, smoothingAmount) {
                 preview?.setStabilizer(stabilizerEnabled, smoothingAmount)
@@ -1300,6 +1308,26 @@ fun main(args: Array<String>) {
                                 },
                                 onRedoTimeline = {
                                     preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.REDO)
+                                },
+                                onion = onionSettings,
+                                playResolution = playResolution,
+                                curve = selectedLayerRecord(layerPanel)?.layer?.id
+                                    ?.let { id -> timelineSnap?.curves?.get(id) },
+                                curveLayerName = selectedLayerRecord(layerPanel)?.layer?.name?.ifBlank { "Layer" } ?: "Layer",
+                                onOnionSettings = { next ->
+                                    onionSettings = next
+                                    onionSkin = next.enabled
+                                },
+                                onSelectPlayResolution = { playResolution = it },
+                                onChangeCurve = { curve ->
+                                    val id = selectedLayerRecord(layerPanel)?.layer?.id
+                                    if (id != null) preview?.setLayerCurve(id, curve)
+                                },
+                                onResizeCel = { layerId, frameIndex, newLength ->
+                                    preview?.resizeCelGroup(layerId, frameIndex, newLength)
+                                },
+                                onStepCelLength = { layerId, frameIndex, delta ->
+                                    preview?.stepCelGroupLength(layerId, frameIndex, delta)
                                 },
                             )
                         }

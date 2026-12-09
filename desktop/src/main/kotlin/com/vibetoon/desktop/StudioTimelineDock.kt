@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +42,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -191,6 +194,76 @@ private fun CelThumb(
     }
 }
 
+/**
+ * Цельный спан группы рисунков (cel) на дорожке: одна плитка на всю длительность, превью первого
+ * кадра и ручка правой границы. Перетаскивание ручки меняет длительность группы; модель выполняет
+ * автоподтяжку следующих кадров этой дорожки одной записью Undo, поэтому соседи не расходятся.
+ */
+@Composable
+private fun CelSpanCell(
+    span: EditableSessionModel.CelSpan,
+    selected: Boolean,
+    active: Boolean,
+    images: CelThumbImageCache,
+    thumb: CelThumb?,
+    enabled: Boolean,
+    maxLength: Int,
+    onSeek: (Int) -> Unit,
+    onResize: (Int) -> Unit,
+) {
+    val density = LocalDensity.current
+    val celWidthPx = with(density) { CEL_WIDTH.dp.toPx() }.coerceAtLeast(1f)
+    // Накопленное смещение ручки в кадрах: применяется одним вызовом при отпускании.
+    var dragFrames by remember(span) { mutableStateOf(0) }
+    var dragStartX by remember(span) { mutableStateOf(0f) }
+    val previewLength = (span.length + dragFrames).coerceAtLeast(1)
+    // Спан занимает ровно length ячеек: ручка лежит поверх правой границы, поэтому сетка кадров
+    // соседних дорожек и линейка остаются выровненными.
+    Box(
+        Modifier.width((CEL_WIDTH * previewLength).dp).height(CEL_HEIGHT.dp)
+            .border(
+                width = if (active) 2.dp else 1.dp,
+                color = if (active) StudioPalette.AccentCel else StudioPalette.Border,
+            )
+            .padding(2.dp)
+            .clickable(enabled = enabled) { onSeek(span.start) },
+    ) {
+        CelThumb(activeCel = selected && active, images = images, hold = false, thumb = thumb)
+        if (previewLength > 1) {
+            Text(
+                "${previewLength}f",
+                fontSize = 9.sp,
+                color = StudioPalette.Text,
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 3.dp, bottom = 1.dp),
+            )
+        }
+        // Ручка правой границы спана: тянется по кадрам и применяет длину на отпускании.
+        Box(
+            Modifier.align(Alignment.CenterEnd).width(7.dp).fillMaxHeight()
+                .background(if (active) StudioPalette.AccentCelSoft else StudioPalette.PanelRaised)
+                .pointerInput(span, enabled, maxLength) {
+                    if (!enabled) return@pointerInput
+                    detectDragGestures(
+                        onDragStart = { position ->
+                            dragFrames = 0
+                            dragStartX = position.x
+                        },
+                        onDragEnd = {
+                            val committed = span.length + dragFrames
+                            dragFrames = 0
+                            if (committed != span.length) onResize(committed)
+                        },
+                        onDragCancel = { dragFrames = 0 },
+                    ) { change, _ ->
+                        // Один кадр = ширина одной ячейки: ручка двигается дискретно по кадрам.
+                        val deltaFrames = ((change.position.x - dragStartX) / celWidthPx).roundToInt()
+                        dragFrames = deltaFrames.coerceIn(1 - span.length, (maxLength - span.length).coerceAtLeast(0))
+                    }
+                },
+        )
+    }
+}
+
 @Composable
 private fun TrackHeader(layer: LayerInfo, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Row(
@@ -244,6 +317,15 @@ internal fun StudioTimelineDock(
     onDeleteCel: () -> Unit,
     onUndoTimeline: () -> Unit,
     onRedoTimeline: () -> Unit,
+    onion: OnionSkinSettings = OnionSkinSettings(),
+    playResolution: PlayResolution = PlayResolution.AUTO,
+    curve: AnimationCurve? = null,
+    curveLayerName: String = "Layer",
+    onOnionSettings: (OnionSkinSettings) -> Unit = {},
+    onSelectPlayResolution: (PlayResolution) -> Unit = {},
+    onChangeCurve: (AnimationCurve?) -> Unit = {},
+    onResizeCel: (layerId: Int, frameIndex: Int, newLength: Int) -> Unit = { _, _, _ -> },
+    onStepCelLength: (layerId: Int, frameIndex: Int, delta: Int) -> Unit = { _, _, _ -> },
 ) {
     val frameCount = timeline?.frameCount ?: 0
     val activeIndex = timeline?.activeIndex ?: 0
@@ -253,6 +335,9 @@ internal fun StudioTimelineDock(
     val celThumbs = timeline?.thumbnails ?: emptyMap()
     val thumbImages = remember { CelThumbImageCache() }
     var fpsMenuOpen by remember { mutableStateOf(false) }
+    var onionMenuOpen by remember { mutableStateOf(false) }
+    // Две нижние вкладки: кадры (лента cel'ов) и редактор кривых интерполяции.
+    var curvesTab by remember { mutableStateOf(false) }
     // Folders own no cels of their own, so only drawable records get a track.
     val tracks = panel.layers.asReversed().filter { isPreviewable(it) }
     val horizontal = rememberScrollState()
@@ -265,6 +350,66 @@ internal fun StudioTimelineDock(
         ) {
             TransportButton("prev", canEdit && activeIndex > 0) { onStep(-1) }
             StudioChip("Onion", onionSkin, canEdit) { onToggleOnion() }
+            Box {
+                StudioChip("Onion ▾", onionMenuOpen, canEdit) { onionMenuOpen = true }
+                DropdownMenu(expanded = onionMenuOpen, onDismissRequest = { onionMenuOpen = false }) {
+                    Column(Modifier.width(260.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text("Onion skin · ${onion.before} before / ${onion.after} after", fontSize = 11.sp, color = StudioPalette.Text)
+                        Text("Before", fontSize = 10.sp, color = StudioPalette.TextDisabled)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (choice in 1..ONION_MAX_DISTANCE) {
+                                StudioChip("$choice", onion.before == choice, canEdit) {
+                                    onOnionSettings(onion.copy(enabled = true, before = choice))
+                                }
+                            }
+                        }
+                        Text("After", fontSize = 10.sp, color = StudioPalette.TextDisabled)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (choice in 1..ONION_MAX_DISTANCE) {
+                                StudioChip("$choice", onion.after == choice, canEdit) {
+                                    onOnionSettings(onion.copy(enabled = true, after = choice))
+                                }
+                            }
+                        }
+                        Text(
+                            "Opacity ${"%.2f".format(onion.opacity)} · Falloff ${"%.2f".format(onion.falloff)}",
+                            fontSize = 10.sp,
+                            color = StudioPalette.TextDisabled,
+                        )
+                        Slider(
+                            value = onion.opacity.coerceIn(0f, 1f),
+                            onValueChange = { onOnionSettings(onion.copy(opacity = it)) },
+                            valueRange = 0f..1f,
+                            enabled = canEdit,
+                            colors = SliderDefaults.colors(thumbColor = StudioPalette.Accent, activeTrackColor = StudioPalette.Accent),
+                        )
+                        Slider(
+                            value = onion.falloff.coerceIn(0f, 1f),
+                            onValueChange = { onOnionSettings(onion.copy(falloff = it)) },
+                            valueRange = 0f..1f,
+                            enabled = canEdit,
+                            colors = SliderDefaults.colors(thumbColor = StudioPalette.AccentCel, activeTrackColor = StudioPalette.AccentCel),
+                        )
+                        // Тинты прошлых и будущих кадров настраиваются независимо.
+                        Text("Previous tint", fontSize = 10.sp, color = StudioPalette.TextDisabled)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (tint in ONION_PREV_TINTS) {
+                                StudioChip(tint.second, onion.previousTint == tint.first, canEdit) {
+                                    onOnionSettings(onion.copy(previousTint = tint.first))
+                                }
+                            }
+                        }
+                        Text("Next tint", fontSize = 10.sp, color = StudioPalette.TextDisabled)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (tint in ONION_NEXT_TINTS) {
+                                StudioChip(tint.second, onion.nextTint == tint.first, canEdit) {
+                                    onOnionSettings(onion.copy(nextTint = tint.first))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             StudioChip("Loop", loop, canEdit) { onToggleLoop() }
             TransportButton("first", canEdit && activeIndex > 0) { onSeek(0) }
             TransportButton(if (playing) "pause" else "play", playing || (canEdit && frameCount > 1)) { onTogglePlay() }
@@ -332,6 +477,30 @@ internal fun StudioTimelineDock(
             Spacer(Modifier.width(8.dp))
             StudioChip("Undo", false, canEdit && timeline?.canUndoTimeline == true) { onUndoTimeline() }
             StudioChip("Redo", false, canEdit && timeline?.canRedoTimeline == true) { onRedoTimeline() }
+            Spacer(Modifier.width(8.dp))
+            // Длительность активной группы рисунков: быстрые ±1 к кадру и текущее значение.
+            val activeSpan = selectedLayerId?.let { id ->
+                cels[id].orEmpty().firstOrNull { activeIndex >= it.start && activeIndex < it.start + it.length }
+            }
+            StudioChip("Cel -1", false, canEdit && activeSpan != null && activeSpan.length > 1) {
+                if (activeSpan != null && selectedLayerId != null) onStepCelLength(selectedLayerId, activeSpan.start, -1)
+            }
+            StudioChip("Cel +1", false, canEdit && activeSpan != null) {
+                if (activeSpan != null && selectedLayerId != null) onStepCelLength(selectedLayerId, activeSpan.start, 1)
+            }
+            Text(
+                if (activeSpan != null) "cel ${activeSpan.length}f" else "cel -",
+                fontSize = 10.sp,
+                color = StudioPalette.TextDim,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Play quality", fontSize = 10.sp, color = StudioPalette.TextDisabled)
+            for (resolution in PlayResolution.entries) {
+                StudioChip(resolution.label, playResolution == resolution, canEdit) { onSelectPlayResolution(resolution) }
+            }
+            Spacer(Modifier.weight(1f))
+            StudioChip("Cels", !curvesTab, false) { curvesTab = false }
+            StudioChip("Curves", curvesTab, false) { curvesTab = true }
         }
         Column(
             Modifier.fillMaxWidth().height(TIMELINE_TRACKS_HEIGHT.dp).verticalScroll(vertical),
@@ -372,26 +541,37 @@ internal fun StudioTimelineDock(
                     }
                     for (layer in tracks) {
                         val selected = layer.id == selectedLayerId
-                        val spans = cels[layer.id].orEmpty()
+                        val spans = cels[layer.id].orEmpty().sortedBy { it.start }
                         Row {
-                            for (index in 0 until frameCount) {
-                                val span = spans.firstOrNull { index >= it.start && index < it.start + it.length }
-                                Box(
-                                    Modifier.width(CEL_WIDTH.dp).height(CEL_HEIGHT.dp)
-                                        .border(width = 1.dp, color = StudioPalette.Border)
-                                        .padding(2.dp)
-                                        .clickable(enabled = canEdit) { onSeek(index) },
-                                ) {
-                                    if (span == null) {
-                                        Box(Modifier.fillMaxSize().background(StudioPalette.Sunken))
-                                    } else {
-                                        CelThumb(
-                                            activeCel = selected && index == activeIndex,
-                                            images = thumbImages,
-                                            hold = index != span.start,
-                                            thumb = if (index == span.start) celThumbs[layer.id]?.get(span.start) else null,
-                                        )
-                                    }
+                            var cursor = 0
+                            var nextSpan = 0
+                            while (cursor < frameCount) {
+                                while (nextSpan < spans.size && spans[nextSpan].start + spans[nextSpan].length <= cursor) nextSpan++
+                                val span = spans.getOrNull(nextSpan)?.takeIf { cursor >= it.start }
+                                if (span == null) {
+                                    // Пустая колонка: на этой дорожке кадр не нарисован.
+                                    Box(
+                                        Modifier.width(CEL_WIDTH.dp).height(CEL_HEIGHT.dp)
+                                            .border(width = 1.dp, color = StudioPalette.Border)
+                                            .padding(2.dp)
+                                            .clickable(enabled = canEdit) { onSeek(cursor) },
+                                    ) { Box(Modifier.fillMaxSize().background(StudioPalette.Sunken)) }
+                                    cursor++
+                                } else {
+                                    // Спан рисуется одной плиткой на всю длительность группы рисунков,
+                                    // поэтому ручка правой границы двигает длительность, а не кадр.
+                                    CelSpanCell(
+                                        span = span,
+                                        selected = selected,
+                                        active = cursor <= activeIndex && activeIndex < span.start + span.length,
+                                        images = thumbImages,
+                                        thumb = celThumbs[layer.id]?.get(span.start),
+                                        enabled = canEdit,
+                                        maxLength = (frameCount - span.start).coerceAtLeast(1),
+                                        onSeek = onSeek,
+                                        onResize = { length -> onResizeCel(layer.id, span.start, length) },
+                                    )
+                                    cursor = span.start + span.length
                                 }
                             }
                         }
@@ -399,6 +579,16 @@ internal fun StudioTimelineDock(
                     if (tracks.isEmpty()) StudioCaption("No layer tracks", Modifier.padding(8.dp))
                 }
             }
+        }
+        if (curvesTab) {
+            CurveEditorPanel(
+                curve = curve,
+                frameCount = frameCount.coerceAtLeast(1),
+                activeIndex = activeIndex,
+                layerName = curveLayerName,
+                enabled = canEdit,
+                onChange = onChangeCurve,
+            )
         }
     }
 }

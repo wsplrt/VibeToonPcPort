@@ -95,8 +95,11 @@ public:
     // ---- калька ------------------------------------------------------------
     // Каждый кадр кальки — готовый композит (RGBA8 premultiplied) в отдельной текстуре.
     bool uploadOnion(int slot, int width, int height, const uint8_t* rgba, size_t stride, std::string& error);
-    void setOnionParams(const OnionLayer& previous, const OnionLayer& next);
+    void setOnionParams(const OnionLayer& previous, const OnionLayer& next);   // слоты 0 и 1
+    // Параметры одного слота кальки: 0..4 — кадры до, 5..9 — после текущего.
+    void setOnionSlot(int slot, const OnionLayer& params);
     void clearOnion();
+    static constexpr int onionSlotCount() { return vt::core::kMaxOnionSlots; }
 
     // ---- кисть ------------------------------------------------------------
     // Рисует «оттиск» в текстуру активного слоя через RTV: цвет premultiplied,
@@ -159,6 +162,9 @@ private:
         int width = 0;
         int height = 0;
         bool ready = false;
+        // Прямоугольник непрозрачного содержимого: калька рисуется только по нему,
+        // а не по всему холсту (x, y, x1, y1 в пикселях текстуры).
+        int content[4] = {0, 0, 0, 0};
         OnionLayer params;
     };
 
@@ -279,7 +285,7 @@ private:
     std::vector<GroupSurface> groupSurfaces_;        // по глубине вложенности групп
     std::vector<vt::core::GroupBounds> groupBounds_;  // bbox групп на текущий кадр
     size_t groupBytesInUse_ = 0;                      // занятый бюджет буферов групп
-    OnionRes onion_[2];
+    OnionRes onion_[vt::core::kMaxOnionSlots];
     vt::core::DirtyTracker dirty_;
     vt::core::CameraState camera_;
     float background_[4] = {0.09f, 0.10f, 0.12f, 1.0f};

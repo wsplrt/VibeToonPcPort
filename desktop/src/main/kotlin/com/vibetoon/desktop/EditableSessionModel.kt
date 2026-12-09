@@ -68,6 +68,9 @@ internal class EditableSessionModel(
         data class ReorderLayers(val beforeOrder: List<Int>, val afterOrder: List<Int>) : EditAction
         data class LayerOpacity(val layerId: Int, val before: Float, val after: Float) : EditAction
 
+        /** Кривая интерполяции слоя: ключи, пресет и режим зацикливания в одном шаге Undo. */
+        data class LayerCurve(val layerId: Int, val before: AnimationCurve?, val after: AnimationCurve?) : EditAction
+
         /** Creation, grouping or deletion of layers; pixel data of removed layers rides along so undo restores it. */
         class LayerStructure(
             val beforeEntries: List<LayerEntry>,
@@ -87,6 +90,8 @@ internal class EditableSessionModel(
         val canRedoTimeline: Boolean,
         /** Cel spans per layer id, already ordered by start frame. */
         val cels: Map<Int, List<CelSpan>> = emptyMap(),
+        /** Кривые интерполяции по id слоя: панель кривых читает их из снимка без гонок с воркером. */
+        val curves: Map<Int, AnimationCurve> = emptyMap(),
         /**
          * Cached cel thumbnails: outer key is the layer id, inner key is the index of the frame that
          * starts the cel. Rasterizing happens on the render worker while the snapshot is built, so the
@@ -255,6 +260,8 @@ internal class EditableSessionModel(
     private val redoStack = ArrayDeque<EditAction>()
     private var patchBytesUsed = 0
 
+    /** Кривые интерполяции по id слоя; живут вне пиксельных данных и пишутся одной записью Undo. */
+    private val layerCurves = LinkedHashMap<Int, AnimationCurve>()
     private val timelineUndo = ArrayDeque<TimelineSnapshotInternal>()
     private val timelineRedo = ArrayDeque<TimelineSnapshotInternal>()
     private var timelineBytesUsed = 0L
@@ -593,6 +600,31 @@ internal class EditableSessionModel(
         return true
     }
 
+    // --- Кривые интерполяции (Curves) ---
+
+    /** Кривая слоя (анимация непрозрачности) или null, если слой не анимирован. */
+    fun layerCurve(layerId: Int): AnimationCurve? = layerCurves[layerId]
+
+    /** Все кривые документа: панель редактора показывает по ним ключи выбранного слоя. */
+    fun curveEntries(): List<Pair<Int, AnimationCurve>> = layerCurves.entries.map { it.key to it.value }
+
+    /** Устанавливает кривую слоя одной записью Undo; null снимает анимацию. */
+    fun setLayerCurve(layerId: Int, curve: AnimationCurve?): Boolean {
+        if (layerEntries.none { it.info.id == layerId }) return false
+        val before = layerCurves[layerId]
+        if (before == curve) return false
+        if (curve == null) layerCurves.remove(layerId) else layerCurves[layerId] = curve
+        pushEdit(EditAction.LayerCurve(layerId, before, curve))
+        return true
+    }
+
+    /** Множитель непрозрачности слоя на кадре по его кривой (1 — анимации нет). */
+    fun curveOpacity(layerId: Int, frameIndex: Int = activeFrameIndex): Float {
+        val curve = layerCurves[layerId] ?: return 1f
+        val value = CurveMath.sample(curve, frameIndex)
+        return if (value.isFinite()) value.coerceIn(0f, 1f) else 1f
+    }
+
     /** Adds a raster layer above the selection (optionally inside [parentId] or the selected group). */
     fun addLayer(name: String? = null, parentId: Int? = null): Boolean {
         if (layerEntries.size >= MAX_LAYERS) return false
@@ -856,6 +888,15 @@ internal class EditableSessionModel(
                 }
             }
         }
+        is EditAction.LayerCurve -> {
+            val curve = if (redo) action.after else action.before
+            if (layerEntries.none { it.info.id == action.layerId }) {
+                EditOutcome(applied = false, switchedFrame = false)
+            } else {
+                if (curve == null) layerCurves.remove(action.layerId) else layerCurves[action.layerId] = curve
+                EditOutcome(applied = true, switchedFrame = false)
+            }
+        }
         is EditAction.LayerOpacity -> {
             val idx = layerEntries.indexOfFirst { it.info.id == action.layerId }
             if (idx < 0) {
@@ -935,6 +976,7 @@ internal class EditableSessionModel(
             canUndoTimeline = timelineUndo.isNotEmpty(),
             canRedoTimeline = timelineRedo.isNotEmpty(),
             cels = spans,
+            curves = LinkedHashMap(layerCurves),
             thumbnails = celThumbnails(spans),
         )
     }
@@ -1255,6 +1297,80 @@ internal class EditableSessionModel(
         return true
     }
 
+    /**
+     * Меняет длительность группы рисунков (cel) на дорожке: длительность, сдвиг последующих
+     * рисунков этой же дорожки (автоподтяжка) и подрезка пустого хвоста таймлайна пишутся в
+     * историю **одной** записью — один `Ctrl+Z` возвращает и длину, и позиции сдвинутых кадров.
+     */
+    fun resizeCelGroup(layerId: Int, frameIndex: Int, newLength: Int, ripple: Boolean = true): Boolean {
+        if (layerEntries.none { it.info.id == layerId && it.previewable }) return false
+        val start = celStartIndex(layerId, frameIndex) ?: return false
+        if (!ripple) {
+            // Без автоподтяжки длительность ограничена только промежутком до следующего рисунка.
+            val limit = (nextCelStart(layerId, start) - start).coerceAtLeast(1)
+            val updated = newLength.coerceIn(1, limit)
+            if (updated == celLength(frames[start], layerId)) return false
+            pushTimelineUndo()
+            frames[start].celLengths[layerId] = updated
+            return true
+        }
+        val spans = celSpansByLayer()[layerId].orEmpty()
+        val plan = RippleShift.plan(spans, start, newLength, frames.size) ?: return false
+        if (frames.size + plan.framesToAppend > MAX_FRAMES) return false
+        pushTimelineUndo()
+        // 1. Сначала место справа, чтобы выросшая группа никого не срезала.
+        repeat(plan.framesToAppend) {
+            val id = nextFrameId++
+            frames.add(FrameCell(id, "Frame $id"))
+        }
+        // 2. Переезд последующих рисунков этой дорожки (порядок важен: не перетираем соседа).
+        for (move in RippleShift.orderedMoves(plan)) moveCel(layerId, move.from, move.to)
+        // 3. Новая длительность, подрезка пустого хвоста, плейхед внутри таймлайна.
+        frames[start].celLengths[layerId] = plan.newLength
+        val trimmed = trimTrailingEmptyFrames()
+        activeFrameIndex = activeFrameIndex.coerceIn(0, frames.lastIndex)
+        clampCelLengths()
+        invalidateAllCelThumbnails()
+        if (trimmed) pruneEvictedFrameEdits()
+        return true
+    }
+
+    /** Быстрые действия ±1 кадр к длительности группы рисунков (одна запись Undo). */
+    fun stepCelGroupLength(layerId: Int, frameIndex: Int, delta: Int): Boolean {
+        val start = celStartIndex(layerId, frameIndex) ?: return false
+        val current = celLength(frames[start], layerId)
+        return resizeCelGroup(layerId, start, current + delta)
+    }
+
+    /** Переносит рисунок слоя на другую колонку, сохраняя пиксели, длительность и флаг арта. */
+    private fun moveCel(layerId: Int, from: Int, to: Int) {
+        if (from == to || from !in frames.indices || to !in frames.indices) return
+        val source = frames[from]
+        val buffer = source.layerBuffers.remove(layerId) ?: return
+        val length = source.celLengths.remove(layerId) ?: 1
+        val art = source.celArt.remove(layerId)
+        val target = frames[to]
+        target.layerBuffers[layerId] = buffer
+        target.celLengths[layerId] = length
+        if (art) target.celArt.add(layerId)
+    }
+
+    /**
+     * Снимает пустые кадры в конце таймлайна: после укорочения группы дорожка не тащит за собой
+     * пустые колонки, а общая длина пересчитывается. Кадр плейхеда и чужие рисунки не срезаются.
+     */
+    private fun trimTrailingEmptyFrames(): Boolean {
+        val minimum = (activeFrameIndex + 1).coerceAtLeast(1)
+        var removed = false
+        while (frames.size > minimum && frames.size > 1) {
+            val last = frames.last()
+            if (last.layerBuffers.isNotEmpty()) break
+            frames.removeAt(frames.lastIndex)
+            removed = true
+        }
+        return removed
+    }
+
     /** Removes the cel covering [frameIndex] from the frame that starts it. */
     fun deleteCel(layerId: Int, frameIndex: Int = activeFrameIndex): Boolean {
         val start = celStartIndex(layerId, frameIndex) ?: return false
@@ -1267,17 +1383,44 @@ internal class EditableSessionModel(
     }
 
     /** Whether painting the active cel would also change a previous/next frame used for onion skin. */
-    fun activeCelIsSharedWithOnionNeighbor(layerId: Int): Boolean {
+    fun activeCelIsSharedWithOnionNeighbor(layerId: Int, before: Int = 1, after: Int = 1): Boolean {
         val activeStart = celStartIndex(layerId, activeFrameIndex) ?: return false
-        return onionReferenceFrames().any { celStartIndex(layerId, it) == activeStart }
+        return onionReferenceFrames(before, after).any { celStartIndex(layerId, it) == activeStart }
     }
 
-    /** Frame indices used as onion-skin references around the active frame (previous, next). */
-    fun onionReferenceFrames(): List<Int> {
+    /**
+     * Frame indices used as onion-skin references around the active frame: [before] предыдущих и
+     * [after] следующих кадров, ближние первыми. Расширенная калька показывает до пяти с каждой
+     * стороны; кадры за границами таймлайна просто не попадают в список.
+     */
+    fun onionReferenceFrames(before: Int = 1, after: Int = 1): List<Int> {
         if (frames.size <= 1) return emptyList()
-        val out = ArrayList<Int>(2)
-        if (activeFrameIndex > 0) out.add(activeFrameIndex - 1)
-        if (activeFrameIndex < frames.lastIndex) out.add(activeFrameIndex + 1)
+        val back = before.coerceIn(0, ONION_MAX_DISTANCE)
+        val forward = after.coerceIn(0, ONION_MAX_DISTANCE)
+        val out = ArrayList<Int>(back + forward)
+        for (distance in 1..back) {
+            val index = activeFrameIndex - distance
+            if (index >= 0) out.add(index)
+        }
+        for (distance in 1..forward) {
+            val index = activeFrameIndex + distance
+            if (index <= frames.lastIndex) out.add(index)
+        }
+        return out
+    }
+
+    /** Пары (смещение в кадрах, индекс кадра) для слотов кальки — в порядке отрисовки. */
+    fun onionReferenceSlots(before: Int = 1, after: Int = 1): List<Pair<Int, Int>> {
+        if (frames.size <= 1) return emptyList()
+        val out = ArrayList<Pair<Int, Int>>(before + after)
+        for (distance in 1..before.coerceIn(0, ONION_MAX_DISTANCE)) {
+            val index = activeFrameIndex - distance
+            if (index >= 0) out.add(-distance to index)
+        }
+        for (distance in 1..after.coerceIn(0, ONION_MAX_DISTANCE)) {
+            val index = activeFrameIndex + distance
+            if (index <= frames.lastIndex) out.add(distance to index)
+        }
         return out
     }
 
@@ -1455,7 +1598,7 @@ internal class EditableSessionModel(
                 }
                 if (!entry.previewable || info.id !in uploadedLayerIds) continue
                 if (!isEffectivelyVisible(info.id)) continue
-                val opacity = effectiveLayerOpacity(info.id)
+                val opacity = effectiveLayerOpacity(info.id) * curveOpacity(info.id, activeFrameIndex)
                 if (opacity <= 0f) continue
                 emitLayer(entry, opacity)
             }
@@ -1522,7 +1665,8 @@ internal class EditableSessionModel(
         for (entry in layerEntries) {
             if (!entry.previewable || !entry.visible || !isEffectivelyVisible(entry.info.id)) continue
             val rgba = layerPixelsForFrame(entry.info.id, frameIndex) ?: continue
-            val opacity = (effectiveLayerOpacity(entry.info.id) * 255f).roundToInt()
+            val animated = effectiveLayerOpacity(entry.info.id) * curveOpacity(entry.info.id, frameIndex)
+            val opacity = (animated * 255f).roundToInt()
             if (opacity <= 0) continue
             val sanitized = sanitizePremultiplied(rgba)
             visibleEntries.add(Triple(entry, sanitized, opacity))

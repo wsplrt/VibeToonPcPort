@@ -3,6 +3,7 @@
 #if defined(_WIN32)
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -159,13 +160,18 @@ Texture2D<float4> gFrame : register(t0);
 SamplerState gSampler   : register(s0);
 
 cbuffer OnionCB : register(b0) {
-    float4 gTint;   // rgb + alpha
+    float4 gTint;        // rgb + alpha
+    float4 gRect;        // x, y, w, h — прямоугольник контента кадра на холсте
+    float4 gCanvasSize;  // w, h холста
 };
 
 // Калька рисуется в системе холста: камера (зум/панорама/поворот) применяется
 // на финальном проходе вместе со слоями.
 float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    float4 texel = gFrame.Sample(gSampler, uv);
+    // Проход ограничен прямоугольником непрозрачного содержимого кадра: uv
+    // отсчитывается от него, поэтому пустые поля холста не шейдерятся вовсе.
+    float2 canvasPx = gRect.xy + uv * gRect.zw;
+    float4 texel = gFrame.Sample(gSampler, canvasPx / max(gCanvasSize.xy, float2(1, 1)));
     float3 straight = texel.rgb / max(texel.a, 1e-5);
     float3 tinted = lerp(straight, gTint.rgb * (0.35 + 0.65 * dot(straight, float3(0.299, 0.587, 0.114))), 0.7);
     float a = texel.a * gTint.a;
@@ -279,6 +285,8 @@ struct PresentCB {
 
 struct OnionCB {
     float tint[4];
+    float rect[4];        // x, y, w, h прямоугольника контента на холсте
+    float canvasSize[4];  // w, h холста
 };
 
 struct DabCB {
@@ -840,8 +848,8 @@ void RendererD3D11::clearLayers() {
 // ------------------------------------------------------------------- калька
 bool RendererD3D11::uploadOnion(int slot, int width, int height, const uint8_t* rgba, size_t stride,
                                 std::string& error) {
-    if (slot < 0 || slot > 1) {
-        error = "uploadOnion: слот 0 (предыдущий) или 1 (следующий)";
+    if (slot < 0 || slot >= vt::core::kMaxOnionSlots) {
+        error = "uploadOnion: слот 0.." + std::to_string(vt::core::kMaxOnionSlots - 1);
         return false;
     }
     if (width <= 0 || height <= 0 || !rgba) {
@@ -881,19 +889,49 @@ bool RendererD3D11::uploadOnion(int slot, int width, int height, const uint8_t* 
         }
         context_->UpdateSubresource(target.texture.Get(), 0, nullptr, packed.data(), static_cast<UINT>(row), 0);
     }
+    // Прямоугольник непрозрачного содержимого: по нему пройдёт проход кальки.
+    int minX = width;
+    int minY = height;
+    int maxX = -1;
+    int maxY = -1;
+    for (int y = 0; y < height; ++y) {
+        const uint8_t* line = rgba + static_cast<size_t>(y) * stride;
+        for (int x = 0; x < width; ++x) {
+            if (line[static_cast<size_t>(x) * 4 + 3] == 0) continue;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+    }
+    if (maxX < minX || maxY < minY) {
+        target.content[0] = target.content[1] = target.content[2] = target.content[3] = 0;
+        target.ready = false;   // пустой кадр рисовать нечего
+        dirty_.markFrame();
+        return true;
+    }
+    target.content[0] = minX;
+    target.content[1] = minY;
+    target.content[2] = maxX + 1;
+    target.content[3] = maxY + 1;
     target.ready = true;
     dirty_.markFrame();
     return true;
 }
 
 void RendererD3D11::setOnionParams(const OnionLayer& previous, const OnionLayer& next) {
-    onion_[0].params = previous;
-    onion_[1].params = next;
+    setOnionSlot(0, previous);
+    setOnionSlot(1, next);
+}
+
+void RendererD3D11::setOnionSlot(int slot, const OnionLayer& params) {
+    if (slot < 0 || slot >= vt::core::kMaxOnionSlots) return;
+    onion_[slot].params = params;
     dirty_.markFrame();
 }
 
 void RendererD3D11::clearOnion() {
-    onion_[0].ready = onion_[1].ready = false;
+    for (OnionRes& slot : onion_) slot.ready = false;
     dirty_.markFrame();
 }
 
@@ -1307,11 +1345,6 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     context_->ClearRenderTargetView(canvasARtv_.Get(), clear);
     context_->ClearRenderTargetView(canvasBRtv_.Get(), clear);
 
-    D3D11_VIEWPORT canvasViewport{};
-    canvasViewport.Width = static_cast<float>(canvasWidth_);
-    canvasViewport.Height = static_cast<float>(canvasHeight_);
-    canvasViewport.MaxDepth = 1.0f;
-
     ID3D11Buffer* cbs[1];
     ID3D11SamplerState* samplers[1] = {sampler_.Get()};
     context_->PSSetSamplers(0, 1, samplers);
@@ -1319,15 +1352,32 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context_->VSSetShader(quadVs_.Get(), nullptr, 0);
 
-    // 2. Калька: рисуется в накопитель A — под слоями, как и раньше.
+    // 2. Калька: до пяти кадров до и после, каждый рисуется только по своему
+    // прямоугольнику контента — полноэкранных проходов на слот нет.
     stats_.onionLayers = 0;
-    for (int slot = 0; slot < 2; ++slot) {
+    for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
         const OnionRes& onion = onion_[slot];
         if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
 
+        // Прямоугольник контента в пикселях холста: текстура кадра растянута на холст.
+        const float scaleX = static_cast<float>(canvasWidth_) / static_cast<float>(onion.width);
+        const float scaleY = static_cast<float>(canvasHeight_) / static_cast<float>(onion.height);
+        const float left = std::max(0.0f, std::floor(onion.content[0] * scaleX));
+        const float top = std::max(0.0f, std::floor(onion.content[1] * scaleY));
+        const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(onion.content[2] * scaleX));
+        const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
+        if (!(right > left) || !(bottom > top)) continue;
+
+        D3D11_VIEWPORT onionViewport{};
+        onionViewport.TopLeftX = left;
+        onionViewport.TopLeftY = top;
+        onionViewport.Width = right - left;
+        onionViewport.Height = bottom - top;
+        onionViewport.MaxDepth = 1.0f;
+
         ID3D11RenderTargetView* rtvs[1] = {canvasARtv_.Get()};
         context_->OMSetRenderTargets(1, rtvs, nullptr);
-        context_->RSSetViewports(1, &canvasViewport);
+        context_->RSSetViewports(1, &onionViewport);
         context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
 
         OnionCB cb{};
@@ -1335,6 +1385,14 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         cb.tint[1] = onion.params.tint[1];
         cb.tint[2] = onion.params.tint[2];
         cb.tint[3] = onion.params.alpha;
+        cb.rect[0] = left;
+        cb.rect[1] = top;
+        cb.rect[2] = right - left;
+        cb.rect[3] = bottom - top;
+        cb.canvasSize[0] = static_cast<float>(canvasWidth_);
+        cb.canvasSize[1] = static_cast<float>(canvasHeight_);
+        cb.canvasSize[2] = 0.0f;
+        cb.canvasSize[3] = 0.0f;
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
