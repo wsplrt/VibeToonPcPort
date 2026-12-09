@@ -93,6 +93,11 @@ bool DesktopRenderHost::resize(int width, int height, std::string& error) {
     width_ = width;
     height_ = height;
     frameValid_ = false;
+    // Буферы кадра держим в актуальном размере даже в режиме окна, когда пиксели в CPU
+    // не читаются: frameData() отдаёт их для геометрии мыши. Пустой буфер раньше
+    // приводил к исключению «empty frame buffer» и откату с present-пути.
+    const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+    for (auto& buffer : frameBuffers_) buffer.assign(bytes, 0);
     return true;
 }
 
