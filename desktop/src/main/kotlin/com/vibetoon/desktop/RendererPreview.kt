@@ -151,7 +151,21 @@ class RendererPreview(
     private var finishingStroke = false
     private var strokeTool = StrokeTool.BRUSH
     private var lastPoint = 0f to 0f
-    private var queuedPenEvents = 0
+    // Ввод копится в кольцевом буфере фиксированного размера: одна задача воркера и
+    // один нативный батч на пачку сэмплов вместо задачи и invokeLater на каждый сэмпл.
+    private val inputQueue = StrokeSampleQueue()
+    private val inputSample = FloatArray(StrokeSampleQueue.WIDTH)
+    private val moveBatch = StrokeBatchBuffer()
+    private val moveBuffer: ByteBuffer = ByteBuffer.allocateDirect(StrokeBatchBuffer.DEFAULT_CAPACITY * 3 * 4)
+        .order(java.nio.ByteOrder.nativeOrder())
+    private val moveFloats: java.nio.FloatBuffer = moveBuffer.asFloatBuffer()
+    @Volatile private var drainScheduled = false
+    private val inputBacklog: Int get() = inputQueue.size + (if (drainScheduled) 1 else 0)
+
+    private companion object {
+        /** Мягкий предел очереди: выше него штрих отменяется, как и раньше при перегрузке. */
+        const val INPUT_QUEUE_SOFT_LIMIT = 1024
+    }
     private var workerStrokeFailed = false // worker only
     private var workerTerminalFailure = false // worker only; reject queued work after a fatal failure
     private var failRecoveryForSmoke = false // worker only; deterministic process smoke
@@ -274,7 +288,7 @@ class RendererPreview(
                 if (!mouseDown || activeKind != PointerKind.MOUSE) return
                 val point = pointForMouse(e) ?: return cancelMouseStroke()
                 lastPoint = point
-                if (queuedPenEvents >= 128) cancelMouseStroke() else queueInput(PenPhase.MOVE, point)
+                if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT) cancelMouseStroke() else queueInput(PenPhase.MOVE, point)
             }
             override fun mouseWheelMoved(e: MouseWheelEvent) {
                 if (e.wheelRotation == 0 || closed || failed || recovering || !isInteractiveSession) return
@@ -415,7 +429,7 @@ class RendererPreview(
         lastTiltX = tiltX; lastTiltY = tiltY
         when (phase) {
             0 -> queueInput(PenPhase.DOWN, p)
-            1 -> if (queuedPenEvents >= 128) cancelMouseStroke() else queueInput(PenPhase.MOVE, p)
+            1 -> if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT) cancelMouseStroke() else queueInput(PenPhase.MOVE, p)
             2, 3 -> { mouseDown = false; finishingStroke = true; queueInput(if (phase == 2) PenPhase.UP else PenPhase.CANCEL, p) }
         }
     }
@@ -434,7 +448,7 @@ class RendererPreview(
         operationLocked = false
     }
 
-    internal fun strokePending(): Boolean = mouseDown || finishingStroke || historyBusy || queuedPenEvents != 0 || pointerCallbacks.get() != 0
+    internal fun strokePending(): Boolean = mouseDown || finishingStroke || historyBusy || inputBacklog != 0 || pointerCallbacks.get() != 0
     internal fun releasePointerForSmoke() = detachPointer()
     internal fun probePointer(): Boolean = pointerAdapter != 0L && NativeSmoke.probePointerAdapter(pointerAdapter)
     internal fun syntheticMouse(x: Int, y: Int, dragToX: Int? = null, dragToY: Int? = null) {
@@ -758,54 +772,163 @@ class RendererPreview(
         queueInput(PenPhase.CANCEL, lastPoint)
     }
 
+    /**
+     * EDT: сэмпл кладётся в кольцевую очередь, и только если дренаж ещё не запущен —
+     * ставится одна задача воркера. Раньше на каждый сэмпл создавались задача, лямбда,
+     * объект [PenEvent] и отдельный `invokeLater`; на 1000 Гц это была основная причина лага.
+     */
     private fun queueInput(phase: PenPhase, rawPoint: Pair<Float, Float>) {
         val point = stabilized(phase, rawPoint)
-        val event = PenEvent(
-            phase, activeId, activeKind, strokeTool,
-            point.first.coerceIn(-1_000_000f, 1_000_000f),
-            point.second.coerceIn(-1_000_000f, 1_000_000f),
-            lastPressure, lastTiltX, lastTiltY, brushRadius,
-        )
-        queuedPenEvents++
+        if (!inputQueue.offer(
+                phase,
+                point.first.coerceIn(-1_000_000f, 1_000_000f),
+                point.second.coerceIn(-1_000_000f, 1_000_000f),
+                lastPressure,
+                lastTiltX,
+                lastTiltY,
+            )
+        ) {
+            // Переполнение очереди: штрих отменяется, как и при перегрузке раньше.
+            if (phase != PenPhase.CANCEL) cancelMouseStroke()
+            scheduleDrain()
+            return
+        }
+        scheduleDrain()
+    }
+
+    private fun scheduleDrain() {
+        if (drainScheduled) return
+        drainScheduled = true
+        worker.execute { drainInput() }
+    }
+
+    private fun penPhaseOf(wire: Int): PenPhase? = when (wire) {
+        PenPhase.DOWN.wire -> PenPhase.DOWN
+        PenPhase.MOVE.wire -> PenPhase.MOVE
+        PenPhase.UP.wire -> PenPhase.UP
+        PenPhase.CANCEL.wire -> PenPhase.CANCEL
+        else -> null
+    }
+
+    /** Воркер: забирает очередь до конца. Флаг сбрасывается только при пустой очереди. */
+    private fun drainInput() {
+        while (true) {
+            processInputSamples()
+            drainScheduled = false
+            if (inputQueue.isEmpty) return
+            if (drainScheduled) return   // EDT уже поставил следующую задачу
+            drainScheduled = true
+        }
+    }
+
+    /** Отправляет накопленную пачку MOVE-сэмплов одним нативным вызовом. */
+    private fun flushMoveBatch(handle: Long) {
+        if (moveBatch.isEmpty) return
+        if (handle != 0L) {
+            moveFloats.clear()
+            moveFloats.put(moveBatch.data, 0, moveBatch.count * 3)
+            NativeSmoke.penMoveBatch(handle, moveBuffer, moveBatch.count)
+        }
+        moveBatch.reset()
+    }
+
+    private fun processInputSamples() {
+        val handle = host
+        if (handle == 0L) {
+            inputQueue.clear()
+            moveBatch.reset()
+            return
+        }
         val epoch = recoveryEpoch
-        worker.execute {
-            var failure: String? = null
-            var recovered = false
-            try {
-                if (!workerTerminalFailure && epoch == recoveryEpoch) {
-                    if (phase == PenPhase.DOWN) workerStrokeFailed = !activeLayerIsVisible || timelinePlaybackActive
-                    if (!workerStrokeFailed) {
-                        if (phase == PenPhase.DOWN) {
+        var failure: String? = null
+        var ended = false
+        try {
+            while (true) {
+                val wire = inputQueue.poll(inputSample)
+                if (wire < 0) break
+                val phase = penPhaseOf(wire) ?: continue
+                if (workerTerminalFailure || epoch != recoveryEpoch) continue
+                val x = inputSample[0]
+                val y = inputSample[1]
+                val pressure = inputSample[2]
+                val tiltX = inputSample[3]
+                val tiltY = inputSample[4]
+                if (workerStrokeFailed) {
+                    if (phase == PenPhase.UP || phase == PenPhase.CANCEL) ended = true
+                    continue
+                }
+                if (phase == PenPhase.MOVE) {
+                    // Все MOVE подряд уходят одной пачкой: JNI-переход не на каждый сэмпл.
+                    moveBatch.add(x, y, pressure)
+                    if (moveBatch.isFull) flushMoveBatch(handle)
+                    continue
+                }
+                flushMoveBatch(handle)
+                when (phase) {
+                    PenPhase.DOWN -> {
+                        workerStrokeFailed = !activeLayerIsVisible || timelinePlaybackActive
+                        if (!workerStrokeFailed) {
                             val style = paintStyle
-                            NativeSmoke.setPaintStyle(host, style.r, style.g, style.b, style.opacity, style.alphaLock)
+                            NativeSmoke.setPaintStyle(handle, style.r, style.g, style.b, style.opacity, style.alphaLock)
+                            NativeSmoke.penEvent(
+                                handle, PenPhase.DOWN.wire, activeId, activeKind.wire, strokeTool.wire,
+                                x, y, pressure, tiltX, tiltY, brushRadius,
+                            )
                         }
-                        event.send(host)
-                        if (phase == PenPhase.UP) { recordStrokePatch(); publishStrokeAvailability() }
+                    }
+                    PenPhase.MOVE -> NativeSmoke.penEvent(
+                        handle, PenPhase.MOVE.wire, activeId, activeKind.wire, strokeTool.wire,
+                        x, y, pressure, tiltX, tiltY, brushRadius,
+                    )
+                    PenPhase.UP -> {
+                        NativeSmoke.penEvent(
+                            handle, PenPhase.UP.wire, activeId, activeKind.wire, strokeTool.wire,
+                            x, y, pressure, tiltX, tiltY, brushRadius,
+                        )
+                        recordStrokePatch()
+                        publishStrokeAvailability()
+                        ended = true
+                    }
+                    PenPhase.CANCEL -> {
+                        NativeSmoke.penEvent(
+                            handle, PenPhase.CANCEL.wire, activeId, activeKind.wire, strokeTool.wire,
+                            x, y, pressure, tiltX, tiltY, brushRadius,
+                        )
+                        ended = true
                     }
                 }
-            } catch (e: Throwable) {
-                clearSessionHistoryOnWorker()
-                recovered = recoverAfterLoss(e)
-                failure = if (recovered) null else "Stroke failed: ${diagnosticText(e.message)}"
-                if (!recovered && !isPreviewContextLoss(e) && !workerStrokeFailed && phase != PenPhase.DOWN) {
-                    try { event.copy(phase = PenPhase.CANCEL).send(host) } catch (_: Throwable) { }
-                }
-                workerStrokeFailed = true
-                if (!recovered && !isPreviewContextLoss(e)) publishRendererFailure(checkNotNull(failure))
             }
-            SwingUtilities.invokeLater {
-                if (!closed) {
-                    queuedPenEvents--
-                    if (failure != null) {
-                        mouseDown = false
-                        if (!failed) {
-                            latestLayerPanel = latestLayerPanel.copy(error = failure)
-                            onLayersChanged?.invoke(latestLayerPanel)
-                        }
-                    }
-                    if (phase == PenPhase.UP || phase == PenPhase.CANCEL || failure != null) finishingStroke = false
-                    if (!failed) invalidateFrame()
+            flushMoveBatch(handle)
+        } catch (e: Throwable) {
+            moveBatch.reset()
+            clearSessionHistoryOnWorker()
+            val recovered = recoverAfterLoss(e)
+            failure = if (recovered) null else "Stroke failed: ${diagnosticText(e.message)}"
+            if (!recovered && !isPreviewContextLoss(e) && !workerStrokeFailed) {
+                runCatching {
+                    NativeSmoke.penEvent(
+                        handle, PenPhase.CANCEL.wire, activeId, activeKind.wire, strokeTool.wire,
+                        lastPoint.first, lastPoint.second, lastPressure, lastTiltX, lastTiltY, brushRadius,
+                    )
                 }
+            }
+            workerStrokeFailed = true
+            ended = true
+            if (!recovered && !isPreviewContextLoss(e)) publishRendererFailure(checkNotNull(failure))
+        }
+        val failedNow = failure
+        // Один переход на EDT на всю пачку вместо одного на сэмпл.
+        SwingUtilities.invokeLater {
+            if (!closed) {
+                if (failedNow != null) {
+                    mouseDown = false
+                    if (!failed) {
+                        latestLayerPanel = latestLayerPanel.copy(error = failedNow)
+                        onLayersChanged?.invoke(latestLayerPanel)
+                    }
+                }
+                if (ended || failedNow != null) finishingStroke = false
+                if (!failed) invalidateFrame()
             }
         }
     }

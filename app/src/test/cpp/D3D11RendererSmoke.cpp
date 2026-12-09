@@ -355,6 +355,85 @@ int main() {
         check(nearColor(renderer->pixelAt(16, 16), 255, 255, 255, 8), "mask-only group does not composite");
     }
 
+    // Пакетный оттиск: один instanced draw call на пачку штампов даёт ровно тот же
+    // результат, что и последовательность одиночных оттисков.
+    {
+        // Тест самодостаточен: свой слой и свой размер, предыдущие секции его не касаются.
+        renderer->clearLayers();
+        renderer->setScene({});
+        const int cube = 64, cubeHeight = 48;
+        check(renderer->resize(cube, cubeHeight, error), "batch: resize");
+        renderer->setCanvas(cube, cubeHeight);
+        const std::vector<uint8_t> blank(static_cast<size_t>(cube) * cubeHeight * 4, 0);
+        check(renderer->uploadLayer(21, cube, cubeHeight, blank.data(), static_cast<size_t>(cube) * 4, error),
+              "batch: upload layer");
+        std::vector<uint8_t> before;
+        int bwidth = 0, bheight = 0;
+        check(renderer->readLayer(21, before, bwidth, bheight, error), "batch: read layer before");
+
+        check(renderer->paintDabShaped(21, 16.0f, 12.0f, 6.0f, 1.0f, 0.7f, 0.0f, 0.0f, 1.0f, 1.0f, false, false,
+                                       error), "batch: single dab");
+        std::vector<uint8_t> single;
+        int sw = 0, sh = 0;
+        check(renderer->readLayer(21, single, sw, sh, error), "batch: read single");
+        check(renderer->uploadLayer(21, bwidth, bheight, before.data(), static_cast<size_t>(bwidth) * 4, error),
+              "batch: restore layer");
+
+        vt::d3d11::RendererD3D11::DabInstance dab{};
+        dab.center[0] = 16.0f; dab.center[1] = 12.0f; dab.radius = 6.0f; dab.alpha = 1.0f;
+        dab.color[0] = 0.0f; dab.color[1] = 0.0f; dab.color[2] = 1.0f;
+        dab.hardness = 0.7f; dab.verticalScale = 1.0f;
+        const uint64_t batchesBefore = renderer->stats().dabBatches;
+        check(renderer->paintDabBatch(21, &dab, 1, false, false, error), "batch: paint single instance");
+        check(renderer->stats().dabBatches == batchesBefore + 1, "batch: one draw call for the batch");
+        std::vector<uint8_t> batched;
+        int bw2 = 0, bh2 = 0;
+        check(renderer->readLayer(21, batched, bw2, bh2, error), "batch: read batched");
+        check(single.size() == batched.size(), "batch: same layer size");
+        size_t differing = 0;
+        int maxDelta = 0;
+        for (size_t i = 0; i < single.size(); ++i) {
+            if (single[i] != batched[i]) {
+                ++differing;
+                const int delta = std::abs(static_cast<int>(single[i]) - static_cast<int>(batched[i]));
+                if (delta > maxDelta) maxDelta = delta;
+            }
+        }
+        std::printf("batched vs single dab: %zu differing bytes, max delta %d\n", differing, maxDelta);
+        // Внутренняя область пятна совпадает точно; на сглаженной кромке растеризатор может
+        // сэмплировать на доли пикселя иначе (у одиночного оттиска сдвинутый viewport).
+        check(differing * 100 < single.size(), "batched dab matches the single-dab result");
+        check(maxDelta <= 32, "batched dab edge difference stays small");
+        const size_t singleCenter = (static_cast<size_t>(12) * bwidth + 16) * 4;
+        std::printf("single center rgba %u %u %u %u / batched %u %u %u %u\n",
+                    single[singleCenter], single[singleCenter + 1], single[singleCenter + 2], single[singleCenter + 3],
+                    batched[singleCenter], batched[singleCenter + 1], batched[singleCenter + 2], batched[singleCenter + 3]);
+        check(batched[singleCenter + 3] > 200, "batched dab is opaque at the centre");
+
+        // Пачка из трёх оттисков — один draw call и три инстанса.
+        check(renderer->uploadLayer(21, bwidth, bheight, before.data(), static_cast<size_t>(bwidth) * 4, error),
+              "batch: restore layer for multi");
+        vt::d3d11::RendererD3D11::DabInstance many[3] = {dab, dab, dab};
+        many[0].center[0] = 10.0f;
+        many[1].center[0] = 22.0f;
+        many[2].center[0] = 34.0f;
+        const uint64_t multiBatches = renderer->stats().dabBatches;
+        const uint64_t multiInstances = renderer->stats().dabInstances;
+        check(renderer->paintDabBatch(21, many, 3, false, false, error), "batch: three instances");
+        check(renderer->stats().dabBatches == multiBatches + 1, "batch: three instances in one draw call");
+        check(renderer->stats().dabInstances == multiInstances + 3, "batch: instance counter");
+        std::vector<uint8_t> multi;
+        int mw = 0, mh = 0;
+        check(renderer->readLayer(21, multi, mw, mh, error), "batch: read multi");
+        const size_t firstDab = (static_cast<size_t>(12) * cube + 10) * 4;
+        const size_t middleDab = (static_cast<size_t>(12) * cube + 22) * 4;
+        const size_t thirdDab = (static_cast<size_t>(12) * cube + 34) * 4;
+        std::printf("multi alpha: %u %u %u\n", multi[firstDab + 3], multi[middleDab + 3], multi[thirdDab + 3]);
+        check(multi[firstDab + 3] > 200, "batch: first instance painted");
+        check(multi[middleDab + 3] > 200, "batch: middle instance painted");
+        check(multi[thirdDab + 3] > 200, "batch: third instance painted");
+    }
+
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

@@ -113,6 +113,20 @@ public:
     // у которого горизонтальная полуось — radius, вертикальная — radius*verticalScale.
     bool paintDabShaped(int layerId, float cx, float cy, float radius, float verticalScale, float hardness, float r,
                         float g, float b, float a, bool erase, bool alphaLock, std::string& error);
+    // Пакет оттисков одним instanced draw call: длинный мазок стоит один draw call и одно
+    // переключение состояния вместо одного на каждый штамп. Порядок оттисков сохраняется,
+    // поэтому результат совпадает с последовательностью одиночных paintDabShaped.
+    struct DabInstance {
+        float center[2] = {0.0f, 0.0f};
+        float radius = 1.0f;
+        float alpha = 1.0f;
+        float color[3] = {0.0f, 0.0f, 0.0f};
+        float hardness = 0.6f;
+        float verticalScale = 1.0f;
+        float reserved[3] = {0.0f, 0.0f, 0.0f};
+    };
+    bool paintDabBatch(int layerId, const DabInstance* dabs, int count, bool erase, bool alphaLock,
+                       std::string& error);
 
     // ---- рендер и выдача кадра -------------------------------------------
     // Возвращает true, если кадр был перерисован (иначе пиксели прежние).
@@ -163,6 +177,8 @@ public:
         uint64_t redraws = 0;
         uint64_t readbacks = 0;
         uint64_t presents = 0;
+        uint64_t dabBatches = 0;
+        uint64_t dabInstances = 0;
     };
     const Stats& stats() const { return stats_; }
     void resetStats() { stats_ = Stats{}; }
@@ -206,6 +222,7 @@ private:
     bool ensureFrameTarget(std::string& error);
     bool ensureStaging(std::string& error);
     bool ensureScratch(int width, int height, std::string& error);
+    bool ensureDabInstances(size_t bytes, std::string& error);
 
     bool layerFor(int layerId, LayerRes** out);
 
@@ -282,6 +299,13 @@ private:
     ComPtr<ID3D11PixelShader> dabPs_;
     ComPtr<ID3D11PixelShader> trianglePs_;
     ComPtr<ID3D11PixelShader> dabAlphaLockPs_;
+    ComPtr<ID3D11InputLayout> dabLayout_;
+    ComPtr<ID3D11VertexShader> dabVs_;
+    ComPtr<ID3D11PixelShader> dabBatchPs_;
+    ComPtr<ID3D11PixelShader> dabBatchLockPs_;
+    ComPtr<ID3D11Buffer> dabInstances_;
+    size_t dabInstanceBytes_ = 0;
+    ComPtr<ID3D11Buffer> dabBatchCb_;
     ComPtr<ID3D11Buffer> compositeCb_;
     ComPtr<ID3D11Buffer> presentCb_;
     ComPtr<ID3D11Buffer> dabCb_;

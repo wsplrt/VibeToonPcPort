@@ -161,6 +161,23 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_hwndOfC
 }
 
 // Подключение swap chain к окну холста: кадр дальше уходит на экран без readback.
+// Пачка MOVE-сэмплов активного штриха: прямой FloatBuffer (x, y, давление) без копии
+// в промежуточный массив, один нативный батч оттисков на вызов.
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_penMoveBatch(
+    JNIEnv* env, jobject, jlong handle, jobject samples, jint count) {
+    auto* host = from(handle);
+    if (!host) { fail(env, "null host"); return; }
+    if (count <= 0) return;
+    auto* data = static_cast<const float*>(env->GetDirectBufferAddress(samples));
+    if (!data) { fail(env, "pen batch requires a direct buffer"); return; }
+    try {
+        std::string error;
+        if (!host->penMoveBatch(data, count, error)) fail(env, error.empty() ? "pen batch failed" : error);
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+    }
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_attachPresentSurface(
     JNIEnv* env, jobject, jlong handle, jlong hwnd) {
     auto* host = from(handle);

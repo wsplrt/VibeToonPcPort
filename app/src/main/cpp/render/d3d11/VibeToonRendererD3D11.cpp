@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -261,6 +262,85 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 }
 )";
 
+// Пакетный оттиск: один instanced draw call на пачку штампов кисти.
+// Инстанс несёт центр, радиус, альфу, цвет, жёсткость и вертикальный масштаб,
+// поэтому длинный мазок стоит один draw call вместо одного на каждый штамп.
+const char* kDabBatchVs = R"(
+cbuffer DabBatchCB : register(b0) {
+    float4 gScene;   // xy - размер слоя, z - ластик, w - alpha lock
+};
+
+struct InstIn {
+    float4 inst0 : INST0;   // cx, cy, radius, alpha
+    float4 inst1 : INST1;   // r, g, b, hardness
+    float4 inst2 : INST2;   // verticalScale, 0, 0, 0
+};
+
+struct VSOut {
+    float4 pos    : SV_Position;
+    float2 px     : TEXCOORD0;
+    float4 color  : COLOR0;
+    float4 center : TEXCOORD1;   // cx, cy, radiusX, radiusY
+    float  hard   : TEXCOORD2;
+};
+
+VSOut VSMain(uint vid : SV_VertexID, InstIn inst) {
+    // Четыре вершины на инстанс — два треугольника (TRIANGLESTRIP), без вершинного буфера.
+    const float2 corners[4] = { float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0), float2(1.0, 1.0) };
+    const float2 corner = corners[vid & 3u];
+    const float radiusX = max(inst.inst0.z, 0.5);
+    const float radiusY = max(inst.inst0.z * saturate(inst.inst2.x), 0.5);
+    // +1 пиксель запаса под сглаженный край, как у одиночного оттиска.
+    const float2 px = inst.inst0.xy + corner * (float2(radiusX, radiusY) + 1.0);
+    const float2 size = max(gScene.xy, float2(1.0, 1.0));
+    VSOut o;
+    o.pos = float4(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0, 0.0, 1.0);
+    o.px = px;
+    o.color = float4(inst.inst1.xyz, inst.inst0.w);
+    o.center = float4(inst.inst0.xy, radiusX, radiusY);
+    o.hard = saturate(inst.inst1.w);
+    return o;
+}
+)";
+
+const char* kDabBatchPs = R"(
+cbuffer DabBatchCB : register(b0) {
+    float4 gScene;
+};
+
+float4 PSMain(float4 pos : SV_Position, float2 px : TEXCOORD0, float4 color : COLOR0,
+              float4 center : TEXCOORD1, float hard : TEXCOORD2) : SV_Target {
+    const float dist = length((px - center.xy) / max(center.zw, float2(0.5, 0.5)));
+    const float coverage = 1.0 - smoothstep(hard, 1.0, dist);
+    if (coverage <= 0.0) {
+        if (gScene.z > 0.5) return float4(1.0, 1.0, 1.0, 0.0);
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    if (gScene.z > 0.5) return float4(1.0, 1.0, 1.0, coverage * color.a);   // ластик
+    const float a = coverage * color.a;
+    return float4(color.rgb * a, a);                                        // premultiplied
+}
+)";
+
+const char* kDabBatchLockPs = R"(
+Texture2D<float4> gBase : register(t0);
+SamplerState gSampler   : register(s0);
+
+cbuffer DabBatchCB : register(b0) {
+    float4 gScene;
+};
+
+float4 PSMain(float4 pos : SV_Position, float2 px : TEXCOORD0, float4 color : COLOR0,
+              float4 center : TEXCOORD1, float hard : TEXCOORD2) : SV_Target {
+    const float dist = length((px - center.xy) / max(center.zw, float2(0.5, 0.5)));
+    const float coverage = 1.0 - smoothstep(hard, 1.0, dist);
+    if (coverage <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    const float4 base = gBase.Sample(gSampler, px / max(gScene.xy, float2(1.0, 1.0)));
+    const float a = min(base.a, coverage * color.a);
+    return float4(color.rgb * a, a);
+}
+)";
+
 // Кольцо курсора кисти: рисуется в back buffer поверх готового кадра, поэтому
 // не попадает ни в кадр пипетки, ни в экспорт. Геометрия — тот же полноэкранный
 // треугольник с ограниченным viewport'ом вокруг кольца.
@@ -317,6 +397,11 @@ struct DabCB {
     float rect[4];
     float color[4];
     float params[4];
+};
+
+// Пакетный проход: только размер слоя и режимы, всё остальное — в инстансах.
+struct DabBatchCB {
+    float scene[4];   // w, h слоя, ластик, alpha lock
 };
 
 bool compile(const char* source, const char* entry, const char* target, ID3DBlob** blob, std::string& error) {
@@ -519,6 +604,30 @@ bool RendererD3D11::createShaders(std::string& error) {
     if (!pixelShader(kTrianglePs, trianglePs_)) return false;
     if (!pixelShader(kDabAlphaLockPs, dabAlphaLockPs_)) return false;
     if (!pixelShader(kRingPs, ringPs_)) return false;
+    if (!pixelShader(kDabBatchPs, dabBatchPs_)) return false;
+    if (!pixelShader(kDabBatchLockPs, dabBatchLockPs_)) return false;
+
+    // Вершинный шейдер пакетных оттисков: инстансные атрибуты вместо constants на каждый штамп.
+    ComPtr<ID3DBlob> dabVsBlob;
+    if (!compile(kDabBatchVs, "VSMain", "vs_5_0", &dabVsBlob, error)) return false;
+    if (FAILED(device_->CreateVertexShader(dabVsBlob->GetBufferPointer(), dabVsBlob->GetBufferSize(), nullptr,
+                                          &dabVs_))) {
+        error = "CreateVertexShader(dab batch)";
+        return false;
+    }
+    // Семантика INST с индексом 0..2: в HLSL это INST0/INST1/INST2 (имя + индекс),
+    // поэтому в layout имя без цифры, а номер задаётся SemanticIndex.
+    const D3D11_INPUT_ELEMENT_DESC dabElements[3] = {
+        {"INST", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"INST", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"INST", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+    };
+    const HRESULT layoutHr = device_->CreateInputLayout(dabElements, 3, dabVsBlob->GetBufferPointer(),
+                                                       dabVsBlob->GetBufferSize(), &dabLayout_);
+    if (FAILED(layoutHr)) {
+        error = "CreateInputLayout(dab batch): " + hresultText(layoutHr);
+        return false;
+    }
 
     auto constantBuffer = [&](size_t size, ComPtr<ID3D11Buffer>& buffer) {
         D3D11_BUFFER_DESC desc{};
@@ -533,6 +642,7 @@ bool RendererD3D11::createShaders(std::string& error) {
 
     if (!constantBuffer(sizeof(CompositeCB), compositeCb_)) return false;
     if (!constantBuffer(sizeof(DabCB), dabCb_)) return false;
+    if (!constantBuffer(sizeof(DabBatchCB), dabBatchCb_)) return false;
     // Финальный проход и калька используют один и тот же буфер констант.
     const size_t overlaySize = sizeof(PresentCB);   // буфер общий: PresentCB крупнее OnionCB
     if (!constantBuffer(overlaySize, presentCb_)) return false;
@@ -1058,6 +1168,133 @@ bool RendererD3D11::paintDabShaped(int layerId, float cx, float cy, float radius
     }
 
     dirty_.markLayer(layerId, bounds);
+    return true;
+}
+
+bool RendererD3D11::ensureDabInstances(size_t bytes, std::string& error) {
+    // Динамический вершинный буфер инстансов: растём по необходимости, на кадр не аллоцируем.
+    if (dabInstances_ && dabInstanceBytes_ >= bytes) return true;
+    const size_t target = std::max<size_t>(bytes, 4096 * sizeof(DabInstance));
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = static_cast<UINT>(target);
+    desc.Usage = D3D11_USAGE_DYNAMIC;
+    desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    ComPtr<ID3D11Buffer> buffer;
+    const HRESULT hr = device_->CreateBuffer(&desc, nullptr, &buffer);
+    if (FAILED(hr)) {
+        error = "пакет оттисков: CreateBuffer " + hresultText(hr);
+        return false;
+    }
+    dabInstances_ = buffer;
+    dabInstanceBytes_ = target;
+    return true;
+}
+
+bool RendererD3D11::paintDabBatch(int layerId, const DabInstance* dabs, int count, bool erase, bool alphaLock,
+                                  std::string& error) {
+    LayerRes* layer = nullptr;
+    if (!layerFor(layerId, &layer)) {
+        error = "paintDabBatch: слой не загружен";
+        return false;
+    }
+    if (dabs == nullptr || count <= 0) return true;
+    if (count > 65536) {
+        error = "paintDabBatch: слишком большой пакет";
+        return false;
+    }
+
+    // Общий bbox пакета: копия слоя для alpha lock и пометка изменений делаются один раз.
+    vt::core::Rect unionRect;
+    bool any = false;
+    for (int i = 0; i < count; ++i) {
+        const DabInstance& d = dabs[i];
+        if (!std::isfinite(d.center[0]) || !std::isfinite(d.center[1]) || !std::isfinite(d.radius) ||
+            d.radius <= 0.0f || d.radius > 2048.0f) {
+            continue;
+        }
+        const vt::core::Rect bounds =
+            vt::core::clipToCanvas(vt::core::dabBounds(d.center[0], d.center[1], d.radius + 1.0f), layer->width,
+                                   layer->height);
+        if (bounds.empty()) continue;
+        unionRect = any ? vt::core::unite(unionRect, bounds) : bounds;
+        any = true;
+    }
+    if (!any) return true;
+
+    ComPtr<ID3D11ShaderResourceView> alphaSource;
+    if (alphaLock && !erase) {
+        if (!ensureScratch(layer->width, layer->height, error)) return false;
+        const D3D11_BOX box{static_cast<UINT>(unionRect.x0), static_cast<UINT>(unionRect.y0), 0,
+                            static_cast<UINT>(unionRect.x1), static_cast<UINT>(unionRect.y1), 1};
+        context_->CopySubresourceRegion(scratch_.Get(), 0, box.left, box.top, 0, layer->texture.Get(), 0, &box);
+        alphaSource = scratchSrv_;
+    }
+
+    const size_t bytes = static_cast<size_t>(count) * sizeof(DabInstance);
+    if (!ensureDabInstances(bytes, error)) return false;
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context_->Map(dabInstances_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        error = "пакет оттисков: не удалось заполнить инстансы";
+        return false;
+    }
+    std::memcpy(mapped.pData, dabs, bytes);
+    context_->Unmap(dabInstances_.Get(), 0);
+
+    DabBatchCB cb{};
+    cb.scene[0] = static_cast<float>(layer->width);
+    cb.scene[1] = static_cast<float>(layer->height);
+    cb.scene[2] = erase ? 1.0f : 0.0f;
+    cb.scene[3] = alphaSource ? 1.0f : 0.0f;
+    D3D11_MAPPED_SUBRESOURCE cbMapped{};
+    if (FAILED(context_->Map(dabBatchCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &cbMapped))) {
+        error = "пакет оттисков: не удалось обновить константы";
+        return false;
+    }
+    std::memcpy(cbMapped.pData, &cb, sizeof(cb));
+    context_->Unmap(dabBatchCb_.Get(), 0);
+
+    D3D11_VIEWPORT viewport{};
+    viewport.Width = static_cast<float>(layer->width);
+    viewport.Height = static_cast<float>(layer->height);
+    viewport.MaxDepth = 1.0f;
+
+    const UINT stride = sizeof(DabInstance);
+    const UINT offset = 0;
+    ID3D11Buffer* vertexBuffers[1] = {dabInstances_.Get()};
+    ID3D11RenderTargetView* rtvs[1] = {layer->rtv.Get()};
+    ID3D11Buffer* cbs[1] = {dabBatchCb_.Get()};
+    context_->OMSetRenderTargets(1, rtvs, nullptr);
+    context_->RSSetViewports(1, &viewport);
+    context_->OMSetBlendState(erase ? eraseBlend_.Get() : alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+    context_->IASetInputLayout(dabLayout_.Get());
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    context_->IASetVertexBuffers(0, 1, vertexBuffers, &stride, &offset);
+    context_->VSSetShader(dabVs_.Get(), nullptr, 0);
+    context_->PSSetShader(alphaSource ? dabBatchLockPs_.Get() : dabBatchPs_.Get(), nullptr, 0);
+    // gScene читают оба шейдера: VS переводит пиксели слоя в clip space, PS берёт режимы.
+    context_->VSSetConstantBuffers(0, 1, cbs);
+    context_->PSSetConstantBuffers(0, 1, cbs);
+    if (alphaSource) {
+        ID3D11ShaderResourceView* srvs[1] = {alphaSource.Get()};
+        context_->PSSetShaderResources(0, 1, srvs);
+    }
+    context_->DrawInstanced(4, static_cast<UINT>(count), 0, 0);
+
+    ID3D11RenderTargetView* none[1] = {nullptr};
+    context_->OMSetRenderTargets(1, none, nullptr);
+    context_->IASetInputLayout(nullptr);
+    // Вершинный буфер не снимаем: все прочие проходы работают без input layout, а
+    // IASetVertexBuffers с нулевым stride на WARP роняет процесс. Следующий батч
+    // перепривяжет буфер сам.
+    if (alphaSource) {
+        ID3D11ShaderResourceView* noneSrv[1] = {nullptr};
+        context_->PSSetShaderResources(0, 1, noneSrv);
+    }
+    ++stats_.dabBatches;
+    stats_.dabInstances += static_cast<uint64_t>(count);
+    dirty_.markLayer(layerId, unionRect);
     return true;
 }
 

@@ -11,6 +11,9 @@
 #include <limits>
 
 namespace {
+// Оттиски одного instanced draw call: длинный мазок не превращается в тысячи draw call.
+constexpr size_t kMaxDabsPerBatch = 8192;
+constexpr int kMaxBatchSamples = 4096;
 
 // Флаги сцены те же, что у прежнего GL-рендерера (render/Renderer.h, render/MaskPolicy.h).
 // kFlagClipped/kFlagMaskSrc/Masked/MaskInvert = 1/4/8/16; на маркере группы живут
@@ -744,10 +747,6 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
         return false;
     }
 
-    const bool erase = tool == 1;
-    const float hardness = tool == 2 ? 0.9f : 0.6f;
-    const bool alphaLock = !erase && paintAlphaLock_;
-
     if (phase == 0) {
         pendingPatch_.clear();
         strokeActive_ = true;
@@ -768,38 +767,21 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
                               ? vt::desktopstroke::markerOpacity(effectivePressure, tiltX, tiltY)
                               : effectivePressure;
     const vt::desktopstroke::Sample sample{x, y, opacity};
-
-    // Маркер-резец — «долото»: горизонтальная полуось radius, вертикальная 0.35*radius.
-    const float dabVerticalScale = tool == 2 ? 0.35f : 1.0f;
-    auto paintDab = [&](float cx, float cy, float r, float a) {
-        const bool painted = renderer_->paintDabShaped(strokeLayer_, cx, cy, r, dabVerticalScale, hardness, paintR_,
-                                                       paintG_, paintB_, std::clamp(a * paintOpacity_, 0.0f, 1.0f),
-                                                       erase, alphaLock, error);
-        if (painted) copyShaderReady_ = true;
-        return painted;
-    };
+    // Радиус и наклон запоминаются штрихом: пачка MOVE-сэмплов приходит без них.
+    strokeRadius_ = radius;
+    strokeTiltX_ = tiltX;
+    strokeTiltY_ = tiltY;
 
     if (phase == 0 || phase == 1 || phase == 2) {
         if (phase == 0) {
             previousStrokeSample_ = sample;
-            if (!paintDab(x, y, radius, opacity)) {
+            if (!appendStrokeDab(x, y, radius, opacity, error) || !flushStrokeDabs(error)) {
                 strokeActive_ = false;
                 return false;
             }
-        } else {
-            std::vector<float> dabs;
-            if (!vt::desktopstroke::segment(previousStrokeSample_, sample, radius, strokeWidth_, strokeHeight_,
-                                            dabs)) {
-                error = "Stroke segment exceeds bounded sampling policy";
-                return false;
-            }
-            previousStrokeSample_ = sample;
-            for (size_t i = 0; i + vt::desktopstroke::kStride <= dabs.size(); i += vt::desktopstroke::kStride) {
-                if (!paintDab(dabs[i], dabs[i + 1], dabs[i + 2], dabs[i + 3])) {
-                    strokeActive_ = false;
-                    return false;
-                }
-            }
+        } else if (!strokeSampleDabs(sample, radius, error) || !flushStrokeDabs(error)) {
+            strokeActive_ = false;
+            return false;
         }
     }
 
@@ -818,6 +800,96 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
         strokeLayer_ = -1;
         strokeBefore_.clear();
         if (!committed) return false;
+    }
+    return true;
+}
+
+bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error) {
+    vt::d3d11::RendererD3D11::DabInstance dab{};
+    dab.center[0] = cx;
+    dab.center[1] = cy;
+    dab.radius = radius;
+    dab.alpha = std::clamp(opacity * paintOpacity_, 0.0f, 1.0f);
+    dab.color[0] = paintR_;
+    dab.color[1] = paintG_;
+    dab.color[2] = paintB_;
+    // Маркер-резец — «долото»: горизонтальная полуось radius, вертикальная 0.35*radius.
+    dab.hardness = strokeTool_ == 2 ? 0.9f : 0.6f;
+    dab.verticalScale = strokeTool_ == 2 ? 0.35f : 1.0f;
+    strokeDabs_.push_back(dab);
+    return strokeDabs_.size() >= kMaxDabsPerBatch ? flushStrokeDabs(error) : true;
+}
+
+bool DesktopRenderHost::flushStrokeDabs(std::string& error) {
+    if (strokeDabs_.empty()) return true;
+    const bool erase = strokeTool_ == 1;
+    const bool alphaLock = !erase && paintAlphaLock_;
+    const bool painted = renderer_->paintDabBatch(strokeLayer_, strokeDabs_.data(),
+                                                 static_cast<int>(strokeDabs_.size()), erase, alphaLock, error);
+    strokeDabs_.clear();
+    if (painted) copyShaderReady_ = true;
+    return painted;
+}
+
+bool DesktopRenderHost::strokeSampleDabs(const vt::desktopstroke::Sample& sample, float radius,
+                                        std::string& error) {
+    if (!vt::desktopstroke::segment(previousStrokeSample_, sample, radius, strokeWidth_, strokeHeight_,
+                                    strokeSegmentDabs_)) {
+        error = "Stroke segment exceeds bounded sampling policy";
+        return false;
+    }
+    previousStrokeSample_ = sample;
+    for (size_t i = 0; i + vt::desktopstroke::kStride <= strokeSegmentDabs_.size();
+         i += vt::desktopstroke::kStride) {
+        if (!appendStrokeDab(strokeSegmentDabs_[i], strokeSegmentDabs_[i + 1], strokeSegmentDabs_[i + 2],
+                             strokeSegmentDabs_[i + 3], error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool DesktopRenderHost::penMoveBatch(const float* xyp, int count, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (!strokeActive_ || strokeLayer_ < 0) {
+        error = "Invalid pointer sequence";
+        return false;
+    }
+    if (xyp == nullptr || count <= 0) return true;
+    if (count > kMaxBatchSamples) {
+        error = "Stroke batch too large";
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        const float x = xyp[static_cast<size_t>(i) * 3];
+        const float y = xyp[static_cast<size_t>(i) * 3 + 1];
+        const float pressure = xyp[static_cast<size_t>(i) * 3 + 2];
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(pressure) || std::abs(x) > 1000000.0f ||
+            std::abs(y) > 1000000.0f || pressure < 0.0f || pressure > 1.0f) {
+            error = "Invalid pen event";
+            return false;
+        }
+        const float effective = vt::desktopstroke::effectiveStrokePressure(strokeType_, pressure);
+        const float opacity = strokeTool_ == 2 && strokeType_ == 0
+                                  ? vt::desktopstroke::markerOpacity(effective, strokeTiltX_, strokeTiltY_)
+                                  : effective;
+        const vt::desktopstroke::Sample sample{x, y, opacity};
+        if (!strokeSampleDabs(sample, strokeRadius_, error)) {
+            strokeActive_ = false;
+            return false;
+        }
+    }
+    if (!flushStrokeDabs(error)) {
+        strokeActive_ = false;
+        return false;
     }
     return true;
 }

@@ -45,6 +45,7 @@ object NativeSmoke {
     external fun frameHash(host: Long): Long
     external fun uploadOnionFrame(host: Long, slot: Int, width: Int, height: Int, pixels: java.nio.ByteBuffer, stride: Int, tintR: Float, tintG: Float, tintB: Float, alpha: Float)
     external fun clearOnionFrames(host: Long)
+    external fun penMoveBatch(host: Long, samples: java.nio.ByteBuffer, count: Int)
     external fun penEvent(host: Long, phase: Int, pointerId: Int, pointerType: Int, tool: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float, radius: Float)
     external fun textureGeneration(host: Long): Long
     external fun layerGeneration(host: Long, layerId: Int): Long
