@@ -1281,7 +1281,8 @@ bool RendererD3D11::paintDabBatch(int layerId, const DabInstance* dabs, int coun
     ID3D11RenderTargetView* none[1] = {nullptr};
     context_->OMSetRenderTargets(1, none, nullptr);
     context_->IASetInputLayout(nullptr);
-    context_->IASetVertexBuffers(0, 1, nullptr, nullptr, nullptr);
+    ID3D11Buffer* noVertexBuffer[1] = {nullptr};
+    context_->IASetVertexBuffers(0, 1, noVertexBuffer, nullptr, nullptr);
     if (alphaSource) {
         ID3D11ShaderResourceView* noneSrv[1] = {nullptr};
         context_->PSSetShaderResources(0, 1, noneSrv);
