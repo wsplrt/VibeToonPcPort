@@ -171,9 +171,10 @@ cbuffer DabCB : register(b0) {
 
 float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float2 canvasPx = gDabRect.xy + uv * gDabRect.zw;
-    float dist = length(canvasPx - gDabCenter.xy);
-    float inner = gDabCenter.z * saturate(gDabCenter.w);
-    float coverage = 1.0 - smoothstep(inner, max(gDabCenter.z, inner + 1e-3), dist);
+    const float2 radius = float2(max(gDabCenter.z, 0.5), max(gDabCenter.z * saturate(gDabParams.w), 0.5));
+    float dist = length((canvasPx - gDabCenter.xy) / radius);
+    float inner = saturate(gDabCenter.w);
+    float coverage = 1.0 - smoothstep(inner, 1.0, dist);
     float4 base = gBase.Sample(gSampler, canvasPx / max(gDabParams.xy, float2(1, 1)));
     if (coverage <= 0.0) return float4(0, 0, 0, 0);
     float a = min(base.a, coverage * gDabColor.a);
@@ -215,14 +216,16 @@ cbuffer DabCB : register(b0) {
     float4 gDabCenter;  // xy - центр в пикселях холста, z - радиус, w - жёсткость
     float4 gDabRect;    // x, y, w, h прямоугольника оттиска
     float4 gDabColor;   // rgba (straight)
-    float4 gDabParams;  // canvasW, canvasH, erase, 0
+    float4 gDabParams;  // canvasW, canvasH, erase, verticalScale (1 — круг, <1 — долото)
 };
 
 float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float2 canvasPx = gDabRect.xy + uv * gDabRect.zw;
-    float dist = length(canvasPx - gDabCenter.xy);
-    float inner = gDabCenter.z * saturate(gDabCenter.w);
-    float coverage = 1.0 - smoothstep(inner, max(gDabCenter.z, inner + 1e-3), dist);
+    const float2 radius = float2(max(gDabCenter.z, 0.5), max(gDabCenter.z * saturate(gDabParams.w), 0.5));
+    // Нормированное расстояние: 1.0 — край оттиска.
+    float dist = length((canvasPx - gDabCenter.xy) / radius);
+    float inner = saturate(gDabCenter.w);
+    float coverage = 1.0 - smoothstep(inner, 1.0, dist);
     if (coverage <= 0.0) { if (gDabParams.z > 0.5) return float4(1, 1, 1, 0); return float4(0, 0, 0, 0); }
 
     if (gDabParams.z > 0.5) {
@@ -874,6 +877,12 @@ void RendererD3D11::clearOnion() {
 // -------------------------------------------------------------------- кисть
 bool RendererD3D11::paintDab(int layerId, float cx, float cy, float radius, float hardness, float r, float g,
                              float b, float a, bool erase, bool alphaLock, std::string& error) {
+    return paintDabShaped(layerId, cx, cy, radius, 1.0f, hardness, r, g, b, a, erase, alphaLock, error);
+}
+
+bool RendererD3D11::paintDabShaped(int layerId, float cx, float cy, float radius, float verticalScale,
+                                   float hardness, float r, float g, float b, float a, bool erase, bool alphaLock,
+                                   std::string& error) {
     LayerRes* layer = nullptr;
     if (!layerFor(layerId, &layer)) {
         error = "paintDab: слой не загружен";
@@ -907,6 +916,7 @@ bool RendererD3D11::paintDab(int layerId, float cx, float cy, float radius, floa
     cb.params[0] = static_cast<float>(layer->width);
     cb.params[1] = static_cast<float>(layer->height);
     cb.params[2] = erase ? 1.0f : 0.0f;
+    cb.params[3] = std::clamp(verticalScale, 0.05f, 1.0f);
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context_->Map(dabCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {

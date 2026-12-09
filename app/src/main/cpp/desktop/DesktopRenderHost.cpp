@@ -648,9 +648,12 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
                               : effectivePressure;
     const vt::desktopstroke::Sample sample{x, y, opacity};
 
+    // Маркер-резец — «долото»: горизонтальная полуось radius, вертикальная 0.35*radius.
+    const float dabVerticalScale = tool == 2 ? 0.35f : 1.0f;
     auto paintDab = [&](float cx, float cy, float r, float a) {
-        const bool painted = renderer_->paintDab(strokeLayer_, cx, cy, r, hardness, paintR_, paintG_, paintB_,
-                                                 std::clamp(a * paintOpacity_, 0.0f, 1.0f), erase, alphaLock, error);
+        const bool painted = renderer_->paintDabShaped(strokeLayer_, cx, cy, r, dabVerticalScale, hardness, paintR_,
+                                                       paintG_, paintB_, std::clamp(a * paintOpacity_, 0.0f, 1.0f),
+                                                       erase, alphaLock, error);
         if (painted) copyShaderReady_ = true;
         return painted;
     };

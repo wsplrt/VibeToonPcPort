@@ -494,6 +494,8 @@ extern "C" JNIEXPORT jint JNICALL Java_com_vibetoon_desktop_NativeSmoke_replaceL
     try {
         std::string error;
         const int result = host->replaceLayerChecked(id, width, height, pixels, error);
+        // -3 — это контракт возврата «идёт штрих», а не ошибка: исключение не бросаем.
+        if (result == -3) return -3;
         if (!error.empty()) fail(env, error);
         return result;
     } catch (const std::exception& e) {

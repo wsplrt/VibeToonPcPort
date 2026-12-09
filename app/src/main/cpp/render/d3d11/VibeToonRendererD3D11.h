@@ -97,6 +97,10 @@ public:
     // alphaLock держит альфу слоя: цвет меняется, но прозрачность не растёт.
     bool paintDab(int layerId, float cx, float cy, float radius, float hardness, float r, float g, float b, float a,
                   bool erase, bool alphaLock, std::string& error);
+    // Тот же оттиск, но эллипс: verticalScale < 1 даёт «долото» (маркер-резец),
+    // у которого горизонтальная полуось — radius, вертикальная — radius*verticalScale.
+    bool paintDabShaped(int layerId, float cx, float cy, float radius, float verticalScale, float hardness, float r,
+                        float g, float b, float a, bool erase, bool alphaLock, std::string& error);
 
     // ---- рендер и выдача кадра -------------------------------------------
     // Возвращает true, если кадр был перерисован (иначе пиксели прежние).
