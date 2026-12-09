@@ -83,8 +83,9 @@ internal class BrushLabStateTest {
             assertEquals(listOf("Ink", "Marker"), listed.map { it.name })
             assertEquals(second.sanitized(), listed.first { it.name == "Marker" })
 
-            // Импорт копирует файл в библиотеку, экспорт пишет куда сказали.
-            val exported = dir.resolve("out.vtbrush")
+            // Экспорт пишет файл вне библиотеки: иначе он сам попадёт в list() как пресет.
+            val exported = Files.createTempFile("vtbrush-export", ".vtbrush")
+            Files.deleteIfExists(exported)
             assertTrue(store.export(first, exported) is BrushPresetResult.Ok)
             val importDir = Files.createTempDirectory("vtbrush-import")
             try {

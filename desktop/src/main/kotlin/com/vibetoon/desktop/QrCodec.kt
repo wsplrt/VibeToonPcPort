@@ -636,9 +636,7 @@ internal object QrImage {
      */
     fun sample(bitmap: QrBitmap): QrDecodeResult {
         val dark = BooleanArray(bitmap.width * bitmap.height)
-        var minX = Int.MAX_VALUE
         var minY = Int.MAX_VALUE
-        var maxX = -1
         var maxY = -1
         for (y in 0 until bitmap.height) {
             val base = y * bitmap.width
@@ -648,35 +646,48 @@ internal object QrImage {
                     (pixel and 0xFF) * 114) / 1000
                 if (luma < 128) {
                     dark[base + x] = true
-                    if (x < minX) minX = x
-                    if (x > maxX) maxX = x
                     if (y < minY) minY = y
                     if (y > maxY) maxY = y
                 }
             }
         }
-        if (maxX < 0) return QrDecodeResult.Error("QR: на картинке нет тёмных модулей")
-        val width = maxX - minX + 1
-        val height = maxY - minY + 1
-        if (width < 21 || height < 21) return QrDecodeResult.Error("QR: картинка слишком мала")
+        if (maxY < 0) return QrDecodeResult.Error("QR: на картинке нет тёмных модулей")
+
+        // Верхняя тёмная строка — верхняя кромка левого верхнего поисковика, а первый
+        // тёмный прогон в ней — его внешнее кольцо шириной ровно 7 модулей. Размер модуля
+        // берётся отсюда: граница всех тёмных точек символом НЕ является (правый нижний
+        // угол почти наверняка светлый), и оценка «по габаритам» ломается.
+        val topRowBase = minY * bitmap.width
+        var runStart = -1
+        var runLength = 0
+        for (x in 0 until bitmap.width) {
+            if (dark[topRowBase + x]) {
+                if (runStart < 0) runStart = x
+                runLength++
+            } else if (runStart >= 0) {
+                break
+            }
+        }
+        val originY = minY
+        if (runStart < 0 || runLength < 7) return QrDecodeResult.Error("QR: не найден поисковый узор")
+        val module = runLength / 7.0
+        if (module < 1.0) return QrDecodeResult.Error("QR: модули слишком мелкие (${module}px)")
+
         for (version in 1..QrEncoder.MAX_VERSION) {
             val size = 17 + 4 * version
-            val moduleW = width.toDouble() / size
-            val moduleH = height.toDouble() / size
-            if (moduleW < 1.0 || moduleH < 1.0) continue
-            // Габариты обязаны быть кратны числу модулей: иначе это другая версия.
-            if (kotlin.math.abs(moduleW - moduleH) > 0.6) continue
+            if (runStart + size * module > bitmap.width + module) continue
+            if (originY + size * module > bitmap.height + module) continue
             val cells = BooleanArray(size * size)
             for (row in 0 until size) {
                 for (col in 0 until size) {
-                    val centerX = minX + (col + 0.5) * moduleW
-                    val centerY = minY + (row + 0.5) * moduleH
+                    val centerX = runStart + (col + 0.5) * module
+                    val centerY = originY + (row + 0.5) * module
                     var votes = 0
                     var total = 0
                     for (dy in -1..1) {
                         for (dx in -1..1) {
-                            val px = (centerX + dx * moduleW * 0.25).toInt()
-                            val py = (centerY + dy * moduleH * 0.25).toInt()
+                            val px = (centerX + dx * module * 0.25).toInt()
+                            val py = (centerY + dy * module * 0.25).toInt()
                             if (px < 0 || py < 0 || px >= bitmap.width || py >= bitmap.height) continue
                             total++
                             if (dark[py * bitmap.width + px]) votes++

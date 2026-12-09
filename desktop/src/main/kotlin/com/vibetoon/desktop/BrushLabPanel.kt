@@ -271,74 +271,10 @@ private fun QrView(matrix: QrMatrix, modifier: Modifier) {
     }
 }
 
-/** Заранее посчитанные штампы предпросмотра: пересчитываются только при смене пресета. */
-private class PreviewStroke(
-    val xs: FloatArray,
-    val ys: FloatArray,
-    val radii: FloatArray,
-    val alphas: FloatArray,
-    val count: Int,
-) {
-    val minX = if (count == 0) 0f else (0 until count).minOf { xs[it] - radii[it] }
-    val maxX = if (count == 0) 1f else (0 until count).maxOf { xs[it] + radii[it] }
-    val minY = if (count == 0) 0f else (0 until count).minOf { ys[it] - radii[it] }
-    val maxY = if (count == 0) 1f else (0 until count).maxOf { ys[it] + radii[it] }
-}
-
-private fun buildPreviewStroke(preset: BrushPreset): PreviewStroke {
-    val clean = preset.sanitized()
-    val engine = StrokeEngine(PREVIEW_CAPACITY)
-    engine.brushRadius = clean.radius
-    engine.interpolation = clean.interpolation
-    engine.taper = clean.taper
-
-    // Путь в «единицах слоя»: длина и амплитуда кратны диаметру, поэтому любой размер читаем.
-    val diameter = clean.diameter
-    val length = diameter * 26f
-    val amplitude = diameter * 3.2f
-    val steps = 96
-    val xs = FloatArray(PREVIEW_CAPACITY * StrokeEngine.STRIDE)
-    val ys = FloatArray(PREVIEW_CAPACITY * StrokeEngine.STRIDE)
-    val radii = FloatArray(PREVIEW_CAPACITY * StrokeEngine.STRIDE)
-    val alphas = FloatArray(PREVIEW_CAPACITY * StrokeEngine.STRIDE)
-    var count = 0
-
-    fun collect() {
-        var i = 0
-        while (i < engine.count * StrokeEngine.STRIDE && count < xs.size) {
-            xs[count] = engine.samples[i]
-            ys[count] = engine.samples[i + 1]
-            alphas[count] = engine.samples[i + 2]
-            radii[count] = engine.samples[i + 3]
-            count++
-            i += StrokeEngine.STRIDE
-        }
-    }
-
-    fun pressureAt(t: Float): Float {
-        // Давление 0.35..1: на предпросмотре видно, как работает динамика пера.
-        val base = 1f - clean.pressureSize * 0.45f
-        return (base * (0.7f + 0.3f * sin(t * 6.2831855f))).coerceIn(0.05f, 1f)
-    }
-
-    fun yAt(t: Float): Float = amplitude * sin(t * 6.2831855f * 1.15f) * (0.35f + 0.65f * t)
-
-    engine.begin(0f, yAt(0f), pressureAt(0f))
-    collect()
-    for (step in 1..steps) {
-        val t = step.toFloat() / steps
-        engine.move(length * t, yAt(t), pressureAt(t))
-        collect()
-    }
-    engine.end(length, yAt(1f), pressureAt(1f))
-    collect()
-    return PreviewStroke(xs, ys, radii, alphas, count)
-}
-
 /** Живой предпросмотр: тот же движок штриха, что и на холсте. */
 @Composable
 private fun StrokePreview(preset: BrushPreset) {
-    val stroke = remember(preset) { buildPreviewStroke(preset) }
+    val stroke = remember(preset) { BrushPreview.build(preset) }
     Box(
         Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(3.dp)).background(Color.White),
     ) {
@@ -368,4 +304,3 @@ private fun StrokePreview(preset: BrushPreset) {
     }
 }
 
-private const val PREVIEW_CAPACITY = 2048

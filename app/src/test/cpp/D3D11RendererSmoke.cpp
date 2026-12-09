@@ -488,6 +488,48 @@ int main() {
         check(nearColor(renderer->pixelAt(20, 20), 255, 255, 255, 4), "cache: hidden layer leaves the composite");
     }
 
+    // Большой холст: стоимость мазка определяется областью правки, а не площадью холста.
+    // Холст 2400x1600 в 1250 раз больше смоук-холста 64x48; область пересборки при мазке
+    // обязана остаться размером с оттиск, иначе на 4800x7000 плавность рисования недостижима.
+    {
+        renderer->clearLayers();
+        const int cw = 2400, ch = 1600;
+        check(renderer->resize(cw, ch, error), std::string("large: resize: " + error).c_str());
+        renderer->setCanvas(cw, ch);
+        renderer->setCamera(vt::core::CameraState{});
+        const std::vector<uint8_t> paper(static_cast<size_t>(cw) * ch * 4, 255);
+        const std::vector<uint8_t> blank(static_cast<size_t>(cw) * ch * 4, 0);
+        check(renderer->uploadLayer(51, cw, ch, paper.data(), static_cast<size_t>(cw) * 4, error), "large: paper");
+        check(renderer->uploadLayer(52, cw, ch, blank.data(), static_cast<size_t>(cw) * 4, error),
+              "large: active layer");
+        SceneItem paperItem;
+        paperItem.layerId = 51;
+        paperItem.width = static_cast<float>(cw);
+        paperItem.height = static_cast<float>(ch);
+        SceneItem activeItem;
+        activeItem.layerId = 52;
+        activeItem.width = static_cast<float>(cw);
+        activeItem.height = static_cast<float>(ch);
+        renderer->setScene({paperItem, activeItem});
+        check(renderer->render(true, error), std::string("large: first frame: " + error).c_str());
+        check(!renderer->stats().lastRedrawPartial, "large: first frame is full");
+
+        check(renderer->paintDab(52, 1200.0f, 800.0f, 8.0f, 0.8f, 0.0f, 0.0f, 1.0f, 1.0f, false, false, error),
+              "large: dab in the middle");
+        const uint64_t partialBefore = renderer->stats().partialRedraws;
+        check(renderer->render(false, error), std::string("large: dab frame: " + error).c_str());
+        check(renderer->stats().partialRedraws == partialBefore + 1, "large: dab uses a partial redraw");
+        check(renderer->stats().lastRedrawPartial, "large: dab frame is partial");
+        // Оттиск radius 8 с запасом: область измеряется сотнями пикселей, а не 3.8 млн холста.
+        check(renderer->stats().lastRegionArea > 0 && renderer->stats().lastRegionArea < 4096,
+              "large: redraw region stays the size of the dab");
+        check(renderer->stats().lastRegionArea < cw * ch / 100, "large: region is orders below the canvas area");
+        check(nearColor(renderer->pixelAt(1200, 800), 0, 0, 255, 48), "large: dab is composited");
+        check(nearColor(renderer->pixelAt(200, 200), 255, 255, 255, 4), "large: rest of the canvas is untouched");
+        renderer->clearOnion();
+        check(renderer->resize(64, 48, error), std::string("large: restore viewport: " + error).c_str());
+    }
+
     // Слой со смещением: грязный прямоугольник DirtyTracker живёт в координатах СЛОЯ,
     // поэтому область пересборки обязана переноситься в координаты холста — иначе мазок
     // пересоберёт пустое место, а кадр не изменится (это ловил psdComposeSmoke).

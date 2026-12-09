@@ -26,10 +26,10 @@ internal class StrokeHotPathTest {
 
     @Test
     fun batchBufferKeepsCapacityAndReusesArray() {
-        val batch = StrokeBatchBuffer()
+        val batch = StrokeBatchBuffer(capacity = 200)
         val data = batch.data
         repeat(200) { batch.add(it.toFloat(), it.toFloat(), 1f, 2f) }
-        assertTrue(batch.isFull, "буфер из 1024 сэмплов должен заполниться")
+        assertTrue(batch.isFull, "буфер из 200 сэмплов должен заполниться")
         batch.reset()
         assertEquals(0, batch.count)
         assertSame(data, batch.data)
