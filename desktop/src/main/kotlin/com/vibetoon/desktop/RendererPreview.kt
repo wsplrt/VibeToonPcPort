@@ -33,6 +33,10 @@ import javax.swing.Timer
 import kotlin.math.abs
 import kotlin.math.ceil
 
+// Ресайз окна дебаунсится: пока размер меняется чаще, чем раз в это окно, буферы не трогаем.
+private const val RESIZE_SETTLE_MILLIS = 120L
+private const val RESIZE_RETRY_MILLIS = 140
+
 /** Immutable brush colour state handed to the native paint pipeline for each stroke. */
 internal data class PaintStyle(val r: Float, val g: Float, val b: Float, val opacity: Float, val alphaLock: Boolean)
 
@@ -197,6 +201,12 @@ class RendererPreview(
         private set
     private var host = 0L // worker only
     private var hostWidth = 0
+    // Дебаунс ресайза: пока пользователь тянет край окна, размер меняется каждый кадр.
+    // ResizeBuffers и переаллокация текстур в этом шторме дают лаги и падения в d3d11.
+    private var lastCompWidth = 0
+    private var lastCompHeight = 0
+    private var lastSizeChangeNanos = 0L
+    private var resizeRetry: javax.swing.Timer? = null
     private var hostHeight = 0
     private var frame: BufferedImage? = null
     private var message = "Starting Direct3D 11..."
@@ -1729,6 +1739,21 @@ class RendererPreview(
         requestFrame()
     }
 
+    /** EDT: повторный запрос кадра после паузы в ресайзе (окно перестало менять размер). */
+    private fun scheduleResizeRetry() {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed) return
+        val timer = resizeRetry ?: javax.swing.Timer(RESIZE_RETRY_MILLIS) { event ->
+            (event.source as? javax.swing.Timer)?.stop()
+            dirty = true
+            requestFrame()
+        }.apply {
+            isRepeats = false
+            resizeRetry = this
+        }
+        timer.restart()
+    }
+
     /** Рабочий поток: правка содержимого делает кэшированные кадры воспроизведения недействительными. */
     private fun invalidatePlaybackCache() {
         contentRevision++
@@ -1741,6 +1766,14 @@ class RendererPreview(
         if (closed || failed || busy || !dirty || compW <= 0 || compH <= 0) return
         dirty = false
         busy = true
+        val nowNanos = System.nanoTime()
+        if (compW != lastCompWidth || compH != lastCompHeight) {
+            lastCompWidth = compW
+            lastCompHeight = compH
+            lastSizeChangeNanos = nowNanos
+        }
+        // Размер считаем «устоявшимся», только если он не менялся ~120 мс.
+        val sizeSettled = (nowNanos - lastSizeChangeNanos) / 1_000_000L >= RESIZE_SETTLE_MILLIS
         val transform = (canvas.graphicsConfiguration ?: graphicsConfiguration)?.defaultTransform
         // Play Resolution: во время воспроизведения кадр считается в понижённом разрешении,
         // на паузе сразу возвращается полное качество (масштаб 1.0).
@@ -1788,6 +1821,16 @@ class RendererPreview(
                         if (!presentMode) presentSwapsEnabled = false
                     }
                 } else if (hostWidth != pixelWidth || hostHeight != pixelHeight) {
+                    if (!sizeSettled) {
+                        // Окно тянут: не трогаем D3D-ресурсы, пока размер не остановится.
+                        SwingUtilities.invokeLater {
+                            if (!closed && !failed) {
+                                busy = false
+                                scheduleResizeRetry()
+                            }
+                        }
+                        return@execute
+                    }
                     // Сбой ресайза (например, GPU не отдал back buffer) не должен уносить сессию:
                     // отцепляем present-путь и продолжаем на AWT-кадре.
                     val resized = runCatching { NativeSmoke.resizeHost(host, pixelWidth, pixelHeight) }
@@ -1866,6 +1909,22 @@ class RendererPreview(
                 if (presentMode) {
                     // Кадр рисуется и сразу уходит в окно; пиксели в JVM не копируются.
                     NativeSmoke.renderHostPresented(host)
+                    // Рендерер мог отцепить поверхность (например, после сбоя ResizeBuffers):
+                    // тогда переходим на AWT-кадр, иначе окно осталось бы чёрным.
+                    if (!NativeSmoke.presentsToWindow(host)) {
+                        presentMode = false
+                        presentSwapsEnabled = false
+                        SwingUtilities.invokeLater {
+                            if (!closed) {
+                                frame = null
+                                hostWidth = 0
+                                hostHeight = 0
+                                busy = false
+                                invalidateFrame()
+                            }
+                        }
+                        return@execute
+                    }
                 }
                 var needsMore = false
                 val image = if (triangle) {

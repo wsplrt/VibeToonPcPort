@@ -18,8 +18,11 @@ void fail(JNIEnv* env, const std::string& message) {
     jclass cls = env->FindClass("java/lang/IllegalStateException");
     if (cls) env->ThrowNew(cls, message.c_str());
 }
+// Handle из Kotlin проверяется по реестру живых хостов: обращение к уже закрытому
+// хосту должно давать Java-исключение, а не падение внутри d3d11.dll.
 DesktopRenderHost* from(jlong handle) {
-    return reinterpret_cast<DesktopRenderHost*>(static_cast<intptr_t>(handle));
+    auto* host = reinterpret_cast<DesktopRenderHost*>(static_cast<intptr_t>(handle));
+    return isLiveRenderHost(host) ? host : nullptr;
 }
 
 // Проверяет прямой ByteBuffer под RGBA8: размеры, шаг строки и вместимость.

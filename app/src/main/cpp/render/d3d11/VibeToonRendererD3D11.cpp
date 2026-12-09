@@ -793,6 +793,17 @@ bool RendererD3D11::ensureStaging(std::string& error) {
 }
 
 bool RendererD3D11::resize(int width, int height, std::string& error) {
+    // Жёсткие guard'ы: вызов D3D с нулевым device/context — это access violation внутри
+    // d3d11.dll, а не возвращаемый HRESULT. Размер 0/отрицательный приходит при
+    // сворачивании окна и тоже не должен доходить до D3D.
+    if (!device_ || !context_) {
+        error = "resize: устройство D3D11 недоступно";
+        return false;
+    }
+    if (width <= 0 || height <= 0) {
+        error = "resize: некорректный размер " + std::to_string(width) + "x" + std::to_string(height);
+        return false;
+    }
     width = std::max(1, width);
     height = std::max(1, height);
     if (width == viewportWidth_ && height == viewportHeight_ && frameReady_) return true;
@@ -813,18 +824,17 @@ bool RendererD3D11::resize(int width, int height, std::string& error) {
             if (SUCCEEDED(hr)) break;
         }
         if (FAILED(hr)) {
-            // Последний шанс: пересоздаём цепочку на том же HWND. При смене размера окна
-            // старые буферы иногда «залипают» в DWM и не отдаются вообще.
-            const std::string first = hresultText(hr);
-            swapChain_.Reset();
-            backWidth_ = 0;
-            backHeight_ = 0;
-            std::string recreateError;
-            if (!createSwapChainForWindow(swapHwnd_, recreateError)) {
-                error = "swap chain: ResizeBuffers " + first + "; пересоздание: " + recreateError;
-                return false;
-            }
+            // Не пересоздаём цепочку на живом HWND: второй CreateSwapChainForHwnd для того же
+            // окна — источник падений внутри d3d11.dll. Отцепляем поверхность целиком, и
+            // вызывающая сторона продолжает на AWT-кадре (пиксели через readback).
+            const std::string text = hresultText(hr);
+            std::fprintf(stderr,
+                         "[resize] ResizeBuffers failed size=%dx%d hr=%s; detaching present surface\n",
+                         width, height, text.c_str());
+            detachSwapChain();
             ++stats_.swapChainRecreates;
+            error = "swap chain отцеплен после сбоя ResizeBuffers " + text;
+            return false;
         }
         backWidth_ = width;
         backHeight_ = height;
@@ -2037,8 +2047,6 @@ void RendererD3D11::releaseBackBufferRefs() {
     context_->OMSetRenderTargets(1, noRtv, nullptr);
     ID3D11ShaderResourceView* noSrv[16] = {nullptr};
     context_->PSSetShaderResources(0, 16, noSrv);
-    ID3D11Buffer* noBuffer[1] = {nullptr};
-    context_->IASetVertexBuffers(0, 1, noBuffer, nullptr, nullptr);
     context_->Flush();
 }
 
@@ -2113,6 +2121,10 @@ bool RendererD3D11::drawCursorRing(ID3D11RenderTargetView* target, std::string& 
 bool RendererD3D11::presentFrame(std::string& error) { return presentFrameInternal(error, 0); }
 
 bool RendererD3D11::presentFrameInternal(std::string& error, int depth) {
+    if (!device_ || !context_) {
+        error = "Present: устройство D3D11 недоступно";
+        return false;
+    }
     if (!swapChain_) {
         error = "swap chain не подключён";
         return false;

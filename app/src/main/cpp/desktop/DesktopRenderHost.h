@@ -11,6 +11,12 @@
 #include "desktop/DesktopStrokeSampler.h"
 #include "render/d3d11/VibeToonRendererD3D11.h"
 
+// Реестр живых хостов: JNI-слой проверяет handle перед вызовом, чтобы устаревший
+// (уже удалённый) указатель давал Java-исключение, а не access violation в нативном коде.
+void registerRenderHost(const DesktopRenderHost* host);
+void unregisterRenderHost(const DesktopRenderHost* host);
+bool isLiveRenderHost(const DesktopRenderHost* host);
+
 // Хост предпросмотра на Direct3D 11: владеет устройством и всеми текстурами слоёв.
 // Все методы, кроме конструктора/деструктора, вызываются с одного и того же рабочего
 // потока вьюпорта (тот, что создал хост), как и раньше с EGL-контекстом.

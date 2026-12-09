@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mutex>
+#include <unordered_set>
 
 namespace {
 // Оттиски одного instanced draw call: длинный мазок не превращается в тысячи draw call.
@@ -44,8 +46,34 @@ void writeLittleEndianInt(uint8_t* out, int value) {
 
 }  // namespace
 
-DesktopRenderHost::DesktopRenderHost() : owner_(std::this_thread::get_id()) {}
-DesktopRenderHost::~DesktopRenderHost() { renderer_.reset(); }
+DesktopRenderHost::DesktopRenderHost() : owner_(std::this_thread::get_id()) { registerRenderHost(this); }
+namespace {
+std::mutex g_hostMutex;
+std::unordered_set<const DesktopRenderHost*> g_liveHosts;
+}  // namespace
+
+void registerRenderHost(const DesktopRenderHost* host) {
+    if (!host) return;
+    const std::lock_guard<std::mutex> lock(g_hostMutex);
+    g_liveHosts.insert(host);
+}
+
+void unregisterRenderHost(const DesktopRenderHost* host) {
+    if (!host) return;
+    const std::lock_guard<std::mutex> lock(g_hostMutex);
+    g_liveHosts.erase(host);
+}
+
+bool isLiveRenderHost(const DesktopRenderHost* host) {
+    if (!host) return false;
+    const std::lock_guard<std::mutex> lock(g_hostMutex);
+    return g_liveHosts.find(host) != g_liveHosts.end();
+}
+
+DesktopRenderHost::~DesktopRenderHost() {
+    unregisterRenderHost(this);
+    renderer_.reset();
+}
 bool DesktopRenderHost::onOwnerThread() const { return owner_ == std::this_thread::get_id(); }
 
 bool DesktopRenderHost::lostFailure(std::string& error) {
