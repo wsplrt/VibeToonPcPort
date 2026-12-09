@@ -32,7 +32,7 @@ jobs:
             if ($code -ne 0) {
               # Логи прогона недоступны извне, поэтому первые ошибки дублируем
               # аннотациями: они читаются через check-runs/annotations.
-              Get-Content $log | Where-Object { $_ -match 'error [A-Z]+[0-9]+|error:|fatal error|CMake Error' } |
+              Get-Content $log | Where-Object { $_ -match 'error [A-Z]+[0-9]+|error:|error context|fatal error|CMake Error' } |
                 Select-Object -First 8 | ForEach-Object {
                   $text = ($_ -replace '%', '%25') -replace "`r", ''
                   Write-Host "::error::$text"

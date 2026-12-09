@@ -3,6 +3,7 @@
 #if defined(_WIN32)
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace vt::d3d11 {
@@ -44,20 +45,24 @@ float3 blendColor(int mode, float3 b, float3 s) {
     if (mode == 1) return b * s;                                     // Multiply
     if (mode == 2) return 1.0 - (1.0 - b) * (1.0 - s);               // Screen
     if (mode == 3) {                                                 // Overlay
-        return lerp(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(0.5, b));
+        return lerp(2.0 * b * s, 1.0 - 2.0 * (1.0 - b) * (1.0 - s), step(float3(0.5, 0.5, 0.5), b));
     }
     if (mode == 4) {                                                 // Soft Light (W3C)
-        float3 d = lerp(sqrt(b), ((16.0 * b - 12.0) * b + 4.0) * b, step(b, float3(0.25)));
-        return lerp(b - (1.0 - 2.0 * s) * b * (1.0 - b), b + (2.0 * s - 1.0) * (d - b), step(0.5, s));
+        float3 d = lerp(sqrt(b), ((16.0 * b - 12.0) * b + 4.0) * b, step(b, float3(0.25, 0.25, 0.25)));
+        return lerp(b - (1.0 - 2.0 * s) * b * (1.0 - b), b + (2.0 * s - 1.0) * (d - b),
+                    step(float3(0.5, 0.5, 0.5), s));
     }
-    if (mode == 5) return min(b + s, 1.0);                           // Add / Linear Dodge
+    if (mode == 5) return min(b + s, float3(1.0, 1.0, 1.0));         // Add / Linear Dodge
     if (mode == 6) return min(b, s);                                 // Darken
     if (mode == 7) return max(b, s);                                 // Lighten
     if (mode == 8) {                                                 // Color Dodge
-        return lerp(min(1.0, b / max(1.0 - s, 1e-5)), 1.0, step(0.9999, s));
+        const float3 one = float3(1.0, 1.0, 1.0);
+        return lerp(min(one, b / max(1.0 - s, 1e-5)), one, step(float3(0.9999, 0.9999, 0.9999), s));
     }
     if (mode == 9) {                                                 // Color Burn
-        return lerp(1.0 - min(1.0, (1.0 - b) / max(s, 1e-5)), 0.0, step(s, 0.0001));
+        const float3 zero = float3(0.0, 0.0, 0.0);
+        const float3 one = float3(1.0, 1.0, 1.0);
+        return lerp(one - min(one, (one - b) / max(s, 1e-5)), zero, step(s, float3(0.0001, 0.0001, 0.0001)));
     }
     return s;                                                        // Normal / Pass
 }
@@ -264,7 +269,40 @@ bool compile(const char* source, const char* entry, const char* target, ID3DBlob
                                   flags, 0, blob, &errors);
     if (FAILED(hr)) {
         error = std::string("HLSL ") + entry + ": " + hresultText(hr);
-        if (errors) error += std::string(" | ") + static_cast<const char*>(errors->GetBufferPointer());
+        std::string compilerText;
+        if (errors && errors->GetBufferSize() > 0) {
+            compilerText.assign(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize());
+        }
+        while (!compilerText.empty() && (compilerText.back() == '\n' || compilerText.back() == '\r')) {
+            compilerText.pop_back();
+        }
+        for (char& c : compilerText) {
+            if (c == '\r' || c == '\n') c = ' ';
+        }
+        // Строка FXC «vibetoon.hlsl(12,34-56)»: печатаем саму строку и соседние, чтобы
+        // ошибку было видно в логах CI без доступа к артефактам.
+        int lineNo = 0;
+        const std::string marker = "vibetoon.hlsl(";
+        const size_t at = compilerText.find(marker);
+        if (at != std::string::npos) {
+            lineNo = std::atoi(compilerText.c_str() + at + marker.size());
+        }
+        if (lineNo > 0) {
+            const size_t length = std::strlen(source);
+            size_t offset = 0;
+            int current = 1;
+            while (offset <= length && current <= lineNo + 2) {
+                size_t end = offset;
+                while (end < length && source[end] != '\n') ++end;
+                if (current >= lineNo - 1) {
+                    const std::string text(source + offset, end - offset);
+                    compilerText += " | error context " + std::to_string(current) + ": " + text;
+                }
+                offset = end + 1;
+                ++current;
+            }
+        }
+        error += " | " + compilerText;
         return false;
     }
     return true;
