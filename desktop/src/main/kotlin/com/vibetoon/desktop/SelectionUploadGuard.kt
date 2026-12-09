@@ -1,12 +1,11 @@
 package com.vibetoon.desktop
 
-/** Upload may already have changed the GL texture/scene; the prior preview is not guaranteed. */
+/** Upload may already have changed the layer texture/scene; the prior preview is not guaranteed. */
 internal class SelectionUploadUncertainException(cause: Exception) :
     IllegalStateException("Layer upload or cleanup failed; preview state is uncertain: ${cause.javaClass.simpleName}: ${cause.message}", cause)
 
 internal fun isPreviewContextLoss(error: Throwable): Boolean =
-    error is IllegalStateException &&
-        (error.message?.startsWith("D3D11_DEVICE_LOST:") == true || error.message?.startsWith("EGL_CONTEXT_LOST:") == true)
+    error is IllegalStateException && error.message?.startsWith("D3D11_DEVICE_LOST:") == true
 
 /** Cleanup errors may be attached to a wrapped primary exception. */
 internal fun selectionCleanupFailures(error: Throwable): List<Throwable> = relatedErrors(error).errors

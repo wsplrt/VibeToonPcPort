@@ -31,7 +31,7 @@ class SelectionUploadGuardTest {
 
     @Test fun cleanupNeverMasksPrimaryFailureAndRunsExactlyOnce() {
         var opens = 0; var closes = 0
-        val primary = IllegalStateException("EGL_CONTEXT_LOST: injected")
+        val primary = IllegalStateException("D3D11_DEVICE_LOST: injected")
         val cleanup = IllegalStateException("close failed")
         val caught = assertFailsWith<IllegalStateException> {
             guardSelectionUpload<Unit> { mark ->
@@ -76,7 +76,7 @@ class SelectionUploadGuardTest {
     }
 
     @Test fun initialOpenAndSelectionBothPreserveCleanupFailureAndPrimaryContextLoss() {
-        val loss = IllegalStateException("EGL_CONTEXT_LOST: first upload")
+        val loss = IllegalStateException("D3D11_DEVICE_LOST: first upload")
         val close = IllegalStateException("initial PSD close failed")
         var closed = 0
         val caught = assertFailsWith<IllegalStateException> {
@@ -88,7 +88,7 @@ class SelectionUploadGuardTest {
     }
 
     @Test fun failedCloseIsTrackedEvenBeforeUploadAndBlocksContextRecovery() {
-        val primary = IllegalStateException("EGL_CONTEXT_LOST: metadata")
+        val primary = IllegalStateException("D3D11_DEVICE_LOST: metadata")
         val close = IllegalStateException("close failed")
         val tracker = PsdCloseTracker()
         var closes = 0
@@ -149,11 +149,11 @@ class SelectionUploadGuardTest {
         assertFalse(selectionNeedsShutdown(IllegalArgumentException("bad index")))
         assertTrue(selectionNeedsShutdown(SelectionUploadUncertainException(IllegalStateException("upload"))))
         assertTrue(selectionNeedsShutdown(AssertionError("fatal")))
-        assertFalse(selectionNeedsShutdown(IllegalStateException("EGL_CONTEXT_LOST: test")))
+        assertFalse(selectionNeedsShutdown(IllegalStateException("D3D11_DEVICE_LOST: test")))
     }
 
     @Test fun contextLossRemainsRecognizableForExistingRecoveryAndSuccessReturnsValue() {
-        val loss = IllegalStateException("EGL_CONTEXT_LOST: injected")
+        val loss = IllegalStateException("D3D11_DEVICE_LOST: injected")
         assertSame(loss, assertFailsWith<IllegalStateException> { guardSelectionUpload<Unit> { mark -> mark(); throw loss } })
         assertTrue(isPreviewContextLoss(loss))
         assertFalse(isPreviewContextLoss(IllegalStateException("not lost")))
