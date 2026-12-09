@@ -1,5 +1,6 @@
 package com.vibetoon.desktop
 
+import com.vibetoon.desktop.theme.StudioPalette
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
