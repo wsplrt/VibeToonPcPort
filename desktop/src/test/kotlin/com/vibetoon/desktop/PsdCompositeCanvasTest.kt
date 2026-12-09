@@ -99,4 +99,34 @@ class PsdCompositeCanvasTest {
         assertEquals(1, model.buildSceneSpec(setOf(2)).itemCount)
         assertEquals(255, (model.renderExportFrame(0).getRGB(2, 2) ushr 24) and 255)
     }
+
+    @Test fun clippedLayersKeepTheirFlagInTheGpuScene() {
+        // Клиппинг отдаётся в Direct3D 11 флагом ops[i*4+3]: основание без флага,
+        // клиппированный слой с флагом — рендерер ограничивает его альфой основания.
+        val base = LayerInfo(20, "base", 0, 0, 8, 8, 1f, true, 0, -1, "norm", false, true)
+        val clipped = LayerInfo(21, "clipped", 0, 0, 8, 8, 1f, true, 0, -1, "norm", true, true)
+        val model = EditableSessionModel(
+            documentId = "clipped",
+            canvasWidth = 8,
+            canvasHeight = 8,
+            compositeCanvas = true,
+            // Порядок массива — снизу вверх: основание первое, клиппированный слой над ним.
+            initialLayers = listOf(
+                EditableSessionModel.LayerEntry(base, visible = true, previewable = true),
+                EditableSessionModel.LayerEntry(clipped, visible = true, previewable = true),
+            ),
+        )
+        assertTrue(model.putInitialLayerPixels(20, solidPatch(0, 0, 8, 8, 0, 0, 0, 255).rgba))
+        assertTrue(model.putInitialLayerPixels(21, solidPatch(0, 0, 8, 8, 255, 0, 0, 255).rgba))
+        assertTrue(model.selectLayerById(21))
+
+        val spec = model.buildSceneSpec(setOf(20, 21))
+        assertEquals(2, spec.itemCount)
+        // Сцена идёт снизу вверх: первым должен быть слой-основание без клиппинга.
+        val baseIndex = (0 until spec.itemCount).first { spec.ops[it * 4 + 1] == 20 }
+        val clippedIndex = (0 until spec.itemCount).first { spec.ops[it * 4 + 1] == 21 }
+        assertTrue(clippedIndex > baseIndex)
+        assertEquals(0, spec.ops[baseIndex * 4 + 3])
+        assertEquals(1, spec.ops[clippedIndex * 4 + 3])
+    }
 }

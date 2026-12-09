@@ -139,6 +139,60 @@ int main() {
     const int paper = renderer->pixelAt(w / 2, h / 2);
     check(paper != outside, "canvas paper differs from the viewport background");
 
+    // Клиппинг слоя: виден только там, где у основания (слоя ниже) есть альфа.
+    renderer->clearOnion();
+    renderer->setOnionParams(vt::d3d11::OnionLayer{}, vt::d3d11::OnionLayer{});
+    renderer->clearLayers();
+    {
+        // Основание: непрозрачный чёрный квадрат 8..24, всё остальное прозрачно.
+        std::vector<uint8_t> basePixels(static_cast<size_t>(w) * h * 4, 0);
+        for (int y = 8; y < 24; ++y) {
+            for (int x = 8; x < 24; ++x) {
+                basePixels[(static_cast<size_t>(y) * w + x) * 4 + 3] = 255;
+            }
+        }
+        check(renderer->uploadLayer(10, w, h, basePixels.data(), static_cast<size_t>(w) * 4, error),
+              "upload clip base");
+        const std::vector<uint8_t> redFull = solid(w, h, 255, 0, 0, 255);
+        check(renderer->uploadLayer(11, w, h, redFull.data(), static_cast<size_t>(w) * 4, error),
+              "upload clipped layer");
+
+        SceneItem base;
+        base.layerId = 10;
+        base.width = static_cast<float>(w);
+        base.height = static_cast<float>(h);
+        SceneItem clipped;
+        clipped.layerId = 11;
+        clipped.width = static_cast<float>(w);
+        clipped.height = static_cast<float>(h);
+        clipped.clipLayerId = 10;
+
+        renderer->setScene({base, clipped});
+        check(renderer->render(false, error), std::string("clip frame: " + error).c_str());
+        check(renderer->stats().compositedLayers == 2, "clip base and clipped layer composited");
+        const int clippedInside = renderer->pixelAt(16, 16);      // внутри блока основания
+        const int clippedOutside = renderer->pixelAt(48, 20);     // внутри холста, вне блока
+        std::printf("clip inside 0x%08X outside 0x%08X\n", static_cast<unsigned>(clippedInside),
+                    static_cast<unsigned>(clippedOutside));
+        check(nearColor(clippedInside, 255, 0, 0, 8), "clipped layer paints inside the base alpha");
+        check(nearColor(clippedOutside, 255, 255, 255, 8), "clipped layer is masked out by the base alpha");
+
+        // Непрозрачность основания входит в маску клиппинга.
+        clipped.clipOpacity = 0.5f;
+        renderer->setScene({base, clipped});
+        check(renderer->render(false, error), std::string("clip opacity frame: " + error).c_str());
+        const int halfMasked = renderer->pixelAt(16, 16);
+        std::printf("clip half 0x%08X\n", static_cast<unsigned>(halfMasked));
+        check(nearColor(halfMasked, 128, 0, 0, 10), "clip opacity scales the base alpha mask");
+
+        // Клиппинг без основания не рисуется вовсе — содержимое не «разливается» по холсту.
+        clipped.clipLayerId = 999;
+        renderer->setScene({base, clipped});
+        check(renderer->render(false, error), std::string("clip orphan frame: " + error).c_str());
+        check(renderer->stats().skippedLayers >= 1, "clipped layer without base is skipped");
+        check(nearColor(renderer->pixelAt(16, 16), 0, 0, 0, 8), "orphan clip leaves the opaque base untouched");
+    }
+
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

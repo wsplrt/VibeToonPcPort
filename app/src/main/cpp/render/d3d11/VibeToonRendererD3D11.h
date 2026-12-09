@@ -27,6 +27,10 @@ struct SceneItem {
     bool visible = true;
     bool useMask = false;
     bool invertMask = false;
+    // Клиппинг: слой виден только там, где непустая альфа у основания (слоя ниже).
+    // -1 — слой не клиппирован; иначе id основания и его непрозрачность.
+    int clipLayerId = -1;
+    float clipOpacity = 1.0f;
     // Место слоя на холсте в пикселях холста: текстура слоя растягивается на этот прямоугольник.
     float x = 0.0f;
     float y = 0.0f;
@@ -165,7 +169,7 @@ private:
 
     bool layerFor(int layerId, LayerRes** out);
     bool drawLayer(const LayerRes& layer, const SceneItem& item, ID3D11ShaderResourceView* base,
-                   std::string& error);
+                   ID3D11ShaderResourceView* clip, const SceneItem* clipItem, std::string& error);
     bool readback(std::vector<uint8_t>& out, std::string& error);
 
     ComPtr<ID3D11Device> device_;

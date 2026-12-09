@@ -1,6 +1,6 @@
 #include "desktop/DesktopRenderHost.h"
 
-#include "render/core/PendingUploads.h"
+#include "render/core/ComposeCore.h"
 
 #include <algorithm>
 #include <atomic>
@@ -212,8 +212,12 @@ bool DesktopRenderHost::configureScene(int canvasWidth, int canvasHeight, const 
     }
 
     // Плоская сцена: слои рисуются в порядке массива, маркеры групп пропускаются.
+    // Клиппинг считается отдельно (см. resolveClips): клиппированный слой берёт
+    // альфу ближайшего нижнего слоя без клиппинга.
     std::vector<vt::d3d11::SceneItem> items;
+    std::vector<bool> clippedFlags;
     items.reserve(static_cast<size_t>(itemCount));
+    clippedFlags.reserve(static_cast<size_t>(itemCount));
     for (int i = 0; i < itemCount; ++i) {
         const int op = ops[i * 4];
         if (op != 0) continue;   // beginGroup/endGroup: композиция плоская, группы не рисуют
@@ -236,7 +240,26 @@ bool DesktopRenderHost::configureScene(int canvasWidth, int canvasHeight, const 
         item.width = w;
         item.height = h;
         items.push_back(item);
-        (void)kFlagClipped;
+        clippedFlags.push_back((flags & kFlagClipped) != 0);
+    }
+
+    // Клиппинг: -1 — слой без клиппинга, иначе id и непрозрачность основания.
+    // Слой с клиппингом без основания не рисуется (как в CPU-композиторе экспорта).
+    const std::vector<vt::core::ClipRef> clips = vt::core::resolveClips(clippedFlags);
+    for (size_t i = 0; i < items.size() && i < clips.size(); ++i) {
+        if (!clips[i].clipped) continue;
+        const int base = clips[i].baseIndex;
+        if (base < 0 || static_cast<size_t>(base) >= items.size()) {
+            items[i].visible = false;
+            continue;
+        }
+        // Скрытое или полностью прозрачное основание не рисует и клиппированный слой.
+        if (!items[static_cast<size_t>(base)].visible || items[static_cast<size_t>(base)].opacity <= 0.0f) {
+            items[i].visible = false;
+            continue;
+        }
+        items[i].clipLayerId = items[static_cast<size_t>(base)].layerId;
+        items[i].clipOpacity = items[static_cast<size_t>(base)].opacity;
     }
     renderer_->setCanvas(canvasWidth, canvasHeight);
     renderer_->setScene(std::move(items));
