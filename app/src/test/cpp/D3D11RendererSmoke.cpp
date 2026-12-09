@@ -483,6 +483,44 @@ int main() {
         check(nearColor(renderer->pixelAt(20, 20), 255, 255, 255, 4), "cache: hidden layer leaves the composite");
     }
 
+    // Слой со смещением: грязный прямоугольник DirtyTracker живёт в координатах СЛОЯ,
+    // поэтому область пересборки обязана переноситься в координаты холста — иначе мазок
+    // пересоберёт пустое место, а кадр не изменится (это ловил psdComposeSmoke).
+    {
+        renderer->clearLayers();
+        const int cw = 64, ch = 48;
+        renderer->setCanvas(cw, ch);
+        renderer->setCamera(vt::core::CameraState{});
+        const std::vector<uint8_t> paper(cw * ch * 4, 255);
+        const int lw = 24, lh = 18;
+        const std::vector<uint8_t> blankLayer(static_cast<size_t>(lw) * lh * 4, 0);
+        check(renderer->uploadLayer(41, cw, ch, paper.data(), static_cast<size_t>(cw) * 4, error), "offset: paper");
+        check(renderer->uploadLayer(42, lw, lh, blankLayer.data(), static_cast<size_t>(lw) * 4, error),
+              "offset: small layer");
+
+        SceneItem paperItem;
+        paperItem.layerId = 41;
+        paperItem.width = static_cast<float>(cw);
+        paperItem.height = static_cast<float>(ch);
+        SceneItem small;
+        small.layerId = 42;
+        small.x = 20.0f;
+        small.y = 14.0f;
+        small.width = static_cast<float>(lw);
+        small.height = static_cast<float>(lh);
+        renderer->setScene({paperItem, small});
+        check(renderer->render(true, error), std::string("offset: full frame: " + error).c_str());
+
+        check(renderer->paintDab(42, 12.0f, 9.0f, 4.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, false, false, error),
+              "offset: dab in layer coordinates");
+        const uint64_t partialBefore = renderer->stats().partialRedraws;
+        check(renderer->render(false, error), std::string("offset: dab frame: " + error).c_str());
+        check(renderer->stats().partialRedraws == partialBefore + 1, "offset: dab uses a partial redraw");
+        // Центр слоя (12,9) при смещении (20,14) — это пиксель холста (32,23).
+        check(nearColor(renderer->pixelAt(32, 23), 0, 0, 255, 48), "offset: dab lands at the layer offset");
+        check(nearColor(renderer->pixelAt(56, 44), 255, 255, 255, 4), "offset: outside the layer stays paper");
+    }
+
     if (failures != 0) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

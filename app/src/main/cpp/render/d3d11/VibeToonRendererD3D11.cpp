@@ -1612,6 +1612,31 @@ bool RendererD3D11::compositeRange(size_t& index, Accumulator& acc, size_t depth
     return true;
 }
 
+vt::core::Rect RendererD3D11::sceneDirtyRegion() {
+    vt::core::Rect region{};
+    for (const SceneItem& item : scene_) {
+        if (item.op != vt::core::SceneOp::Layer) continue;
+        if (!dirty_.layerDirty(item.layerId)) continue;
+        LayerRes* layer = nullptr;
+        if (!layerFor(item.layerId, &layer) || layer == nullptr) continue;
+        const vt::core::Rect local = dirty_.layerRect(item.layerId);
+        if (local.empty()) continue;
+        // Слой растягивается на элемент сцены: масштаб считается от размера текстуры.
+        const float sx = item.width > 0.0f && layer->width > 0
+                             ? item.width / static_cast<float>(layer->width)
+                             : 1.0f;
+        const float sy = item.height > 0.0f && layer->height > 0
+                             ? item.height / static_cast<float>(layer->height)
+                             : 1.0f;
+        const vt::core::Rect mapped{static_cast<int>(std::floor(item.x + local.x0 * sx)),
+                                    static_cast<int>(std::floor(item.y + local.y0 * sy)),
+                                    static_cast<int>(std::ceil(item.x + local.x1 * sx)),
+                                    static_cast<int>(std::ceil(item.y + local.y1 * sy))};
+        region = vt::core::unite(region, mapped);
+    }
+    return region;
+}
+
 bool RendererD3D11::render(bool force, std::string& error) {
     return render(force, pixels_, error);
 }
@@ -1642,7 +1667,7 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     if (structural || !context1_) {
         region = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
     } else {
-        region = vt::core::clipToCanvas(dirty_.frameRegion(), canvasWidth_, canvasHeight_);
+        region = vt::core::clipToCanvas(sceneDirtyRegion(), canvasWidth_, canvasHeight_);
     }
     if (region.empty()) {
         // Изменения не попали на холст: кадр вьюпорта не меняется.
