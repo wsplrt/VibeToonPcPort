@@ -502,13 +502,13 @@ int main() {
         paperItem.layerId = 41;
         paperItem.width = static_cast<float>(cw);
         paperItem.height = static_cast<float>(ch);
-        SceneItem small;
-        small.layerId = 42;
-        small.x = 20.0f;
-        small.y = 14.0f;
-        small.width = static_cast<float>(lw);
-        small.height = static_cast<float>(lh);
-        renderer->setScene({paperItem, small});
+        SceneItem offsetLayer;   // не "small": в Windows это макрос (char)
+        offsetLayer.layerId = 42;
+        offsetLayer.x = 20.0f;
+        offsetLayer.y = 14.0f;
+        offsetLayer.width = static_cast<float>(lw);
+        offsetLayer.height = static_cast<float>(lh);
+        renderer->setScene({paperItem, offsetLayer});
         check(renderer->render(true, error), std::string("offset: full frame: " + error).c_str());
 
         check(renderer->paintDab(42, 12.0f, 9.0f, 4.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, false, false, error),
