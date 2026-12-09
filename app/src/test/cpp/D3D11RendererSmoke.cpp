@@ -367,14 +367,12 @@ int main() {
         const std::vector<uint8_t> blank(static_cast<size_t>(cube) * cubeHeight * 4, 0);
         check(renderer->uploadLayer(21, cube, cubeHeight, blank.data(), static_cast<size_t>(cube) * 4, error),
               "batch: upload layer");
-        std::fprintf(stderr, "batch probe: layer uploaded\n");
         std::vector<uint8_t> before;
         int bwidth = 0, bheight = 0;
         check(renderer->readLayer(21, before, bwidth, bheight, error), "batch: read layer before");
-        std::fprintf(stderr, "batch probe: layer read %dx%d\n", bwidth, bheight);
+
         check(renderer->paintDabShaped(21, 16.0f, 12.0f, 6.0f, 1.0f, 0.7f, 0.0f, 0.0f, 1.0f, 1.0f, false, false,
                                        error), "batch: single dab");
-        std::fprintf(stderr, "batch probe: single dab done\n");
         std::vector<uint8_t> single;
         int sw = 0, sh = 0;
         check(renderer->readLayer(21, single, sw, sh, error), "batch: read single");
@@ -385,11 +383,9 @@ int main() {
         dab.center[0] = 16.0f; dab.center[1] = 12.0f; dab.radius = 6.0f; dab.alpha = 1.0f;
         dab.color[0] = 0.0f; dab.color[1] = 0.0f; dab.color[2] = 1.0f;
         dab.hardness = 0.7f; dab.verticalScale = 1.0f;
-        std::fprintf(stderr, "batch probe: before paintDabBatch\n");
         const uint64_t batchesBefore = renderer->stats().dabBatches;
         check(renderer->paintDabBatch(21, &dab, 1, false, false, error), "batch: paint single instance");
         check(renderer->stats().dabBatches == batchesBefore + 1, "batch: one draw call for the batch");
-        std::fprintf(stderr, "batch probe: paintDabBatch returned\n");
         std::vector<uint8_t> batched;
         int bw2 = 0, bh2 = 0;
         check(renderer->readLayer(21, batched, bw2, bh2, error), "batch: read batched");
