@@ -4,7 +4,7 @@ import com.vibetoon.nativebridge.LayerInfo
 import com.vibetoon.nativebridge.PsdNative
 import java.nio.ByteBuffer
 
-/** Isolated, fitted layer preview; not PSD document composition or export. All calls use the GL worker. */
+/** Isolated, fitted layer preview; not PSD document composition or export. All calls use the render worker. */
 internal fun loadPsdLayer(host: Long, path: String, requestedIndex: Int?, state: DesktopLayerState, closeTracker: PsdCloseTracker = PsdCloseTracker()) {
     withPsdDocument({ PsdNative.nativeOpen(path) }, { PsdNative.nativeClose(it) }, closeTracker) { doc ->
         val document = PsdNative.nativeGetDocumentInfo(doc)

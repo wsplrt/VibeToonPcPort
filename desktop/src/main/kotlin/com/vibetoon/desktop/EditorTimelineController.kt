@@ -5,7 +5,7 @@ import com.vibetoon.nativebridge.LayerInfo
 
 /** EDT-owned coordinator. Frame references describe original isolated PSD layers,
  * not GPU pixels. A draft is committed only after the asynchronous layer upload
- * has completed successfully. Never drive it from the GL worker. */
+ * has completed successfully. Never drive it from the render worker. */
 internal class EditorTimelineController {
     enum class Action { PREVIOUS, NEXT, SEEK, ADD, DUPLICATE, DELETE, UNDO, REDO }
     private data class Pending(val model: LayerFrameTimeline, val target: Int)

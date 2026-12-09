@@ -1,10 +1,11 @@
 VibeToonPreview experimental x64 portable: runtime prerequisites
 
-This image contains a JVM, ANGLE, zlib and the VibeToon JNI library. It does
+This image contains a JVM and the VibeToon JNI library; the canvas renders with
+Windows Direct3D 11 (a system component). It does
 NOT contain or install Microsoft's Visual C++ Redistributable or UCRT and is
 not an installer or a release-ready package. The native binaries import
 MSVCP140.dll, VCRUNTIME140.dll, VCRUNTIME140_1.dll and Windows UCRT API sets.
-They also require the applicable Windows system, graphics, and JVM libraries.
+They also require the applicable Windows system, Direct3D 11 and JVM libraries.
 A clean Windows machine and OS version have not been validated. The build is
 Windows x64; check platform and driver compatibility independently.
 
@@ -26,8 +27,8 @@ review of Microsoft distribution rights remain open.
 
 If the launcher or bundled JVM itself fails before the app starts, run the
 preflight separately; no in-app message can be guaranteed in that case. If
-JNI loading fails later, it can be ANGLE, zlib, JAWT, MSVC/UCRT, architecture,
-or another dependency; the runtime probe does not distinguish all causes.
+JNI loading fails later, it can be Direct3D 11 (d3d11/dxgi/d3dcompiler), JAWT,
+MSVC/UCRT, architecture, or another dependency; the probe does not distinguish all causes.
 
 To start the editor, launch VibeToonPreview.exe. Use New Project for a blank
 canvas or Open File for a PSD. Pause timeline playback before drawing. Use

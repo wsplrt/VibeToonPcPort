@@ -43,14 +43,14 @@ internal data class CameraState(
     val flipY: Boolean,
 )
 
-/** EGL is owned by a single worker. All scheduling and image presentation use the EDT. */
+/** D3D11-устройство принадлежит одному рабочему потоку; планирование и отрисовка — на EDT. */
 class RendererPreview(
     private val triangle: Boolean = false,
     initialPsdPath: String? = null,
     private val layerIndex: Int? = null,
     private val enableStarterCanvas: Boolean = false,
 ) : JPanel() {
-    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vibetoon-gl").apply { isDaemon = true } }
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vibetoon-render").apply { isDaemon = true } }
     private val closedLatch = CountDownLatch(1)
     private var closed = false // EDT only
     private var busy = false
@@ -100,10 +100,10 @@ class RendererPreview(
         override fun update(g: Graphics) = paint(g)
     }
     private var historyBusy = false // EDT: excludes strokes and layer changes while restoring
-    private var session: EditableSessionModel? = null // GL worker only
-    private var originalPsdBaseline: List<LayerInfo> = emptyList() // GL worker only
-    private val uploadedLayerGenerations = linkedMapOf<Int, Long>() // GL worker only
-    private val uploadedCelBuffers = HashMap<Int, ByteArray>() // Identity; GL worker only
+    private var session: EditableSessionModel? = null // render worker only
+    private var originalPsdBaseline: List<LayerInfo> = emptyList() // render worker only
+    private val uploadedLayerGenerations = linkedMapOf<Int, Long>() // render worker only
+    private val uploadedCelBuffers = HashMap<Int, ByteArray>() // Identity; render worker only
     private var layerUploadBuffer: ByteBuffer? = null // Reused by synchronous JNI uploads
     private var playbackTickPending = false // EDT only
     @Volatile private var activeCanvasWidth = EditableSessionModel.STARTER_WIDTH
@@ -121,7 +121,7 @@ class RendererPreview(
     private val onionRevision = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var onionBuiltRevision = -1
     private data class OnionImages(val previous: BufferedImage?, val next: BufferedImage?)
-    private var onionImages = OnionImages(null, null) // GL worker cache
+    private var onionImages = OnionImages(null, null) // render worker cache
     private var paintedOnionImages = OnionImages(null, null) // EDT; published with matching frame
     @Volatile private var passThroughIds: Set<Int> = emptySet()
         private set
@@ -147,9 +147,9 @@ class RendererPreview(
     private var hostWidth = 0
     private var hostHeight = 0
     private var frame: BufferedImage? = null
-    private var message = "Starting ANGLE..."
+    private var message = "Starting Direct3D 11..."
     private val samples = ArrayDeque<Double>()
-    @Volatile internal var frameSignature = 0
+    @Volatile internal var frameSignature = 0L
         private set
     @Volatile var framesCompleted = 0
         private set
@@ -166,7 +166,7 @@ class RendererPreview(
         get() = !triangle && (activePsdPath != null || enableStarterCanvas || latestTimelineSnapshot != null)
 
     init {
-        // Neutral graphite behind the GL framebuffer so the canvas never shows a tinted window.
+        // Neutral graphite behind the rendered frame so the canvas never shows a tinted window.
         background = Color(0x23, 0x23, 0x23)
         layout = BorderLayout()
         canvas.background = background
@@ -475,7 +475,7 @@ class RendererPreview(
         }
     }
 
-    /** Colour/opacity/alpha-lock for the next stroke; applied on the GL thread before paintBegin. */
+    /** Colour/opacity/alpha-lock for the next stroke; applied on the render thread before paintBegin. */
     internal fun setPaintStyle(color: StudioColor, opacity: Float, alphaLock: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
         if (!color.redFloat.isFinite() || !color.greenFloat.isFinite() || !color.blueFloat.isFinite() || !opacity.isFinite()) return
@@ -881,7 +881,7 @@ class RendererPreview(
         relatedErrorLines(error, "Preview operation accompanying error").forEach(System.err::println)
     }
 
-    /** Open a PSD document or reset to a clean starter canvas on the live GL worker. */
+    /** Open a PSD document or reset to a clean starter canvas on the live render worker. */
     internal fun openPsdDocument(path: String) {
         check(SwingUtilities.isEventDispatchThread())
         if (closed || failed || recovering || operationLocked || triangle || strokePending() || latestLayerPanel.selecting) return
@@ -1029,7 +1029,7 @@ class RendererPreview(
     }
 
     /**
-     * Runs a model mutation on the GL worker, then refreshes textures/scene and republishes the panel.
+     * Runs a model mutation on the render worker, then refreshes textures/scene and republishes the panel.
      * [reloadTextures] rebuilds every layer texture (needed when layers or exposed cels change).
      */
     private fun mutateSession(reloadTextures: Boolean, mutation: (EditableSessionModel) -> Boolean): Boolean {
@@ -1117,6 +1117,7 @@ class RendererPreview(
         onionRevision.incrementAndGet()
         if (!enabled) {
             paintedOnionImages = OnionImages(null, null)
+            invalidateFrame()
             canvas.repaint()
         } else {
             invalidateFrame()
@@ -1174,7 +1175,7 @@ class RendererPreview(
         return true
     }
 
-    /** Renders working timeline frames (including all drawn layer strokes, visibility, and layer order) on the GL worker
+    /** Renders working timeline frames (including all drawn layer strokes, visibility, and layer order) on the render worker
      * and encodes them to PNG/ZIP/GIF/MOV using FrameExporter's non-overwriting publication. */
     internal fun exportWorkingSession(format: ExportFormat, fps: Int, output: Path, onResult: (ExportResult) -> Unit): Boolean {
         check(SwingUtilities.isEventDispatchThread())
@@ -1240,7 +1241,7 @@ class RendererPreview(
             }
             recoveryCount++
             if (isInteractiveSession) {
-                publishLayers(LayerPanelState.from(layerState, "Graphics context reset: unsaved preview edits were lost"))
+                publishLayers(LayerPanelState.from(layerState, "Render device reset: unsaved preview edits were lost"))
                 publishStrokeAvailability()
             }
             SwingUtilities.invokeLater {
@@ -1341,27 +1342,38 @@ class RendererPreview(
                             if (active != null && !triangle) {
                                 val activeIndex = active.activeFramePosition
                                 OnionImages(
-                                    if (activeIndex > 0) renderOnionFrame(active, activeIndex - 1, ONION_PREV_TINT) else null,
-                                    if (activeIndex < active.frameCount - 1) renderOnionFrame(active, activeIndex + 1, ONION_NEXT_TINT) else null,
+                                    if (activeIndex > 0) active.renderExportFrame(activeIndex - 1) else null,
+                                    if (activeIndex < active.frameCount - 1) active.renderExportFrame(activeIndex + 1) else null,
                                 )
                             } else OnionImages(null, null)
                         }
                         // Publish both neighbours together. If composition fails transiently, retain the
                         // last complete pair rather than flashing a missing onion on stroke/frame changes.
-                        rendered.getOrNull()?.let { onionImages = it; onionBuiltRevision = revision }
+                        val pair = rendered.getOrNull()
+                        if (pair != null) {
+                            onionImages = pair
+                            onionBuiltRevision = revision
+                            uploadOnionFrames(host, pair)
+                        }
                     }
                 } else if (onionImages.previous != null || onionImages.next != null) {
                     onionImages = OnionImages(null, null)
                     onionBuiltRevision = -1 // Rebuild when playback ends or the project tab returns.
+                    NativeSmoke.clearOnionFrames(host)
                 }
-                val data = if (triangle) NativeSmoke.renderTriangleHost(host, angle) else NativeSmoke.renderHost(host)
-                check(data.size == pixelWidth * pixelHeight + 1) { "Invalid JNI frame length" }
-                val needsMore = data.last() != 0
-                val signature = java.util.Arrays.hashCode(data)
-                val image = BufferedImage(pixelWidth, pixelHeight, BufferedImage.TYPE_INT_ARGB)
-                val pixels = (image.raster.dataBuffer as java.awt.image.DataBufferInt).data
-                System.arraycopy(data, 0, pixels, 0, pixels.size)
-                val onionsForFrame = if (drawOnion) onionImages else OnionImages(null, null)
+                // Кадр приходит прямым буфером: копии пикселей в int[] больше нет.
+                var needsMore = false
+                val image = if (triangle) {
+                    val data = NativeSmoke.renderTriangleHost(host, angle)
+                    check(data.size == pixelWidth * pixelHeight + 1) { "Invalid JNI frame length" }
+                    needsMore = data.last() != 0
+                    argbFrameImage(data, pixelWidth, pixelHeight)
+                } else {
+                    frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
+                }
+                val signature = NativeSmoke.frameHash(host)
+                // Калька рисуется видеокартой под слоями: AWT-оверлей больше не нужен.
+                val onionsForFrame = OnionImages(null, null)
                 val elapsed = (System.nanoTime() - started) / 1_000_000.0
                 SwingUtilities.invokeLater {
                     if (!closed && !failed) {
@@ -1396,10 +1408,36 @@ class RendererPreview(
         }
     }
 
-    /** Worker only: renders a neighbouring frame for the onion overlay, bounded by ONION_MAX_PIXELS. */
-    private fun renderOnionFrame(model: EditableSessionModel, index: Int, tint: Int): BufferedImage? =
-        if (!onionFrameFits(model.canvasWidth, model.canvasHeight)) null
-        else tintOnionFrame(model.renderExportFrame(index), tint, ONION_ALPHA)
+    /** Worker only: отдаёт кадры кальки в GPU со своим тинтом и прозрачностью. */
+    private fun uploadOnionFrames(host: Long, pair: OnionImages) {
+        // Во время штриха текстуры кальки не трогаем: хост это запрещает, а повторная
+        // попытка случится на следующем пересчёте revision.
+        if (strokePending()) return
+        uploadOnionFrame(host, 0, pair.previous, ONION_PREV_TINT)
+        uploadOnionFrame(host, 1, pair.next, ONION_NEXT_TINT)
+    }
+
+    private fun uploadOnionFrame(host: Long, slot: Int, image: BufferedImage?, tint: Int) {
+        if (image == null || host == 0L) return
+        if (!onionFrameFits(image.width, image.height)) return
+        val buffer = rgbaBytes(image)
+        // Калька — украшение предпросмотра: её ошибка не должна ронять кадр.
+        try {
+            sendOnionFrame(host, slot, image, buffer, tint)
+        } catch (failure: Throwable) {
+            System.err.println("Onion frame ${slot} skipped: ${failure.javaClass.simpleName}: ${failure.message}")
+        }
+    }
+
+    private fun sendOnionFrame(host: Long, slot: Int, image: BufferedImage, buffer: java.nio.ByteBuffer, tint: Int) {
+        NativeSmoke.uploadOnionFrame(
+            host, slot, image.width, image.height, buffer, image.width * 4,
+            ((tint shr 16) and 0xFF) / 255f,
+            ((tint shr 8) and 0xFF) / 255f,
+            (tint and 0xFF) / 255f,
+            ONION_ALPHA,
+        )
+    }
 
     private fun projectToComponentTransform(frameImage: BufferedImage, targetW: Int, targetH: Int): AffineTransform? {
         val canvasW = activeCanvasWidth

@@ -59,17 +59,19 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $head -ne $baseline) { throw "Wrong baseline $head" }
             Note "VCPKG HEAD: $head"
             Run 'bootstrap vcpkg' { & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics }
-            Run 'install ANGLE manifest' { & (Join-Path $vcpkg 'vcpkg.exe') install --triplet x64-windows "--x-manifest-root=$env:GITHUB_WORKSPACE" --disable-metrics }
+            Run 'install vcpkg manifest' { & (Join-Path $vcpkg 'vcpkg.exe') install --triplet x64-windows "--x-manifest-root=$env:GITHUB_WORKSPACE" --disable-metrics }
             $installed = Join-Path $env:GITHUB_WORKSPACE 'vcpkg_installed'
-            $angleHeader = Join-Path $installed 'x64-windows/include/EGL/eglext_angle.h'
-            if (!(Test-Path $angleHeader)) { throw "ANGLE extension header missing: $angleHeader" }
-            Note "ANGLE HEADER: $angleHeader"
+            Note 'Native GPU backend: Direct3D 11 (Windows SDK; без внешних GPU-DLL)'
             Run 'configure' { cmake -S app/src/main/cpp -B out/native -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_MANIFEST_DIR=$env:GITHUB_WORKSPACE" "-DVCPKG_INSTALLED_DIR=$installed" '-DVCPKG_TARGET_TRIPLET=x64-windows' "-DJAVA_HOME=$($env:JAVA_HOME.Replace('\', '/'))" }
             Run 'build native' { cmake --build out/native --config Release }
             Run 'policy test' { ctest --test-dir out/native -C Release -R '^PaintBackupPolicy$' --output-on-failure --no-tests=error }
             Run 'stroke undo budget policy' { ctest --test-dir out/native -C Release -R '^PaintUndoBudget$' --output-on-failure --no-tests=error }
             Run 'pointer normalization policy' { ctest --test-dir out/native -C Release -R '^PointerPolicy$' --output-on-failure --no-tests=error }
             Run 'desktop stroke sampler policy' { ctest --test-dir out/native -C Release -R '^DesktopStrokeSampler$' --output-on-failure --no-tests=error }
+            # Портативное ядро композиции и очередь загрузок проверяются без GPU.
+            Run 'compose core policy' { ctest --test-dir out/native -C Release -R '^ComposeCore$' --output-on-failure --no-tests=error }
+            # Устройство D3D11 (WARP на раннере), текстуры слоёв, мазок, композиция, калька, readback.
+            Run 'D3D11 renderer smoke' { ctest --test-dir out/native -C Release -R '^D3D11RendererSmoke$' --output-on-failure --no-tests=error }
             Run 'Win32File sparse and Unicode test' { ctest --test-dir out/native -C Release -R '^Win32File$' --output-on-failure --no-tests=error }
             Run 'PSD header rejection test' { ctest --test-dir out/native -C Release -R '^PsdHeaderWin32$' --output-on-failure --no-tests=error }
             Run 'download pinned PSD fixture' { python tools/fixtures/fetch_test_psd.py }
@@ -82,12 +84,10 @@ jobs:
             Run 'generate flat composite PSD fixture' { python tools/fixtures/generate_flat_composite_psd.py }
             Run 'PSD alpha present and absent comparison' { python tools/psd/run_compare.py out/native/Release/psd_dump.exe fixtures/psd/alpha-metadata.psd out/alpha-metadata-reference.json }
             $bin = Join-Path $installed 'x64-windows/bin'
-            Copy-Item (Join-Path $bin '*.dll') 'out/native/Release/'
+            if (Test-Path -LiteralPath $bin) { Copy-Item (Join-Path $bin '*.dll') 'out/native/Release/' }
             $env:PATH = "$env:GITHUB_WORKSPACE/out/native/Release;$env:PATH"
             Run 'compile JNI Java smoke' { javac -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/NativeSmoke.java }
-            Run 'compile DirectBuffer JNI smoke' { javac -d out/jni-test desktop/jni-smoke/java/com/vibetoon/nativebridge/RenderNative.java desktop/jni-smoke/java/com/vibetoon/desktop/RenderDirectSmoke.java }
-            Run 'DirectBuffer JNI smoke' { java -cp out/jni-test com.vibetoon.desktop.RenderDirectSmoke "$env:GITHUB_WORKSPACE/out/native/Release" }
-            Run 'compile PSD JNI smoke' { javac -encoding UTF-8 -d out/jni-test desktop/jni-smoke/java/com/vibetoon/nativebridge/LayerInfo.java desktop/jni-smoke/java/com/vibetoon/nativebridge/PsdNative.java desktop/jni-smoke/java/com/vibetoon/desktop/PsdJniSmoke.java }
+            Run 'compile PSD JNI smoke' { javac -encoding UTF-8 -d out/jni-test desktop/jni-smoke/java/com/vibetoon/nativebridge/LayerInfo.java desktop/jni-smoke/java/com/vibetoon/nativebridge/RenderNative.java desktop/jni-smoke/java/com/vibetoon/nativebridge/PsdNative.java desktop/jni-smoke/java/com/vibetoon/desktop/PsdJniSmoke.java }
             $stressHash = (Get-Content docs/windows/fixtures/stress-60.reference.json -Raw -Encoding utf8 | ConvertFrom-Json).rgba_premultiplied_sha256
             Run 'PSD JNI stress smoke' { java -cp out/jni-test com.vibetoon.desktop.PsdJniSmoke "$env:GITHUB_WORKSPACE/out/native/Release" fixtures/psd/test.psd fixtures/psd/stress-60.psd $stressHash fixtures/psd/stress-60.hashes.txt fixtures/psd/alpha-metadata.psd }
             Run 'compile PSD host smoke' { javac -encoding UTF-8 -cp out/jni-test -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/PsdHostSmoke.java }
@@ -95,7 +95,7 @@ jobs:
             Run 'compile synthetic pen host smoke' { javac -cp out/jni-test -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/PenHostSmoke.java }
             Run 'synthetic pen host stroke smoke' { java -cp out/jni-test com.vibetoon.desktop.PenHostSmoke "$env:GITHUB_WORKSPACE/out/native/Release" }
             Run 'JNI ping' { java -cp out/jni-test com.vibetoon.desktop.NativeSmoke "$env:GITHUB_WORKSPACE/out/native/Release" }
-            Run 'Renderer pbuffer smoke' { java -cp out/jni-test com.vibetoon.desktop.NativeSmoke "$env:GITHUB_WORKSPACE/out/native/Release" --renderer }
+            Run 'D3D11 host renderer smoke' { java -cp out/jni-test com.vibetoon.desktop.NativeSmoke "$env:GITHUB_WORKSPACE/out/native/Release" --renderer }
             Run 'Gradle desktop assemble' { .\gradlew.bat :desktop:assemble --no-daemon }
             Run 'Domain JVM tests' { .\gradlew.bat :domain:test --no-daemon }
             Run 'Desktop runtime dependency inventory' { .\gradlew.bat :desktop:dependencies --configuration runtimeClasspath --no-daemon }
@@ -115,29 +115,25 @@ jobs:
             # Validate input paths with spaces as well as the relocated app path below.
             $packageInputs = Join-Path $env:RUNNER_TEMP 'portable package inputs'
             $nativeInput = Join-Path $packageInputs 'native release'
-            $angleInput = Join-Path $packageInputs 'angle install'
-            foreach ($dir in @($nativeInput, (Join-Path $angleInput 'bin'), (Join-Path $angleInput 'share/angle'), (Join-Path $angleInput 'share/zlib'))) {
+            foreach ($dir in @($nativeInput)) {
               New-Item -ItemType Directory -Force -Path $dir | Out-Null
             }
-            foreach ($dll in @('vibetoon_native.dll', 'libEGL.dll', 'libGLESv2.dll')) {
+            foreach ($dll in @('vibetoon_native.dll')) {
               Copy-Item -LiteralPath (Join-Path 'out/native/Release' $dll) -Destination $nativeInput
             }
-            Copy-Item -LiteralPath (Join-Path $installed 'x64-windows/bin/libz.dll') -Destination (Join-Path $angleInput 'bin')
-            Copy-Item -LiteralPath (Join-Path $installed 'x64-windows/share/angle/copyright') -Destination (Join-Path $angleInput 'share/angle')
-            Copy-Item -LiteralPath (Join-Path $installed 'x64-windows/share/zlib/copyright') -Destination (Join-Path $angleInput 'share/zlib')
-            Run 'Create experimental portable' { pwsh -NoProfile -File tools/windows/package-portable.ps1 -NativeDir $nativeInput -AngleDir $angleInput }
+            Run 'Create experimental portable' { pwsh -NoProfile -File tools/windows/package-portable.ps1 -NativeDir $nativeInput }
             $portable = Join-Path $env:GITHUB_WORKSPACE 'desktop/build/compose/binaries/main/app/VibeToonPreview'
-            foreach ($file in @('VibeToonPreview.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'libEGL.dll', 'libGLESv2.dll', 'libz.dll', 'runtime/bin/jawt.dll', 'licenses/ANGLE.txt', 'licenses/ANGLE-xxHash.txt', 'licenses/Zlib-vcpkg.txt', 'licenses/Chromium.txt', 'licenses/Chromium-zlib.txt', 'Check-Runtime.ps1', 'README-RUNTIME.txt', 'licenses/PSD-SDK.txt', 'licenses/JCodec.txt', 'licenses/JSR305.txt', 'licenses/Apache-2.0.txt', 'licenses/Commons-Compress-NOTICE.txt', 'SHA256SUMS.txt')) {
+            foreach ($file in @('VibeToonPreview.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'runtime/bin/jawt.dll', 'Check-Runtime.ps1', 'README-RUNTIME.txt', 'licenses/PSD-SDK.txt', 'licenses/JCodec.txt', 'licenses/JSR305.txt', 'licenses/Apache-2.0.txt', 'licenses/Commons-Compress-NOTICE.txt', 'SHA256SUMS.txt')) {
               if (!(Test-Path (Join-Path $portable $file))) { throw "Portable missing $file" }
             }
             if (!(Get-ChildItem $portable -Recurse -Filter vibetoon_native.dll)) { throw 'Portable native DLL missing' }
-            # Show actual PE imports to distinguish JAWT, ANGLE, zlib and system CRT dependencies.
+            # Show actual PE imports to distinguish JAWT, system D3D11/DXGI/D3DCompiler and CRT dependencies.
             $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
             $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
             if ($LASTEXITCODE -ne 0 -or !$vs) { throw 'Visual Studio C++ toolchain not found' }
             $dumpbin = Get-ChildItem (Join-Path $vs 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe') | Sort-Object FullName -Descending | Select-Object -First 1
             if (!$dumpbin) { throw 'dumpbin missing' }
-            foreach ($binary in @('out/native/Release/vibetoon_native.dll', 'out/native/Release/libEGL.dll', 'out/native/Release/libGLESv2.dll', (Join-Path $portable 'libz.dll'))) {
+            foreach ($binary in @('out/native/Release/vibetoon_native.dll')) {
               Run "PE imports $binary" { & $dumpbin.FullName /DEPENDENTS $binary }
             }
             $python = (Get-Command python).Source

@@ -47,7 +47,7 @@ native window title (`VibeToon Windows renderer preview`), `SunAwtFrame`, native
 
 - `:domain:test` and `:desktop:test` cover the JVM/model/UI math, including the new color-channel,
   thumbnail, layer-drop, PSD-canvas, and window-resize tests.
-- Windows-native CMake/JNI/ANGLE builds, JNI descriptor checks, portable package manifest/export
+- Windows-native CMake/JNI/Direct3D 11 builds, JNI descriptor checks, portable package manifest/export
   checks, GPU rendering, pen input, multi-monitor DPI, and visual acceptance are verified separately
   by the Windows workflow and/or a real Windows desktop run; local results are recorded with the
   release build report.

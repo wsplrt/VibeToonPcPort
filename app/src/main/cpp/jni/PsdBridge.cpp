@@ -11,7 +11,6 @@
 #include "common/Log.h"
 #include "psd/PsdLayerReader.h"
 #include "psd/PsdSession.h"
-#include "render/UploadQueue.h"
 
 namespace {
 
@@ -54,7 +53,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
     return JNI_VERSION_1_6;
 }
 
-// ---- Сессия документа: openDocument / documentSize / loadTexture / closeDocument ----
+// ---- Сессия документа: openDocument / documentSize / closeDocument ----
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_vibetoon_nativebridge_PsdNative_openDocument(JNIEnv* env, jobject, jstring jpath) {
@@ -93,35 +92,6 @@ Java_com_vibetoon_nativebridge_PsdNative_documentSize(JNIEnv* env, jobject, jlon
     jintArray arr = env->NewIntArray(2);
     env->SetIntArrayRegion(arr, 0, 2, v);
     return arr;
-}
-
-// Декодирует слой в C++, уменьшает и кладёт в очередь загрузки в GPU.
-// Возвращает размер RGBA в байтах или -1 (слой пуст/ошибка). Пиксели в Kotlin НЕ попадают.
-extern "C" JNIEXPORT jlong JNICALL
-Java_com_vibetoon_nativebridge_PsdNative_loadTexture(JNIEnv* env, jobject, jlong h, jint layerId,
-                                                      jfloat scale, jint maxTex) {
-    auto* s = reinterpret_cast<vt::PsdSession*>(h);
-    try {
-        // Backpressure: не копим в очереди больше ~48 МБ RGBA (ждём, пока GL-поток заберёт).
-        for (int i = 0; i < 1000 && vt::uploadQueue::bytes() > 48u * 1024u * 1024u; ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        const uint64_t ticket = vt::uploadQueue::ticket(layerId);
-        vt::DecodedLayer d;
-        if (!s->decode(layerId, scale, maxTex, d)) return -1;
-        vt::PendingUpload up;
-        up.layerId = d.layerId;
-        up.width = d.width;
-        up.height = d.height;
-        up.rgba = std::move(d.rgba);
-        const jlong bytes = static_cast<jlong>(up.rgba.size());
-        if (!vt::uploadQueue::pushIfCurrent(std::move(up), ticket)) return -1;
-        return bytes;
-    } catch (const std::bad_alloc&) {
-        throwNew(env, "java/lang/OutOfMemoryError", "native OOM in loadTexture");
-    } catch (const std::exception& e) {
-        throwNew(env, "java/io/IOException", e.what());
-    }
-    return -1;
 }
 
 // Пакет 23: пиксели слоя в Kotlin (вставка другого PSD - слои пишутся в PNG проекта).

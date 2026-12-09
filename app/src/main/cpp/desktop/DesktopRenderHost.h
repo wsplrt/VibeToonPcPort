@@ -1,0 +1,123 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "desktop/DesktopStrokeSampler.h"
+#include "render/d3d11/VibeToonRendererD3D11.h"
+
+// Хост предпросмотра на Direct3D 11: владеет устройством и всеми текстурами слоёв.
+// Все методы, кроме конструктора/деструктора, вызываются с одного и того же рабочего
+// потока вьюпорта (тот, что создал хост), как и раньше с EGL-контекстом.
+class DesktopRenderHost {
+public:
+    DesktopRenderHost();
+    ~DesktopRenderHost();
+
+    DesktopRenderHost(const DesktopRenderHost&) = delete;
+    DesktopRenderHost& operator=(const DesktopRenderHost&) = delete;
+
+    bool initialize(int width, int height, std::string& error, bool triangle = false);
+    bool resize(int width, int height, std::string& error);
+    bool render(std::vector<unsigned char>& pixels, bool& needsMore, std::string& error);
+    // Кадр без копирования: пиксели остаются во внутреннем буфере, их отдаёт frameData().
+    bool renderFrame(bool& needsMore, std::string& error);
+    bool renderTriangle(std::vector<unsigned char>& pixels, float angle, std::string& error);
+    bool showLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error);
+    bool uploadLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error);
+    bool configureScene(int canvasWidth, int canvasHeight, const int* ops, const float* params, int itemCount,
+                        int activeLayerId, int activeWidth, int activeHeight, std::string& error);
+    bool dropLayers(const int* ids, int count, std::string& error);
+    bool clearAllLayers(std::string& error);
+    bool readLayerPixels(int layerId, std::vector<uint8_t>& out, int& w, int& h, std::string& error);
+    bool setPaintStyle(float r, float g, float b, float opacity, bool alphaLock, std::string& error);
+    bool setCameraView(float zoom, float panX, float panY, float rotDeg, bool flipX, bool flipY, std::string& error);
+    bool setCanvasBackground(float r, float g, float b, float a, std::string& error);
+    int sampleScreenPixel(int x, int y, std::string& error);
+    // Координаты приходят в пикселях слоя; путь WM_POINTER и синтетические события общий.
+    bool penEvent(int phase, int pointerId, int pointerType, int tool, float x, float y, float pressure,
+                  float tiltX, float tiltY, float radius, std::string& error);
+    int replaceLayerChecked(int id, int width, int height, const unsigned char* rgba, std::string& error);
+    int64_t textureGeneration() const { return generation_; }
+    int64_t layerGeneration(int layerId) const;
+    std::vector<uint8_t> takeStrokePatch();
+    bool restoreStrokePatch(int64_t generation, int x, int y, int w, int h, const unsigned char* rgba, size_t size,
+                            std::string& error);
+    bool restoreLayerStrokePatch(int layerId, int64_t generation, int x, int y, int w, int h,
+                                 const unsigned char* rgba, size_t size, std::string& error);
+    // Проверка шейдерного конвейера: компиляция HLSL и живое устройство.
+    bool copyShaderVerified(std::string& error);
+    bool onOwnerThread() const;
+    bool injectContextLossForSmoke(std::string& error);
+
+    // Калька соседних кадров: слот 0 — предыдущий, 1 — следующий. Тинт и прозрачность
+    // применяются в пиксельном шейдере, отдельные кадры в памяти CPU не нужны.
+    bool uploadOnionFrame(int slot, int width, int height, const unsigned char* rgba, size_t stride, float tintR,
+                          float tintG, float tintB, float alpha, std::string& error);
+    void clearOnionFrames();
+
+    // Прямая выдача кадра: указатель на переиспользуемый буфер пикселей (RGBA, сверху вниз).
+    const unsigned char* frameData() const;
+    size_t frameBytes() const;
+    uint64_t frameCounter() const { return frameCounter_; }
+    // Подпись содержимого кадра (FNV-1a): «кадр не изменился» без копирования пикселей.
+    uint64_t frameHash() const { return frameHash_; }
+    bool redrewLastFrame() const { return redrewLastFrame_; }
+
+    int width() const { return width_; }
+    int height() const { return height_; }
+    int maxTextureSize() const { return maxTextureSize_; }
+    const std::string& adapterName() const { return adapterName_; }
+    bool usingWarp() const { return warp_; }
+
+private:
+    bool lostFailure(std::string& error);
+    bool captureStrokeBefore(std::string& error);
+    bool commitStrokePatch(int phase, std::string& error);
+    bool blitRect(int layerId, int x, int y, int w, int h, const unsigned char* rgba, std::string& error);
+
+    std::unique_ptr<vt::d3d11::RendererD3D11> renderer_;
+    std::thread::id owner_;
+    int width_ = 0;
+    int height_ = 0;
+    int maxTextureSize_ = 0;
+    bool initialized_ = false;
+    bool contextLost_ = false;
+    bool triangleHost_ = false;
+    bool frameValid_ = false;
+    bool redrewLastFrame_ = false;
+    std::string adapterName_;        // имя адаптера D3D11 для диагностики
+    bool warp_ = false;              // устройство создано на WARP (нет GPU)
+    bool copyShaderReady_ = false;   // HLSL мазка считается «прогретым» после первого оттиска
+    uint64_t frameCounter_ = 0;
+    uint64_t frameHash_ = 0;
+    // Двойной буфер кадра: пока EDT рисует один, воркер заполняет второй.
+    std::vector<uint8_t> frameBuffers_[2];
+    int frontBuffer_ = 0;
+    int64_t generation_ = 0;
+
+    bool strokeActive_ = false;
+    int strokePointer_ = -1, strokeType_ = -1, strokeTool_ = -1;
+    int strokeLayer_ = -1;
+    int strokeWidth_ = 0, strokeHeight_ = 0;
+    float paintR_ = 0.9f, paintG_ = 0.2f, paintB_ = 0.2f, paintOpacity_ = 1.0f;
+    bool paintAlphaLock_ = false;
+    vt::desktopstroke::Sample previousStrokeSample_{};
+    std::vector<uint8_t> strokeBefore_;
+    std::vector<uint8_t> pendingPatch_;
+
+    vt::d3d11::OnionLayer onionPrevious_{};
+    vt::d3d11::OnionLayer onionNext_{};
+
+    int previewLayer_ = 0;
+    int previewWidth_ = 0, previewHeight_ = 0;
+    bool hasPreviewLayer_ = false;
+
+    std::unordered_map<int, int64_t> layerGenerations_;
+    std::unordered_map<int, std::pair<int, int>> layerDimensions_;
+};

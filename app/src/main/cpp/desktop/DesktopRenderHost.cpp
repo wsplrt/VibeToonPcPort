@@ -1,0 +1,825 @@
+#include "desktop/DesktopRenderHost.h"
+
+#include "render/core/PendingUploads.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+
+namespace {
+
+// Флаги сцены те же, что у прежнего GL-рендерера (render/Renderer.h, render/MaskPolicy.h).
+constexpr int kFlagClipped = 1;
+constexpr int kFlagMaskSrc = 4;
+constexpr int kFlagMasked = 8;
+constexpr int kFlagMaskInvert = 16;
+constexpr int kMaxLayerSide = 16384;   // предел текстуры D3D11 FL11_0
+constexpr int kMaxPatchBytes = 16 * 1024 * 1024 + 16;
+
+std::atomic<int64_t> nextGeneration{1};
+int64_t freshGeneration() {
+    const auto value = nextGeneration.fetch_add(1);
+    if (value <= 0 || value == std::numeric_limits<int64_t>::max()) std::abort();
+    return value;
+}
+
+bool validSize(int w, int h) {
+    return w > 0 && h > 0 && w <= 4096 && h <= 4096;
+}
+
+void writeLittleEndianInt(uint8_t* out, int value) {
+    out[0] = static_cast<uint8_t>(value & 0xFF);
+    out[1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    out[2] = static_cast<uint8_t>((value >> 16) & 0xFF);
+    out[3] = static_cast<uint8_t>((value >> 24) & 0xFF);
+}
+
+}  // namespace
+
+DesktopRenderHost::DesktopRenderHost() : owner_(std::this_thread::get_id()) {}
+DesktopRenderHost::~DesktopRenderHost() { renderer_.reset(); }
+bool DesktopRenderHost::onOwnerThread() const { return owner_ == std::this_thread::get_id(); }
+
+bool DesktopRenderHost::lostFailure(std::string& error) {
+    contextLost_ = true;
+    error = "D3D11_DEVICE_LOST: recreate host and reload source; unsaved preview edits are lost";
+    return false;
+}
+
+bool DesktopRenderHost::initialize(int width, int height, std::string& error, bool triangle) {
+    if (!validSize(width, height)) {
+        error = "invalid preview size (1..4096)";
+        return false;
+    }
+    std::unique_ptr<vt::d3d11::RendererD3D11> renderer;
+    if (!vt::d3d11::RendererD3D11::create(renderer, error)) return false;
+    renderer_ = std::move(renderer);
+    adapterName_ = renderer_->adapterName();
+    warp_ = renderer_->usingWarp();
+    maxTextureSize_ = std::min(kMaxLayerSide, 16384);
+    triangleHost_ = triangle;
+    if (!resize(width, height, error)) return false;
+    renderer_->setCanvas(1024, 768);
+    renderer_->setBackground(0.93f, 0.93f, 0.93f, 1.0f);
+    initialized_ = true;
+    std::fprintf(stderr, "DesktopRenderHost: D3D11=%s warp=%d\n", adapterName_.c_str(), warp_ ? 1 : 0);
+    return true;
+}
+
+bool DesktopRenderHost::resize(int width, int height, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!validSize(width, height)) {
+        error = "invalid preview size (1..4096)";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (!renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (width == width_ && height == height_) return true;
+    if (!renderer_->resize(width, height, error)) return false;
+    width_ = width;
+    height_ = height;
+    frameValid_ = false;
+    return true;
+}
+
+bool DesktopRenderHost::showLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride,
+                                  std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    // Одиночный слой становится и холстом, и сценой: диагностический путь «показать картинку».
+    renderer_->setCanvas(width, height);
+    if (!uploadLayer(layerId, width, height, rgba, stride, error)) return false;
+    vt::d3d11::SceneItem item;
+    item.layerId = layerId;
+    item.width = static_cast<float>(width);
+    item.height = static_cast<float>(height);
+    item.opacity = 1.0f;
+    std::vector<vt::d3d11::SceneItem> scene;
+    scene.push_back(item);
+    renderer_->setScene(std::move(scene));
+    previewLayer_ = layerId;
+    previewWidth_ = width;
+    previewHeight_ = height;
+    hasPreviewLayer_ = true;
+    generation_ = layerGenerations_[layerId];
+    return true;
+}
+
+bool DesktopRenderHost::uploadLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride,
+                                    std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (strokeActive_) {
+        error = "Cannot replace layer during stroke";
+        return false;
+    }
+    if (layerId < 0) {
+        error = "Invalid layer id";
+        return false;
+    }
+    if (!validSize(width, height) || !rgba || stride < static_cast<size_t>(width) * 4) {
+        error = "Host layer upload failed (size, budget or buffer)";
+        return false;
+    }
+    pendingPatch_.clear();
+    // Глобальную очередь отложенных загрузок хост не трогает: она принадлежит
+    // RenderNative-смоуку и проверяется отдельно, слой обновляется только явными
+    // пикселями (как и в GL-версии).
+    if (!renderer_->uploadLayer(layerId, width, height, rgba, stride, error)) return false;
+    const int64_t gen = freshGeneration();
+    layerGenerations_[layerId] = gen;
+    layerDimensions_[layerId] = {width, height};
+    generation_ = gen;
+    if (hasPreviewLayer_ && previewLayer_ == layerId) {
+        previewWidth_ = width;
+        previewHeight_ = height;
+    }
+    return true;
+}
+
+bool DesktopRenderHost::configureScene(int canvasWidth, int canvasHeight, const int* ops, const float* params,
+                                       int itemCount, int activeLayerId, int activeWidth, int activeHeight,
+                                       std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (strokeActive_) {
+        error = "Cannot configure scene during stroke";
+        return false;
+    }
+    if (canvasWidth <= 0 || canvasHeight <= 0 || canvasWidth > kMaxLayerSide || canvasHeight > kMaxLayerSide) {
+        error = "Invalid canvas dimensions";
+        return false;
+    }
+    if (itemCount < 0 || itemCount > 1024 || (itemCount > 0 && (!ops || !params))) {
+        error = "Invalid scene arrays";
+        return false;
+    }
+    for (int i = 0; i < itemCount; ++i) {
+        for (int k = 0; k < 8; ++k) {
+            if (!std::isfinite(params[i * 8 + k])) {
+                error = "Non-finite scene transform";
+                return false;
+            }
+        }
+    }
+    pendingPatch_.clear();
+    if (activeLayerId >= 0) {
+        const auto genIt = layerGenerations_.find(activeLayerId);
+        const auto dimIt = layerDimensions_.find(activeLayerId);
+        if (genIt == layerGenerations_.end() || dimIt == layerDimensions_.end() ||
+            dimIt->second.first != activeWidth || dimIt->second.second != activeHeight || activeWidth <= 0 ||
+            activeHeight <= 0) {
+            error = "Active paint layer is not uploaded with matching dimensions";
+            return false;
+        }
+        previewLayer_ = activeLayerId;
+        previewWidth_ = activeWidth;
+        previewHeight_ = activeHeight;
+        hasPreviewLayer_ = true;
+        generation_ = genIt->second;
+    } else {
+        previewLayer_ = 0;
+        previewWidth_ = 0;
+        previewHeight_ = 0;
+        hasPreviewLayer_ = false;
+        generation_ = 0;
+    }
+
+    // Плоская сцена: слои рисуются в порядке массива, маркеры групп пропускаются.
+    std::vector<vt::d3d11::SceneItem> items;
+    items.reserve(static_cast<size_t>(itemCount));
+    for (int i = 0; i < itemCount; ++i) {
+        const int op = ops[i * 4];
+        if (op != 0) continue;   // beginGroup/endGroup: композиция плоская, группы не рисуют
+        const int layerId = ops[i * 4 + 1];
+        const int blend = ops[i * 4 + 2];
+        const int flags = ops[i * 4 + 3];
+        if ((flags & kFlagMaskSrc) != 0) continue;   // слой-маска не накладывается напрямую
+        const float w = params[i * 8];
+        const float h = params[i * 8 + 3];
+        if (!(w > 0.0f) || !(h > 0.0f)) continue;
+        vt::d3d11::SceneItem item;
+        item.layerId = layerId;
+        item.blend = vt::core::blendFromStudioCode(blend);
+        item.opacity = std::clamp(params[i * 8 + 6], 0.0f, 1.0f);
+        item.visible = item.opacity > 0.0f;
+        item.useMask = (flags & kFlagMasked) != 0;
+        item.invertMask = (flags & kFlagMaskInvert) != 0;
+        item.x = params[i * 8 + 4];
+        item.y = params[i * 8 + 5];
+        item.width = w;
+        item.height = h;
+        items.push_back(item);
+        (void)kFlagClipped;
+    }
+    renderer_->setCanvas(canvasWidth, canvasHeight);
+    renderer_->setScene(std::move(items));
+    return true;
+}
+
+bool DesktopRenderHost::dropLayers(const int* ids, int count, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (strokeActive_) {
+        error = "Cannot drop layers during stroke";
+        return false;
+    }
+    if (count < 0 || (count > 0 && !ids)) {
+        error = "Invalid layer ID list";
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        renderer_->dropLayer(ids[i]);
+        layerGenerations_.erase(ids[i]);
+        layerDimensions_.erase(ids[i]);
+        if (hasPreviewLayer_ && previewLayer_ == ids[i]) {
+            hasPreviewLayer_ = false;
+            previewWidth_ = previewHeight_ = 0;
+            generation_ = 0;
+        }
+    }
+    // Сцена больше не ссылается на удалённые слои: пересобирать её будет configureScene.
+    renderer_->setScene({});
+    pendingPatch_.clear();
+    return true;
+}
+
+bool DesktopRenderHost::clearAllLayers(std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (strokeActive_) {
+        error = "Cannot clear layers during stroke";
+        return false;
+    }
+    renderer_->clearLayers();
+    renderer_->clearOnion();
+    renderer_->setScene({});
+    layerGenerations_.clear();
+    layerDimensions_.clear();
+    hasPreviewLayer_ = false;
+    previewLayer_ = 0;
+    previewWidth_ = previewHeight_ = 0;
+    generation_ = 0;
+    pendingPatch_.clear();
+    return true;
+}
+
+bool DesktopRenderHost::readLayerPixels(int layerId, std::vector<uint8_t>& out, int& w, int& h, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (strokeActive_) {
+        error = "Cannot read layer pixels during stroke";
+        return false;
+    }
+    if (!renderer_->readLayer(layerId, out, w, h, error)) return false;
+    return true;
+}
+
+bool DesktopRenderHost::setPaintStyle(float r, float g, float b, float opacity, bool alphaLock, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) || !std::isfinite(opacity)) {
+        error = "Non-finite paint style";
+        return false;
+    }
+    paintR_ = std::clamp(r, 0.0f, 1.0f);
+    paintG_ = std::clamp(g, 0.0f, 1.0f);
+    paintB_ = std::clamp(b, 0.0f, 1.0f);
+    paintOpacity_ = std::clamp(opacity, 0.01f, 1.0f);
+    paintAlphaLock_ = alphaLock;
+    return true;
+}
+
+bool DesktopRenderHost::setCameraView(float zoom, float panX, float panY, float rotDeg, bool flipX, bool flipY,
+                                      std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (strokeActive_) {
+        error = "Cannot update camera during stroke";
+        return false;
+    }
+    if (!std::isfinite(zoom) || zoom <= 0.02f || zoom > 64.0f || !std::isfinite(panX) || !std::isfinite(panY) ||
+        !std::isfinite(rotDeg) || std::abs(panX) > 1000000.0f || std::abs(panY) > 1000000.0f) {
+        error = "Invalid camera parameters";
+        return false;
+    }
+    vt::core::CameraState camera;
+    camera.zoom = zoom;
+    camera.panX = panX;
+    camera.panY = panY;
+    camera.rotationDeg = rotDeg;
+    camera.flipX = flipX;
+    camera.flipY = flipY;
+    renderer_->setCamera(camera);
+    return true;
+}
+
+bool DesktopRenderHost::setCanvasBackground(float r, float g, float b, float a, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) || !std::isfinite(a)) {
+        error = "Invalid background color";
+        return false;
+    }
+    renderer_->setBackground(std::clamp(r, 0.0f, 1.0f), std::clamp(g, 0.0f, 1.0f), std::clamp(b, 0.0f, 1.0f),
+                             std::clamp(a, 0.0f, 1.0f));
+    return true;
+}
+
+int DesktopRenderHost::sampleScreenPixel(int x, int y, std::string& error) {
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return 0;
+    }
+    if (contextLost_) {
+        lostFailure(error);
+        return 0;
+    }
+    return vt::core::argbAt(frameBuffers_[frontBuffer_], width_, height_, x, y);
+}
+
+bool DesktopRenderHost::uploadOnionFrame(int slot, int width, int height, const unsigned char* rgba, size_t stride,
+                                         float tintR, float tintG, float tintB, float alpha, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (strokeActive_) {
+        error = "Cannot update onion frames during stroke";
+        return false;
+    }
+    if (!renderer_->uploadOnion(slot, width, height, rgba, stride, error)) return false;
+    vt::d3d11::OnionLayer layer;
+    layer.active = true;
+    layer.tint[0] = tintR;
+    layer.tint[1] = tintG;
+    layer.tint[2] = tintB;
+    layer.alpha = std::clamp(alpha, 0.0f, 1.0f);
+    if (slot == 0) onionPrevious_ = layer;
+    else onionNext_ = layer;
+    renderer_->setOnionParams(onionPrevious_, onionNext_);
+    return true;
+}
+
+void DesktopRenderHost::clearOnionFrames() {
+    if (!onOwnerThread()) return;   // нет буфера ошибок: просто игнорируем чужой поток
+    onionPrevious_ = vt::d3d11::OnionLayer{};
+    onionNext_ = vt::d3d11::OnionLayer{};
+    if (renderer_) renderer_->clearOnion();
+}
+
+bool DesktopRenderHost::renderFrame(bool& needsMore, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    needsMore = false;
+    const int back = frontBuffer_ ^ 1;
+    bool redrawn = false;
+    if (triangleHost_) {
+        if (!renderer_->renderDiagnostic(0.0f, frameBuffers_[back], error)) return false;
+        redrawn = true;
+    } else {
+        redrawn = renderer_->render(!frameValid_, frameBuffers_[back], error);
+        if (!redrawn) {
+            if (!error.empty()) return false;
+            return true;   // кадр не менялся: буферы не трогаем
+        }
+    }
+    redrewLastFrame_ = true;
+    frameValid_ = true;
+    frontBuffer_ = back;
+    frameHash_ = renderer_->contentHash();
+    ++frameCounter_;
+    return true;
+}
+
+bool DesktopRenderHost::render(std::vector<unsigned char>& pixels, bool& needsMore, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!renderFrame(needsMore, error)) return false;
+    const std::vector<uint8_t>& frame = frameBuffers_[frontBuffer_];
+    pixels.assign(frame.begin(), frame.end());
+    return true;
+}
+
+bool DesktopRenderHost::renderTriangle(std::vector<unsigned char>& pixels, float angle, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    const int back = frontBuffer_ ^ 1;
+    if (!renderer_->renderDiagnostic(angle, frameBuffers_[back], error)) return false;
+    redrewLastFrame_ = true;
+    frameValid_ = true;
+    frontBuffer_ = back;
+    frameHash_ = renderer_->contentHash();
+    ++frameCounter_;
+    const std::vector<uint8_t>& frame = frameBuffers_[frontBuffer_];
+    pixels.assign(frame.begin(), frame.end());
+    return true;
+}
+
+int DesktopRenderHost::replaceLayerChecked(int id, int width, int height, const unsigned char* rgba,
+                                           std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return 0;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return -99;
+    }
+    if (contextLost_) {
+        lostFailure(error);
+        return -99;
+    }
+    if (!rgba || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
+        error = "Invalid replacement buffer";
+        return -99;
+    }
+    if (strokeActive_) {
+        // -3: замена запрещена во время штриха (контракт прежнего рендерера).
+        error = "Cannot replace layer during stroke";
+        return -3;
+    }
+    const bool ok = renderer_->uploadLayer(id, width, height, rgba, static_cast<size_t>(width) * 4, error);
+    if (ok) {
+        const int64_t gen = freshGeneration();
+        layerGenerations_[id] = gen;
+        layerDimensions_[id] = {width, height};
+        if (hasPreviewLayer_ && id == previewLayer_) {
+            generation_ = gen;
+            previewWidth_ = width;
+            previewHeight_ = height;
+        }
+        pendingPatch_.clear();
+        return 0;
+    }
+    if (hasPreviewLayer_ && id == previewLayer_) {
+        generation_ = freshGeneration();
+        layerGenerations_[id] = generation_;
+        pendingPatch_.clear();
+    }
+    return -1;
+}
+
+int64_t DesktopRenderHost::layerGeneration(int layerId) const {
+    if (!onOwnerThread() || contextLost_) return 0;
+    const auto it = layerGenerations_.find(layerId);
+    return it == layerGenerations_.end() ? 0 : it->second;
+}
+
+bool DesktopRenderHost::copyShaderVerified(std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    // Как и прежний копирующий шейдер, путь мазка считается проверенным после первого оттиска.
+    return copyShaderReady_ && renderer_->valid();
+}
+
+bool DesktopRenderHost::injectContextLossForSmoke(std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    contextLost_ = true;
+    return true;
+}
+
+bool DesktopRenderHost::captureStrokeBefore(std::string& error) {
+    strokeBefore_.clear();
+    if (strokeLayer_ < 0) return true;
+    renderer_->clearLayerDirty(strokeLayer_);   // прямоугольник патча считается заново
+    std::vector<uint8_t> pixels;
+    int w = 0, h = 0;
+    if (!renderer_->readLayer(strokeLayer_, pixels, w, h, error)) return false;
+    strokeBefore_ = std::move(pixels);
+    strokeWidth_ = w;
+    strokeHeight_ = h;
+    return true;
+}
+
+bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int tool, float x, float y,
+                                 float pressure, float tiltX, float tiltY, float radius, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (phase < 0 || phase > 3 || pointerId < 0 || pointerType < 0 || pointerType > 2 || tool < 0 || tool > 2 ||
+        !std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1000000.0f || std::abs(y) > 1000000.0f ||
+        !std::isfinite(pressure) || pressure < 0.0f || pressure > 1.0f || !std::isfinite(tiltX) ||
+        !std::isfinite(tiltY) || std::abs(tiltX) > 90.0f || std::abs(tiltY) > 90.0f || !std::isfinite(radius) ||
+        radius <= 0.0f || radius > 2048.0f) {
+        error = "Invalid pen event";
+        return false;
+    }
+    if (!hasPreviewLayer_) {
+        error = "No preview layer";
+        return false;
+    }
+    if (phase == 0 ? strokeActive_
+                   : (!strokeActive_ || pointerId != strokePointer_ || pointerType != strokeType_ ||
+                      tool != strokeTool_)) {
+        error = "Invalid pointer sequence";
+        return false;
+    }
+
+    const bool erase = tool == 1;
+    const float hardness = tool == 2 ? 0.9f : 0.6f;
+    const bool alphaLock = !erase && paintAlphaLock_;
+
+    if (phase == 0) {
+        pendingPatch_.clear();
+        strokeActive_ = true;
+        strokePointer_ = pointerId;
+        strokeType_ = pointerType;
+        strokeTool_ = tool;
+        strokeLayer_ = previewLayer_;
+        strokeWidth_ = previewWidth_;
+        strokeHeight_ = previewHeight_;
+        if (!captureStrokeBefore(error)) {
+            strokeActive_ = false;
+            return false;
+        }
+    }
+
+    const float effectivePressure = vt::desktopstroke::effectiveStrokePressure(pointerType, pressure);
+    const float opacity = tool == 2 && pointerType == 0
+                              ? vt::desktopstroke::markerOpacity(effectivePressure, tiltX, tiltY)
+                              : effectivePressure;
+    const vt::desktopstroke::Sample sample{x, y, opacity};
+
+    // Маркер-резец — «долото»: горизонтальная полуось radius, вертикальная 0.35*radius.
+    const float dabVerticalScale = tool == 2 ? 0.35f : 1.0f;
+    auto paintDab = [&](float cx, float cy, float r, float a) {
+        const bool painted = renderer_->paintDabShaped(strokeLayer_, cx, cy, r, dabVerticalScale, hardness, paintR_,
+                                                       paintG_, paintB_, std::clamp(a * paintOpacity_, 0.0f, 1.0f),
+                                                       erase, alphaLock, error);
+        if (painted) copyShaderReady_ = true;
+        return painted;
+    };
+
+    if (phase == 0 || phase == 1 || phase == 2) {
+        if (phase == 0) {
+            previousStrokeSample_ = sample;
+            if (!paintDab(x, y, radius, opacity)) {
+                strokeActive_ = false;
+                return false;
+            }
+        } else {
+            std::vector<float> dabs;
+            if (!vt::desktopstroke::segment(previousStrokeSample_, sample, radius, strokeWidth_, strokeHeight_,
+                                            dabs)) {
+                error = "Stroke segment exceeds bounded sampling policy";
+                return false;
+            }
+            previousStrokeSample_ = sample;
+            for (size_t i = 0; i + vt::desktopstroke::kStride <= dabs.size(); i += vt::desktopstroke::kStride) {
+                if (!paintDab(dabs[i], dabs[i + 1], dabs[i + 2], dabs[i + 3])) {
+                    strokeActive_ = false;
+                    return false;
+                }
+            }
+        }
+    }
+
+    if (phase == 2 || phase == 3) {
+        if (phase == 3 && !strokeBefore_.empty()) {
+            // Отмена штриха: возвращаем слой к состоянию до нажатия.
+            if (!renderer_->uploadLayer(strokeLayer_, strokeWidth_, strokeHeight_, strokeBefore_.data(),
+                                        static_cast<size_t>(strokeWidth_) * 4, error)) {
+                strokeActive_ = false;
+                return false;
+            }
+        }
+        const bool committed = commitStrokePatch(phase, error);
+        strokeActive_ = false;
+        strokePointer_ = strokeType_ = strokeTool_ = -1;
+        strokeLayer_ = -1;
+        strokeBefore_.clear();
+        if (!committed) return false;
+    }
+    return true;
+}
+
+bool DesktopRenderHost::commitStrokePatch(int phase, std::string& error) {
+    if (phase != 2 || strokeLayer_ < 0) return true;   // отмена штриха: истории не нужен патч
+    const auto rect = renderer_->dirty().layerRect(strokeLayer_);
+    if (rect.empty()) return true;
+    const int w = rect.width(), h = rect.height();
+    const uint64_t payload = uint64_t(w) * uint64_t(h) * 8;
+    if (payload + 16 > uint64_t(kMaxPatchBytes) || strokeBefore_.empty()) {
+        // Патч не влезает в бюджет истории: штрих откатываем целиком, как и раньше.
+        if (!strokeBefore_.empty()) {
+            std::string rollbackError;
+            if (!renderer_->uploadLayer(strokeLayer_, strokeWidth_, strokeHeight_, strokeBefore_.data(),
+                                        static_cast<size_t>(strokeWidth_) * 4, rollbackError)) {
+                error = rollbackError.empty() ? "Oversize stroke rollback failed" : rollbackError;
+                return false;
+            }
+        }
+        pendingPatch_.clear();
+        return true;
+    }
+
+    std::vector<uint8_t> after;
+    int aw = 0, ah = 0;
+    if (!renderer_->readLayer(strokeLayer_, after, aw, ah, error)) return false;
+    if (aw != strokeWidth_ || ah != strokeHeight_) return true;
+
+    const size_t rowBytes = static_cast<size_t>(w) * 4;
+    pendingPatch_.assign(static_cast<size_t>(16) + rowBytes * static_cast<size_t>(h) * 2, 0);
+    writeLittleEndianInt(pendingPatch_.data(), rect.x0);
+    writeLittleEndianInt(pendingPatch_.data() + 4, rect.y0);
+    writeLittleEndianInt(pendingPatch_.data() + 8, w);
+    writeLittleEndianInt(pendingPatch_.data() + 12, h);
+
+    uint8_t* beforeOut = pendingPatch_.data() + 16;
+    uint8_t* afterOut = beforeOut + rowBytes * static_cast<size_t>(h);
+    for (int y = 0; y < h; ++y) {
+        const size_t srcRow = (static_cast<size_t>(rect.y0 + y) * static_cast<size_t>(strokeWidth_) +
+                               static_cast<size_t>(rect.x0)) * 4;
+        std::memcpy(beforeOut + static_cast<size_t>(y) * rowBytes, strokeBefore_.data() + srcRow, rowBytes);
+        std::memcpy(afterOut + static_cast<size_t>(y) * rowBytes, after.data() + srcRow, rowBytes);
+    }
+    return true;
+}
+
+std::vector<uint8_t> DesktopRenderHost::takeStrokePatch() {
+    if (!onOwnerThread() || contextLost_ || strokeActive_) return {};
+    std::vector<uint8_t> result;
+    result.swap(pendingPatch_);
+    return result;
+}
+
+bool DesktopRenderHost::blitRect(int layerId, int x, int y, int w, int h, const unsigned char* rgba,
+                                 std::string& error) {
+    std::vector<uint8_t> pixels;
+    int width = 0, height = 0;
+    if (!renderer_->readLayer(layerId, pixels, width, height, error)) return false;
+    // int64: x/y приходят из JVM и могут быть Integer.MAX_VALUE, где int переполняется.
+    const int64_t right = int64_t(x) + int64_t(w);
+    const int64_t bottom = int64_t(y) + int64_t(h);
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || right > int64_t(width) || bottom > int64_t(height)) {
+        error = "Invalid stroke patch";
+        return false;
+    }
+    for (int row = 0; row < h; ++row) {
+        std::memcpy(pixels.data() + (static_cast<size_t>(y + row) * static_cast<size_t>(width) +
+                                     static_cast<size_t>(x)) * 4,
+                    rgba + static_cast<size_t>(row) * static_cast<size_t>(w) * 4,
+                    static_cast<size_t>(w) * 4);
+    }
+    return renderer_->uploadLayer(layerId, width, height, pixels.data(), static_cast<size_t>(width) * 4, error);
+}
+
+bool DesktopRenderHost::restoreStrokePatch(int64_t generation, int x, int y, int w, int h, const unsigned char* rgba,
+                                           size_t size, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!hasPreviewLayer_) {
+        error = "Stale texture generation or active stroke";
+        return false;
+    }
+    return restoreLayerStrokePatch(previewLayer_, generation, x, y, w, h, rgba, size, error);
+}
+
+bool DesktopRenderHost::restoreLayerStrokePatch(int layerId, int64_t generation, int x, int y, int w, int h,
+                                                const unsigned char* rgba, size_t size, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    const auto genIt = layerGenerations_.find(layerId);
+    if (strokeActive_ || generation == 0 || genIt == layerGenerations_.end() || genIt->second != generation) {
+        error = "Stale texture generation or active stroke";
+        return false;
+    }
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || !rgba || (size % 4 != 0 || uint64_t(w) * uint64_t(h) != size / 4) ||
+        size > 8u * 1024u * 1024u) {
+        error = "Invalid stroke patch";
+        return false;
+    }
+    if (!blitRect(layerId, x, y, w, h, rgba, error)) {
+        const int64_t invalidated = freshGeneration();
+        genIt->second = invalidated;
+        if (hasPreviewLayer_ && previewLayer_ == layerId) generation_ = invalidated;
+        pendingPatch_.clear();
+        error = "Stroke restore failed; history invalidated";
+        return false;
+    }
+    return true;
+}
+
+const unsigned char* DesktopRenderHost::frameData() const {
+    const std::vector<uint8_t>& frame = frameBuffers_[frontBuffer_];
+    return frame.empty() ? nullptr : frame.data();
+}
+
+size_t DesktopRenderHost::frameBytes() const { return frameBuffers_[frontBuffer_].size(); }

@@ -32,6 +32,6 @@ internal data class PenEvent(
         require(tiltX.isFinite() && tiltY.isFinite() && tiltX in -90f..90f && tiltY in -90f..90f)
         require(radius.isFinite() && radius > 0f && radius <= 2048f)
     }
-    /** Must be dispatched serially on the owning GL thread; native validates again. */
+    /** Must be dispatched serially on the owning render thread; native validates again. */
     fun send(host: Long) = NativeSmoke.penEvent(host, phase.wire, pointerId, kind.wire, tool.wire, x, y, pressure, tiltX, tiltY, radius)
 }

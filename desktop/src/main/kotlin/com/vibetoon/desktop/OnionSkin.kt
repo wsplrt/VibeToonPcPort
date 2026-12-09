@@ -5,7 +5,7 @@ import kotlin.math.roundToInt
 
 /**
  * Onion-skin compositing helpers. The previous/next frame is rendered by the working session on the
- * GL worker, tinted here and alpha-blended over the live frame by RendererPreview.paintPreview.
+ * render worker, tinted here and alpha-blended over the live frame by RendererPreview.paintPreview.
  * No layer data is modified: onion references are display-only.
  */
 internal const val ONION_PREV_TINT = 0xE0563C // warm red for the previous frame

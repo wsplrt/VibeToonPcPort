@@ -60,7 +60,7 @@ internal fun exportCli(
         }
     } catch (e: Exception) { exportErrorLines(e).forEach(err::println); 2 }
     catch (e: LinkageError) {
-        err.println("Export native library unavailable: ${diagnosticText(e.message)}. On Windows, run the packaged Check-Runtime.ps1; missing ANGLE, zlib, JAWT or other dependencies can also cause this error.")
+        err.println("Export native library unavailable: ${diagnosticText(e.message)}. On Windows, run the packaged Check-Runtime.ps1; missing Direct3D 11 (d3d11/dxgi/d3dcompiler), JAWT or other dependencies can also cause this error.")
         relatedErrorLines(e, "Export accompanying error").forEach(err::println)
         2
     }

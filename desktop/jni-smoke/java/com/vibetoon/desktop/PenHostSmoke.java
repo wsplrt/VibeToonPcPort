@@ -14,7 +14,7 @@ public final class PenHostSmoke {
     static void rejected(Runnable r) {
         try { r.run(); throw new AssertionError("Expected rejection"); } catch (IllegalStateException expected) { }
     }
-    // Synthetic JNI pen sample: compare real GL layer alpha, not an opaque screen pixel.
+    // Synthetic JNI pen sample: compare real layer alpha in the render target, not a screen pixel.
     static long brushAlpha(NativeSmoke b, long h, float pressure) {
         ByteBuffer clear = ByteBuffer.allocateDirect(64 * 64 * 4);
         b.showLayer(h, 3, 64, 64, clear, 256);
@@ -239,14 +239,14 @@ public final class PenHostSmoke {
             rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, Float.POSITIVE_INFINITY, 0, 0, 9));
             rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, -.1f, 0, 0, 9));
             rejected(() -> b.penEvent(h, 0, 42, 0, 0, 32, 32, 1, Float.NaN, 0, 9));
-            System.out.println("Synthetic JNI pressure affects GL brush alpha; zero/light/firm=" + zero + "/" + light + "/" + firm);
+            System.out.println("Synthetic JNI pressure affects brush alpha; zero/light/firm=" + zero + "/" + light + "/" + firm);
             long eraseZero = eraserAlpha(b, h, 0f), eraseLight = eraserAlpha(b, h, .25f), eraseFirm = eraserAlpha(b, h, 1f);
             check(eraseZero > eraseLight && eraseLight > eraseFirm,
                 "pressure did not change eraser alpha: " + eraseZero + ", " + eraseLight + ", " + eraseFirm);
-            System.out.println("Synthetic JNI pressure affects GL eraser alpha; zero/light/firm=" + eraseZero + "/" + eraseLight + "/" + eraseFirm);
-            System.out.println("Synthetic pen brush/eraser/cancel, shader backup, drawFrame pixels, GL errors, validation, isolation and owner thread OK");
+            System.out.println("Synthetic JNI pressure affects eraser alpha; zero/light/firm=" + eraseZero + "/" + eraseLight + "/" + eraseFirm);
+            System.out.println("Synthetic pen brush/eraser/cancel, shader backup, drawFrame pixels, native errors, validation, isolation and owner thread OK");
         } finally { b.closeHost(h); }
-        // Explicit destroy + new EGL context/renderer, not recovery of an unexpectedly lost context.
+        // Explicit destroy + new D3D11 device/host, not recovery of an unexpectedly lost device.
         long fresh = b.createHost(128, 128);
         try {
             check(!b.copyShaderVerified(fresh), "copy shader compiled in initGL");
@@ -259,7 +259,7 @@ public final class PenHostSmoke {
             check(!Arrays.equals(blank, b.renderHost(fresh)), "stroke failed in new context");
             System.out.println("Checked replacement busy/after end and destroyed/recreated host stroke OK; loss recovery not tested");
         } finally { b.closeHost(fresh); }
-        // Simulate the production loss signal while a stroke is active; another host shares EGLDisplay.
+        // Simulate the production loss signal while a stroke is active; a peer host must survive it.
         long lost = b.createHost(128, 128), peer = b.createHost(128, 128);
         try {
             ByteBuffer clear = ByteBuffer.allocateDirect(64 * 64 * 4);
@@ -268,9 +268,9 @@ public final class PenHostSmoke {
             event(b, lost, 0, 22, 0, 32, 32, 1);
             b.injectContextLossForSmoke(lost);
             try { b.renderHost(lost); throw new AssertionError("lost context was accepted"); }
-            catch (IllegalStateException e) { check(e.getMessage().startsWith("EGL_CONTEXT_LOST:"), "loss was not classified"); }
+            catch (IllegalStateException e) { check(e.getMessage().startsWith("D3D11_DEVICE_LOST:"), "loss was not classified"); }
             try { event(b, lost, 1, 22, 0, 32, 32, 1); throw new AssertionError("lost stroke was accepted"); }
-            catch (IllegalStateException e) { check(e.getMessage().startsWith("EGL_CONTEXT_LOST:"), "lost stroke was not classified"); }
+            catch (IllegalStateException e) { check(e.getMessage().startsWith("D3D11_DEVICE_LOST:"), "lost stroke was not classified"); }
             b.closeHost(lost); lost = 0;
             check(Arrays.equals(peerBefore, b.renderHost(peer)), "closing lost host broke peer display");
             lost = b.createHost(128, 128);

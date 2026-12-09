@@ -1,0 +1,155 @@
+#include "render/core/ComposeCore.h"
+#include "render/core/PendingUploads.h"
+
+#include <cassert>
+#include <cmath>
+
+namespace {
+bool near(float a, float b, float eps = 1e-4f) { return std::fabs(a - b) <= eps; }
+}
+
+int main() {
+    using namespace vt::core;
+
+    // Коды студии -> режимы -> индексы HLSL.
+    assert(blendFromStudioCode(0) == Blend::Normal);
+    assert(blendFromStudioCode(1) == Blend::Multiply);
+    assert(blendFromStudioCode(2) == Blend::Screen);
+    assert(blendFromStudioCode(3) == Blend::Overlay);
+    assert(blendFromStudioCode(4) == Blend::Pass);
+    assert(blendFromStudioCode(5) == Blend::SoftLight);
+    assert(blendFromStudioCode(6) == Blend::Add);
+    assert(blendFromStudioCode(7) == Blend::Darken);
+    assert(blendFromStudioCode(8) == Blend::Lighten);
+    assert(blendFromStudioCode(9) == Blend::ColorDodge);
+    assert(blendFromStudioCode(10) == Blend::ColorBurn);
+    assert(blendFromStudioCode(-5) == Blend::Normal);
+    assert(blendFromStudioCode(99) == Blend::Normal);
+
+    // Pass через группу не меняет вид: тот же индекс, что Normal.
+    assert(blendShaderIndex(Blend::Normal) == blendShaderIndex(Blend::Pass));
+    assert(blendShaderIndex(Blend::Multiply) == 1);
+    assert(blendShaderIndex(Blend::ColorBurn) == 9);
+    assert(std::string(blendName(Blend::SoftLight)) == "SoftLight");
+
+    // Прямоугольники.
+    Rect a{0, 0, 10, 10};
+    Rect b{5, 5, 20, 15};
+    assert(unite(a, b).x1 == 20 && unite(a, b).y1 == 15);
+    assert(intersect(a, b).x0 == 5 && intersect(a, b).y1 == 10);
+    assert(intersect(a, Rect{50, 50, 60, 60}).empty());
+    assert(unite(Rect{}, b).x1 == 20);
+    assert(clipToCanvas(Rect{-10, -10, 100, 100}, 64, 32).x1 == 64);
+    assert(clipToCanvas(Rect{-10, -10, 100, 100}, 64, 32).y1 == 32);
+    assert(clipToCanvas(Rect{70, 40, 90, 60}, 64, 32).empty());
+    assert(fullCanvas(1024, 768).x1 == 1024 && fullCanvas(1024, 768).y1 == 768);
+    assert(fullCanvas(0, 0).empty());
+
+    // Оттиск кисти: прямоугольник шире радиуса на пиксель запаса.
+    const Rect dab = dabBounds(100.5f, 200.5f, 10.0f);
+    assert(dab.x0 == 90 && dab.y0 == 190);
+    assert(dab.x1 == 112 && dab.y1 == 212);
+    assert(dabBounds(0.0f, 0.0f, 0.0f).empty() == false);
+
+    // Грязные зоны: объединение, снятие флага, поколение.
+    DirtyTracker tracker;
+    assert(tracker.frameDirty());
+    tracker.clear();
+    assert(!tracker.frameDirty());
+    assert(!tracker.layerDirty(7));
+    tracker.markLayer(7, Rect{0, 0, 10, 10});
+    tracker.markLayer(7, Rect{20, 20, 30, 30});
+    assert(tracker.frameDirty());
+    assert(tracker.layerDirty(7));
+    assert(tracker.layerRect(7).x0 == 0 && tracker.layerRect(7).x1 == 30);
+    const Rect taken = tracker.takeLayer(7);
+    assert(taken.x1 == 30);
+    assert(!tracker.layerDirty(7));
+    assert(tracker.takeLayer(7).empty());
+    const uint64_t before = tracker.epoch();
+    tracker.markFrame();
+    assert(tracker.epoch() > before);
+    tracker.clearFrame();
+    assert(!tracker.frameDirty());
+
+    // Пустая зона не помечает слой: экономия на кадрах без изменений.
+    DirtyTracker untouched;
+    untouched.markLayer(3, Rect{});
+    assert(!untouched.layerDirty(3));
+
+    // Калька.
+    OnionParams onion;
+    assert(planOnion(onion, 2, 10).previousFrame == -1);   // по умолчанию калька выключена
+    onion.enabled = true;
+    onion.opacity = 0.5f;
+    const OnionPlan plan = planOnion(onion, 3, 10);
+    assert(plan.previousFrame == 2 && plan.nextFrame == 4);
+    assert(near(plan.previousAlpha, 0.3f) && near(plan.nextAlpha, 0.3f));
+    assert(planOnion(onion, 0, 10).previousFrame == -1);
+    assert(planOnion(onion, 9, 10).nextFrame == -1);
+    assert(planOnion(onion, 0, 0).previousFrame == -1);
+
+    // Камера: вписывание, отображение и зум к курсору.
+    const CameraState fit = fitCanvas(1024, 768, 1024, 768, 0.05f);
+    assert(fit.zoom > 0.5f && fit.zoom < 1.0f);
+    const CanvasRect rect = canvasOnScreen(fit, 1024, 768, 1024, 768);
+    // Вписывание занимает 95% вьюпорта, поэтому место холста уже на 5% меньше.
+    assert(near(rect.width, 1024.0f * 0.95f * fit.zoom, 0.01f));
+    assert(near(rect.x + rect.width * 0.5f, 512.0f));
+
+    float cx = 0.0f, cy = 0.0f;
+    assert(screenToCanvas(fit, 1024, 768, 1024, 768, rect.x + 1.0f, rect.y + 1.0f, &cx, &cy));
+    assert(cx > 0.0f && cx < 5.0f && cy > 0.0f && cy < 5.0f);
+    assert(!screenToCanvas(fit, 1024, 768, 1024, 768, rect.x - 5.0f, rect.y - 5.0f, &cx, &cy));
+
+    CameraState camera;
+    camera.zoom = 1.0f;
+    const CameraState zoomed = zoomAtCursor(camera, 1.0f, 300.0f, 200.0f, 800, 600);
+    assert(zoomed.zoom > camera.zoom);
+    // Точка под курсором не должна уезжать: сравниваем холстовые координаты до и после зума.
+    float beforeX = 0.0f, beforeY = 0.0f, afterX = 0.0f, afterY = 0.0f;
+    assert(screenToCanvas(camera, 800, 600, 800, 600, 300.0f, 200.0f, &beforeX, &beforeY));
+    assert(screenToCanvas(zoomed, 800, 600, 800, 600, 300.0f, 200.0f, &afterX, &afterY));
+    assert(near(beforeX, afterX, 0.05f) && near(beforeY, afterY, 0.05f));
+    // Ограничение зума.
+    assert(zoomAtCursor(camera, 100.0f, 0.0f, 0.0f, 800, 600).zoom <= 16.0f);
+    assert(zoomAtCursor(camera, -100.0f, 0.0f, 0.0f, 800, 600).zoom >= 0.05f);
+
+    // OKLab/OKLCh: белый -> L=1, чёрный -> L=0, круговой пересчёт сохраняет цвет.
+    const OkLab white = linearSrgbToOklab(1.0f, 1.0f, 1.0f);
+    assert(near(white.l, 1.0f, 1e-3f));
+    assert(near(white.a, 0.0f, 1e-3f) && near(white.b, 0.0f, 1e-3f));
+    const OkLab black = linearSrgbToOklab(0.0f, 0.0f, 0.0f);
+    assert(near(black.l, 0.0f, 1e-5f));
+    const OkLab red = linearSrgbToOklab(1.0f, 0.0f, 0.0f);
+    const OkLCh lch = oklabToOklch(red);
+    assert(lch.l > 0.5f && lch.c > 0.1f && lch.h >= 0.0f);
+    const OkLab back = oklchToOklab(lch);
+    assert(near(back.l, red.l) && near(back.a, red.a) && near(back.b, red.b));
+
+    // Очередь отложенных загрузок: тикеты, «съедание» хостом, бюджет.
+    vt::pending::clear();
+    assert(vt::pending::totalBytes() == 0);
+    std::vector<uint8_t> rgba(4 * 4 * 4, 200);
+    const uint64_t ticket1 = vt::pending::upload(5, rgba.data(), 4, 4, 16);
+    assert(ticket1 > 0);
+    assert(vt::pending::hasPending(5));
+    assert(vt::pending::ticket(5) == ticket1);
+    assert(!vt::pending::hasPending(6));
+    assert(vt::pending::totalBytes() == rgba.size());
+    // Устаревший тикет не перезаписывает слой, актуальный — да.
+    assert(!vt::pending::uploadIfCurrent(5, rgba.data(), 4, 4, 16, ticket1 + 1));
+    assert(vt::pending::uploadIfCurrent(5, rgba.data(), 4, 4, 16, ticket1));
+    assert(vt::pending::ticket(5) > ticket1);
+    vt::pending::PendingImage queued;
+    assert(vt::pending::take(5, queued));
+    assert(queued.width == 4 && queued.height == 4 && queued.stride == 16);
+    assert(queued.pixels.size() == rgba.size() && queued.pixels[0] == 200);
+    assert(!vt::pending::hasPending(5));
+    assert(!vt::pending::take(5, queued));
+    assert(vt::pending::totalBytes() == 0);
+    // Некорректный шаг строки отвергается без исключений.
+    assert(vt::pending::upload(7, rgba.data(), 4, 4, 8) == 0);
+    vt::pending::clear();
+    return 0;
+}

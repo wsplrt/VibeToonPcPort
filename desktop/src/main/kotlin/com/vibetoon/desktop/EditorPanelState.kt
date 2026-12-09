@@ -26,7 +26,7 @@ internal fun adjacentPreviewableIndex(layers: List<LayerInfo>, selectedIndex: In
 internal fun matchesPhysicalLayerSnapshot(expected: List<LayerInfo>, count: Int, read: (Int) -> LayerInfo): Boolean =
     count == expected.size && (0 until count).all { read(it) == expected[it] }
 
-/** Immutable copy passed from the GL worker to the EDT / Compose. No PSD handle or persistence. */
+/** Immutable copy passed from the render worker to the EDT / Compose. No PSD handle or persistence. */
 internal data class LayerPanelState(
     val layers: List<LayerInfo> = emptyList(),
     val selectedIndex: Int? = null,
