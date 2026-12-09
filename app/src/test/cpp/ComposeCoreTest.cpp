@@ -163,6 +163,24 @@ int main() {
     partial.clear();
     assert(partial.frameFull() && partial.frameRegion().empty());
 
+    // «Менялся с прошлого кадра»: флаг слоя (layerDirty) переживает рендер ради Undo-патча,
+    // а отметка для пересборки кадра снимается clearFrame().
+    DirtyTracker since;
+    since.clearFrame();
+    assert(!since.layerDirtySinceFrame(9));
+    since.markLayer(9, Rect{4, 4, 12, 12});
+    assert(since.layerDirtySinceFrame(9) && since.layerDirty(9));
+    since.clearFrame();                 // кадр собран
+    assert(since.layerDirty(9));        // прямоугольник для патча остался
+    assert(!since.layerDirtySinceFrame(9));   // пересобирать кадр заново не нужно
+    since.markLayer(9, Rect{20, 20, 24, 24});
+    assert(since.layerDirtySinceFrame(9));
+    since.takeLayer(9);                       // Undo-патч забрал прямоугольник
+    assert(!since.layerDirty(9));
+    assert(since.layerDirtySinceFrame(9));    // но кадр ещё не пересобран
+    since.clearFrame();
+    assert(!since.layerDirtySinceFrame(9));
+
     // Пустая зона не помечает слой: экономия на кадрах без изменений.
     DirtyTracker untouched;
     untouched.markLayer(3, Rect{});

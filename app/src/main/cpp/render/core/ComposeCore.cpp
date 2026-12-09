@@ -132,10 +132,17 @@ void DirtyTracker::markFrame() {
 
 void DirtyTracker::clear() {
     layers_.clear();
+    layerEpoch_.clear();
     frameDirty_ = false;
     frameFull_ = true;
     frameRegion_ = Rect{};
     ++epoch_;
+    frameEpoch_ = epoch_;
+}
+
+bool DirtyTracker::layerDirtySinceFrame(int layerId) const {
+    auto it = layerEpoch_.find(layerId);
+    return it != layerEpoch_.end() && it->second > frameEpoch_;
 }
 
 bool DirtyTracker::layerDirty(int layerId) const { return layers_.find(layerId) != layers_.end(); }

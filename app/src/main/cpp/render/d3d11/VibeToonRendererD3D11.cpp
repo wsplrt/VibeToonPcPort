@@ -1616,7 +1616,7 @@ vt::core::Rect RendererD3D11::sceneDirtyRegion() {
     vt::core::Rect region{};
     for (const SceneItem& item : scene_) {
         if (item.op != vt::core::SceneOp::Layer) continue;
-        if (!dirty_.layerDirty(item.layerId)) continue;
+        if (!dirty_.layerDirtySinceFrame(item.layerId)) continue;
         LayerRes* layer = nullptr;
         if (!layerFor(item.layerId, &layer) || layer == nullptr) continue;
         const vt::core::Rect local = dirty_.layerRect(item.layerId);

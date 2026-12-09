@@ -71,10 +71,15 @@ public:
     // холсте знает только рендерер). Область холста для пересборки считает
     // RendererD3D11::sceneDirtyRegion() — см. markLayer.
     Rect frameRegion() const { return frameRegion_; }
+    // Слой менялся ПОСЛЕ последнего собранного кадра. Флаг слоя (layerDirty) живёт до
+    // takeLayer — он нужен Undo-патчу штриха, поэтому для пересборки кадра используется
+    // отдельная отметка времени, снимаемая clearFrame().
+    bool layerDirtySinceFrame(int layerId) const;
     void clearFrame() {
         frameDirty_ = false;
         frameFull_ = false;
         frameRegion_ = Rect{};
+        frameEpoch_ = epoch_;
     }
 
     // Поколение содержимого: растёт при любом изменении, используется как
@@ -88,6 +93,7 @@ private:
     bool frameFull_ = true;
     Rect frameRegion_{};
     uint64_t epoch_ = 1;
+    uint64_t frameEpoch_ = 0;   // поколение последнего собранного кадра
 };
 
 // ------------------------------------------------------------------ группы
