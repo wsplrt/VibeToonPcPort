@@ -1036,7 +1036,7 @@ bool RendererD3D11::ensureGroupSurface(size_t depth, int width, int height, std:
 }
 
 bool RendererD3D11::drawComposite(const Accumulator& acc, const CompositeDraw& draw, std::string& error) {
-    if (draw.texture == nullptr || acc.target == nullptr || acc.base == nullptr) return true;
+    if (draw.texture == nullptr || acc.target() == nullptr || acc.base() == nullptr) return true;
     if (acc.rect.empty()) return true;
 
     // Проход ограничен прямоугольником элемента и bbox аккумулятора: на холсте это
@@ -1058,7 +1058,7 @@ bool RendererD3D11::drawComposite(const Accumulator& acc, const CompositeDraw& d
     pass.MaxDepth = 1.0f;
     context_->RSSetViewports(1, &pass);
 
-    ID3D11RenderTargetView* rtvs[1] = {acc.target};
+    ID3D11RenderTargetView* rtvs[1] = {acc.target()};
     context_->OMSetRenderTargets(1, rtvs, nullptr);
     context_->OMSetBlendState(opaqueBlend_.Get(), nullptr, 0xFFFFFFFF);
 
@@ -1098,7 +1098,7 @@ bool RendererD3D11::drawComposite(const Accumulator& acc, const CompositeDraw& d
     std::memcpy(mapped.pData, &cb, sizeof(cb));
     context_->Unmap(compositeCb_.Get(), 0);
 
-    ID3D11ShaderResourceView* srvs[4] = {acc.base, draw.texture,
+    ID3D11ShaderResourceView* srvs[4] = {acc.base(), draw.texture,
                                         cb.maskInfo[0] > 0.5f ? draw.layerMask : nullptr, draw.clip};
     context_->PSSetShaderResources(0, 4, srvs);
     ID3D11Buffer* cbs[1] = {compositeCb_.Get()};
@@ -1171,7 +1171,7 @@ bool RendererD3D11::compositeRange(size_t& index, Accumulator& acc, size_t depth
                 }
             }
             if (!drawLayer(acc, *layer, item, clip != nullptr ? clip->srv.Get() : nullptr, clipItem, error)) return false;
-            std::swap(acc.target, acc.base);   // накопленное — в только что записанном буфере
+            acc.flip();   // накопленное — в только что записанном буфере
             ++stats_.compositedLayers;
             ++index;
             continue;
@@ -1209,16 +1209,19 @@ bool RendererD3D11::compositeRange(size_t& index, Accumulator& acc, size_t depth
         groupBytesInUse_ += bytes;
         ++stats_.groupBuffers;
         Accumulator inner;
-        inner.target = surface.rtv[0].Get();
-        inner.base = surface.srv[1].Get();
+        inner.rtv[0] = surface.rtv[0].Get();
+        inner.srv[0] = surface.srv[0].Get();
+        inner.rtv[1] = surface.rtv[1].Get();
+        inner.srv[1] = surface.srv[1].Get();
         inner.rect = bounds.rect;
+        inner.second = true;   // оба буфера очищены: база — srv[1]
         const bool drawn = compositeRange(index, inner, depth + 1, masks, error);
         groupBytesInUse_ -= bytes;
         if (!drawn) return false;
         if (index < count) ++index;   // EndGroup
 
-        // Результат группы — текстура, в которую писали последней.
-        ID3D11ShaderResourceView* result = inner.base;
+        // Результат группы — буфер, в котором лежит накопленное.
+        ID3D11ShaderResourceView* result = inner.base();
 
         if (!vt::core::maskpolicy::composites(item.flags)) {
             // Группа-маска: на родителя не накладывается, ждёт группу под маской.
@@ -1256,7 +1259,7 @@ bool RendererD3D11::compositeRange(size_t& index, Accumulator& acc, size_t depth
             draw.clipInvert = vt::core::maskpolicy::inverted(item.flags);
         }
         if (!drawComposite(acc, draw, error)) return false;
-        std::swap(acc.target, acc.base);
+        acc.flip();
         ++stats_.compositedLayers;
         if (consumesMask) masks.pop_back();   // маска израсходована
     }
@@ -1363,9 +1366,12 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
 
     // Накопитель холста: пишем в A, читаем из B (там калька или пусто).
     Accumulator acc;
-    acc.target = canvasARtv_.Get();
-    acc.base = canvasBSrv_.Get();
+    acc.rtv[0] = canvasARtv_.Get();
+    acc.srv[0] = canvasASrv_.Get();
+    acc.rtv[1] = canvasBRtv_.Get();
+    acc.srv[1] = canvasBSrv_.Get();
     acc.rect = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
+    acc.second = true;
 
     std::vector<PendingMask> masks;
     size_t sceneIndex = 0;
@@ -1415,7 +1421,7 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     context_->Unmap(presentCb_.Get(), 0);
 
     // Финальный проход читает последний записанный аккумулятор (после пинг-понга — base).
-    ID3D11ShaderResourceView* canvasSrv[1] = {acc.base != nullptr ? acc.base : canvasASrv_.Get()};
+    ID3D11ShaderResourceView* canvasSrv[1] = {acc.base() != nullptr ? acc.base() : canvasASrv_.Get()};
     context_->PSSetShaderResources(0, 1, canvasSrv);
     cbs[0] = presentCb_.Get();
     context_->PSSetConstantBuffers(0, 1, cbs);

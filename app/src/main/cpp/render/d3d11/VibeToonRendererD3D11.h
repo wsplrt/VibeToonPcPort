@@ -174,12 +174,18 @@ private:
 
     bool layerFor(int layerId, LayerRes** out);
 
-    // Текущий аккумулятор композиции: куда рисуем и откуда читаем накопленное.
-    // rect — место текстуры base на холсте (холст или bbox группы).
+    // Аккумулятор композиции: пара буферов и слот, в котором лежит накопленное.
+    // Пишем всегда в свободный слот, читаем из занятого — RTV и SRV не совпадают.
+    // rect — место буферов на холсте (весь холст или bbox группы).
     struct Accumulator {
-        ID3D11RenderTargetView* target = nullptr;
-        ID3D11ShaderResourceView* base = nullptr;
+        ID3D11RenderTargetView* rtv[2] = {nullptr, nullptr};
+        ID3D11ShaderResourceView* srv[2] = {nullptr, nullptr};
         vt::core::Rect rect;
+        bool second = true;   // накопленное — в слоте srv[second]
+
+        ID3D11RenderTargetView* target() const { return rtv[second ? 0 : 1]; }
+        ID3D11ShaderResourceView* base() const { return srv[second ? 1 : 0]; }
+        void flip() { second = !second; }
     };
 
     // Пара текстур одного уровня группы (bbox): пинг-понг внутри группы.
