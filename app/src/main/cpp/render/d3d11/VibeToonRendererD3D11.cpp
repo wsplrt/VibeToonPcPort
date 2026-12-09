@@ -1619,7 +1619,9 @@ vt::core::Rect RendererD3D11::sceneDirtyRegion() {
         if (!dirty_.layerDirtySinceFrame(item.layerId)) continue;
         LayerRes* layer = nullptr;
         if (!layerFor(item.layerId, &layer) || layer == nullptr) continue;
-        const vt::core::Rect local = dirty_.layerRect(item.layerId);
+        // Только правки текущего кадра: layerRect() помнит и прошлые кадры (upload слоя целиком),
+        // из-за чего область раздувалась до всего холста.
+        const vt::core::Rect local = dirty_.layerRectSinceFrame(item.layerId);
         if (local.empty()) continue;
         // Слой растягивается на элемент сцены: масштаб считается от размера текстуры.
         const float sx = item.width > 0.0f && layer->width > 0

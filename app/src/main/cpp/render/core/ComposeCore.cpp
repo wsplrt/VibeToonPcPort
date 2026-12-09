@@ -115,6 +115,14 @@ void DirtyTracker::markLayer(int layerId, const Rect& dirty) {
     if (dirty.empty()) return;
     auto it = layers_.find(layerId);
     layers_[layerId] = (it == layers_.end()) ? dirty : unite(it->second, dirty);
+    auto ep = layerEpoch_.find(layerId);
+    const bool freshInFrame = ep == layerEpoch_.end() || ep->second <= frameEpoch_;
+    auto sf = layerSinceFrame_.find(layerId);
+    if (freshInFrame || sf == layerSinceFrame_.end()) {
+        layerSinceFrame_[layerId] = dirty;   // первая правка слоя в этом кадре
+    } else {
+        sf->second = unite(sf->second, dirty);
+    }
     layerEpoch_[layerId] = ++epoch_;
     frameRegion_ = frameDirty_ && !frameFull_ ? unite(frameRegion_, dirty) : dirty;
     frameDirty_ = true;
@@ -133,6 +141,7 @@ void DirtyTracker::markFrame() {
 void DirtyTracker::clear() {
     layers_.clear();
     layerEpoch_.clear();
+    layerSinceFrame_.clear();
     frameDirty_ = false;
     frameFull_ = true;
     frameRegion_ = Rect{};
@@ -143,6 +152,12 @@ void DirtyTracker::clear() {
 bool DirtyTracker::layerDirtySinceFrame(int layerId) const {
     auto it = layerEpoch_.find(layerId);
     return it != layerEpoch_.end() && it->second > frameEpoch_;
+}
+
+Rect DirtyTracker::layerRectSinceFrame(int layerId) const {
+    if (!layerDirtySinceFrame(layerId)) return Rect{};
+    auto it = layerSinceFrame_.find(layerId);
+    return it == layerSinceFrame_.end() ? Rect{} : it->second;
 }
 
 bool DirtyTracker::layerDirty(int layerId) const { return layers_.find(layerId) != layers_.end(); }

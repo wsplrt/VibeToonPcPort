@@ -175,6 +175,19 @@ int main() {
     assert(!since.layerDirtySinceFrame(9));   // пересобирать кадр заново не нужно
     since.markLayer(9, Rect{20, 20, 24, 24});
     assert(since.layerDirtySinceFrame(9));
+    // Прямоугольник кадра не тащит историю: после полного upload и мазка — только мазок.
+    const Rect sinceRect = since.layerRectSinceFrame(9);
+    assert(sinceRect.x0 == 20 && sinceRect.y0 == 20 && sinceRect.x1 == 24 && sinceRect.y1 == 24);
+    assert(since.layerRect(9).x0 == 4);          // история для патча не потеряна
+    assert(since.layerRectSinceFrame(10).empty());
+    since.markLayer(9, Rect{0, 0, 8, 8});        // вторая правка в том же кадре объединяется
+    const Rect mergedSince = since.layerRectSinceFrame(9);
+    assert(mergedSince.x0 == 0 && mergedSince.y0 == 0 && mergedSince.x1 == 24 && mergedSince.y1 == 24);
+    since.clearFrame();                          // кадр собран — прямоугольник кадра пуст
+    assert(since.layerRectSinceFrame(9).empty());
+    since.markLayer(9, Rect{30, 30, 33, 33});    // новый кадр начинает накопление заново
+    const Rect freshSince = since.layerRectSinceFrame(9);
+    assert(freshSince.x0 == 30 && freshSince.x1 == 33);
     since.takeLayer(9);                       // Undo-патч забрал прямоугольник
     assert(!since.layerDirty(9));
     assert(since.layerDirtySinceFrame(9));    // но кадр ещё не пересобран

@@ -75,6 +75,10 @@ public:
     // takeLayer — он нужен Undo-патчу штриха, поэтому для пересборки кадра используется
     // отдельная отметка времени, снимаемая clearFrame().
     bool layerDirtySinceFrame(int layerId) const;
+    // Прямоугольник слоя, накопленный ТОЛЬКО за текущий (ещё не собранный) кадр.
+    // layerRect() хранит историю до takeLayer — она включает прошлые кадры и потому
+    // для области пересборки не годится.
+    Rect layerRectSinceFrame(int layerId) const;
     void clearFrame() {
         frameDirty_ = false;
         frameFull_ = false;
@@ -89,6 +93,7 @@ public:
 private:
     std::unordered_map<int, Rect> layers_;
     std::unordered_map<int, uint64_t> layerEpoch_;
+    std::unordered_map<int, Rect> layerSinceFrame_;
     bool frameDirty_ = true;
     bool frameFull_ = true;
     Rect frameRegion_{};
