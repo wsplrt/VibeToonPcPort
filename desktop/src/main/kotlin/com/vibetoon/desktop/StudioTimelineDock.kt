@@ -21,8 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.DropdownMenu
-import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Slider
 import androidx.compose.material.SliderDefaults
 import androidx.compose.material.Text
@@ -352,8 +350,13 @@ internal fun StudioTimelineDock(
             StudioChip("Onion", onionSkin, canEdit) { onToggleOnion() }
             Box {
                 StudioChip("Onion ▾", onionMenuOpen, canEdit) { onionMenuOpen = true }
-                DropdownMenu(expanded = onionMenuOpen, onDismissRequest = { onionMenuOpen = false }) {
-                    Column(Modifier.width(260.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                StudioDropdown(
+                    expanded = onionMenuOpen,
+                    onDismissRequest = { onionMenuOpen = false },
+                    width = 260.dp,
+                    maxHeight = 520.dp,
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
                         Text("Onion skin · ${onion.before} before / ${onion.after} after", fontSize = 11.sp, color = StudioPalette.Text)
                         Text("Before", fontSize = 10.sp, color = StudioPalette.TextDisabled)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -420,8 +423,8 @@ internal fun StudioTimelineDock(
             Spacer(Modifier.width(8.dp))
             Box {
                 StudioChip("$fps fps ▾", fpsMenuOpen, canEdit) { fpsMenuOpen = true }
-                DropdownMenu(expanded = fpsMenuOpen, onDismissRequest = { fpsMenuOpen = false }) {
-                    Column(Modifier.width(236.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                StudioDropdown(expanded = fpsMenuOpen, onDismissRequest = { fpsMenuOpen = false }, width = 236.dp) {
+                    Column(Modifier.fillMaxWidth()) {
                         Text("Project frame rate · $fps fps", fontSize = 11.sp, color = StudioPalette.Text)
                         Slider(
                             value = fps.toFloat().coerceIn(1f, 60f),

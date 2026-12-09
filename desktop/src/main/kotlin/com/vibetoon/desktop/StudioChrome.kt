@@ -21,8 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Divider
-import androidx.compose.material.DropdownMenu
-import androidx.compose.material.DropdownMenuItem
 import androidx.compose.material.Slider
 import androidx.compose.material.SliderDefaults
 import androidx.compose.material.Text
@@ -80,28 +78,17 @@ private fun StudioMenuButton(menu: StudioMenu) {
                 .clickable { open = !open }
                 .padding(horizontal = 9.dp, vertical = 4.dp),
         )
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        StudioDropdown(expanded = open, onDismissRequest = { open = false }, width = 248.dp) {
             for (entry in menu.entries) {
                 if (entry == null) {
                     Divider(color = StudioPalette.BorderSoft)
                 } else {
-                    DropdownMenuItem(
-                        onClick = { open = false; entry.onClick() },
+                    StudioDropdownItem(
+                        label = entry.label,
+                        shortcut = entry.shortcut,
                         enabled = entry.enabled,
-                    ) {
-                        Row(Modifier.widthIn(min = 220.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                entry.label,
-                                fontSize = 12.sp,
-                                color = if (entry.enabled) StudioPalette.Text else StudioPalette.TextDisabled,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (entry.shortcut.isNotEmpty()) {
-                                Spacer(Modifier.width(16.dp))
-                                Text(entry.shortcut, fontSize = 11.sp, color = StudioPalette.TextDim)
-                            }
-                        }
-                    }
+                        onClick = { open = false; entry.onClick() },
+                    )
                 }
             }
         }
