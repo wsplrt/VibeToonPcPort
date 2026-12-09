@@ -87,7 +87,7 @@ jobs:
             if (Test-Path -LiteralPath $bin) { Copy-Item (Join-Path $bin '*.dll') 'out/native/Release/' }
             $env:PATH = "$env:GITHUB_WORKSPACE/out/native/Release;$env:PATH"
             Run 'compile JNI Java smoke' { javac -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/NativeSmoke.java }
-            Run 'compile PSD JNI smoke' { javac -encoding UTF-8 -d out/jni-test desktop/jni-smoke/java/com/vibetoon/nativebridge/LayerInfo.java desktop/jni-smoke/java/com/vibetoon/nativebridge/PsdNative.java desktop/jni-smoke/java/com/vibetoon/desktop/PsdJniSmoke.java }
+            Run 'compile PSD JNI smoke' { javac -encoding UTF-8 -d out/jni-test desktop/jni-smoke/java/com/vibetoon/nativebridge/LayerInfo.java desktop/jni-smoke/java/com/vibetoon/nativebridge/RenderNative.java desktop/jni-smoke/java/com/vibetoon/nativebridge/PsdNative.java desktop/jni-smoke/java/com/vibetoon/desktop/PsdJniSmoke.java }
             $stressHash = (Get-Content docs/windows/fixtures/stress-60.reference.json -Raw -Encoding utf8 | ConvertFrom-Json).rgba_premultiplied_sha256
             Run 'PSD JNI stress smoke' { java -cp out/jni-test com.vibetoon.desktop.PsdJniSmoke "$env:GITHUB_WORKSPACE/out/native/Release" fixtures/psd/test.psd fixtures/psd/stress-60.psd $stressHash fixtures/psd/stress-60.hashes.txt fixtures/psd/alpha-metadata.psd }
             Run 'compile PSD host smoke' { javac -encoding UTF-8 -cp out/jni-test -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/PsdHostSmoke.java }
