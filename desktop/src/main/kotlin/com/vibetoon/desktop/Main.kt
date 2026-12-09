@@ -798,7 +798,7 @@ fun main(args: Array<String>) {
 
         Window(
             onCloseRequest = ::exitApplication,
-            title = if (triangle) "ANGLE triangle S1 preview" else "VibeToon Windows renderer preview",
+            title = if (triangle) "D3D11 triangle preview" else "VibeToon Windows renderer preview",
             state = state,
             undecorated = !triangle,
             icon = painterResource("icons/vibetoon_icon.png"),
@@ -1043,7 +1043,7 @@ fun main(args: Array<String>) {
                             "Help",
                             listOf(
                                 StudioMenuEntry("Keyboard Shortcuts", "F1") { showShortcuts = true },
-                                StudioMenuEntry("About VibeToon", "") { metadataMessage = "VibeToon desktop preview · ANGLE/EGL renderer" },
+                                StudioMenuEntry("About VibeToon", "") { metadataMessage = "VibeToon desktop preview · Direct3D 11 renderer" },
                             ),
                         ),
                     )

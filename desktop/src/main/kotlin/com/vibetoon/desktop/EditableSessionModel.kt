@@ -7,7 +7,7 @@ import java.awt.image.DataBufferInt
 import kotlin.math.roundToInt
 
 /** Working editable session model for multi-layer, multi-frame interactive desktop drawing.
- * Pure CPU/JVM logic; GPU textures are synchronized by the GL worker on RendererPreview. */
+ * Pure CPU/JVM logic; GPU textures are synchronized by the render worker on RendererPreview. */
 internal class EditableSessionModel(
     val documentId: String,
     val canvasWidth: Int,

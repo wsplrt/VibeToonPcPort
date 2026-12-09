@@ -8,7 +8,7 @@ import com.vibetoon.domain.project.StaticPreviewTimelineMarker
 import com.vibetoon.nativebridge.LayerInfo
 import java.util.Collections
 
-/** Single-worker snapshot only: it owns no PSD/native handle or GL resources. */
+/** Single-worker snapshot only: it owns no PSD/native handle or GPU resources. */
 internal class DesktopLayerState {
     enum class Error { INVALID_PROJECT, DUPLICATE_IDS, NO_OPEN_PROJECT, UNKNOWN_INDEX }
     private val controller = LayerSelectionController()

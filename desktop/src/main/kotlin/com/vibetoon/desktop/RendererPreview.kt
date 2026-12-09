@@ -43,7 +43,7 @@ internal data class CameraState(
     val flipY: Boolean,
 )
 
-/** EGL is owned by a single worker. All scheduling and image presentation use the EDT. */
+/** D3D11-устройство принадлежит одному рабочему потоку; планирование и отрисовка — на EDT. */
 class RendererPreview(
     private val triangle: Boolean = false,
     initialPsdPath: String? = null,
@@ -100,10 +100,10 @@ class RendererPreview(
         override fun update(g: Graphics) = paint(g)
     }
     private var historyBusy = false // EDT: excludes strokes and layer changes while restoring
-    private var session: EditableSessionModel? = null // GL worker only
-    private var originalPsdBaseline: List<LayerInfo> = emptyList() // GL worker only
-    private val uploadedLayerGenerations = linkedMapOf<Int, Long>() // GL worker only
-    private val uploadedCelBuffers = HashMap<Int, ByteArray>() // Identity; GL worker only
+    private var session: EditableSessionModel? = null // render worker only
+    private var originalPsdBaseline: List<LayerInfo> = emptyList() // render worker only
+    private val uploadedLayerGenerations = linkedMapOf<Int, Long>() // render worker only
+    private val uploadedCelBuffers = HashMap<Int, ByteArray>() // Identity; render worker only
     private var layerUploadBuffer: ByteBuffer? = null // Reused by synchronous JNI uploads
     private var playbackTickPending = false // EDT only
     @Volatile private var activeCanvasWidth = EditableSessionModel.STARTER_WIDTH
@@ -121,7 +121,7 @@ class RendererPreview(
     private val onionRevision = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var onionBuiltRevision = -1
     private data class OnionImages(val previous: BufferedImage?, val next: BufferedImage?)
-    private var onionImages = OnionImages(null, null) // GL worker cache
+    private var onionImages = OnionImages(null, null) // render worker cache
     private var paintedOnionImages = OnionImages(null, null) // EDT; published with matching frame
     @Volatile private var passThroughIds: Set<Int> = emptySet()
         private set
@@ -147,7 +147,7 @@ class RendererPreview(
     private var hostWidth = 0
     private var hostHeight = 0
     private var frame: BufferedImage? = null
-    private var message = "Starting ANGLE..."
+    private var message = "Starting Direct3D 11..."
     private val samples = ArrayDeque<Double>()
     @Volatile internal var frameSignature = 0L
         private set
@@ -166,7 +166,7 @@ class RendererPreview(
         get() = !triangle && (activePsdPath != null || enableStarterCanvas || latestTimelineSnapshot != null)
 
     init {
-        // Neutral graphite behind the GL framebuffer so the canvas never shows a tinted window.
+        // Neutral graphite behind the rendered frame so the canvas never shows a tinted window.
         background = Color(0x23, 0x23, 0x23)
         layout = BorderLayout()
         canvas.background = background
@@ -475,7 +475,7 @@ class RendererPreview(
         }
     }
 
-    /** Colour/opacity/alpha-lock for the next stroke; applied on the GL thread before paintBegin. */
+    /** Colour/opacity/alpha-lock for the next stroke; applied on the render thread before paintBegin. */
     internal fun setPaintStyle(color: StudioColor, opacity: Float, alphaLock: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
         if (!color.redFloat.isFinite() || !color.greenFloat.isFinite() || !color.blueFloat.isFinite() || !opacity.isFinite()) return
@@ -881,7 +881,7 @@ class RendererPreview(
         relatedErrorLines(error, "Preview operation accompanying error").forEach(System.err::println)
     }
 
-    /** Open a PSD document or reset to a clean starter canvas on the live GL worker. */
+    /** Open a PSD document or reset to a clean starter canvas on the live render worker. */
     internal fun openPsdDocument(path: String) {
         check(SwingUtilities.isEventDispatchThread())
         if (closed || failed || recovering || operationLocked || triangle || strokePending() || latestLayerPanel.selecting) return
@@ -1029,7 +1029,7 @@ class RendererPreview(
     }
 
     /**
-     * Runs a model mutation on the GL worker, then refreshes textures/scene and republishes the panel.
+     * Runs a model mutation on the render worker, then refreshes textures/scene and republishes the panel.
      * [reloadTextures] rebuilds every layer texture (needed when layers or exposed cels change).
      */
     private fun mutateSession(reloadTextures: Boolean, mutation: (EditableSessionModel) -> Boolean): Boolean {
@@ -1175,7 +1175,7 @@ class RendererPreview(
         return true
     }
 
-    /** Renders working timeline frames (including all drawn layer strokes, visibility, and layer order) on the GL worker
+    /** Renders working timeline frames (including all drawn layer strokes, visibility, and layer order) on the render worker
      * and encodes them to PNG/ZIP/GIF/MOV using FrameExporter's non-overwriting publication. */
     internal fun exportWorkingSession(format: ExportFormat, fps: Int, output: Path, onResult: (ExportResult) -> Unit): Boolean {
         check(SwingUtilities.isEventDispatchThread())
@@ -1241,7 +1241,7 @@ class RendererPreview(
             }
             recoveryCount++
             if (isInteractiveSession) {
-                publishLayers(LayerPanelState.from(layerState, "Graphics context reset: unsaved preview edits were lost"))
+                publishLayers(LayerPanelState.from(layerState, "Render device reset: unsaved preview edits were lost"))
                 publishStrokeAvailability()
             }
             SwingUtilities.invokeLater {
