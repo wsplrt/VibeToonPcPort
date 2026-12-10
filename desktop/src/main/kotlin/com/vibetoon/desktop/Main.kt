@@ -94,7 +94,12 @@ fun main(args: Array<String>) {
         var startup by remember { mutableStateOf<Result<Unit>?>(null) }
         LaunchedEffect(Unit) {
             startup = withContext(Dispatchers.IO) {
+                val started = System.nanoTime()
                 runCatching { NativeSmoke.load(); check(NativeSmoke.ping() == 2026) { "JNI ping failed" } }
+                    .onSuccess {
+                        VtLog.i("app", "JNI загружена, ping ok за ${(System.nanoTime() - started) / 1_000_000} ms")
+                    }
+                    .onFailure { VtLog.e("app", "не удалось загрузить JNI", it) }
             }
         }
         val enableStarter = !triangle && initialPsdPath == null
@@ -1118,7 +1123,14 @@ fun main(args: Array<String>) {
                         break
                     }
                     waited += 60
-                    if (waited > 30_000) break
+                    if (waited == 12_000) {
+                        // Долгая инициализация: подсказываем, что делать и куда смотреть.
+                        VtLog.w("startup", "12 c без первого кадра (сцена: $warmupStage)")
+                    }
+                    if (waited > 30_000) {
+                        VtLog.e("startup", "30 c без первого кадра — старт прерван по таймауту")
+                        break
+                    }
                     delay(60)
                 }
                 startupReady = true
@@ -1197,6 +1209,9 @@ fun main(args: Array<String>) {
                 val title = pendingRecentTitle ?: Path.of(path).fileName.toString()
                 // Эскиз считаем по модели на рабочем потоке: карточка в списке недавних
                 // должна показывать сам кадр, а не прочерк.
+                // Сводка открытия: сколько слоёв реально декодировано (часть может не влезть
+                // в бюджет памяти — это видно в статус-строке, а не «пустой холст без причин»).
+                metadataMessage = preview?.lastOpenSummary ?: metadataMessage
                 preview?.captureThumbnail { thumb ->
                     recentProjects = runCatching {
                         RecentProjectsStore.record(path, title, size.first, size.second, thumb)

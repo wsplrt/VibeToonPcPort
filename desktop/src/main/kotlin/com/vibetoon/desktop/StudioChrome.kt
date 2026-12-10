@@ -389,6 +389,18 @@ internal fun StartupSplash(stage: String) {
             )
             Spacer(Modifier.height(12.dp))
             Text(stage, fontSize = 11.sp, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(18.dp))
+            // Если заставка «висит», тестировщику нужен путь к журналу — показываем его сразу.
+            val logPath = VtLog.logPath()?.toString()
+            if (logPath != null) {
+                Text(
+                    "Журнал: $logPath",
+                    fontSize = 9.sp,
+                    color = StudioPalette.TextDisabled,
+                    modifier = Modifier.width(420.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
         }
     }
 }

@@ -72,6 +72,9 @@ class RendererPreview(
     @Volatile private var cursorVisible = false
     @Volatile var activePsdPath: String? = initialPsdPath
         private set
+    /** Короткая сводка последнего открытия: сколько слоёв декодировано (для статус-строки). */
+    @Volatile var lastOpenSummary: String? = null
+
     /** Путь последнего сохранённого/открытого проекта `.vtproj` (для «Сохранить» без диалога). */
     @Volatile var activeProjectPath: String? = null
         private set
@@ -1356,8 +1359,15 @@ class RendererPreview(
                 VtLog.i("psd", "рабочий поток: начинаем разбор $path (host=$host)")
                 val candidateState = DesktopLayerState()
                 val loaded = loadPsdEditableSession(path, null, candidateState, closeTracker)
+                val decoded = loaded.layers.count { loaded.hasLayerPixelsAnywhere(it.info.id) }
+                val total = loaded.layers.size
+                lastOpenSummary = if (decoded < total) {
+                    "PSD: слоёв $total, декодировано $decoded (лимит памяти 96 МиБ) — остальные по выбору"
+                } else {
+                    "PSD: открыто, слоёв $total"
+                }
                 VtLog.i("psd", "разбор завершён за ${(System.nanoTime() - startedAt) / 1_000_000} ms: " +
-                    "слоёв=${candidateState.layers.size}, кадров=${loaded.frameCount}")
+                    "слоёв=$total, декодировано=$decoded, кадров=${loaded.frameCount}")
                 activePsdPath = path
                 originalPsdBaseline = candidateState.layers.toList()
                 session = loaded
@@ -1435,6 +1445,7 @@ class RendererPreview(
                 syncSessionToHost(loaded, reloadAllTextures = true)
                 publishLayers(LayerPanelState.from(layerState))
                 publishStrokeAvailability()
+                lastOpenSummary = "Проект: кадров ${loaded.frameCount}, слоёв ${loaded.layers.size}"
                 VtLog.i("project", "проект открыт за ${(System.nanoTime() - startedAt) / 1_000_000} ms: " +
                     "кадров=${loaded.frameCount}, слоёв=${loaded.layers.size}")
                 SwingUtilities.invokeLater {
