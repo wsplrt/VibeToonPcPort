@@ -880,6 +880,30 @@ class RendererPreview(
     }
 
     /** Жёсткость края оттиска 0..1: мягкая кисть или резкий маркер. */
+    /**
+     * Отклик на нажим пера. Повторяет ту же арифметику, что и [PressureSettings]: кривая
+     * на давление, затем влияние на размер/непрозрачность.
+     */
+    internal fun setPressureResponse(settings: PressureSettings) {
+        val clean = settings.sanitized()
+        pressureSettings = clean
+        val handle = host
+        if (handle == 0L) return
+        worker.execute {
+            runCatching { NativeSmoke.setPressureResponse(handle, clean.gamma, clean.sizeInfluence, clean.alphaInfluence) }
+                .onFailure { VtLog.w("render", "нажим пера: настройки не применены (${it.message})") }
+        }
+    }
+
+    private var pressureSettings = PressureSettings()
+
+    /** Применяется сразу после создания хоста (в т.ч. после восстановления устройства). */
+    private fun applyPressureResponse(handle: Long) {
+        val clean = pressureSettings.sanitized()
+        runCatching { NativeSmoke.setPressureResponse(handle, clean.gamma, clean.sizeInfluence, clean.alphaInfluence) }
+            .onFailure { VtLog.w("render", "нажим пера: настройки не применены при старте (${it.message})") }
+    }
+
     internal fun setBrushHardness(hardness: Float) {
         check(SwingUtilities.isEventDispatchThread())
         if (hardness.isFinite()) brushHardness = hardness.coerceIn(0f, 1f)
@@ -2106,6 +2130,7 @@ class RendererPreview(
             if (old != 0L) NativeSmoke.closeHost(old)
             if (failRecoveryForSmoke) { failRecoveryForSmoke = false; error("Synthetic context recovery failure") }
             host = if (triangle) NativeSmoke.createTriangleHost(hostWidth, hostHeight) else NativeSmoke.createHost(hostWidth, hostHeight)
+            applyPressureResponse(host)
             val psd = activePsdPath
             if (psd != null) {
                 val previousSelectedId = layerState.selectedLayer?.id
@@ -2243,6 +2268,7 @@ class RendererPreview(
                     val hostStartedAt = System.nanoTime()
                     VtLog.i("render", "создаём нативный хост ${pixelWidth}x$pixelHeight")
                     host = if (triangle) NativeSmoke.createTriangleHost(pixelWidth, pixelHeight) else NativeSmoke.createHost(pixelWidth, pixelHeight)
+                    applyPressureResponse(host)
                     hostReady = true
                     VtLog.i("render", "хост создан за ${(System.nanoTime() - hostStartedAt) / 1_000_000} ms (host=$host)")
                     val psd = activePsdPath

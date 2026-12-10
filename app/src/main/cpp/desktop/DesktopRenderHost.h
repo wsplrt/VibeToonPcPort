@@ -59,6 +59,14 @@ public:
     bool setPaintStyle(float r, float g, float b, float opacity, bool alphaLock, std::string& error);
     // Жёсткость края оттиска 0..1: приходит из пресета кисти (.vtbrush / конструктор кистей).
     bool setBrushHardness(float hardness, std::string& error);
+    /**
+     * Отклик на нажим пера (окно настроек): кривая gamma и две чувствительности.
+     * gamma=1, size=0, alpha=1 — прежнее поведение.
+     */
+    bool setPressureResponse(float gamma, float sizeInfluence, float alphaInfluence, std::string& error);
+    float pressureShaped(float pressure) const;
+    float pressureOpacityFactor(float shaped) const;
+    float pressureRadiusFactor(float shaped) const;
     bool setCameraView(float zoom, float panX, float panY, float rotDeg, bool flipX, bool flipY, std::string& error);
     bool setCanvasBackground(float r, float g, float b, float a, std::string& error);
     int sampleScreenPixel(int x, int y, std::string& error);
@@ -141,6 +149,15 @@ private:
     float brushHardness_ = 0.6f;
     bool paintAlphaLock_ = false;
     vt::desktopstroke::Sample previousStrokeSample_{};
+    // Тап (DOWN без MOVE) дорисовывается полной альфой на UP.
+    float strokeStartX_ = 0.0f;
+    float strokeStartY_ = 0.0f;
+    float strokeStartRadius_ = 1.0f;
+    float strokeStartOpacity_ = 1.0f;
+    float pressureGamma_ = 1.0f;
+    float pressureSize_ = 0.0f;
+    float pressureAlpha_ = 1.0f;
+    bool strokeMoved_ = false;
     // Переиспользуемые буферы штриха: ни одна пачка не аллоцирует память на шаг указателя.
     std::vector<vt::d3d11::RendererD3D11::DabInstance> strokeDabs_;
     std::vector<float> strokeSegmentDabs_;

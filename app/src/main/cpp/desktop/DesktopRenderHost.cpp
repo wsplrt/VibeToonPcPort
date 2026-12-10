@@ -821,10 +821,13 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
     }
 
     const float effectivePressure = vt::desktopstroke::effectiveStrokePressure(pointerType, pressure);
+    // Отклик на нажим: кривая + влияние на размер/непрозрачность (окно Settings).
+    const float shaped = pressureShaped(effectivePressure);
     const float opacity = tool == 2 && pointerType == 0
-                              ? vt::desktopstroke::markerOpacity(effectivePressure, tiltX, tiltY)
-                              : effectivePressure;
-    const vt::desktopstroke::Sample sample{x, y, opacity};
+                              ? vt::desktopstroke::markerOpacity(shaped, tiltX, tiltY)
+                              : pressureOpacityFactor(shaped);
+    const float shapedRadius = std::max(0.35f, radius * pressureRadiusFactor(shaped));
+    const vt::desktopstroke::Sample sample{x, y, opacity, shapedRadius};
     // Радиус и наклон запоминаются штрихом: пачка MOVE-сэмплов приходит без них.
     strokeRadius_ = radius;
     strokeTiltX_ = tiltX;
@@ -832,12 +835,29 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
 
     if (phase == 0 || phase == 1 || phase == 2) {
         if (phase == 0) {
-            previousStrokeSample_ = vt::desktopstroke::Sample{x, y, opacity, radius};
-            if (!appendStrokeDab(x, y, radius, opacity, error, /*accumulate=*/false) || !flushStrokeDabs(error)) {
+            previousStrokeSample_ = vt::desktopstroke::Sample{x, y, opacity, shapedRadius};
+            // Первый оттиск тоже с компенсацией перекрытия: иначе в начале мазка
+            // оставалась тёмная «клякса» на всю ширину кисти.
+            strokeStartX_ = x;
+            strokeStartY_ = y;
+            strokeStartRadius_ = shapedRadius;
+            strokeStartOpacity_ = opacity;
+            strokeMoved_ = false;
+            if (!appendStrokeDab(x, y, shapedRadius, opacity, error, /*accumulate=*/true) || !flushStrokeDabs(error)) {
                 strokeActive_ = false;
                 return false;
             }
-        } else if (!strokeSampleDabs(sample, radius, error) || !flushStrokeDabs(error)) {
+        } else if (!strokeSampleDabs(sample, shapedRadius, error) || !flushStrokeDabs(error)) {
+            strokeActive_ = false;
+            return false;
+        }
+    }
+    if (phase == 2 && !strokeMoved_) {
+        // Штрих не сдвинулся — это тап. Ему нужна полная альфа одного оттиска,
+        // иначе он был бы почти невидим (1/16 от заданной непрозрачности).
+        if (!appendStrokeDab(strokeStartX_, strokeStartY_, strokeStartRadius_, strokeStartOpacity_, error,
+                             /*accumulate=*/false) ||
+            !flushStrokeDabs(error)) {
             strokeActive_ = false;
             return false;
         }
@@ -871,6 +891,35 @@ bool DesktopRenderHost::setBrushHardness(float hardness, std::string& error) {
     return true;
 }
 
+bool DesktopRenderHost::setPressureResponse(float gamma, float sizeInfluence, float alphaInfluence,
+                                           std::string& error) {
+    if (!std::isfinite(gamma) || !std::isfinite(sizeInfluence) || !std::isfinite(alphaInfluence) ||
+        gamma < 0.1f || gamma > 4.0f || sizeInfluence < 0.0f || sizeInfluence > 1.0f ||
+        alphaInfluence < 0.0f || alphaInfluence > 1.0f) {
+        error = "Invalid pressure response";
+        return false;
+    }
+    pressureGamma_ = gamma;
+    pressureSize_ = sizeInfluence;
+    pressureAlpha_ = alphaInfluence;
+    return true;
+}
+
+float DesktopRenderHost::pressureShaped(float pressure) const {
+    if (!std::isfinite(pressure)) return 0.0f;
+    const float p = std::clamp(pressure, 0.0f, 1.0f);
+    if (std::abs(pressureGamma_ - 1.0f) < 1e-4f) return p;
+    return std::pow(p, pressureGamma_);
+}
+
+float DesktopRenderHost::pressureOpacityFactor(float shaped) const {
+    return std::clamp(1.0f - pressureAlpha_ * (1.0f - shaped), 0.0f, 1.0f);
+}
+
+float DesktopRenderHost::pressureRadiusFactor(float shaped) const {
+    return std::clamp(1.0f - pressureSize_ * (1.0f - shaped), 0.05f, 1.0f);
+}
+
 bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error,
                                        bool accumulate) {
     vt::d3d11::RendererD3D11::DabInstance dab{};
@@ -888,8 +937,9 @@ bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float 
     // одну точку перекрывают ~4 оттиска. Без поправки полупрозрачный мазок выглядел
     // как цепочка «бусин»: каждый оттиск накладывался со своей альфой заново.
     if (accumulate) {
-        const float spacing = std::max(0.5f, radius * 0.5f);
-        const float overlap = std::clamp(2.0f * radius / spacing, 1.0f, 8.0f);
+        // Шаг — 12% ширины (DesktopStrokeSampler::segment): одну точку перекрывают ~16 оттисков.
+        const float spacing = std::max(0.5f, radius * 0.12f);
+        const float overlap = std::clamp(2.0f * radius / spacing, 1.0f, 24.0f);
         dab.accumulation = 1.0f / overlap;
     }
     strokeDabs_.push_back(dab);
@@ -915,6 +965,7 @@ bool DesktopRenderHost::strokeSampleDabs(const vt::desktopstroke::Sample& sample
         return false;
     }
     previousStrokeSample_ = sample;
+    if (!strokeSegmentDabs_.empty()) strokeMoved_ = true;
     for (size_t i = 0; i + vt::desktopstroke::kStride <= strokeSegmentDabs_.size();
          i += vt::desktopstroke::kStride) {
         if (!appendStrokeDab(strokeSegmentDabs_[i], strokeSegmentDabs_[i + 1], strokeSegmentDabs_[i + 2],
@@ -958,10 +1009,12 @@ bool DesktopRenderHost::penMoveBatch(const float* xyp, int count, std::string& e
             return false;
         }
         const float effective = vt::desktopstroke::effectiveStrokePressure(strokeType_, pressure);
+        const float shaped = pressureShaped(effective);
         const float opacity = strokeTool_ == 2 && strokeType_ == 0
-                                  ? vt::desktopstroke::markerOpacity(effective, strokeTiltX_, strokeTiltY_)
-                                  : effective;
-        const vt::desktopstroke::Sample sample{x, y, opacity, sampleRadius};
+                                  ? vt::desktopstroke::markerOpacity(shaped, strokeTiltX_, strokeTiltY_)
+                                  : pressureOpacityFactor(shaped);
+        const float shapedRadius = std::max(0.35f, sampleRadius * pressureRadiusFactor(shaped));
+        const vt::desktopstroke::Sample sample{x, y, opacity, shapedRadius};
         if (!strokeSampleDabs(sample, strokeRadius_, error)) {
             strokeActive_ = false;
             return false;

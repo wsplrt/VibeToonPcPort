@@ -228,7 +228,19 @@ extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setCurso
     if (host) host->setCursorRing(visible == JNI_TRUE, x, y, radius, width);
 }
 
-// Окно пирог-меню не должно перехватывать мышь: позиция и клики остаются на холсте.
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setPressureResponse(
+    JNIEnv* env, jobject, jlong handle, jfloat gamma, jfloat sizeInfluence, jfloat alphaInfluence) {
+    auto* host = from(handle);
+    if (!host) { fail(env, "null host"); return; }
+    try {
+        std::string error;
+        if (!host->setPressureResponse(gamma, sizeInfluence, alphaInfluence, error)) fail(env, error);
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+    }
+}
+
+// Окно пирог-меню не должно перехватывать мышь, события остаются на холсте.: позиция и клики остаются на холсте.
 extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setWindowClickThrough(
     JNIEnv*, jobject, jlong hwnd, jboolean enabled) {
     HWND h = reinterpret_cast<HWND>(static_cast<intptr_t>(hwnd));

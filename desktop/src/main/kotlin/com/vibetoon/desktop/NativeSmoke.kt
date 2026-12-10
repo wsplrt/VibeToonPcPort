@@ -67,6 +67,9 @@ object NativeSmoke {
     external fun renderHostPresented(host: Long): Boolean
     external fun setCursorRing(host: Long, visible: Boolean, x: Float, y: Float, radius: Float, width: Float)
 
+    /** Отклик кисти на нажим: кривая gamma + влияние на размер и непрозрачность. */
+    external fun setPressureResponse(host: Long, gamma: Float, sizeInfluence: Float, alphaInfluence: Float)
+
     /** Пере-презентовать последний кадр с новым кольцом курсора (без пересчёта сцены). */
     external fun redrawCursorRing(host: Long): Boolean
 

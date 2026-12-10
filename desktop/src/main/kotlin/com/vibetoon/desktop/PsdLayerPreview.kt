@@ -139,14 +139,15 @@ internal fun loadPsdEditableSession(
                 if (!isPreviewable(info)) continue
                 val byteLen = info.width.toLong() * info.height * 4L
                 // Decode visible art before hidden records; skip rather than stop when a layer cannot fit.
-                if (model.workingBytesUsed() + byteLen * 2L > EditableSessionModel.MAX_WORKING_PIXEL_BYTES) continue
+                if (model.workingBytesUsed() + byteLen * 2L > model.workingPixelBudget) continue
                 decodePsdLayerIntoSession(doc, index, info, model, required = false)
             }
         }
         check(model.selectLayerIndex(initialIndex)) { "Failed to select initial PSD layer $initialIndex" }
         check(state.selectPhysicalIndex(initialIndex)) { "Invalid PSD record index: $initialIndex" }
         VtLog.i("psd", "сессия готова: decoded=${model.layers.count { model.hasLayerPixelsAnywhere(it.info.id) }}/${records.size}, " +
-            "composite=$canComposite, память=${model.workingBytesUsed() / (1024 * 1024)} MiB")
+            "composite=$canComposite, память=${model.workingBytesUsed() / (1024 * 1024)} MiB " +
+            "из бюджета ${model.workingPixelBudget / (1024 * 1024)} MiB")
         model
     }
 }
@@ -187,7 +188,7 @@ private fun decodePsdLayerIntoSession(
         if (required) error("Preview layer exceeds 64 MiB")
         return
     }
-    if (model.workingBytesUsed() + size * 2L > EditableSessionModel.MAX_WORKING_PIXEL_BYTES) {
+    if (model.workingBytesUsed() + size * 2L > model.workingPixelBudget) {
         if (required) error("Working pixel budget exceeded while loading layer ${info.name}")
         return
     }

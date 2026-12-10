@@ -630,6 +630,10 @@ fun main(args: Array<String>) {
         var brushHardness by remember { mutableStateOf(0.6f) }
         // Конструктор кистей: пресет с историей правок, библиотека на диске и QR-обмен.
         var brushLabOpen by remember { mutableStateOf(false) }
+        // Настройки (отдельное окно): сейчас раздел «Нажим пера».
+        var showSettings by remember { mutableStateOf(false) }
+        var pressureSettings by remember { mutableStateOf(PressureSettings.load()) }
+        LaunchedEffect(pressureSettings) { preview?.setPressureResponse(pressureSettings) }
         // Ширины доков и высота таймлайна: пользователь двигает их за перетаскиваемые границы.
         var leftDockWidth by remember { mutableStateOf(252.dp) }
         var rightDockWidth by remember { mutableStateOf(268.dp) }
@@ -996,6 +1000,7 @@ fun main(args: Array<String>) {
                     Key.N -> { newProjectOpen = true; true }
                     Key.O -> { choosePsd(); true }
                     Key.S -> { if (shift) saveProjectAs() else saveProjectQuick(); true }
+                    Key.Comma -> { showSettings = true; true }
                     Key.Z -> { p?.moveStrokeHistory(shift); true }
                     Key.Y -> { p?.moveStrokeHistory(true); true }
                     Key.Zero -> { p?.resetCamera(); true }
@@ -1049,6 +1054,7 @@ fun main(args: Array<String>) {
                     java.awt.event.KeyEvent.VK_N -> { newProjectOpen = true; true }
                     java.awt.event.KeyEvent.VK_O -> { choosePsd(); true }
                     java.awt.event.KeyEvent.VK_S -> { if (shift) saveProjectAs() else saveProjectQuick(); true }
+                    java.awt.event.KeyEvent.VK_COMMA -> { showSettings = true; true }
                     java.awt.event.KeyEvent.VK_Z -> { p?.moveStrokeHistory(shift); true }
                     java.awt.event.KeyEvent.VK_Y -> { p?.moveStrokeHistory(true); true }
                     java.awt.event.KeyEvent.VK_0 -> { p?.resetCamera(); true }
@@ -1471,6 +1477,7 @@ fun main(args: Array<String>) {
                         StudioMenu(
                             "Help",
                             listOf(
+                                StudioMenuEntry("Settings…", "Ctrl+,") { showSettings = true },
                                 StudioMenuEntry("Keyboard Shortcuts", "F1") { showShortcuts = true },
                                 StudioMenuEntry("About VibeToon", "") { showAbout = true },
                             ),
@@ -1926,6 +1933,25 @@ fun main(args: Array<String>) {
                             resizable = false,
                         ) {
                             AboutPanel(onDismiss = { showAbout = false })
+                        }
+                    }
+                    if (showSettings) {
+                        // Отдельное окно по той же причине, что Help/About: D3D-холст
+                        // рисуется поверх Compose-оверлеев главного окна.
+                        DialogWindow(
+                            onCloseRequest = { showSettings = false },
+                            title = "VibeToon · Settings",
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(520.dp, 460.dp)),
+                            resizable = false,
+                        ) {
+                            SettingsPanel(
+                                initial = pressureSettings,
+                                onChange = { next ->
+                                    pressureSettings = next
+                                    PressureSettings.save(next)
+                                },
+                                onDismiss = { showSettings = false },
+                            )
                         }
                     }
                     if (showShortcuts) {

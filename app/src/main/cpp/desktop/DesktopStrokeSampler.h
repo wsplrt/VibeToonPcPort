@@ -61,7 +61,10 @@ inline bool segment(const Sample& from, const Sample& to, float radius, int widt
     // A stationary pressure update may add opacity, while an identical UP
     // must not add a duplicate dab. The initial DOWN is sent separately.
     if (length == 0 && from.pressure == to.pressure) return true;
-    const double spacing = std::max(0.5, double(widest) * 0.5);
+    // Шаг оттисков — 12% ширины кисти (раньше 50%). При крупном шаге у полупрозрачной
+    // кисти был виден «валик» из отдельных оттисков: край мазка шёл волной с периодом шага.
+    // Плотная штамповка + компенсация перекрытия в шейдере дают ровный мазок.
+    const double spacing = std::max(0.5, double(widest) * 0.12);
     const double count = std::ceil(length * (exit - enter) / spacing);
     // Includes a clipped entry dab, and avoids narrowing before validation.
     if (!std::isfinite(count) || count > double(kMaxDabs - 1)) return false;

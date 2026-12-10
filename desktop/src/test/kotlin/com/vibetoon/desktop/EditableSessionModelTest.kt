@@ -127,21 +127,23 @@ class EditableSessionModelTest {
     @Test fun workingPixelBudgetAndPatchHistoryBudgetEnforceBoundaries() {
         // 1. Working pixel budget (MAX_WORKING_PIXEL_BYTES):
         // One 2048x2048 RGBA8 buffer is 16 MiB. Starter(2048, 2048) uses 2 base + 2 frame-1 = 64 MiB.
-        val big = EditableSessionModel.starter(2048, 2048)
+        // Явно маленький бюджет: иначе на машине с большим объёмом RAM цикл ниже
+        // дублировал бы кадры гигабайтами.
+        val big = EditableSessionModel.starter(2048, 2048, EditableSessionModel.MAX_WORKING_PIXEL_BYTES)
         assertEquals(64L * 1024 * 1024, big.workingBytesUsed())
         // Duplicating the frame adds 2 * 16 MiB = 32 MiB. Доводим модель ровно до границы бюджета,
         // чтобы проверка не зависела от конкретного размера лимита.
         var expectedFrames = 1
-        while (big.workingBytesUsed() + 32L * 1024 * 1024 <= EditableSessionModel.MAX_WORKING_PIXEL_BYTES) {
+        while (big.workingBytesUsed() + 32L * 1024 * 1024 <= big.workingPixelBudget) {
             assertTrue(big.duplicateActiveFrame())
             expectedFrames++
         }
-        assertEquals(EditableSessionModel.MAX_WORKING_PIXEL_BYTES, big.workingBytesUsed())
+        assertEquals(big.workingPixelBudget, big.workingBytesUsed())
         // One more frame (blank or duplicate) would exceed the budget -> rejected cleanly.
         assertFalse(big.addBlankFrame())
         assertFalse(big.duplicateActiveFrame())
         assertEquals(expectedFrames, big.frameCount)
-        assertEquals(EditableSessionModel.MAX_WORKING_PIXEL_BYTES, big.workingBytesUsed())
+        assertEquals(big.workingPixelBudget, big.workingBytesUsed())
 
         // 2. Patch undo/redo budget (32 MiB / 128 entries) and caller-buffer mutation isolation:
         val small = EditableSessionModel.starter(64, 64)

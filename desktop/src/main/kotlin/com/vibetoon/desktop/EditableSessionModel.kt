@@ -16,7 +16,19 @@ internal class EditableSessionModel(
     initialLayers: List<LayerEntry>,
     /** Layer ids the native PSD reader observed as pass-through folders (feature bit 16). */
     passThroughLayers: Set<Int> = emptySet(),
+    /**
+     * Бюджет рабочих пикселей (RGBA8) для этой сессии.
+     *
+     * Раньше это была константа 256 МиБ, и большой PSD (79 слоёв, 4800x7000) грузился
+     * «на треть»: бюджет заканчивался на ~34 слоях, остальные оставались без пикселей.
+     * Теперь бюджет считается от физической памяти машины, а константа осталась нижней
+     * границей и значением для тестов.
+     */
+    pixelBudgetOverride: Long? = null,
 ) {
+    /** Фактический бюджет этой сессии: нижняя граница — [MAX_WORKING_PIXEL_BYTES]. */
+    val workingPixelBudget: Long = pixelBudgetOverride ?: adaptivePixelBudget()
+
     data class LayerEntry(
         val info: LayerInfo,
         val visible: Boolean = info.isVisible,
@@ -128,7 +140,25 @@ internal class EditableSessionModel(
         const val MAX_FRAMES = 300
         const val MAX_HISTORY_ENTRIES = 128
         const val MAX_PATCH_HISTORY_BYTES = 32 * 1024 * 1024 // 32 MiB bounded stroke undo/redo
-        const val MAX_WORKING_PIXEL_BYTES = 256L * 1024 * 1024 // 256 MiB bounded CPU layer/frame pixels
+        const val MAX_WORKING_PIXEL_BYTES = 256L * 1024 * 1024 // нижняя граница бюджета рабочих пикселей
+        /** Верхняя граница: больше всё равно не нужно ни одному разумному PSD. */
+        const val MAX_ADAPTIVE_PIXEL_BYTES = 4096L * 1024 * 1024
+
+        /**
+         * Бюджет под пиксели слоёв: четверть физической памяти, но не меньше 256 МиБ и не
+         * больше 4 ГиБ. На машине с 32 ГБ это 4 ГиБ — большой PSD (79 слоёв) грузится целиком.
+         */
+        fun adaptivePixelBudget(): Long {
+            val total = runCatching {
+                val bean = java.lang.management.ManagementFactory.getOperatingSystemMXBean()
+                val method = Class.forName("com.sun.management.OperatingSystemMXBean")
+                    .getMethod("getTotalMemorySize")
+                (method.invoke(bean) as Number).toLong()
+            }.getOrDefault(0L)
+            if (total <= 0L) return MAX_WORKING_PIXEL_BYTES
+            val quarter = total / 4
+            return quarter.coerceIn(MAX_WORKING_PIXEL_BYTES, MAX_ADAPTIVE_PIXEL_BYTES)
+        }
         const val MAX_TIMELINE_HISTORY_BYTES = 32L * 1024 * 1024 // 32 MiB bounded timeline frame snapshots
         const val MAX_TIMELINE_HISTORY_ENTRIES = 32
         /** Timeline thumbnails kept alive at once; a full eviction just re-rasterizes on demand. */
@@ -146,7 +176,11 @@ internal class EditableSessionModel(
         const val STARTER_WIDTH = 1024
         const val STARTER_HEIGHT = 768
 
-        fun starter(width: Int = STARTER_WIDTH, height: Int = STARTER_HEIGHT): EditableSessionModel {
+        fun starter(
+            width: Int = STARTER_WIDTH,
+            height: Int = STARTER_HEIGHT,
+            pixelBudgetOverride: Long? = null,
+        ): EditableSessionModel {
             require(width in 1..4096 && height in 1..4096 && width.toLong() * height <= MAX_PREVIEW_PIXELS)
             val layers = listOf(
                 LayerInfo(1, "Layer 1", 0, 0, width, height, 1f, true, 0, -1, "norm", false, true),
@@ -158,6 +192,7 @@ internal class EditableSessionModel(
                 canvasHeight = height,
                 compositeCanvas = true,
                 initialLayers = layers.map { LayerEntry(it, visible = true, previewable = true) },
+                pixelBudgetOverride = pixelBudgetOverride,
             )
             val byteSize = Math.multiplyExact(Math.multiplyExact(width, height), 4)
             for (l in layers) {
@@ -498,7 +533,7 @@ internal class EditableSessionModel(
             if (!frame.layerBuffers.containsKey(layerId)) additionalBytes += expected
         }
         val existingBase = baseLayerPixels[layerId]?.size ?: 0
-        if (workingBytesUsed() - existingBase + additionalBytes > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() - existingBase + additionalBytes > workingPixelBudget) return false
         val copy = rgba.copyOf()
         baseLayerPixels[layerId] = copy
         for (frame in frames) {
@@ -800,7 +835,7 @@ internal class EditableSessionModel(
         val width = canvasWidth.coerceIn(1, 4096)
         val height = canvasHeight.coerceIn(1, 4096)
         val size = Math.multiplyExact(Math.multiplyExact(width, height), 4)
-        if (workingBytesUsed() + size > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() + size > workingPixelBudget) return false
         val id = nextLayerId++
         val parent = parentId ?: selectedEntry?.info?.parentId ?: -1
         val info = LayerInfo(id, name ?: "Layer $id", 0, 0, width, height, 1f, true, 0, parent, "norm", false, true)
@@ -943,7 +978,7 @@ internal class EditableSessionModel(
         val start = celStartIndex(info.id, frameIndex)
         if (start != null) return frames[start].layerBuffers[info.id]
         val size = Math.multiplyExact(Math.multiplyExact(info.width, info.height), 4)
-        if (workingBytesUsed() + size > MAX_WORKING_PIXEL_BYTES) return null
+        if (workingBytesUsed() + size > workingPixelBudget) return null
         val fresh = ByteArray(size)
         val frame = frames[frameIndex]
         frame.layerBuffers[info.id] = fresh
@@ -1329,7 +1364,7 @@ internal class EditableSessionModel(
         val targets = layerEntries.filter { it.previewable && hasLayerPixelsAnywhere(it.info.id) }
         var extraBytes = 0L
         for (entry in targets) extraBytes += layerBufferSize(entry.info)
-        if (workingBytesUsed() + extraBytes > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() + extraBytes > workingPixelBudget) return false
         pushTimelineUndo()
         val buffers = linkedMapOf<Int, ByteArray>()
         val lengths = linkedMapOf<Int, Int>()
@@ -1354,7 +1389,7 @@ internal class EditableSessionModel(
         }
         var extraBytes = 0L
         for ((_, pixels) in copies) extraBytes += pixels.size
-        if (workingBytesUsed() + extraBytes > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() + extraBytes > workingPixelBudget) return false
         pushTimelineUndo()
         val buffers = linkedMapOf<Int, ByteArray>()
         val lengths = linkedMapOf<Int, Int>()
@@ -1420,7 +1455,7 @@ internal class EditableSessionModel(
         val cell = frames[frameIndex]
         if (cell.layerBuffers.containsKey(layerId)) return false
         val size = layerBufferSize(entry.info)
-        if (workingBytesUsed() + size > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() + size > workingPixelBudget) return false
         pushTimelineUndo()
         cell.layerBuffers[layerId] = ByteArray(size)
         cell.celLengths[layerId] = 1
@@ -1438,7 +1473,7 @@ internal class EditableSessionModel(
         val start = celStartIndex(layerId, frameIndex) ?: return false
         val pixels = frames[start].layerBuffers[layerId] ?: return false
         if (frames.size >= MAX_FRAMES) return false
-        if (workingBytesUsed() + pixels.size > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() + pixels.size > workingPixelBudget) return false
         pushTimelineUndo()
         val id = nextFrameId++
         val cell = FrameCell(id, "Frame $id")
@@ -1629,7 +1664,7 @@ internal class EditableSessionModel(
         for (f in snap.frames) for (b in f.layerBuffers.values) targetBytes += b.size
         var baseOnlyBytes = 0L
         for (b in baseLayerPixels.values) baseOnlyBytes += b.size
-        if (baseOnlyBytes + targetBytes > MAX_WORKING_PIXEL_BYTES) {
+        if (baseOnlyBytes + targetBytes > workingPixelBudget) {
             timelineUndo.addLast(snap)
             timelineBytesUsed += snap.estimatedBytes()
             return false
@@ -1654,7 +1689,7 @@ internal class EditableSessionModel(
         for (f in snap.frames) for (b in f.layerBuffers.values) targetBytes += b.size
         var baseOnlyBytes = 0L
         for (b in baseLayerPixels.values) baseOnlyBytes += b.size
-        if (baseOnlyBytes + targetBytes > MAX_WORKING_PIXEL_BYTES) {
+        if (baseOnlyBytes + targetBytes > workingPixelBudget) {
             timelineRedo.addLast(snap)
             timelineBytesUsed += snap.estimatedBytes()
             return false
