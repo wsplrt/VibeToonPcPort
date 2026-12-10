@@ -5,6 +5,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -257,7 +259,12 @@ internal fun StudioTitleBar(
     }
 }
 
-/** Steel-blue progress slider used by tool options, layers and tool settings. */
+/**
+ * Слайдер панели студии. Захват указателя держится до отпускания кнопки: раньше
+ * Material Slider терял мышь при быстром «дёргании», и ползунок оставался на месте.
+ * Дорожка, заливка и бегунок считаются по одной геометрии, поэтому слева не остаётся
+ * незакрашенного хвоста.
+ */
 @Composable
 internal fun StudioSliderBar(
     label: String,
@@ -267,42 +274,121 @@ internal fun StudioSliderBar(
     onFraction: (Float) -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth(),
 ) {
-    // Ширину задаёт вызывающий: в доке — во всю панель, в верхней строке — фиксированную,
-    // иначе первый слайдер растягивался на полпанели и второй уезжал за экран.
+    val value = fraction.coerceIn(0f, 1f)
     Row(modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, modifier = Modifier.widthIn(min = 48.dp), fontSize = 11.sp, color = StudioPalette.TextDim, maxLines = 1)
+        Text(
+            label,
+            modifier = Modifier.widthIn(min = 48.dp),
+            fontSize = 11.sp,
+            color = StudioPalette.TextDim,
+            maxLines = 1,
+        )
         Spacer(Modifier.width(6.dp))
-        Box(
-            Modifier.weight(1f).widthIn(min = 60.dp).height(22.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            // Material Slider positions the thumb centre one thumb-radius (10 dp) in from
-            // either edge. Draw the track over that same range so the fill meets the thumb.
-            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(StudioPalette.Sunken))
-            Box(
-                Modifier.fillMaxWidth().height(22.dp).padding(horizontal = 10.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Box(
-                    Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (enabled) StudioPalette.Accent else StudioPalette.AccentSoft),
+        Box(Modifier.weight(1f).widthIn(min = 64.dp).height(22.dp)) {
+            Canvas(Modifier.fillMaxSize()) {
+                val inset = 7.dp.toPx()
+                val usable = (size.width - inset * 2f).coerceAtLeast(1f)
+                val cy = size.height * 0.5f
+                val barHeight = 4.dp.toPx()
+                val radius = CornerRadius(barHeight * 0.5f)
+                drawRoundRect(
+                    color = StudioPalette.Sunken,
+                    topLeft = Offset(inset, cy - barHeight * 0.5f),
+                    size = Size(usable, barHeight),
+                    cornerRadius = radius,
+                )
+                val filled = usable * value
+                if (filled > 0.01f) {
+                    drawRoundRect(
+                        color = if (enabled) StudioPalette.Accent else StudioPalette.AccentSoft,
+                        topLeft = Offset(inset, cy - barHeight * 0.5f),
+                        size = Size(filled, barHeight),
+                        cornerRadius = radius,
+                    )
+                }
+                val thumbRadius = if (enabled) 6.dp.toPx() else 5.dp.toPx()
+                drawCircle(
+                    color = if (enabled) StudioPalette.TextOnAccent else StudioPalette.TextDisabled,
+                    radius = thumbRadius,
+                    center = Offset(inset + filled, cy),
+                )
+                drawCircle(
+                    color = StudioPalette.Border,
+                    radius = thumbRadius,
+                    center = Offset(inset + filled, cy),
+                    style = Stroke(width = 1f),
                 )
             }
-            Slider(
-                value = fraction.coerceIn(0f, 1f),
-                onValueChange = onFraction,
-                enabled = enabled,
-                modifier = Modifier.fillMaxWidth().height(22.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = StudioPalette.TextOnAccent,
-                    activeTrackColor = Color.Transparent,
-                    inactiveTrackColor = Color.Transparent,
-                ),
+            Box(
+                Modifier.fillMaxSize().pointerInput(enabled) {
+                    if (!enabled) return@pointerInput
+                    awaitEachGesture {
+                        val insetPx = 7.dp.toPx()
+                        val usable = (size.width.toFloat() - insetPx * 2f).coerceAtLeast(1f)
+                        fun report(x: Float) {
+                            onFraction(((x - insetPx) / usable).coerceIn(0f, 1f))
+                        }
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        report(down.position.x)
+                        down.consume()
+                        // Ведём указатель до отпускания, даже если он вышел за пределы слайдера.
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            report(change.position.x)
+                            change.consume()
+                            if (!change.pressed) break
+                        }
+                    }
+                },
             )
         }
         Spacer(Modifier.width(6.dp))
-        Text(valueText, fontSize = 11.sp, color = if (enabled) StudioPalette.Text else StudioPalette.TextDisabled, maxLines = 1)
+        Text(
+            valueText,
+            fontSize = 11.sp,
+            color = if (enabled) StudioPalette.Text else StudioPalette.TextDisabled,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Стартовая заставка: показывается, пока живо не создано D3D11-устройство, не
+ * скомпилированы шейдеры и не отрисован первый кадр. Закрывает собой рабочий стол,
+ * поэтому пользователь не видит «полусобранный» интерфейс.
+ */
+@Composable
+internal fun StartupSplash(stage: String) {
+    Box(
+        Modifier.fillMaxSize().background(StudioPalette.Window),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Image(
+                painterResource("icons/vibetoon_icon.png"),
+                contentDescription = null,
+                modifier = Modifier.size(96.dp),
+            )
+            Spacer(Modifier.height(18.dp))
+            Text("VibeToon", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "2D animation & painting studio",
+                fontSize = 11.sp,
+                color = StudioPalette.TextDim,
+            )
+            Spacer(Modifier.height(26.dp))
+            androidx.compose.material.LinearProgressIndicator(
+                Modifier.width(180.dp).height(3.dp),
+                color = StudioPalette.Accent,
+                backgroundColor = StudioPalette.PanelRaised,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(stage, fontSize = 11.sp, color = StudioPalette.TextDim)
+        }
     }
 }
 
@@ -423,7 +509,8 @@ internal fun StudioChip(
             .clip(RoundedCornerShape(3.dp))
             .background(if (selected && enabled) StudioPalette.Accent else StudioPalette.PanelRaised)
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            // Воздух между кнопками: впритык друг к другу элементы слипались визуально.
+            .padding(horizontal = 11.dp, vertical = 6.dp),
     )
 }
 

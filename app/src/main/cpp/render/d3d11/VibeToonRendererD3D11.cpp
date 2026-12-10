@@ -122,13 +122,14 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
 const char* kPresentPs = R"(
 Texture2D<float4> gCanvas : register(t0);
+Texture2D<float4> gOnion  : register(t1);
 SamplerState gSampler    : register(s0);
 
 cbuffer PresentCB : register(b0) {
     float4 gCanvasRect;   // x, y, w, h на экране
     float4 gViewport;     // w, h, 0, 0
     float4 gBackground;   // цвет «бумаги» холста
-    float4 gCamera;       // поворот в радианах, flipX, flipY, 0
+    float4 gCamera;       // поворот в радианах, flipX, flipY, флаг кальки
     float4 gOutside;      // цвет вокруг холста
 };
 
@@ -152,6 +153,11 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     if (gCamera.z > 0.0) canvasUv.y = 1.0 - canvasUv.y;
     // Слои лежат на «бумаге» холста, бумага — поверх цвета вокруг холста.
     float4 canvas = gCanvas.Sample(gSampler, canvasUv);
+    if (gCamera.w > 0.5) {
+        // Калька строго под рисунком: обычная композиция «canvas over onion».
+        float4 onion = gOnion.Sample(gSampler, canvasUv);
+        canvas = canvas + onion * (1.0 - canvas.a);
+    }
     return float4(canvas.rgb + gBackground.rgb * (1.0 - canvas.a), 1.0);
 }
 )";
@@ -789,6 +795,48 @@ bool RendererD3D11::ensureStaging(std::string& error) {
         return false;
     }
     stagingReady_ = true;
+    return true;
+}
+
+bool RendererD3D11::ensureOnionCanvas(std::string& error) {
+    if (canvasWidth_ <= 0 || canvasHeight_ <= 0) return true;
+    if (!device_) {
+        error = "калька: устройство D3D11 недоступно";
+        return false;
+    }
+    if (onionCanvasReady_ && onionCanvas_ && onionCanvasRtv_ && onionCanvasSrv_) {
+        D3D11_TEXTURE2D_DESC existing{};
+        onionCanvas_->GetDesc(&existing);
+        if (static_cast<int>(existing.Width) == canvasWidth_ &&
+            static_cast<int>(existing.Height) == canvasHeight_) {
+            return true;
+        }
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(canvasWidth_);
+    desc.Height = static_cast<UINT>(canvasHeight_);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    const HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &onionCanvas_);
+    if (FAILED(hr)) {
+        error = "CreateTexture2D(onion): " + hresultText(hr);
+        return false;
+    }
+    if (FAILED(device_->CreateRenderTargetView(onionCanvas_.Get(), nullptr, &onionCanvasRtv_))) {
+        error = "CreateRenderTargetView(onion)";
+        return false;
+    }
+    if (FAILED(device_->CreateShaderResourceView(onionCanvas_.Get(), nullptr, &onionCanvasSrv_))) {
+        error = "CreateShaderResourceView(onion)";
+        return false;
+    }
+    onionCanvasReady_ = true;
+    onionCanvasHasContent_ = false;
+    dirty_.markFrame();
     return true;
 }
 
@@ -1732,7 +1780,24 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
 
     // 2. Калька: до пяти кадров до и после, каждый рисуется только по своему
     // прямоугольнику контента — полноэкранных проходов на слот нет.
+    // Калька пишется в собственную текстуру (onionCanvas_) и накладывается финальным
+    // проходом строго ПОД композит слоёв: так её альфа не зависит от того, сколько раз
+    // пересобиралась область, и она масштабируется вместе с холстом.
+    bool onionDrawn = false;
     stats_.onionLayers = 0;
+    if (!ensureOnionCanvas(error)) return false;
+    {
+        // Область кальки чистим всегда — даже если слотов нет: иначе выключенная калька
+        // оставила бы старый отпечаток.
+        const D3D11_RECT clearRect{region.x0, region.y0, region.x1, region.y1};
+        const float clearOnion[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (wholeCanvas) {
+            context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
+        } else {
+            context1_->ClearView(onionCanvasRtv_.Get(), clearOnion, &clearRect, 1);
+        }
+        onionCanvasHasContent_ = false;
+    }
     for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
         const OnionRes& onion = onion_[slot];
         if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
@@ -1766,7 +1831,7 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         onionViewport.Height = bottom - top;
         onionViewport.MaxDepth = 1.0f;
 
-        ID3D11RenderTargetView* rtvs[1] = {canvasARtv_.Get()};
+        ID3D11RenderTargetView* rtvs[1] = {onionCanvasRtv_.Get()};
         context_->OMSetRenderTargets(1, rtvs, nullptr);
         context_->RSSetViewports(1, &onionViewport);
         context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
@@ -1800,7 +1865,11 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         context_->PSSetShader(onionPs_.Get(), nullptr, 0);
         context_->Draw(3, 0);
         ++stats_.onionLayers;
+        onionDrawn = true;
     }
+    onionCanvasHasContent_ = onionDrawn;
+    compositeClipActive_ = !wholeCanvas;
+    compositeClip_ = region;
 
     // 3. Слои и группы снизу вверх с пинг-понгом накопителя.
     stats_.compositedLayers = 0;
@@ -1880,6 +1949,7 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     present.camera[0] = camera_.rotationDeg * 0.017453292519943295f;
     present.camera[1] = camera_.flipX ? 1.0f : 0.0f;
     present.camera[2] = camera_.flipY ? 1.0f : 0.0f;
+    present.camera[3] = onionCanvasHasContent_ ? 1.0f : 0.0f;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -1892,6 +1962,9 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     // Финальный проход читает последний записанный аккумулятор (после пинг-понга — base).
     ID3D11ShaderResourceView* canvasSrv[1] = {acc.srv != nullptr ? acc.srv : canvasASrv_.Get()};
     context_->PSSetShaderResources(0, 1, canvasSrv);
+    ID3D11ShaderResourceView* onionSrv[1] = {
+        onionCanvasSrv_.Get() != nullptr ? onionCanvasSrv_.Get() : canvasASrv_.Get()};
+    context_->PSSetShaderResources(1, 1, onionSrv);
     cbs[0] = presentCb_.Get();
     context_->PSSetConstantBuffers(0, 1, cbs);
     context_->PSSetShader(presentPs_.Get(), nullptr, 0);
@@ -1899,7 +1972,7 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
 
     // Снимаем привязки, чтобы текстуры можно было читать/обновлять дальше.
     ID3D11ShaderResourceView* noneSrv[4] = {nullptr, nullptr, nullptr, nullptr};
-    context_->PSSetShaderResources(0, 4, noneSrv);
+    context_->PSSetShaderResources(0, 4, noneSrv);   // включает t0..t3 (в т.ч. кальку)
     ID3D11RenderTargetView* noneRtv[1] = {nullptr};
     context_->OMSetRenderTargets(1, noneRtv, nullptr);
 

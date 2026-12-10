@@ -578,22 +578,9 @@ internal fun StudioToolBox(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Text("BRUSH SETTINGS", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
-            Spacer(Modifier.height(4.dp))
-            StudioSliderBar(
-                "Size",
-                "${brushDiameter.toInt()} px",
-                (brushDiameter - MIN_BRUSH_DIAMETER) / (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER),
-                enabled,
-                { onBrushDiameter(MIN_BRUSH_DIAMETER + it * (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER)) },
-            )
-            StudioSliderBar(
-                "Opacity",
-                "${(opacity * 100f).toInt()}%",
-                opacity,
-                enabled,
-                { onOpacity(it) },
-            )
+            // Размер и прозрачность живут в верхней строке — здесь только то, чего там нет.
+            Text("TOOL OPTIONS", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(6.dp))
             StudioSliderBar(
                 "Smoothing",
                 "${(smoothing * 100f).toInt()}%",
@@ -607,21 +594,8 @@ internal fun StudioToolBox(
                 Spacer(Modifier.width(6.dp))
                 StudioChip("Stabilizer", stabilizer, enabled) { onStabilizer(!stabilizer) }
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             StudioChip("Brush Lab…", false, enabled) { onOpenBrushLab() }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(
-                    onClick = { onBrushDiameter((brushDiameter * 0.8f).coerceAtLeast(MIN_BRUSH_DIAMETER)) },
-                    enabled = enabled,
-                    colors = ButtonDefaults.buttonColors(backgroundColor = StudioPalette.PanelRaised),
-                ) { Text("–", fontSize = 12.sp) }
-                Button(
-                    onClick = { onBrushDiameter((brushDiameter * 1.25f).coerceAtMost(MAX_BRUSH_DIAMETER)) },
-                    enabled = enabled,
-                    colors = ButtonDefaults.buttonColors(backgroundColor = StudioPalette.PanelRaised),
-                ) { Text("+", fontSize = 12.sp) }
-            }
         }
     }
 }

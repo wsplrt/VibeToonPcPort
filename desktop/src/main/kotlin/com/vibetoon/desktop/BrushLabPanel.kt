@@ -19,7 +19,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,50 +77,70 @@ internal fun BrushLabPanel(
     onQrText: (String) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
+    var qrOpen by remember { mutableStateOf(false) }
+
     Column(
-        Modifier.width(272.dp).fillMaxHeight().background(StudioPalette.Panel)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+        Modifier.width(304.dp).fillMaxHeight().background(StudioPalette.Panel)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
             .verticalScroll(rememberScrollState()),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("BRUSH LAB", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
-            Spacer(Modifier.width(8.dp))
-            StudioChip("Undo", false, enabled && canUndo) { onUndo() }
-            Spacer(Modifier.width(4.dp))
-            StudioChip("Redo", false, enabled && canRedo) { onRedo() }
+            Spacer(Modifier.width(10.dp))
+            StudioChip("\u21B6", false, enabled && canUndo) { onUndo() }
+            StudioChip("\u21B7", false, enabled && canRedo) { onRedo() }
             Spacer(Modifier.weight(1f))
-            StudioChip("Close", false, true) { onClose() }
+            StudioChip("\u2715", false, true) { onClose() }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
+        // Предпросмотр — первым: сначала результат, потом ручки.
         StrokePreview(preset)
-        Spacer(Modifier.height(8.dp))
 
+        BrushLabSection("PRESET")
+        BasicTextField(
+            value = preset.name,
+            onValueChange = { raw ->
+                val clean = raw.replace("\n", " ").take(BrushPreset.MAX_NAME)
+                onEdit { p -> p.copy(name = clean) }
+            },
+            singleLine = true,
+            enabled = enabled,
+            textStyle = TextStyle(fontSize = 12.sp, color = StudioPalette.Text),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            cursorBrush = SolidColor(StudioPalette.AccentCel),
+            modifier = Modifier.fillMaxWidth().height(26.dp)
+                .clip(RoundedCornerShape(3.dp)).background(StudioPalette.Sunken)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        )
+        Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             for (tool in listOf(StudioTool.BRUSH, StudioTool.MARKER, StudioTool.ERASER)) {
                 StudioChip(tool.label, preset.tool == tool, enabled) { onEdit { p -> p.copy(tool = tool) } }
-                Spacer(Modifier.width(4.dp))
+            }
+        }
+
+        BrushLabSection("SHAPE")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            StudioChip("Taper", preset.taper.enabled, enabled) {
+                onEdit { p -> p.copy(taper = p.taper.copy(enabled = !p.taper.enabled)) }
+            }
+            StudioChip("Stabilizer", preset.stabilizer, enabled) {
+                onEdit { p -> p.copy(stabilizer = !p.stabilizer) }
             }
         }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Smoothing", fontSize = 10.sp, color = StudioPalette.TextDim, modifier = Modifier.width(64.dp))
             for (mode in listOf(StrokeInterpolation.OFF, StrokeInterpolation.SOFT, StrokeInterpolation.STRONG)) {
                 StudioChip(mode.label, preset.interpolation == mode, enabled) {
                     onEdit { p -> p.copy(interpolation = mode) }
                 }
-                Spacer(Modifier.width(4.dp))
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            StudioChip("Stabilizer", preset.stabilizer, enabled) { onEdit { p -> p.copy(stabilizer = !p.stabilizer) } }
-            Spacer(Modifier.width(4.dp))
-            StudioChip("Taper", preset.taper.enabled, enabled) {
-                onEdit { p -> p.copy(taper = p.taper.copy(enabled = !p.taper.enabled)) }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
 
+        BrushLabSection("DYNAMICS")
         StudioSliderBar(
             "Size",
             "${preset.diameter.toInt()} px",
@@ -136,115 +159,111 @@ internal fun BrushLabPanel(
             { onEdit { p -> p.copy(hardness = it) } })
         StudioSliderBar("Spacing", "${(preset.spacing * 100f).toInt()}%", preset.spacing, enabled,
             { onEdit { p -> p.copy(spacing = it.coerceAtLeast(BrushPreset.MIN_SPACING)) } })
-        StudioSliderBar(
-            "Stabilize",
-            "${(preset.stabilizerStrength * 100f).toInt()}%",
-            preset.stabilizerStrength,
-            enabled && preset.stabilizer,
-            { onEdit { p -> p.copy(stabilizerStrength = it) } },
-        )
-        StudioSliderBar(
-            "Taper len",
-            "${preset.taper.entryLength.toInt()} px",
-            (preset.taper.entryLength / StrokeTaper.MAX_LENGTH).coerceIn(0f, 1f),
-            enabled && preset.taper.enabled,
-            { onEdit { p -> p.copy(taper = p.taper.copy(entryLength = it * StrokeTaper.MAX_LENGTH)) } },
-        )
-        StudioSliderBar(
-            "Taper out",
-            "${preset.taper.exitLength.toInt()} px",
-            (preset.taper.exitLength / StrokeTaper.MAX_LENGTH).coerceIn(0f, 1f),
-            enabled && preset.taper.enabled,
-            { onEdit { p -> p.copy(taper = p.taper.copy(exitLength = it * StrokeTaper.MAX_LENGTH)) } },
-        )
-        StudioSliderBar(
-            "Taper str",
-            "${(preset.taper.strength * 100f).toInt()}%",
-            preset.taper.strength,
-            enabled && preset.taper.enabled,
-            { onEdit { p -> p.copy(taper = p.taper.copy(strength = it)) } },
-        )
+
+        BrushLabSection("PRESSURE & TILT")
         StudioSliderBar("Press→size", "${(preset.pressureSize * 100f).toInt()}%", preset.pressureSize, enabled,
             { onEdit { p -> p.copy(pressureSize = it) } })
         StudioSliderBar("Press→alpha", "${(preset.pressureOpacity * 100f).toInt()}%", preset.pressureOpacity, enabled,
             { onEdit { p -> p.copy(pressureOpacity = it) } })
         StudioSliderBar("Tilt→size", "${(preset.tiltSize * 100f).toInt()}%", preset.tiltSize, enabled,
             { onEdit { p -> p.copy(tiltSize = it) } })
-        Spacer(Modifier.height(8.dp))
 
-        Text("NAME", fontSize = 10.sp, color = StudioPalette.TextDim)
-        BasicTextField(
-            value = preset.name,
-            onValueChange = { raw ->
-                val clean = raw.replace("\n", " ").take(BrushPreset.MAX_NAME)
-                onEdit { p -> p.copy(name = clean) }
-            },
-            singleLine = true,
-            enabled = enabled,
-            textStyle = TextStyle(fontSize = 12.sp, color = StudioPalette.Text),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
-            cursorBrush = SolidColor(StudioPalette.AccentCel),
-            modifier = Modifier.fillMaxWidth().height(24.dp)
-                .clip(RoundedCornerShape(3.dp)).background(StudioPalette.Sunken).padding(horizontal = 6.dp, vertical = 3.dp),
+        BrushLabSection("TAPER")
+        StudioSliderBar(
+            "In",
+            "${preset.taper.entryLength.toInt()} px",
+            (preset.taper.entryLength / StrokeTaper.MAX_LENGTH).coerceIn(0f, 1f),
+            enabled && preset.taper.enabled,
+            { onEdit { p -> p.copy(taper = p.taper.copy(entryLength = it * StrokeTaper.MAX_LENGTH)) } },
         )
-        Spacer(Modifier.height(8.dp))
+        StudioSliderBar(
+            "Out",
+            "${preset.taper.exitLength.toInt()} px",
+            (preset.taper.exitLength / StrokeTaper.MAX_LENGTH).coerceIn(0f, 1f),
+            enabled && preset.taper.enabled,
+            { onEdit { p -> p.copy(taper = p.taper.copy(exitLength = it * StrokeTaper.MAX_LENGTH)) } },
+        )
+        StudioSliderBar(
+            "Strength",
+            "${(preset.taper.strength * 100f).toInt()}%",
+            preset.taper.strength,
+            enabled && preset.taper.enabled,
+            { onEdit { p -> p.copy(taper = p.taper.copy(strength = it)) } },
+        )
+        StudioSliderBar(
+            "Smooth",
+            "${(preset.stabilizerStrength * 100f).toInt()}%",
+            preset.stabilizerStrength,
+            enabled && preset.stabilizer,
+            { onEdit { p -> p.copy(stabilizerStrength = it) } },
+        )
 
-        Text("LIBRARY (${presets.size})", fontSize = 10.sp, color = StudioPalette.TextDim)
-        Spacer(Modifier.height(2.dp))
+        BrushLabSection("LIBRARY (${presets.size})")
+        if (presets.isEmpty()) {
+            StudioCaption("Пока пусто — сохраните пресет кнопкой ниже")
+        }
         for (item in presets.take(12)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StudioChip(item.name.take(18), item.name == preset.name, enabled) { onPickPreset(item) }
-                Spacer(Modifier.width(4.dp))
-                Text("${item.diameter.toInt()}px", fontSize = 10.sp, color = StudioPalette.TextDim)
+                StudioChip(item.name.take(20), item.name == preset.name, enabled) { onPickPreset(item) }
+                Spacer(Modifier.width(6.dp))
+                Text("${item.diameter.toInt()} px", fontSize = 10.sp, color = StudioPalette.TextDim)
             }
+            Spacer(Modifier.height(2.dp))
         }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             StudioChip("Save", false, enabled) { onSavePreset() }
-            Spacer(Modifier.width(4.dp))
             StudioChip("Delete", false, enabled && presets.any { it.name == preset.name }) { onDeletePreset() }
-            Spacer(Modifier.width(4.dp))
-            StudioChip("Export", false, enabled) { onExport() }
-            Spacer(Modifier.width(4.dp))
+            StudioChip("Export .vtbrush", false, enabled) { onExport() }
             StudioChip("Import", false, enabled) { onImport() }
         }
-        Spacer(Modifier.height(8.dp))
 
+        BrushLabSection("SHARE")
         Row(verticalAlignment = Alignment.CenterVertically) {
-            StudioChip("QR code", qr != null, enabled) { onShowQr() }
-            Spacer(Modifier.width(4.dp))
-            StudioChip("Save PNG", false, enabled && qr != null) { onSaveQrPng() }
-            Spacer(Modifier.width(4.dp))
+            // Обмен по QR нужен редко: по умолчанию блок свёрнут, чтобы не занимать панель.
+            StudioChip(if (qrOpen) "QR \u25BE" else "QR \u25B8", qrOpen, enabled) { qrOpen = !qrOpen }
             StudioChip("From PNG", false, enabled) { onImportQr() }
+            if (qrOpen) {
+                StudioChip("Show", false, enabled) { onShowQr() }
+                StudioChip("Save PNG", false, enabled && qr != null) { onSaveQrPng() }
+            }
         }
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            StudioChip("From text", false, enabled && qrText.isNotBlank()) { onImportQrText() }
-        }
-        if (qr != null) {
+        if (qrOpen) {
+            if (qr != null) {
+                Spacer(Modifier.height(6.dp))
+                QrView(qr, Modifier.fillMaxWidth().height(168.dp))
+                Spacer(Modifier.height(4.dp))
+                StudioCaption("Отсканируйте код или вставьте строку ниже")
+            }
             Spacer(Modifier.height(6.dp))
-            QrView(qr, Modifier.fillMaxWidth().height(160.dp))
+            BasicTextField(
+                value = qrText,
+                onValueChange = onQrText,
+                singleLine = false,
+                maxLines = 3,
+                enabled = enabled,
+                textStyle = TextStyle(fontSize = 10.sp, color = StudioPalette.Text),
+                cursorBrush = SolidColor(StudioPalette.AccentCel),
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+                    .clip(RoundedCornerShape(3.dp)).background(StudioPalette.Sunken).padding(6.dp),
+            )
             Spacer(Modifier.height(4.dp))
-            StudioCaption("Отсканируйте код или вставьте строку в поле ниже")
+            StudioChip("Import from text", false, enabled && qrText.isNotBlank()) { onImportQrText() }
         }
-        Spacer(Modifier.height(6.dp))
-        BasicTextField(
-            value = qrText,
-            onValueChange = onQrText,
-            singleLine = false,
-            maxLines = 3,
-            enabled = enabled,
-            textStyle = TextStyle(fontSize = 10.sp, color = StudioPalette.Text),
-            cursorBrush = SolidColor(StudioPalette.AccentCel),
-            modifier = Modifier.fillMaxWidth().height(46.dp)
-                .clip(RoundedCornerShape(3.dp)).background(StudioPalette.Sunken).padding(6.dp),
-        )
+
         if (status != null) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             StudioCaption(status)
         }
     }
+}
+
+/** Заголовок секции конструктора: держит панель читаемой при длинном списке параметров. */
+@Composable
+private fun BrushLabSection(title: String) {
+    Spacer(Modifier.height(10.dp))
+    Text(title, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDisabled)
+    Spacer(Modifier.height(6.dp))
 }
 
 /** Рисует QR по модулям: масштаб подбирается под панель, светлая «тихая зона» сохрана. */
@@ -286,10 +305,24 @@ private fun StrokePreview(preset: BrushPreset) {
             val offsetX = (size.width - spanX * scale) * 0.5f - stroke.minX * scale
             val offsetY = (size.height - spanY * scale) * 0.5f - stroke.minY * scale
             val paint = Color(0xFF101820)
+            // Шаг штампов как на холсте: при большом Spacing между оттисками видны промежутки,
+            // и предпросмотр обязан показывать именно это.
+            val minGap = (preset.spacing * preset.diameter).coerceAtLeast(0.4f)
+            var lastX = Float.NaN
+            var lastY = Float.NaN
             for (i in 0 until stroke.count) {
+                val px = stroke.xs[i]
+                val py = stroke.ys[i]
+                if (!lastX.isNaN()) {
+                    val dx = px - lastX
+                    val dy = py - lastY
+                    if (kotlin.math.sqrt(dx * dx + dy * dy) < minGap) continue
+                }
+                lastX = px
+                lastY = py
                 val radius = max(0.35f, stroke.radii[i] * scale)
                 val alpha = (stroke.alphas[i] * preset.opacity).coerceIn(0.02f, 1f)
-                val center = Offset(stroke.xs[i] * scale + offsetX, stroke.ys[i] * scale + offsetY)
+                val center = Offset(px * scale + offsetX, py * scale + offsetY)
                 // Мягкость кромки: жёсткое ядро плюс полупрозрачная «шуба» до полного радиуса.
                 drawCircle(paint.copy(alpha = alpha), radius * (0.45f + 0.55f * preset.hardness), center)
                 if (preset.hardness < 0.98f) {

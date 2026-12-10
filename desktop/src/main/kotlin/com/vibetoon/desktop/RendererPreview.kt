@@ -216,6 +216,8 @@ class RendererPreview(
     @Volatile var framesCompleted = 0
         private set
     @Volatile var lastError: String? = null
+    /** Причина, по которой последний запрос на открытие документа не приняли. */
+    @Volatile var openDocumentRejection: String? = null
         private set
     private val windowColors = KdeColors.loadResource()
     private fun awtColor(key: String): Color = windowColors.rgb("Colors:Window", key).let { Color(it.red, it.green, it.blue) }
@@ -1272,7 +1274,9 @@ class RendererPreview(
                 busy = false; recovering = false; failed = true; timer.stop()
                 mouseDown = false; finishingStroke = false; frame = null
                 lastError = detail; message = "Renderer error: $detail"; canvas.repaint()
-                if (snapshot != null) { latestLayerPanel = snapshot; onLayersChanged?.invoke(snapshot) }
+                val panel = (snapshot ?: latestLayerPanel).copy(selecting = false)
+                latestLayerPanel = panel
+                onLayersChanged?.invoke(panel)
             }
         }
     }
@@ -1281,10 +1285,30 @@ class RendererPreview(
         relatedErrorLines(error, "Preview operation accompanying error").forEach(System.err::println)
     }
 
-    /** Open a PSD document or reset to a clean starter canvas on the live render worker. */
-    internal fun openPsdDocument(path: String) {
+    /**
+     * Open a PSD document on the live render worker. Возвращает false с причиной через
+     * [openDocumentRejection], чтобы UI не молчал: раньше любой занятый флаг (например
+     * «идёт выбор слоя») навсегда блокировал загрузку PSD.
+     */
+    internal fun openPsdDocument(path: String): Boolean {
         check(SwingUtilities.isEventDispatchThread())
-        if (closed || failed || recovering || operationLocked || triangle || strokePending() || latestLayerPanel.selecting) return
+        if (closed) { openDocumentRejection = "окно уже закрыто"; return false }
+        if (failed) { openDocumentRejection = "рендерер в состоянии ошибки"; return false }
+        if (recovering) { openDocumentRejection = "идёт восстановление устройства"; return false }
+        if (operationLocked) { openDocumentRejection = "идёт другая операция"; return false }
+        if (triangle) { openDocumentRejection = "диагностический режим"; return false }
+        if (strokePending()) { openDocumentRejection = "не завершён штрих"; return false }
+        if (latestLayerPanel.selecting) {
+            // Замок leftover от прерванной операции снимаем только если рабочий поток
+            // простаивает: иначе это настоящая операция, и лезть в неё нельзя.
+            if (busy) {
+                openDocumentRejection = "идёт операция с документом"
+                return false
+            }
+            latestLayerPanel = latestLayerPanel.copy(selecting = false)
+            onLayersChanged?.invoke(latestLayerPanel)
+        }
+        openDocumentRejection = null
         operationEpoch++
         latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
         onLayersChanged?.invoke(latestLayerPanel)
@@ -1315,7 +1339,36 @@ class RendererPreview(
                 if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) {
                     publishLayers(LayerPanelState.from(layerState, diagnosticDetail(e)))
                 }
+            } finally {
+                // Замок панели снимаем в любом случае: иначе следующая загрузка PSD
+                // молча ничего не делает (это и выглядело как «PSD не грузятся»).
+                SwingUtilities.invokeLater {
+                    if (!closed && latestLayerPanel.selecting) {
+                        latestLayerPanel = latestLayerPanel.copy(selecting = false)
+                        onLayersChanged?.invoke(latestLayerPanel)
+                    }
+                }
             }
+        }
+        return true
+    }
+
+    /**
+     * Эскиз текущего кадра для списка недавних проектов. Считается на рабочем потоке
+     * по модели (без обращения к GPU) и отдаётся обратно на EDT.
+     */
+    internal fun captureThumbnail(onReady: (java.awt.image.BufferedImage?) -> Unit) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed) {
+            onReady(null)
+            return
+        }
+        worker.execute {
+            val image = runCatching {
+                val model = session
+                if (model == null) null else model.renderExportFrame(model.activeFramePosition)
+            }.getOrNull()
+            SwingUtilities.invokeLater { if (!closed) onReady(image) }
         }
     }
 

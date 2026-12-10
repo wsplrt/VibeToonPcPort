@@ -225,6 +225,7 @@ private:
     bool createShaders(std::string& error);
     bool createQuad(std::string& error);
     bool ensureCanvasTargets(std::string& error);
+    bool ensureOnionCanvas(std::string& error);
     bool ensureFrameTarget(std::string& error);
     bool ensureStaging(std::string& error);
     bool ensureScratch(int width, int height, std::string& error);
@@ -343,6 +344,14 @@ private:
     ComPtr<ID3D11RenderTargetView> canvasBRtv_;
     ComPtr<ID3D11ShaderResourceView> canvasBSrv_;
     bool canvasReady_ = false;
+    // Калька живёт в отдельной текстуре и накладывается в финальном проходе ПОД холст.
+    // Раньше она подмешивалась в аккумулятор, поэтому при любой повторной пересборке
+    // области альфа копилась и «старый» мазок становился непрозрачным.
+    ComPtr<ID3D11Texture2D> onionCanvas_;
+    ComPtr<ID3D11RenderTargetView> onionCanvasRtv_;
+    ComPtr<ID3D11ShaderResourceView> onionCanvasSrv_;
+    bool onionCanvasReady_ = false;
+    bool onionCanvasHasContent_ = false;
     // Аккумуляторы холста держат композит прошлого кадра: вне области перерисовки
     // пиксели не трогаются, поэтому мазок не пересобирает весь стек слоёв.
     bool canvasValid_ = false;

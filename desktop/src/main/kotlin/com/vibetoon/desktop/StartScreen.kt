@@ -33,42 +33,34 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibetoon.desktop.theme.StudioPalette
-import java.awt.BorderLayout
-import java.awt.Image as AwtImage
-import java.awt.RenderingHints
-import java.awt.image.BufferedImage
-import javax.swing.ImageIcon
-import javax.swing.JLabel
 
-private fun scaledThumbnail(src: BufferedImage, boxW: Int, boxH: Int): AwtImage {
-    val scale = minOf(boxW.toDouble() / src.width, boxH.toDouble() / src.height)
-    val w = (src.width * scale).toInt().coerceAtLeast(1)
-    val h = (src.height * scale).toInt().coerceAtLeast(1)
-    val out = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
-    val g = out.createGraphics()
-    try {
-        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-        g.drawImage(src, 0, 0, w, h, null)
-    } finally {
-        g.dispose()
-    }
-    return out
-}
-
-/** One recent-project card: checkerboard-backed thumbnail, title, geometry, and open affordance. */
+/**
+ * Карточка недавнего проекта. Эскиз рисуется Compose-изображением: раньше здесь стоял
+ * SwingPanel (тяжёлый AWT-компонент), который в списке с прокруткой перекрывал соседние
+ * карточки и «показывал не то».
+ */
 @Composable
 private fun RecentProjectCard(entry: RecentProjectEntry, enabled: Boolean, onOpen: () -> Unit) {
     var hovered by remember(entry.path) { mutableStateOf(false) }
+    val bitmap = remember(entry.path, entry.thumbnailPngBase64) {
+        RecentProjectsStore.decodeThumbnailBase64(entry.thumbnailPngBase64)
+            ?.let { image -> runCatching { image.toComposeImageBitmap() }.getOrNull() }
+    }
+    val folder = remember(entry.path) {
+        runCatching { java.nio.file.Path.of(entry.path).parent?.fileName?.toString() }.getOrNull().orEmpty()
+    }
     Column(
         Modifier.width(196.dp)
             .clip(RoundedCornerShape(4.dp))
@@ -82,20 +74,13 @@ private fun RecentProjectCard(entry: RecentProjectEntry, enabled: Boolean, onOpe
                 .background(Color(0xFF1A1A1A)),
             contentAlignment = Alignment.Center,
         ) {
-            val thumbnail = remember(entry.path, entry.thumbnailPngBase64) {
-                RecentProjectsStore.decodeThumbnailBase64(entry.thumbnailPngBase64)
-            }
-            if (thumbnail != null) {
-                SwingPanel(
-                    factory = {
-                        JLabel().apply {
-                            layout = BorderLayout()
-                            isOpaque = false
-                            horizontalAlignment = JLabel.CENTER
-                            icon = ImageIcon(scaledThumbnail(thumbnail, 360, 200))
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(100.dp),
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().padding(4.dp),
+                    contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.Medium,
                 )
             } else {
                 Text("—", fontSize = 20.sp, color = StudioPalette.TextDisabled)
@@ -112,8 +97,16 @@ private fun RecentProjectCard(entry: RecentProjectEntry, enabled: Boolean, onOpe
         )
         Spacer(Modifier.height(2.dp))
         Text(
-            "${entry.dimensionsLabel} · ${entry.path}",
+            if (folder.isNotEmpty()) "${entry.dimensionsLabel} · $folder" else entry.dimensionsLabel,
             fontSize = 10.sp,
+            color = StudioPalette.TextDisabled,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(1.dp))
+        Text(
+            entry.path,
+            fontSize = 9.sp,
             color = StudioPalette.TextDisabled,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

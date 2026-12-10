@@ -640,12 +640,20 @@ fun main(args: Array<String>) {
         var projectName by remember { mutableStateOf("Без названия") }
         var projectConfig by remember { mutableStateOf(NewProjectConfig()) }
         var recentProjects by remember {
-            mutableStateOf(runCatching { RecentProjectsStore.load() }.getOrDefault(emptyList<RecentProjectEntry>()))
+            mutableStateOf(
+                runCatching { RecentProjectsStore.load() }
+                    .getOrDefault(emptyList<RecentProjectEntry>())
+                    // Файл могли удалить или перенести: такая карточка всё равно не откроется.
+                    .filter { runCatching { java.nio.file.Files.isRegularFile(Path.of(it.path)) }.getOrDefault(true) }
+            )
         }
         var pendingProject by remember { mutableStateOf<NewProjectConfig?>(null) }
         var pendingPsdOpen by remember { mutableStateOf<String?>(null) }
         var documentLoading by remember { mutableStateOf(false) }
         var waitingForFirstFrame by remember { mutableStateOf(false) }
+        // Стартовая заставка: показываем лого, пока не готовы устройство, шейдеры и первый кадр.
+        var startupReady by remember { mutableStateOf(false) }
+        var warmupStage by remember { mutableStateOf("Инициализация библиотек…") }
         var pendingRecentPath by remember { mutableStateOf<String?>(null) }
         var pendingRecentTitle by remember { mutableStateOf<String?>(null) }
 
@@ -1000,6 +1008,32 @@ fun main(args: Array<String>) {
                 preview?.setStrokeInterpolation(strokeInterpolation)
                 preview?.setStrokeTaper(taperSpec)
             }
+            LaunchedEffect(preview, smoke) {
+                if (smoke || triangle) {
+                    startupReady = true
+                    return@LaunchedEffect
+                }
+                var waited = 0
+                while (true) {
+                    val p = preview
+                    warmupStage = when {
+                        startup == null -> "Инициализация библиотек…"
+                        p == null -> "Создание устройства D3D11…"
+                        p.lastError != null -> "Инициализация рендерера: ${p.lastError?.take(80)}"
+                        p.framesCompleted == 0 -> "Компиляция шейдеров и первый кадр…"
+                        else -> "Готово"
+                    }
+                    if (p != null && p.framesCompleted > 0) break
+                    if (p != null && p.lastError != null) {
+                        delay(800)
+                        break
+                    }
+                    waited += 60
+                    if (waited > 30_000) break
+                    delay(60)
+                }
+                startupReady = true
+            }
             LaunchedEffect(preview, showStart) {
                 val p = preview
                 waitingForFirstFrame = p != null && !showStart && p.framesCompleted == 0 && p.lastError == null
@@ -1027,12 +1061,26 @@ fun main(args: Array<String>) {
                             metadataMessage = "New project could not start: renderer is busy"
                         }
                     } else if (psd != null) {
-                        p.openPsdDocument(psd)
+                        if (!p.openPsdDocument(psd)) {
+                            documentLoading = false
+                            metadataMessage = "PSD не открыт: ${p.openDocumentRejection ?: "неизвестная причина"}"
+                        }
                     }
                     if (!p.latestLayerPanel.selecting) documentLoading = false
                 } else metadataMessage = p.lastError ?: "Renderer did not become ready"
                 pendingProject = null
                 pendingPsdOpen = null
+            }
+            // Страховка: если загрузка документа не завершилась за 30 с, баннер «Loading project…»
+            // не должен висеть вечно — показываем причину и снимаем блокировку.
+            LaunchedEffect(documentLoading) {
+                if (!documentLoading) return@LaunchedEffect
+                delay(30_000)
+                if (documentLoading) {
+                    documentLoading = false
+                    metadataMessage = "Документ не открылся за 30 с: " +
+                        (preview?.lastError ?: "нет ответа рендерера")
+                }
             }
             // Record the document geometry in the recent list once the session is actually loaded.
             LaunchedEffect(layerPanel, pendingRecentPath) {
@@ -1040,9 +1088,13 @@ fun main(args: Array<String>) {
                 if (!layerPanel.loaded) return@LaunchedEffect
                 val size = preview?.canvasSize() ?: return@LaunchedEffect
                 val title = pendingRecentTitle ?: Path.of(path).fileName.toString()
-                recentProjects = runCatching {
-                    RecentProjectsStore.record(path, title, size.first, size.second)
-                }.getOrDefault(recentProjects)
+                // Эскиз считаем по модели на рабочем потоке: карточка в списке недавних
+                // должна показывать сам кадр, а не прочерк.
+                preview?.captureThumbnail { thumb ->
+                    recentProjects = runCatching {
+                        RecentProjectsStore.record(path, title, size.first, size.second, thumb)
+                    }.getOrDefault(recentProjects)
+                }
                 pendingRecentPath = null
                 pendingRecentTitle = null
             }
@@ -1230,29 +1282,20 @@ fun main(args: Array<String>) {
                         } else {
                             Row(
                                 Modifier.fillMaxWidth().height(StudioOptionsHeight).background(StudioPalette.Panel)
-                                    .padding(horizontal = 8.dp),
+                                    .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                StudioChip("New Project", false, preview != null) { newProjectOpen = true }
-                                StudioChip("Open File", false, preview != null) { choosePsd() }
-                                StudioChip("Save", false, interactiveReady) { saveMetadata() }
-                                Spacer(Modifier.width(6.dp))
-                                // Символы вместо слов: пара «отменить/повторить» не должна
-                                // занимать в строке больше места, чем кисть.
+                                // Верхняя строка — только быстрые настройки кисти и отмена.
+                                // New/Open/Save живут в меню File, инструменты — в левом доке:
+                                // дублирующих кнопок быть не должно.
                                 StudioChip("\u21B6", false, interactiveReady && strokeUndo) {
                                     preview?.moveStrokeHistory(false)
                                 }
                                 StudioChip("\u21B7", false, interactiveReady && strokeRedo) {
                                     preview?.moveStrokeHistory(true)
                                 }
-                                Spacer(Modifier.width(6.dp))
-                                Text(studioTool.label, fontSize = 11.sp, color = StudioPalette.TextOnAccent,
-                                    modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(StudioPalette.Accent)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp))
-                                StudioChip("Eraser", false, interactiveReady) { selectTool(StudioTool.ERASER) }
-                                StudioChip("Pick", false, interactiveReady) { selectTool(StudioTool.EYEDROPPER) }
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(10.dp))
                                 StudioBrushMenu(
                                     currentName = labPresets.firstOrNull { it.name == brushLab.current.name }?.name
                                         ?: brushLab.current.name,
@@ -1287,6 +1330,7 @@ fun main(args: Array<String>) {
                                 )
                                 Spacer(Modifier.weight(1f))
                             }
+                            StudioHairline()
                             Row(Modifier.weight(1f).fillMaxWidth()) {
                                 StudioToolBox(
                                     tool = studioTool,
@@ -1666,6 +1710,8 @@ fun main(args: Array<String>) {
                         ShortcutsOverlay(onDismiss = { showShortcuts = false })
                     }
                     if (!triangle) StudioWindowResizeHandles(window = awtWindow)
+                    // Заставка поверх всего: пользователь видит лого и этапы прогрева.
+                    if (!startupReady) StartupSplash(warmupStage)
                 }
             }
         }
