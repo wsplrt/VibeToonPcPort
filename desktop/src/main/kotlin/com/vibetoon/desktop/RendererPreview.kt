@@ -240,9 +240,18 @@ class RendererPreview(
      * размер/позиция не устоятся: кадр откладывается, а не выполняется «в борьбе».
      */
     @Volatile private var interactionUntilNanos = 0L
+    @Volatile private var interactionStartNanos = 0L
+    @Volatile private var lastInteractionNanos = 0L
 
-    internal fun noteWindowInteraction(millis: Int = 260) {
-        interactionUntilNanos = System.nanoTime() + millis * 1_000_000L
+    internal fun noteWindowInteraction(millis: Int = 200) {
+        val now = System.nanoTime()
+        // Новый «жест» начинается после паузы: иначе один длинный драг копил бы паузу вечно.
+        if (now - lastInteractionNanos > 300_000_000L) interactionStartNanos = now
+        lastInteractionNanos = now
+        // Жёсткий потолок на всю серию событий: кадр обязан появиться максимум через 1.2 с,
+        // даже если Windows сыплет resize/move без остановки.
+        val deadline = interactionStartNanos + 1_200_000_000L
+        interactionUntilNanos = minOf(now + millis * 1_000_000L, deadline)
         if (!SwingUtilities.isEventDispatchThread()) return
         if (dirty) scheduleResizeRetry()
     }

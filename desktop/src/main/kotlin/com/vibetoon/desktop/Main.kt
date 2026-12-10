@@ -1083,7 +1083,8 @@ fun main(args: Array<String>) {
             // Минимальный размер окна: интерфейс ломается (обрезанный текст, слипшиеся кнопки),
             // если тянуть окно до нуля.
             DisposableEffect(awtWindow) {
-                awtWindow.minimumSize = java.awt.Dimension(1180, 720)
+                // В smoke-прогонах окно специально маленькое: минимум мешал бы проверкам ресайза.
+                if (!smoke) awtWindow.minimumSize = java.awt.Dimension(1180, 720)
                 onDispose { }
             }
             // Потеря фокуса окна: закрываем все меню-попапы. Иначе они остаются висеть
