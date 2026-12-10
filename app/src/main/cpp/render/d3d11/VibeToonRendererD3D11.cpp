@@ -1787,15 +1787,10 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     stats_.onionLayers = 0;
     if (!ensureOnionCanvas(error)) return false;
     {
-        // Область кальки чистим всегда — даже если слотов нет: иначе выключенная калька
-        // оставила бы старый отпечаток.
-        const D3D11_RECT clearRect{region.x0, region.y0, region.x1, region.y1};
+        // Кальку чистим целиком каждый кадр: финальный проход сэмплит её по всему холсту,
+        // поэтому частичная очистка оставляла бы «призраков» от прошлой раскладки кадров.
         const float clearOnion[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (wholeCanvas) {
-            context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
-        } else {
-            context1_->ClearView(onionCanvasRtv_.Get(), clearOnion, &clearRect, 1);
-        }
+        context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
         onionCanvasHasContent_ = false;
     }
     for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
@@ -1811,19 +1806,8 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
         if (!(right > left) || !(bottom > top)) continue;
 
-        // Калька тоже подчиняется области пересборки: вне неё накопитель уже актуален.
-        float clipLeft = left;
-        float clipTop = top;
-        float clipRight = right;
-        float clipBottom = bottom;
-        if (compositeClipActive_) {
-            clipLeft = std::max(clipLeft, static_cast<float>(compositeClip_.x0));
-            clipTop = std::max(clipTop, static_cast<float>(compositeClip_.y0));
-            clipRight = std::min(clipRight, static_cast<float>(compositeClip_.x1));
-            clipBottom = std::min(clipBottom, static_cast<float>(compositeClip_.y1));
-        }
-        if (!(clipRight > clipLeft) || !(clipBottom > clipTop)) continue;
-
+        // Калька НЕ режется областью пересборки: она живёт в собственной текстуре, которую
+        // финальный проход читает по всему холсту, и очищается каждый кадр целиком.
         D3D11_VIEWPORT onionViewport{};
         onionViewport.TopLeftX = left;
         onionViewport.TopLeftY = top;
