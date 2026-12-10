@@ -41,8 +41,7 @@ internal object VtLog {
         val file = dir.resolve("vibetoon.log")
         runCatching {
             if (Files.exists(file) && Files.size(file) > MAX_BYTES) {
-                Files.move(file, dir.resolve("vibetoon.prev.log"), StandardOpenOption.CREATE,
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                Files.move(file, dir.resolve("vibetoon.prev.log"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             }
             Files.createDirectories(dir)
             logFile = file
@@ -50,11 +49,9 @@ internal object VtLog {
         }.onFailure { System.err.println("VibeToon: лог-файл недоступен ($it); пишем только в консоль") }
         mirrorToConsole = true
 
-        val handler = Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             e("crash", "необработанное исключение в потоке ${thread.name}", throwable)
         }
-        // Некоторые нативные/Compose сбои приходят в EDT через свой диспетчер — дублируем.
-        Thread.setDefaultUncaughtExceptionHandler(handler)
 
         i("app", buildString {
             append("VibeToon запускается: java=").append(System.getProperty("java.version"))
