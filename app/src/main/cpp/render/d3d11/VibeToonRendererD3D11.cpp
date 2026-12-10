@@ -280,7 +280,7 @@ cbuffer DabBatchCB : register(b0) {
 struct InstIn {
     float4 inst0 : INST0;   // cx, cy, radius, alpha
     float4 inst1 : INST1;   // r, g, b, hardness
-    float4 inst2 : INST2;   // verticalScale, 0, 0, 0
+    float4 inst2 : INST2;   // verticalScale, accumulation (1/k), 0, 0
 };
 
 struct VSOut {
@@ -289,6 +289,7 @@ struct VSOut {
     float4 color  : COLOR0;
     float4 center : TEXCOORD1;   // cx, cy, radiusX, radiusY
     float  hard   : TEXCOORD2;
+    float  accum  : TEXCOORD3;   // 1/k: сколько оттисков ложится на одну точку
 };
 
 VSOut VSMain(uint vid : SV_VertexID, InstIn inst) {
@@ -306,6 +307,8 @@ VSOut VSMain(uint vid : SV_VertexID, InstIn inst) {
     o.color = float4(inst.inst1.xyz, inst.inst0.w);
     o.center = float4(inst.inst0.xy, radiusX, radiusY);
     o.hard = saturate(inst.inst1.w);
+    // 0 — «нет поправки» (значение по умолчанию у старых буферов инстансов).
+    o.accum = inst.inst2.y > 0.0 ? inst.inst2.y : 1.0;
     return o;
 }
 )";
@@ -315,17 +318,26 @@ cbuffer DabBatchCB : register(b0) {
     float4 gScene;
 };
 
+/** Альфа одного оттиска с поправкой на перекрытие: k слоёв дают исходную непрозрачность. */
+float dabAlpha(float coverage, float alpha, float accum) {
+    const float single = saturate(coverage * alpha);
+    if (accum >= 0.999 || single >= 0.999) return single;
+    // 1 - (1 - a)^(1/k) — ровно столько нужно на оттиск, чтобы k оттисков дали «a».
+    // pow(0,...) на некоторых драйверах даёт NaN, поэтому аргумент ограничен снизу.
+    return saturate(1.0 - pow(max(1.0 - single, 1e-5), accum));
+}
+
 float4 PSMain(float4 pos : SV_Position, float2 px : TEXCOORD0, float4 color : COLOR0,
-              float4 center : TEXCOORD1, float hard : TEXCOORD2) : SV_Target {
+              float4 center : TEXCOORD1, float hard : TEXCOORD2, float accum : TEXCOORD3) : SV_Target {
     const float dist = length((px - center.xy) / max(center.zw, float2(0.5, 0.5)));
     const float coverage = 1.0 - smoothstep(hard, 1.0, dist);
     if (coverage <= 0.0) {
         if (gScene.z > 0.5) return float4(1.0, 1.0, 1.0, 0.0);
         return float4(0.0, 0.0, 0.0, 0.0);
     }
-    if (gScene.z > 0.5) return float4(1.0, 1.0, 1.0, coverage * color.a);   // ластик
-    const float a = coverage * color.a;
-    return float4(color.rgb * a, a);                                        // premultiplied
+    const float a = dabAlpha(coverage, color.a, accum);
+    if (gScene.z > 0.5) return float4(1.0, 1.0, 1.0, a);   // ластик
+    return float4(color.rgb * a, a);                       // premultiplied
 }
 )";
 
@@ -337,13 +349,20 @@ cbuffer DabBatchCB : register(b0) {
     float4 gScene;
 };
 
+/** Та же поправка на перекрытие, что и в kDabBatchPs (шейдеры компилируются раздельно). */
+float dabAlpha(float coverage, float alpha, float accum) {
+    const float single = saturate(coverage * alpha);
+    if (accum >= 0.999 || single >= 0.999) return single;
+    return saturate(1.0 - pow(max(1.0 - single, 1e-5), accum));
+}
+
 float4 PSMain(float4 pos : SV_Position, float2 px : TEXCOORD0, float4 color : COLOR0,
-              float4 center : TEXCOORD1, float hard : TEXCOORD2) : SV_Target {
+              float4 center : TEXCOORD1, float hard : TEXCOORD2, float accum : TEXCOORD3) : SV_Target {
     const float dist = length((px - center.xy) / max(center.zw, float2(0.5, 0.5)));
     const float coverage = 1.0 - smoothstep(hard, 1.0, dist);
     if (coverage <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     const float4 base = gBase.Sample(gSampler, px / max(gScene.xy, float2(1.0, 1.0)));
-    const float a = min(base.a, coverage * color.a);
+    const float a = min(base.a, dabAlpha(coverage, color.a, accum));
     return float4(color.rgb * a, a);
 }
 )";

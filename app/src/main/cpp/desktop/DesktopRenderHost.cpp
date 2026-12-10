@@ -637,6 +637,21 @@ void DesktopRenderHost::setCursorRing(bool visible, float x, float y, float radi
     if (renderer_) renderer_->setCursorRing(visible, x, y, radius, width);
 }
 
+bool DesktopRenderHost::presentCursorRing(std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    // Без привязанной поверхности кольцо рисует AWT — здесь делать нечего.
+    if (!renderer_->presentsToWindow() || !frameValid_) return true;
+    return renderer_->presentFrame(error);
+}
+
 bool DesktopRenderHost::render(std::vector<unsigned char>& pixels, bool& needsMore, std::string& error) {
     if (!onOwnerThread()) {
         error = "render host called from wrong thread";
@@ -818,7 +833,7 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
     if (phase == 0 || phase == 1 || phase == 2) {
         if (phase == 0) {
             previousStrokeSample_ = vt::desktopstroke::Sample{x, y, opacity, radius};
-            if (!appendStrokeDab(x, y, radius, opacity, error) || !flushStrokeDabs(error)) {
+            if (!appendStrokeDab(x, y, radius, opacity, error, /*accumulate=*/false) || !flushStrokeDabs(error)) {
                 strokeActive_ = false;
                 return false;
             }
@@ -856,7 +871,8 @@ bool DesktopRenderHost::setBrushHardness(float hardness, std::string& error) {
     return true;
 }
 
-bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error) {
+bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error,
+                                       bool accumulate) {
     vt::d3d11::RendererD3D11::DabInstance dab{};
     dab.center[0] = cx;
     dab.center[1] = cy;
@@ -868,6 +884,14 @@ bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float 
     // Маркер-резец — «долото»: горизонтальная полуось radius, вертикальная 0.35*radius.
     dab.hardness = strokeTool_ == 2 ? std::max(0.9f, brushHardness_) : brushHardness_;
     dab.verticalScale = strokeTool_ == 2 ? 0.35f : 1.0f;
+    // Шаг оттисков — половина ширины кисти (см. DesktopStrokeSampler::segment), поэтому
+    // одну точку перекрывают ~4 оттиска. Без поправки полупрозрачный мазок выглядел
+    // как цепочка «бусин»: каждый оттиск накладывался со своей альфой заново.
+    if (accumulate) {
+        const float spacing = std::max(0.5f, radius * 0.5f);
+        const float overlap = std::clamp(2.0f * radius / spacing, 1.0f, 8.0f);
+        dab.accumulation = 1.0f / overlap;
+    }
     strokeDabs_.push_back(dab);
     return strokeDabs_.size() >= kMaxDabsPerBatch ? flushStrokeDabs(error) : true;
 }

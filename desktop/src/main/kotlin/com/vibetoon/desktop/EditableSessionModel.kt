@@ -128,7 +128,7 @@ internal class EditableSessionModel(
         const val MAX_FRAMES = 300
         const val MAX_HISTORY_ENTRIES = 128
         const val MAX_PATCH_HISTORY_BYTES = 32 * 1024 * 1024 // 32 MiB bounded stroke undo/redo
-        const val MAX_WORKING_PIXEL_BYTES = 192L * 1024 * 1024 // 192 MiB bounded CPU layer/frame pixels
+        const val MAX_WORKING_PIXEL_BYTES = 256L * 1024 * 1024 // 256 MiB bounded CPU layer/frame pixels
         const val MAX_TIMELINE_HISTORY_BYTES = 32L * 1024 * 1024 // 32 MiB bounded timeline frame snapshots
         const val MAX_TIMELINE_HISTORY_ENTRIES = 32
         /** Timeline thumbnails kept alive at once; a full eviction just re-rasterizes on demand. */

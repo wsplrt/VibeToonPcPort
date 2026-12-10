@@ -43,6 +43,11 @@ public:
     void detachPresentSurface();
     bool presentsToWindow() const;
     void setCursorRing(bool visible, float x, float y, float radius, float width);
+    /**
+     * Пере-презентует последний готовый кадр с новым положением кольца курсора, не
+     * пересчитывая сцену: движение пера по холсту не должно стоить полного кадра.
+     */
+    bool presentCursorRing(std::string& error);
     bool renderTriangle(std::vector<unsigned char>& pixels, float angle, std::string& error);
     bool showLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error);
     bool uploadLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error);
@@ -101,7 +106,9 @@ private:
     bool captureStrokeBefore(std::string& error);
     bool commitStrokePatch(int phase, std::string& error);
     bool blitRect(int layerId, int x, int y, int w, int h, const unsigned char* rgba, std::string& error);
-    bool appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error);
+    /** accumulate=false для одиночного оттиска (тап): ему нужна полная альфа, а не 1/k. */
+    bool appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error,
+                         bool accumulate = true);
     bool flushStrokeDabs(std::string& error);
     bool strokeSampleDabs(const vt::desktopstroke::Sample& sample, float radius, std::string& error);
 

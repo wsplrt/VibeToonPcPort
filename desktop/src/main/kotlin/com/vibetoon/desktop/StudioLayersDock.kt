@@ -38,6 +38,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.TextStyle
@@ -325,10 +326,12 @@ private fun LayerRowView(
                         cursorBrush = SolidColor(StudioPalette.Accent),
                         modifier = Modifier.fillMaxWidth().height(20.dp)
                             .focusRequester(focusRequester)
-                            .onKeyEvent { key ->
-                                if (key.type != KeyEventType.KeyDown) return@onKeyEvent false
+                            // onPreviewKeyEvent, а не onKeyEvent: обычное поле ввода забирает
+                            // Enter себе первым, и имя не применялось (работал только Shift+Enter).
+                            .onPreviewKeyEvent { key ->
+                                if (key.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 when (key.key) {
-                                    Key.Enter -> { onRenameCommit(draft); true }
+                                    Key.Enter, Key.NumPadEnter -> { onRenameCommit(draft); true }
                                     Key.Escape -> { onRenameCancel(); true }
                                     else -> false
                                 }

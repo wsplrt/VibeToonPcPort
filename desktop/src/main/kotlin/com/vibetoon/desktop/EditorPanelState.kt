@@ -5,8 +5,17 @@ import com.vibetoon.domain.project.StaticPreviewTimelineMarker
 import java.util.Collections
 import kotlin.math.roundToInt
 
-// Pixel count before multiplying by four: fixed 64 MiB RGBA preview budget.
-internal const val MAX_PREVIEW_PIXELS: Long = 16L * 1024 * 1024
+/**
+ * Предел одного слоя для превью — 40 Mpx (160 МиБ RGBA). Раньше было 16 Mpx (64 МиБ), и
+ * полноразмерные слои больших PSD (например 4800x7000) навсегда оставались «metadata only»:
+ * их нельзя было ни показать в композите, ни рисовать по ним. Общий бюджет сессии всё равно
+ * ограничивает, сколько таких слоёв держится в памяти одновременно.
+ */
+internal const val MAX_PREVIEW_PIXELS: Long = 40L * 1024 * 1024
+
+/** Сколько байт занимает слой из [MAX_PREVIEW_PIXELS] — для человекочитаемых сообщений. */
+internal val MAX_PREVIEW_BYTES_LABEL: String
+    get() = "${MAX_PREVIEW_PIXELS * 4 / (1024 * 1024)} МиБ"
 internal fun isPreviewable(layer: LayerInfo): Boolean = layer.kindCode == 0 && layer.width > 0 && layer.height > 0 &&
     layer.width.toLong() * layer.height.toLong() <= MAX_PREVIEW_PIXELS
 

@@ -123,7 +123,14 @@ public:
         float color[3] = {0.0f, 0.0f, 0.0f};
         float hardness = 0.6f;
         float verticalScale = 1.0f;
-        float reserved[3] = {0.0f, 0.0f, 0.0f};
+        /**
+         * 1/k, где k — сколько оттисков перекрывают одну точку мазка (k ≈ 2r/шаг).
+         * Оттиски рисуются с обычным over-смешиванием, поэтому без поправки
+         * полупрозрачный мазок распадался на «бусины»; здесь альфа оттиска
+         * пересчитывается так, чтобы сумма k слоёв давала исходную непрозрачность.
+         */
+        float accumulation = 1.0f;
+        float reserved[2] = {0.0f, 0.0f};
     };
     bool paintDabBatch(int layerId, const DabInstance* dabs, int count, bool erase, bool alphaLock,
                        std::string& error);

@@ -58,11 +58,17 @@ object NativeSmoke {
     // ---- презентация в окно (DXGI flip model) ----------------------------
     // Кадр уходит прямо в swap chain окна: на двиге мыши нет Map(READ) и копии вьюпорта.
     external fun hwndOfComponent(component: java.awt.Component): Long
+
+    /** Делает окно «сквозным» для мыши (WS_EX_TRANSPARENT/LAYERED/NOACTIVATE). */
+    external fun setWindowClickThrough(hwnd: Long, enabled: Boolean)
     external fun attachPresentSurface(host: Long, hwnd: Long): Boolean
     external fun detachPresentSurface(host: Long)
     external fun presentsToWindow(host: Long): Boolean
     external fun renderHostPresented(host: Long): Boolean
     external fun setCursorRing(host: Long, visible: Boolean, x: Float, y: Float, radius: Float, width: Float)
+
+    /** Пере-презентовать последний кадр с новым кольцом курсора (без пересчёта сцены). */
+    external fun redrawCursorRing(host: Long): Boolean
 
     external fun installPointerAdapter(canvas: java.awt.Canvas, receiver: RendererPreview): Long
     external fun removePointerAdapter(cookie: Long)

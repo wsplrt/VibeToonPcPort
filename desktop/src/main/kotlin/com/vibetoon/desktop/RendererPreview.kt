@@ -191,6 +191,8 @@ class RendererPreview(
     private companion object {
         /** Мягкий предел очереди: выше него штрих отменяется, как и раньше при перегрузке. */
         const val INPUT_QUEUE_SOFT_LIMIT = 1024
+        /** Фаза «перо в воздухе»: пришла позиция, штриха нет. */
+        const val HOVER_PHASE = 4
     }
     private var workerStrokeFailed = false // worker only
     private var workerTerminalFailure = false // worker only; reject queued work after a fatal failure
@@ -259,6 +261,17 @@ class RendererPreview(
     /** Сообщение о том, почему действие кадра не выполнено (показывается в статусной строке). */
     internal var onActionRejected: ((String) -> Unit)? = null
 
+    /** Хост пирог-меню: холст только сообщает координаты, окно меню живёт на стороне UI. */
+    internal interface PieMenuHost {
+        fun pieShow(screenX: Int, screenY: Int)
+        fun pieMove(screenX: Int, screenY: Int)
+        fun pieCommit(screenX: Int, screenY: Int)
+        fun pieCancel()
+    }
+
+    internal var pieMenuHost: PieMenuHost? = null
+    private var pieTracking = false
+
     val currentDocumentId: String?
         get() = activePsdPath ?: if ((enableStarterCanvas || latestTimelineSnapshot != null) && !triangle) EditableSessionModel.STARTER_DOCUMENT_ID else null
 
@@ -319,6 +332,16 @@ class RendererPreview(
 
             override fun mousePressed(e: MouseEvent) {
                 cursorX = e.x; cursorY = e.y; cursorVisible = true
+                // Правая кнопка — круговое меню инструментов/кистей и поворот холста.
+                if (e.button == MouseEvent.BUTTON3 && !closed && isInteractiveSession && !timelinePlaybackActive &&
+                    !mouseDown && !finishingStroke && !historyBusy) {
+                    val host = pieMenuHost
+                    if (host != null) {
+                        pieTracking = true
+                        host.pieShow(e.xOnScreen, e.yOnScreen)
+                        return
+                    }
+                }
                 if (closed || failed || recovering || operationLocked || !isInteractiveSession ||
                     timelinePlaybackActive || mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting) return
                 // Панорама как в Krita: средняя кнопка мыши или Space + ЛКМ. Содержимое слоёв
@@ -351,24 +374,23 @@ class RendererPreview(
             }
             override fun mouseMoved(e: MouseEvent) {
                 cursorX = e.x; cursorY = e.y; cursorVisible = true
-                if (presentMode) {
-                    pushCursorRing()
-                    invalidateFrame()
-                } else {
-                    canvas.repaint()
-                }
+                refreshCursorVisual()
             }
             override fun mouseExited(e: MouseEvent) {
                 cursorVisible = false
                 if (presentMode) {
                     pushCursorRing()
-                    invalidateFrame()
+                    redrawCursorRing()
                 } else {
                     canvas.repaint()
                 }
             }
             override fun mouseDragged(e: MouseEvent) {
                 cursorX = e.x; cursorY = e.y; cursorVisible = true
+                if (pieTracking) {
+                    pieMenuHost?.pieMove(e.xOnScreen, e.yOnScreen)
+                    return
+                }
                 if (panAnchor != null) {
                     val anchor = panAnchor ?: return
                     val image = frame ?: return
@@ -400,6 +422,12 @@ class RendererPreview(
             }
 
             override fun mouseReleased(e: MouseEvent) {
+                if (e.button == MouseEvent.BUTTON3 && pieTracking) {
+                    pieTracking = false
+                    pieMenuHost?.pieCommit(e.xOnScreen, e.yOnScreen)
+                    return
+                }
+                if (pieTracking) return
                 if (panAnchor != null) {
                     panAnchor = null
                     // Возвращаем курсор инструмента, а не системную стрелку: после панорамы
@@ -455,7 +483,10 @@ class RendererPreview(
                 presentHwnd = runCatching { NativeSmoke.hwndOfComponent(canvas) }.getOrDefault(0L)
             }
         }
-        SwingUtilities.invokeLater { ensurePointerAdapterInstalled() }
+        SwingUtilities.invokeLater {
+            ensurePointerAdapterInstalled()
+            if (!closed) frameWatchdog.start()
+        }
     }
 
     private fun ensurePointerAdapterInstalled() {
@@ -508,8 +539,21 @@ class RendererPreview(
     }
 
     private fun handleNativePointer(phase: Int, id: Int, kind: Int, eraser: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float) {
-        if (closed || failed || recovering || operationLocked || !isInteractiveSession) return
+        if (closed || failed || !isInteractiveSession) return
         val k = when (kind) { 0 -> PointerKind.PEN; 2 -> PointerKind.TOUCH; else -> return }
+        // Кольцо-прицел обязано ходить за пером ВСЕГДА: и в воздухе (фаза HOVER), и во время
+        // штриха. AWT-событий мыши для пера нет (promoted mouse подавлён), поэтому раньше
+        // кольцо «замирало» на точке последнего касания мышью.
+        if (x.isFinite() && y.isFinite()) {
+            val info = inputPreviewLayer(latestLayerPanel)
+            if (info != null && moveCursorFromNormalized(x, y) && !mouseDown) {
+                // Чистое движение прицела: сцену не перерисовываем, только кольцо.
+                // Во время штриха кадр и так перерисовывается — второй Present не нужен.
+                refreshCursorVisual()
+            }
+        }
+        if (phase == HOVER_PHASE) return
+        if (recovering || operationLocked) return
         if (!x.isFinite() || !y.isFinite() || !validPointerSample(phase, id, pressure, tiltX, tiltY, eraser)) {
             if (shouldCancelMalformedPointer(mouseDown, activeId, activeKind, id, k)) cancelMouseStroke()
             return
@@ -536,6 +580,101 @@ class RendererPreview(
                 queueInput(if (phase == 2) PenPhase.UP else PenPhase.CANCEL, pointX, pointY)
             }
         }
+    }
+
+    /**
+     * Переводит нормализованные координаты пера (0..1) в пиксели компонента.
+     * Возвращает true, если позиция изменилась на заметную величину.
+     */
+    private fun moveCursorFromNormalized(x: Float, y: Float): Boolean {
+        val w = canvas.width.takeIf { it > 0 } ?: return false
+        val h = canvas.height.takeIf { it > 0 } ?: return false
+        val px = (x * w).coerceIn(0f, (w - 1).toFloat())
+        val py = (y * h).coerceIn(0f, (h - 1).toFloat())
+        val moved = abs(px - cursorX) >= 0.5f || abs(py - cursorY) >= 0.5f || !cursorVisible
+        cursorX = px.roundToInt()
+        cursorY = py.roundToInt()
+        cursorVisible = true
+        return moved
+    }
+
+    /**
+     * Дешёвое обновление прицела: в режиме окна достаточно пере-презентовать последний кадр
+     * с новым кольцом (без пересчёта сцены), в AWT-режиме — перерисовать только область кольца.
+     */
+    private fun refreshCursorVisual() {
+        if (presentMode) {
+            pushCursorRing()
+            redrawCursorRing()
+        } else {
+            repaintCursorArea()
+        }
+    }
+
+    @Volatile private var ringRedrawPending = false
+    @Volatile private var busySinceNanos = 0L
+
+    /**
+     * Сторож кадра: если задача забрала «busy», но на рабочем потоке уже ничего не
+     * выполняется, конвейер залип (чёрный холст, «Starting Direct3D 11» на экране).
+     * Тогда снимаем блокировку и просим кадр заново.
+     */
+    private val frameWatchdog = Timer(2000) { checkFrameStall() }.apply { isRepeats = true }
+
+    private fun checkFrameStall() {
+        if (closed || failed || !busy) return
+        val since = busySinceNanos
+        if (since == 0L) return
+        if (System.nanoTime() - since < 4_000_000_000L) return
+        if (taskName.isNotEmpty()) return // задача реально идёт — не мешаем
+        // Кадр потерялся: раньше флаг busy оставался выставленным навсегда, и холст
+        // становился чёрным (а на экране висело «Starting Direct3D 11»).
+        VtLog.w("render", "кадр не пришёл за 4 c и очередь пуста — снимаем блокировку и просим кадр заново")
+        busy = false
+        busySinceNanos = 0L
+        dirty = true
+        invalidateFrame()
+    }
+
+    /**
+     * В режиме окна кольцо живёт в back buffer, поэтому его сдвиг = повторный Present
+     * последнего кадра. Сцену при этом не пересчитываем: иначе каждое движение пера
+     * запускало бы полный кадр (отсюда были лаги на холсте).
+     */
+    private fun redrawCursorRing() {
+        val handle = host
+        if (!presentMode || handle == 0L || closed || ringRedrawPending) return
+        ringRedrawPending = true
+        worker.execute {
+            try {
+                if (!closed && presentMode) NativeSmoke.redrawCursorRing(handle)
+            } catch (e: Throwable) {
+                VtLog.w("render", "кольцо курсора: present не удался (${e.message}) — переходим на AWT-кадр")
+                presentMode = false
+                presentSwapsEnabled = false
+                runCatching { NativeSmoke.detachPresentSurface(handle) }
+                SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
+            } finally {
+                SwingUtilities.invokeLater { ringRedrawPending = false }
+            }
+        }
+    }
+
+    /** Перерисовка только прямоугольника вокруг кольца: полный repaint холста на каждое движение пера — это лаги. */
+    private fun repaintCursorArea() {
+        val w = canvas.width.takeIf { it > 0 } ?: return
+        val h = canvas.height.takeIf { it > 0 } ?: return
+        val layer = inputPreviewLayer(latestLayerPanel)
+        val radius = if (layer != null) {
+            previewScreenBrushRadius(
+                brushRadius, w, h, (frame?.width ?: w), (frame?.height ?: h),
+                if (compositeSession) activeCanvasWidth else layer.width,
+                if (compositeSession) activeCanvasHeight else layer.height,
+                cameraZoom,
+            ).toInt()
+        } else 0
+        val pad = radius + 4
+        canvas.repaint(cursorX - pad, cursorY - pad, pad * 2 + 8, pad * 2 + 8)
     }
 
     internal fun lockOperations(): Boolean {
@@ -1255,7 +1394,18 @@ class RendererPreview(
 
     internal fun moveStrokeHistory(redo: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
-        if (!canEditSession() || historyBusy) return
+        if (!canEditSession() || historyBusy) {
+            // Раньше отказ был молчаливым и «Ctrl+Z не работает» выглядело необъяснимо:
+            // теперь в логе видно, какой именно guard заблокировал undo/redo.
+            VtLog.w(
+                "history",
+                "undo/redo отклонён (redo=$redo): closed=$closed failed=$failed recovering=$recovering " +
+                    "operationLocked=$operationLocked playback=$timelinePlaybackActive " +
+                    "historyBusy=$historyBusy pending=${strokePending()} selecting=${latestLayerPanel.selecting} " +
+                    "interactive=$isInteractiveSession",
+            )
+            return
+        }
         historyBusy = true
         worker.execute {
             var failure: String? = null
@@ -1263,7 +1413,11 @@ class RendererPreview(
                 val model = session
                 if (!workerTerminalFailure && model != null) {
                     val applied = if (redo) model.redoEdit() else model.undoEdit()
+                    if (applied == null) {
+                        VtLog.i("history", "${if (redo) "redo" else "undo"}: история пуста")
+                    }
                     if (applied != null) {
+                        VtLog.i("history", "${if (redo) "redo" else "undo"}: применено (${applied.action::class.simpleName})")
                         invalidatePlaybackCache()
                         when (val act = applied.action) {
                             is EditableSessionModel.EditAction.Stroke -> {
@@ -1394,7 +1548,11 @@ class RendererPreview(
         latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
         onLayersChanged?.invoke(latestLayerPanel)
         worker.execute {
-            if (workerTerminalFailure) return@execute
+            if (workerTerminalFailure) {
+                // Раньше здесь терялся busy: холст оставался чёрным навсегда.
+                SwingUtilities.invokeLater { busy = false }
+                return@execute
+            }
             val closeTracker = PsdCloseTracker()
             val startedAt = System.nanoTime()
             taskName = "openPsd"
@@ -1407,7 +1565,7 @@ class RendererPreview(
                 val decoded = loaded.layers.count { loaded.hasLayerPixelsAnywhere(it.info.id) }
                 val total = loaded.layers.size
                 lastOpenSummary = if (decoded < total) {
-                    "PSD: слоёв $total, декодировано $decoded (лимит памяти 96 МиБ) — остальные по выбору"
+                    "PSD: слоёв $total, декодировано $decoded — остальные раскодируются при выборе"
                 } else {
                     "PSD: открыто, слоёв $total"
                 }
@@ -1629,7 +1787,7 @@ class RendererPreview(
                 val targetEntry = model.layers.getOrNull(index)
                     ?: throw IllegalArgumentException("Invalid layer index: $index")
                 require(targetEntry.previewable) {
-                    "Selected PSD record is not a supported non-empty pixel layer within the 64 MiB preview limit"
+                    "Selected PSD record is not a supported non-empty pixel layer within the $MAX_PREVIEW_BYTES_LABEL preview limit"
                 }
                 val psd = activePsdPath
                 if (psd != null && !model.hasLayerPixels(targetEntry.info.id)) {
@@ -1645,7 +1803,10 @@ class RendererPreview(
                 val closeFailure = psdCloseFailureDetail(closeTracker, e)
                 if (closeFailure != null) { publishRendererFailure(closeFailure); return@execute }
                 if (!recoverAfterLoss(e)) {
-                    if (isPreviewContextLoss(e)) return@execute
+                    if (isPreviewContextLoss(e)) {
+                    SwingUtilities.invokeLater { if (!closed) { busy = false; invalidateFrame() } }
+                    return@execute
+                }
                     val detail = diagnosticDetail(e)
                     if (selectionNeedsShutdown(e)) publishRendererFailure(detail)
                     else {
@@ -2044,6 +2205,7 @@ class RendererPreview(
         }
         dirty = false
         busy = true
+        busySinceNanos = System.nanoTime()
         val nowNanos = System.nanoTime()
         if (compW != lastCompWidth || compH != lastCompHeight) {
             lastCompWidth = compW
@@ -2437,6 +2599,7 @@ class RendererPreview(
         onStrokeHistoryChanged = null
         onTimelineChanged = null
         timer.stop()
+        frameWatchdog.stop()
         worker.execute {
             try { if (host != 0L) { NativeSmoke.closeHost(host); host = 0L } }
             catch (e: Throwable) { lastError = "close: ${e.message}" }

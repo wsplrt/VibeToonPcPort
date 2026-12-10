@@ -339,7 +339,10 @@ private fun StrokePreview(preset: BrushPreset) {
                 lastX = px
                 lastY = py
                 val radius = max(0.35f, stroke.radii[i] * scale)
-                val alpha = (stroke.alphas[i] * preset.opacity).coerceIn(0.02f, 1f)
+                val rawAlpha = (stroke.alphas[i] * preset.opacity).coerceIn(0.02f, 1f)
+                // Тот же пересчёт перекрытия, что и на холсте: предпросмотр показывает
+                // ровно тот мазок, который ляжет на слой.
+                val alpha = BrushPreview.accumulateAlpha(rawAlpha, preset.spacing)
                 val center = Offset(px * scale + offsetX, py * scale + offsetY)
                 drawCircle(ink.copy(alpha = alpha), radius * (0.45f + 0.55f * preset.hardness), center)
                 if (preset.hardness < 0.98f) {
@@ -351,7 +354,7 @@ private fun StrokePreview(preset: BrushPreset) {
         PreviewPaper("Печать · spacing ${(preset.spacing * 100f).toInt()}%") {
             val radius = min(size.height * 0.34f, 14.dp.toPx())
             val step = (radius * 2f * preset.spacing).coerceAtLeast(1.5f)
-            val alpha = preset.opacity.coerceIn(0.05f, 1f)
+            val alpha = BrushPreview.accumulateAlpha(preset.opacity.coerceIn(0.05f, 1f), preset.spacing)
             var x = radius + 2.dp.toPx()
             var guard = 0
             while (x < size.width - radius && guard++ < 400) {

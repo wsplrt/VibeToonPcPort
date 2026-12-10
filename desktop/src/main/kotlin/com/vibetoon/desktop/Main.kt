@@ -717,6 +717,25 @@ fun main(args: Array<String>) {
             chosen.strokeTool?.let { preview?.setTool(it); tool = it }
         }
 
+        val pieMenu = remember {
+            PieMenuWindow(
+                onPick = { action ->
+                    when (action) {
+                        PieAction.BRUSH -> selectTool(StudioTool.BRUSH)
+                        PieAction.MARKER -> selectTool(StudioTool.MARKER)
+                        PieAction.ERASER -> selectTool(StudioTool.ERASER)
+                        PieAction.EYEDROPPER -> selectTool(StudioTool.EYEDROPPER)
+                        PieAction.HAND -> selectTool(StudioTool.HAND)
+                        PieAction.ZOOM -> selectTool(StudioTool.ZOOM)
+                        PieAction.ROTATE_LEFT -> preview?.rotateCameraBy(-15f)
+                        PieAction.ROTATE_RIGHT -> preview?.rotateCameraBy(15f)
+                        PieAction.RESET -> preview?.resetCamera()
+                    }
+                },
+                onRotateDelta = { delta -> preview?.rotateCameraBy(delta) },
+            )
+        }
+
         fun stepFrame(delta: Int) {
             val p = preview ?: return
             if (!editorReady() || timelinePlaying) return
@@ -968,9 +987,10 @@ fun main(args: Array<String>) {
                 }
                 return false
             }
-            if (textEditing) return false
             val ctrl = event.isCtrlPressed
             val shift = event.isShiftPressed
+            // Ctrl-комбинации обрабатываются до проверки textEditing: иначе «залипший»
+            // флаг редактирования текста съедал Ctrl+Z/Y целиком (повторный баг undo/redo).
             if (ctrl) {
                 return when (event.key) {
                     Key.N -> { newProjectOpen = true; true }
@@ -982,6 +1002,7 @@ fun main(args: Array<String>) {
                     else -> false
                 }
             }
+            if (textEditing) return false
             return when (event.key) {
                 Key.LeftBracket -> { brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true }
                 Key.RightBracket -> { brushDiameter = (brushDiameter * 1.15f).coerceAtMost(MAX_BRUSH_DIAMETER); true }
@@ -1018,9 +1039,11 @@ fun main(args: Array<String>) {
                 }
                 return false
             }
-            if (textEditing) return false
             val ctrl = event.isControlDown
             val shift = event.isShiftDown
+            // Ctrl-комбинации работают всегда, даже если фокус в текстовом поле: раньше
+            // «залипший» флаг textEditing убивал Ctrl+Z/Y/S/N/O целиком, и это выглядело
+            // как «снова не работает undo/redo».
             if (ctrl) {
                 return when (event.keyCode) {
                     java.awt.event.KeyEvent.VK_N -> { newProjectOpen = true; true }
@@ -1032,6 +1055,7 @@ fun main(args: Array<String>) {
                     else -> false
                 }
             }
+            if (textEditing) return false
             return when (event.keyCode) {
                 java.awt.event.KeyEvent.VK_OPEN_BRACKET -> {
                     brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true
@@ -1096,6 +1120,8 @@ fun main(args: Array<String>) {
                         showShortcuts = false
                         newProjectOpen = false
                         showAbout = false
+                        textEditing = false
+                        pieMenu.hide()
                     }
                 }
                 awtWindow.addWindowFocusListener(listener)
@@ -1121,6 +1147,15 @@ fun main(args: Array<String>) {
             DisposableEffect(preview) {
                 preview?.onStrokeHistoryChanged = { undo, redo -> strokeUndo = undo; strokeRedo = redo }
                 preview?.onActionRejected = { reason -> metadataMessage = reason }
+                // Пирог-меню по правой кнопке: окно живёт в AWT, холст только сообщает позицию.
+                val pie = pieMenu
+                preview?.pieMenuHost = object : RendererPreview.PieMenuHost {
+                    override fun pieShow(screenX: Int, screenY: Int) = pie.showAt(screenX, screenY)
+                    override fun pieMove(screenX: Int, screenY: Int) = pie.updatePointer(screenX, screenY)
+                    override fun pieCommit(screenX: Int, screenY: Int) = pie.commit(screenX, screenY)
+                    override fun pieCancel() = pie.hide()
+                }
+                onDispose { preview?.pieMenuHost = null; pie.hide() }
                 preview?.onTimelineChanged = { snap -> timelineSnap = snap }
                 preview?.onLayersChanged = {
                     layerPanel = it

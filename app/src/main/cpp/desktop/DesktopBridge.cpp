@@ -228,6 +228,35 @@ extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setCurso
     if (host) host->setCursorRing(visible == JNI_TRUE, x, y, radius, width);
 }
 
+// Окно пирог-меню не должно перехватывать мышь: позиция и клики остаются на холсте.
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setWindowClickThrough(
+    JNIEnv*, jobject, jlong hwnd, jboolean enabled) {
+    HWND h = reinterpret_cast<HWND>(static_cast<intptr_t>(hwnd));
+    if (!h || !IsWindow(h)) return;
+    const LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    LONG_PTR next = ex;
+    if (enabled == JNI_TRUE) {
+        next = ex | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE;
+    } else {
+        next = ex & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+    }
+    if (next != ex) SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_redrawCursorRing(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) return JNI_FALSE;
+    try {
+        std::string error;
+        if (!host->presentCursorRing(error)) { fail(env, error); return JNI_FALSE; }
+        return JNI_TRUE;
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+        return JNI_FALSE;
+    }
+}
+
 extern "C" JNIEXPORT jobject JNICALL Java_com_vibetoon_desktop_NativeSmoke_renderHostDirect(JNIEnv* env, jobject,
                                                                                             jlong handle) {
     auto* host = from(handle);

@@ -13,7 +13,7 @@ internal fun loadPsdLayer(host: Long, path: String, requestedIndex: Int?, state:
         val records = (0 until PsdNative.nativeGetLayerCount(doc)).map { PsdNative.nativeGetLayerInfo(doc, it) }
         check(state.open(path, records)) { "Invalid PSD layer list: ${state.error}" }
         val index = requestedIndex ?: records.indexOfFirst(::isPreviewable).takeIf { it >= 0 }
-            ?: error("PSD contains no supported non-empty pixel layer within the 64 MiB preview limit")
+            ?: error("PSD contains no supported non-empty pixel layer within the $MAX_PREVIEW_BYTES_LABEL preview limit")
         uploadLayer(host, doc, index, state)
     }
 }
@@ -37,9 +37,9 @@ private fun uploadLayer(host: Long, doc: Long, index: Int, state: DesktopLayerSt
     val info = state.layers.getOrNull(index) ?: error("Invalid PSD record index: $index")
     val features = PsdNative.nativeGetLayerFeatures(doc, index)
     if (features != 0) System.err.println("PSD layer $index SDK-observed feature flags=$features; isolated preview ignores these features")
-    require(isPreviewable(info)) { "Selected PSD record is not a supported non-empty pixel layer within the 64 MiB preview limit" }
+    require(isPreviewable(info)) { "Selected PSD record is not a supported non-empty pixel layer within the $MAX_PREVIEW_BYTES_LABEL preview limit" }
     val size = info.width.toLong() * info.height.toLong() * 4
-    require(size in 1..(MAX_PREVIEW_PIXELS * 4)) { "Preview layer exceeds 64 MiB" }
+    require(size in 1..(MAX_PREVIEW_PIXELS * 4)) { "Preview layer exceeds $MAX_PREVIEW_BYTES_LABEL" }
     val stride = Math.multiplyExact(info.width, 4)
     val pixels = ByteBuffer.allocateDirect(size.toInt())
     check(PsdNative.nativeDecodeLayer(doc, index, pixels, stride) == stride)
@@ -126,9 +126,9 @@ internal fun loadPsdEditableSession(
         val initialIndex = requestedIndex ?: records.indices.firstOrNull { index ->
             isPreviewable(records[index]) && model.isEffectivelyVisible(records[index].id)
         } ?: records.indices.firstOrNull { isPreviewable(records[it]) }
-            ?: error("PSD contains no supported non-empty pixel layer within the 64 MiB preview limit")
+            ?: error("PSD contains no supported non-empty pixel layer within the $MAX_PREVIEW_BYTES_LABEL preview limit")
         val initialInfo = records.getOrNull(initialIndex) ?: error("Invalid PSD record index: $initialIndex")
-        require(isPreviewable(initialInfo)) { "Selected PSD record is not a supported non-empty pixel layer within the 64 MiB preview limit" }
+        require(isPreviewable(initialInfo)) { "Selected PSD record is not a supported non-empty pixel layer within the $MAX_PREVIEW_BYTES_LABEL preview limit" }
         // Always decode the requested/initial selected layer first (guaranteed VT/Native: decode layer log for capture-preview.ps1).
         decodePsdLayerIntoSession(doc, initialIndex, initialInfo, model, required = true)
         if (canComposite) {
@@ -168,7 +168,7 @@ internal fun ensurePsdLayerDecodedInSession(
         val physicalIndex = originalBaseline.indexOfFirst { it.id == layerId }
         require(physicalIndex in 0 until count) { "Invalid PSD record for layer $layerId" }
         val info = originalBaseline[physicalIndex]
-        require(isPreviewable(info)) { "Selected PSD record is not a supported non-empty pixel layer within the 64 MiB preview limit" }
+        require(isPreviewable(info)) { "Selected PSD record is not a supported non-empty pixel layer within the $MAX_PREVIEW_BYTES_LABEL preview limit" }
         decodePsdLayerIntoSession(doc, physicalIndex, info, model, required = true)
     }
 }

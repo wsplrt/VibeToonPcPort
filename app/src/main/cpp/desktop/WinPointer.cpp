@@ -104,7 +104,19 @@ LRESULT CALLBACK subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id
             if (a->hasActive) return 0;
             a->active = pid; a->hasActive = true; a->kind = currentKind; a->eraser = 0;
             SetCapture(hwnd);
-        } else if (!a->hasActive || a->active != pid) return 0;
+        } else if (!a->hasActive) {
+            // Перо в воздухе (WM_POINTERUPDATE без касания): отдаём позицию фазой 4, чтобы
+            // кольцо-прицел ходило за пером. Штрих не начинается, захват не берём.
+            if (currentKind != 0) return 0;
+            POINT hp = info.ptPixelLocation; RECT hr{};
+            if (!ScreenToClient(hwnd, &hp) || !GetClientRect(hwnd, &hr) || hr.right <= 0 || hr.bottom <= 0) return 0;
+            a->kind = currentKind; a->eraser = 0;
+            a->x = static_cast<float>(hp.x) / static_cast<float>(hr.right);
+            a->y = static_cast<float>(hp.y) / static_cast<float>(hr.bottom);
+            a->pressure = 0.f; a->tiltX = a->tiltY = 0.f;
+            emit(a.get(), 4);
+            return 0;
+        } else if (a->active != pid) return 0;
         POINT p = info.ptPixelLocation; RECT rect{};
         if (!ScreenToClient(hwnd, &p) || !GetClientRect(hwnd, &rect) || rect.right <= 0 || rect.bottom <= 0) {
             emit(a.get(), 3); a->hasActive = false; if (GetCapture() == hwnd) ReleaseCapture(); return 0;
