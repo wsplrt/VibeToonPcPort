@@ -32,6 +32,7 @@ import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 // Ресайз окна дебаунсится: пока размер меняется чаще, чем раз в это окно, буферы не трогаем.
 private const val RESIZE_SETTLE_MILLIS = 120L

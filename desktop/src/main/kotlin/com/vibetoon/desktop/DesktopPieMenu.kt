@@ -149,7 +149,7 @@ internal class PieMenuWindow(
             val surface = PieSurface()
             surface.isOpaque = false
             created.contentPane.add(surface)
-            created.contentPane.isOpaque = false
+            (created.contentPane as javax.swing.JComponent).isOpaque = false
             window = created
             this.surface = surface
         }
