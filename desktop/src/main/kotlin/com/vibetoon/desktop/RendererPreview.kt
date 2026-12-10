@@ -35,6 +35,9 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 // Ресайз окна дебаунсится: пока размер меняется чаще, чем раз в это окно, буферы не трогаем.
+/** Шаг поворота холста на один щелчок колеса (кнопка 3 / Shift). */
+private const val ROTATION_STEP_DEGREES = 4f
+
 private const val RESIZE_SETTLE_MILLIS = 120L
 private const val RESIZE_RETRY_MILLIS = 140
 
@@ -415,6 +418,16 @@ class RendererPreview(
             }
             override fun mouseWheelMoved(e: MouseWheelEvent) {
                 if (e.wheelRotation == 0 || closed || failed || recovering || !isInteractiveSession) return
+                // Колесо с зажатой ПРАВОЙ кнопкой (или Shift) — поворот холста, как в Krita.
+                // Раньше колесо умело только зум, и «поворот колесом на правую кнопку» не работал.
+                val rightDown = pieTracking ||
+                    (e.modifiersEx and MouseEvent.BUTTON3_DOWN_MASK) != 0 ||
+                    (e.modifiersEx and MouseEvent.SHIFT_DOWN_MASK) != 0
+                if (rightDown) {
+                    e.consume()
+                    rotateCameraBy(e.wheelRotation * ROTATION_STEP_DEGREES)
+                    return
+                }
                 // Вверх по колесу (rotation < 0) приближает; шаг 15 % за щелчок.
                 var factor = 1f
                 val steps = abs(e.wheelRotation)
@@ -1419,16 +1432,19 @@ class RendererPreview(
 
     internal fun moveStrokeHistory(redo: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
-        if (!canEditSession() || historyBusy) {
-            // Раньше отказ был молчаливым и «Ctrl+Z не работает» выглядело необъяснимо:
-            // теперь в логе видно, какой именно guard заблокировал undo/redo.
-            VtLog.w(
-                "history",
-                "undo/redo отклонён (redo=$redo): closed=$closed failed=$failed recovering=$recovering " +
-                    "operationLocked=$operationLocked playback=$timelinePlaybackActive " +
-                    "historyBusy=$historyBusy pending=${strokePending()} selecting=${latestLayerPanel.selecting} " +
-                    "interactive=$isInteractiveSession",
-            )
+        // Undo/redo больше не зависит от «замка операций» и busy панели слоёв: раньше
+        // Ctrl+Z молча ничего не делал, если dialog забыл снять operationLocked или слой
+        // остался в состоянии selecting. Остались только реальные причины отказа.
+        if (closed || failed || recovering) {
+            VtLog.w("history", "undo/redo отклонён (redo=$redo): closed=$closed failed=$failed recovering=$recovering")
+            return
+        }
+        if (historyBusy) {
+            VtLog.w("history", "undo/redo отклонён (redo=$redo): предыдущая операция истории ещё идёт")
+            return
+        }
+        if (mouseDown || finishingStroke) {
+            VtLog.w("history", "undo/redo отклонён (redo=$redo): штрих не завершён")
             return
         }
         historyBusy = true
@@ -1439,7 +1455,12 @@ class RendererPreview(
                 if (!workerTerminalFailure && model != null) {
                     val applied = if (redo) model.redoEdit() else model.undoEdit()
                     if (applied == null) {
+                        // Видимая обратная связь: иначе «Ctrl+Z не работает» невозможно отличить
+                        // от «нечего отменять».
                         VtLog.i("history", "${if (redo) "redo" else "undo"}: история пуста")
+                        SwingUtilities.invokeLater {
+                            onActionRejected?.invoke(if (redo) "Redo: история пуста" else "Undo: история пуста")
+                        }
                     }
                     if (applied != null) {
                         VtLog.i("history", "${if (redo) "redo" else "undo"}: применено (${applied.action::class.simpleName})")

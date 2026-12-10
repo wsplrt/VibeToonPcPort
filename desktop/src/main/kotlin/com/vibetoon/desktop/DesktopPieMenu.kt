@@ -23,16 +23,20 @@ internal enum class PieAction(val label: String, val shortcut: String) {
     MARKER("Marker", "M"),
     ERASER("Eraser", "E"),
     EYEDROPPER("Eyedropper", "I"),
-    HAND("Pan", "H"),
-    ZOOM("Zoom", "Z"),
+    UNDO("Undo", "Ctrl+Z"),
+    REDO("Redo", "Ctrl+Y"),
     ROTATE_LEFT("Rotate −15°", ""),
     ROTATE_RIGHT("Rotate +15°", ""),
     RESET("Reset view", "Ctrl+0"),
     ;
 
     companion object {
-        /** Порядок секторов по часовой стрелке, начиная с верхнего. */
-        val WHEEL = listOf(BRUSH, MARKER, ERASER, EYEDROPPER, HAND, ZOOM, ROTATE_LEFT, ROTATE_RIGHT)
+        /**
+         * Порядок секторов по часовой стрелке, начиная с верхнего. Undo/Redo здесь не
+         * случайно: Ctrl+Z на некоторых машинах не доходил до приложения, и меню по
+         * правой кнопке — запасной, всегда доступный путь.
+         */
+        val WHEEL = listOf(BRUSH, MARKER, ERASER, EYEDROPPER, UNDO, REDO, ROTATE_LEFT, ROTATE_RIGHT)
     }
 }
 

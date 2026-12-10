@@ -729,8 +729,8 @@ fun main(args: Array<String>) {
                         PieAction.MARKER -> selectTool(StudioTool.MARKER)
                         PieAction.ERASER -> selectTool(StudioTool.ERASER)
                         PieAction.EYEDROPPER -> selectTool(StudioTool.EYEDROPPER)
-                        PieAction.HAND -> selectTool(StudioTool.HAND)
-                        PieAction.ZOOM -> selectTool(StudioTool.ZOOM)
+                        PieAction.UNDO -> preview?.moveStrokeHistory(false)
+                        PieAction.REDO -> preview?.moveStrokeHistory(true)
                         PieAction.ROTATE_LEFT -> preview?.rotateCameraBy(-15f)
                         PieAction.ROTATE_RIGHT -> preview?.rotateCameraBy(15f)
                         PieAction.RESET -> preview?.resetCamera()
@@ -1134,21 +1134,75 @@ fun main(args: Array<String>) {
                 onDispose { awtWindow.removeWindowFocusListener(listener) }
             }
             val latestAwtKeyHandler by rememberUpdatedState<(java.awt.event.KeyEvent) -> Boolean>(::handleAwtKey)
+            // Одно нажатие может прийти по нескольким путям (диспетчер, пост-процессор,
+            // глобальный слушатель). Дедуп по метке времени события: одно нажатие = одно действие.
+            val lastKeyStamp = remember { java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE) }
+            val handleShortcutOnce: (java.awt.event.KeyEvent) -> Boolean = { event ->
+                val stamp = event.`when` * 4096L + (event.keyCode and 0xFFF)
+                if (event.`when` != 0L && lastKeyStamp.getAndSet(stamp) == stamp) {
+                    true
+                } else {
+                    latestAwtKeyHandler(event)
+                }
+            }
             DisposableEffect(awtWindow, preview) {
                 val focusManager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
+                // Наше окно — это само Compose-окно ИЛИ любое окно, которое им порождено
+                // (compose.layers.type=WINDOW рисует попапы/слои отдельными JWindow; раньше
+                // такие окна считались «чужими» и все AWT-горячие клавиши молча пропадали).
+                fun isOwnWindow(window: java.awt.Window?): Boolean {
+                    var w: java.awt.Window? = window
+                    while (w != null) {
+                        if (w === awtWindow) return true
+                        w = (w as? java.awt.Dialog)?.owner ?: (w as? java.awt.Window)?.owner
+                    }
+                    if (window == null) return true
+                    // Попапы/слои Compose (compose.layers.type=WINDOW) бывают без владельца.
+                    // Это всё равно наши окна, и они не должны глотать глобальные горячие
+                    // клавиши — именно из-за них Ctrl+Z «пропадал» после работы с меню.
+                    return window !is java.awt.Dialog && window !is java.awt.Frame
+                }
                 val dispatcher = java.awt.KeyEventDispatcher { event ->
-                    // Раньше клавиша принималась только если её источник лежал ВНУТРИ панели
-                    // предпросмотра. Клик по любой панели (слои, таймлайн) — и Ctrl+S/Space
-                    // переставали работать. Теперь достаточно, чтобы окно было нашим.
                     if (event.id != java.awt.event.KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
                     val source = event.component
                     val owner = if (source != null) SwingUtilities.getWindowAncestor(source) else awtWindow
                     // Диалоги (JFileChooser и т.п.) — чужие окна: их клавиши не трогаем.
-                    if (owner !== awtWindow) return@KeyEventDispatcher false
-                    latestAwtKeyHandler(event)
+                    if (!isOwnWindow(owner)) {
+                        if (event.isControlDown && (event.keyCode == java.awt.event.KeyEvent.VK_Z ||
+                                event.keyCode == java.awt.event.KeyEvent.VK_Y)) {
+                            VtLog.w("keys", "Ctrl+Z/Y не обработан: окно ${owner?.javaClass?.name ?: "null"} не наше")
+                        }
+                        return@KeyEventDispatcher false
+                    }
+                    handleShortcutOnce(event)
                 }
+                // Второй путь на случай, если событие уже кем-то израсходовано
+                // (Skiko/Compose забирает клавиши себе, и диспетчер до них не доходит).
+                val postProcessor = java.awt.KeyEventPostProcessor { event ->
+                    if (event.id != java.awt.event.KeyEvent.KEY_PRESSED || !event.isControlDown) return@KeyEventPostProcessor false
+                    val owner = event.component?.let { SwingUtilities.getWindowAncestor(it) }
+                    if (owner != null && !isOwnWindow(owner)) return@KeyEventPostProcessor false
+                    handleShortcutOnce(event)
+                }
+                // Третий путь: глобальный слушатель AWT видит нажатие даже если фокус уехал
+                // в чужое окно (после меню/дропдауна это и убивало Ctrl+Z).
+                val toolkit = java.awt.Toolkit.getDefaultToolkit()
+                val globalKey = java.awt.event.AWTEventListener { raw ->
+                    val key = raw as? java.awt.event.KeyEvent ?: return@AWTEventListener
+                    if (key.id != java.awt.event.KeyEvent.KEY_PRESSED || !key.isControlDown) return@AWTEventListener
+                    val keyOwner = key.component?.let { SwingUtilities.getWindowAncestor(it) }
+                    if (keyOwner != null && !isOwnWindow(keyOwner)) return@AWTEventListener
+                    handleShortcutOnce(key)
+                }
+                runCatching { toolkit.addAWTEventListener(globalKey, java.awt.AWTEvent.KEY_EVENT_MASK) }
+                    .onFailure { VtLog.w("keys", "глобальный слушатель клавиш недоступен: ${it.message}") }
                 focusManager.addKeyEventDispatcher(dispatcher)
-                onDispose { focusManager.removeKeyEventDispatcher(dispatcher) }
+                focusManager.addKeyEventPostProcessor(postProcessor)
+                onDispose {
+                    focusManager.removeKeyEventDispatcher(dispatcher)
+                    focusManager.removeKeyEventPostProcessor(postProcessor)
+                    runCatching { toolkit.removeAWTEventListener(globalKey) }
+                }
             }
             DisposableEffect(preview) {
                 preview?.onStrokeHistoryChanged = { undo, redo -> strokeUndo = undo; strokeRedo = redo }
