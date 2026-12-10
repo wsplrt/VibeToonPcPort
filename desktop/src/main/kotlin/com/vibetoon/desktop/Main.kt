@@ -1066,7 +1066,7 @@ fun main(args: Array<String>) {
             onCloseRequest = {
                 // Кнопка закрытия должна срабатывать сразу: сначала прячем окно, потом
                 // разбираем ресурсы (освобождение D3D-хоста не мгновенное).
-                runCatching { window.isVisible = false }
+                runCatching { state.window?.isVisible = false }
                 exitApplication()
             },
             title = if (triangle) "D3D11 triangle preview" else "VibeToon Windows renderer preview",

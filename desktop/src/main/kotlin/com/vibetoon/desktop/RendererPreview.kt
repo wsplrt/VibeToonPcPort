@@ -1755,11 +1755,8 @@ class RendererPreview(
     internal fun toggleLayerLock(layerId: Int): Boolean = mutateSession(reloadTextures = false) { it.toggleLayerLock(layerId) }
 
     /** Переименование слоя из панели слоёв (двойной клик по названию). */
-    internal fun renameLayer(layerId: Int, name: String): Boolean {
-        val changed = mutateSession(reloadTextures = false) { it.renameLayer(layerId, name) }
-        if (changed) onLayersChanged?.invoke(currentLayerPanelState())
-        return changed
-    }
+    internal fun renameLayer(layerId: Int, name: String): Boolean =
+        mutateSession(reloadTextures = false) { it.renameLayer(layerId, name) }
 
     /** Delete the selected layer (and its folder children); undo restores the pixels. */
     internal fun deleteSelectedLayer(): Boolean {

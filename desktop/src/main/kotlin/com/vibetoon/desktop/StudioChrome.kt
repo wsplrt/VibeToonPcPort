@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -45,7 +46,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -694,7 +694,7 @@ internal fun StudioSplitterVertical(onDrag: (Float) -> Unit) {
     Box(
         Modifier.width(6.dp).fillMaxHeight()
             .background(if (hovered) StudioPalette.AccentSoft else StudioPalette.Border)
-            .pointerHoverIcon(java.awt.Cursor(java.awt.Cursor.E_RESIZE_CURSOR))
+            
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { hovered = true },
@@ -715,7 +715,7 @@ internal fun StudioSplitterHorizontal(onDrag: (Float) -> Unit) {
     Box(
         Modifier.fillMaxWidth().height(6.dp)
             .background(if (hovered) StudioPalette.AccentSoft else StudioPalette.Border)
-            .pointerHoverIcon(java.awt.Cursor(java.awt.Cursor.N_RESIZE_CURSOR))
+            
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { hovered = true },
