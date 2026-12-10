@@ -713,7 +713,12 @@ internal class EditableSessionModel(
      */
     private fun relocateSubtree(layerId: Int, parentId: Int, insertBefore: Int): Boolean {
         val entry = layerEntries.firstOrNull { it.info.id == layerId } ?: return false
-        if (parentId >= 0 && !isFolder(parentId)) return false
+        if (parentId >= 0) {
+            // Родителем может быть папка или обычный слой, на который уронили другой слой
+            // (тогда он сам становится папкой). Разделитель секции — не слой.
+            val parent = layerEntries.firstOrNull { it.info.id == parentId } ?: return false
+            if (parent.info.kindCode == 3 && !isFolder(parentId)) return false
+        }
         val subtree = descendantIds(layerId)
         if (parentId >= 0 && parentId in subtree) return false
         val block = layerEntries.filter { it.info.id in subtree }
