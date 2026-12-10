@@ -1,9 +1,9 @@
-# Раунды 4–6 — чек-лист ручной проверки (Windows)
+# Раунды 4–7 — чек-лист ручной проверки (Windows)
 
-Сборка раундов 4–6: прогон **48561244613** (коммит `3a51c06`), артефакт
-`vibetoon-experimental-windows-x64-portable` (16412373589):
-<https://github.com/wsplrt/VibeToonPcPort/actions/runs/48561244613/artifacts/16412373589>
-Диагностика прогона: `sprint1-diagnostics` (16413397512).
+Сборка раундов 4–7: прогон **48567154637** (коммит `f290447`), артефакт
+`vibetoon-experimental-windows-x64-portable` (16416740469):
+<https://github.com/wsplrt/VibeToonPcPort/actions/runs/48567154637/artifacts/16416740469>
+Диагностика: `sprint1-diagnostics` (16416950147).
 Распаковка: zip → `VibeToonPreview-portable-windows-x64.zip` → `VibeToonPreview.exe`.
 Журнал: `%USERPROFILE%\.vibetoon\vibetoon.log` (дублируется в консоль и на заставку).
 
