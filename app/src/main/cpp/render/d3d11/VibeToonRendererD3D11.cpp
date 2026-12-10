@@ -3,6 +3,7 @@
 #if defined(_WIN32)
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -410,7 +411,90 @@ struct DabBatchCB {
     float scene[4];   // w, h слоя, ластик, alpha lock
 };
 
+// ------------------------------------------------------------ кэш шейдеров на диске
+// D3DCompile — самая долгая часть старта (сотни миллисекунд на слабых машинах). Байткод
+// зависит только от исходника, entry и target, поэтому компилируем один раз и держим
+// результат в %LOCALAPPDATA%\VibeToon\shaders-1. Кэш-версия в имени каталога позволяет
+// сбросить его без миграции, если поменяется компилятор или профиль.
+constexpr const char* kShaderCacheVersion = "shaders-1";
+
+std::string shaderCachePath(const char* entry, const char* target, const std::string& hash) {
+    const char* base = std::getenv("LOCALAPPDATA");
+    if (base == nullptr || *base == '\0') base = std::getenv("TEMP");
+    if (base == nullptr || *base == '\0') return {};
+    std::string dir = std::string(base) + "\\VibeToon\\" + kShaderCacheVersion;
+    for (size_t at = dir.find("\\", 1); at != std::string::npos; at = dir.find("\\", at + 1)) {
+        const std::string part = dir.substr(0, at);
+        if (part.size() > 2) CreateDirectoryA(part.c_str(), nullptr);
+    }
+    CreateDirectoryA(dir.c_str(), nullptr);
+    return dir + "\\" + entry + "_" + target + "_" + hash + ".bin";
+}
+
+std::string fnvHash(const std::string& text) {
+    unsigned long long hash = 1469598103934665603ULL;
+    for (unsigned char c : text) {
+        hash ^= c;
+        hash *= 1099511628211ULL;
+    }
+    char buffer[32] = {0};
+    std::snprintf(buffer, sizeof(buffer), "%016llx", hash);
+    return buffer;
+}
+
+bool readFile(const std::string& path, std::string& out) {
+    if (path.empty()) return false;
+    std::FILE* file = std::fopen(path.c_str(), "rb");
+    if (file == nullptr) return false;
+    std::fseek(file, 0, SEEK_END);
+    const long size = std::ftell(file);
+    std::fseek(file, 0, SEEK_SET);
+    if (size <= 0 || size > (64L << 20)) {
+        std::fclose(file);
+        return false;
+    }
+    out.resize(static_cast<size_t>(size));
+    const size_t read = std::fread(out.data(), 1, out.size(), file);
+    std::fclose(file);
+    return read == out.size();
+}
+
+void writeFile(const std::string& path, const std::string& data) {
+    if (path.empty()) return;
+    std::FILE* file = std::fopen(path.c_str(), "wb");
+    if (file == nullptr) return;
+    std::fwrite(data.data(), 1, data.size(), file);
+    std::fclose(file);
+}
+
+/**
+ * Компилирует шейдер или берёт готовый байткод из кэша. [fromCache] говорит вызывающему,
+ * что при отказе CreatePixelShader/CreateVertexShader кэш надо сбросить и скомпилировать заново.
+ */
+bool compileOrLoad(const char* source, const char* entry, const char* target, ID3DBlob** blob,
+                   std::string& error, bool& fromCache, std::string& cachePath);
+
 bool compile(const char* source, const char* entry, const char* target, ID3DBlob** blob, std::string& error) {
+    bool fromCache = false;
+    std::string cachePath;
+    return compileOrLoad(source, entry, target, blob, error, fromCache, cachePath);
+}
+
+bool compileOrLoad(const char* source, const char* entry, const char* target, ID3DBlob** blob,
+                   std::string& error, bool& fromCache, std::string& cachePath) {
+    fromCache = false;
+    const std::string hash = fnvHash(std::string(kShaderCacheVersion) + "|" + entry + "|" + target + "|" + source);
+    cachePath = shaderCachePath(entry, target, hash);
+    std::string cached;
+    if (readFile(cachePath, cached)) {
+        ComPtr<ID3DBlob> loaded;
+        if (SUCCEEDED(D3DCreateBlob(cached.size(), &loaded)) && loaded) {
+            std::memcpy(loaded->GetBufferPointer(), cached.data(), cached.size());
+            *blob = loaded.Detach();
+            fromCache = true;
+            return true;
+        }
+    }
     UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
     ComPtr<ID3DBlob> errors;
     const HRESULT hr = D3DCompile(source, std::strlen(source), "vibetoon.hlsl", nullptr, nullptr, entry, target,
@@ -452,6 +536,10 @@ bool compile(const char* source, const char* entry, const char* target, ID3DBlob
         }
         error += " | " + compilerText;
         return false;
+    }
+    if (*blob != nullptr) {
+        const auto* bytes = static_cast<const char*>((*blob)->GetBufferPointer());
+        writeFile(cachePath, std::string(bytes, (*blob)->GetBufferSize()));
     }
     return true;
 }
@@ -581,29 +669,60 @@ bool RendererD3D11::createBlendStates(std::string& error) {
 }
 
 bool RendererD3D11::createShaders(std::string& error) {
-    ComPtr<ID3DBlob> vsBlob;
-    if (!compile(kCommonVs, "VSMain", "vs_5_0", &vsBlob, error)) return false;
-    HRESULT hr = device_->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &quadVs_);
-    if (FAILED(hr)) {
-        error = "CreateVertexShader: " + hresultText(hr);
+    // Отчёт о старте: сколько шейдеров взято из кэша и сколько реально компилировалось.
+    int fromCacheCount = 0;
+    int compiledCount = 0;
+    const auto shadersStarted = std::chrono::steady_clock::now();
+
+    // Байткод из кэша может быть повреждён (обрезанная запись, другой драйвер): тогда
+    // удаляем файл и компилируем заново, а не падаем на старте.
+    auto createVertex = [&](const char* source, const char* entry, ComPtr<ID3D11VertexShader>& shader,
+                            ComPtr<ID3DBlob>* reusable, std::string& failure) {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            ComPtr<ID3DBlob> blob;
+            bool fromCache = false;
+            std::string cachePath;
+            if (!compileOrLoad(source, entry, "vs_5_0", &blob, failure, fromCache, cachePath)) return false;
+            if (fromCache) ++fromCacheCount; else ++compiledCount;
+            const HRESULT hr =
+                device_->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader);
+            if (SUCCEEDED(hr)) {
+                if (reusable != nullptr) *reusable = blob;
+                return true;
+            }
+            if (!fromCache) {
+                failure = std::string("CreateVertexShader(") + entry + "): " + hresultText(hr);
+                return false;
+            }
+            std::remove(cachePath.c_str());
+        }
         return false;
-    }
+    };
+
+    if (!createVertex(kCommonVs, "VSMain", quadVs_, nullptr, error)) return false;
 
     auto pixelShader = [&](const char* source, ComPtr<ID3D11PixelShader>& shader) {
-        ComPtr<ID3DBlob> blob;
         std::string compileError;
-        if (!compile(source, "PSMain", "ps_5_0", &blob, compileError)) {
-            error = compileError;
-            shaderLog_ = compileError;
-            return false;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            ComPtr<ID3DBlob> blob;
+            bool fromCache = false;
+            std::string cachePath;
+            if (!compileOrLoad(source, "PSMain", "ps_5_0", &blob, compileError, fromCache, cachePath)) {
+                error = compileError;
+                shaderLog_ = compileError;
+                return false;
+            }
+            if (fromCache) ++fromCacheCount; else ++compiledCount;
+            const HRESULT result =
+                device_->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader);
+            if (SUCCEEDED(result)) return true;
+            if (!fromCache) {
+                error = "CreatePixelShader: " + hresultText(result);
+                return false;
+            }
+            std::remove(cachePath.c_str());
         }
-        const HRESULT result =
-            device_->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader);
-        if (FAILED(result)) {
-            error = "CreatePixelShader: " + hresultText(result);
-            return false;
-        }
-        return true;
+        return false;
     };
 
     if (!pixelShader(kCompositePs, compositePs_)) return false;
@@ -618,12 +737,7 @@ bool RendererD3D11::createShaders(std::string& error) {
 
     // Вершинный шейдер пакетных оттисков: инстансные атрибуты вместо constants на каждый штамп.
     ComPtr<ID3DBlob> dabVsBlob;
-    if (!compile(kDabBatchVs, "VSMain", "vs_5_0", &dabVsBlob, error)) return false;
-    if (FAILED(device_->CreateVertexShader(dabVsBlob->GetBufferPointer(), dabVsBlob->GetBufferSize(), nullptr,
-                                          &dabVs_))) {
-        error = "CreateVertexShader(dab batch)";
-        return false;
-    }
+    if (!createVertex(kDabBatchVs, "VSMain", dabVs_, &dabVsBlob, error)) return false;
     // Семантика INST с индексом 0..2: в HLSL это INST0/INST1/INST2 (имя + индекс),
     // поэтому в layout имя без цифры, а номер задаётся SemanticIndex.
     const D3D11_INPUT_ELEMENT_DESC dabElements[3] = {
@@ -655,6 +769,12 @@ bool RendererD3D11::createShaders(std::string& error) {
     // Финальный проход и калька используют один и тот же буфер констант.
     const size_t overlaySize = sizeof(PresentCB);   // буфер общий: PresentCB крупнее OnionCB
     if (!constantBuffer(overlaySize, presentCb_)) return false;
+
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - shadersStarted).count();
+    std::fprintf(stderr, "D3D11 shaders: из кэша %d, скомпилировано %d, %lld ms\n", fromCacheCount, compiledCount,
+                 static_cast<long long>(elapsed));
+    std::fflush(stderr);
     return true;
 }
 

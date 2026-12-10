@@ -58,6 +58,8 @@ import kotlinx.coroutines.withContext
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
+    // Логи ставим до всего остального: если падает загрузка JNI/Compose, причина уже в файле.
+    VtLog.install()
     // Меню/попапы/тултипы — отдельные окна (compose.layers.type=WINDOW). Иначе они рисуются
     // внутри Compose-сцены, а нативный D3D11-холст живёт в heavyweight SwingPanel и всегда
     // оказывается сверху: меню уходят под холст. Свойство читается только при старте Compose,
@@ -649,6 +651,7 @@ fun main(args: Array<String>) {
         }
         var pendingProject by remember { mutableStateOf<NewProjectConfig?>(null) }
         var pendingPsdOpen by remember { mutableStateOf<String?>(null) }
+        var pendingProjectFile by remember { mutableStateOf<String?>(null) }
         var documentLoading by remember { mutableStateOf(false) }
         var waitingForFirstFrame by remember { mutableStateOf(false) }
         // Стартовая заставка: показываем лого, пока не готовы устройство, шейдеры и первый кадр.
@@ -693,6 +696,7 @@ fun main(args: Array<String>) {
             showStart = false
             pendingProject = validated
             pendingPsdOpen = null
+            pendingProjectFile = null
         }
 
         fun choosePsd() {
@@ -705,6 +709,7 @@ fun main(args: Array<String>) {
             }
             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                 pendingPsdOpen = chooser.selectedFile.absolutePath
+                pendingProjectFile = null
                 pendingRecentPath = chooser.selectedFile.absolutePath
                 pendingRecentTitle = chooser.selectedFile.name
                 showStart = false
@@ -712,9 +717,87 @@ fun main(args: Array<String>) {
         }
 
         fun openRecent(entry: RecentProjectEntry) {
-            pendingPsdOpen = entry.path
             pendingRecentPath = entry.path
             pendingRecentTitle = entry.title
+            showStart = false
+            // Одна и та же карточка открывает и PSD, и проект .vtproj — по расширению.
+            if (entry.path.endsWith(".vtproj", ignoreCase = true)) {
+                pendingProjectFile = entry.path
+                pendingPsdOpen = null
+            } else {
+                pendingPsdOpen = entry.path
+                pendingProjectFile = null
+            }
+        }
+
+        /** Можно ли сейчас писать проект: интерактивная сессия, нет штриха и занятости. */
+        fun projectSaveReady(): Boolean {
+            val p = preview ?: return false
+            return p.isInteractiveSession && !metadataBusy && !p.strokePending()
+        }
+
+        /** Диалог «Сохранить проект как…»: файл .vtproj, имя по умолчанию из названия проекта. */
+        fun chooseProjectSave(): Path? {
+            val chooser = JFileChooser().apply {
+                dialogTitle = "Save VibeToon project"
+                fileFilter = FileNameExtensionFilter("VibeToon project (*.vtproj)", EditableSessionModel.PROJECT_EXTENSION)
+                val base = projectName.ifBlank { "Untitled" }.replace(Regex("[\\\\/:*?\"<>|]"), "-")
+                selectedFile = java.io.File("$base.${EditableSessionModel.PROJECT_EXTENSION}")
+            }
+            if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return null
+            val chosen = chooser.selectedFile.toPath()
+            return if (chosen.fileName.toString().endsWith(".vtproj", ignoreCase = true)) chosen
+            else chosen.resolveSibling(chosen.fileName.toString() + ".vtproj")
+        }
+
+        /** Сохраняет проект; после успеха путь запоминается и попадает в «недавние». */
+        fun saveProjectTo(path: Path) {
+            val p = preview ?: return
+            metadataMessage = "Saving project…"
+            p.saveProject(path.toAbsolutePath().toString()) { failure ->
+                if (failure != null) {
+                    metadataMessage = "Save failed: $failure"
+                } else {
+                    projectName = path.fileName.toString().removeSuffix(".vtproj")
+                    metadataMessage = "Project saved: ${path.fileName}"
+                    val title = path.fileName.toString().removeSuffix(".vtproj")
+                    val size = p.canvasSize()
+                    p.captureThumbnail { thumb ->
+                        if (size != null) {
+                            recentProjects = runCatching {
+                                RecentProjectsStore.record(
+                                    path.toAbsolutePath().toString(), title, size.first, size.second, thumb,
+                                )
+                            }.getOrDefault(recentProjects)
+                        }
+                    }
+                }
+            }
+        }
+
+        fun saveProjectAs() {
+            if (!projectSaveReady()) return
+            chooseProjectSave()?.let { saveProjectTo(it) }
+        }
+
+        /** Ctrl+S: пишем в уже известный путь, иначе спрашиваем. */
+        fun saveProjectQuick() {
+            if (!projectSaveReady()) return
+            val existing = preview?.activeProjectPath
+            if (existing != null) saveProjectTo(Path.of(existing)) else saveProjectAs()
+        }
+
+        fun chooseProjectOpen() {
+            val chooser = JFileChooser().apply {
+                dialogTitle = "Open VibeToon project"
+                fileFilter = FileNameExtensionFilter("VibeToon project (*.vtproj)", EditableSessionModel.PROJECT_EXTENSION)
+            }
+            if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+            val file = chooser.selectedFile
+            pendingProjectFile = file.absolutePath
+            pendingPsdOpen = null
+            pendingRecentPath = file.absolutePath
+            pendingRecentTitle = file.name.removeSuffix(".vtproj")
             showStart = false
         }
 
@@ -839,7 +922,7 @@ fun main(args: Array<String>) {
                 return when (event.key) {
                     Key.N -> { newProjectOpen = true; true }
                     Key.O -> { choosePsd(); true }
-                    Key.S -> { saveMetadata(); true }
+                    Key.S -> { if (shift) saveProjectAs() else saveProjectQuick(); true }
                     Key.Z -> { p?.moveStrokeHistory(shift); true }
                     Key.Y -> { p?.moveStrokeHistory(true); true }
                     Key.Zero -> { p?.resetCamera(); true }
@@ -889,7 +972,7 @@ fun main(args: Array<String>) {
                 return when (event.keyCode) {
                     java.awt.event.KeyEvent.VK_N -> { newProjectOpen = true; true }
                     java.awt.event.KeyEvent.VK_O -> { choosePsd(); true }
-                    java.awt.event.KeyEvent.VK_S -> { saveMetadata(); true }
+                    java.awt.event.KeyEvent.VK_S -> { if (shift) saveProjectAs() else saveProjectQuick(); true }
                     java.awt.event.KeyEvent.VK_Z -> { p?.moveStrokeHistory(shift); true }
                     java.awt.event.KeyEvent.VK_Y -> { p?.moveStrokeHistory(true); true }
                     java.awt.event.KeyEvent.VK_0 -> { p?.resetCamera(); true }
@@ -1043,33 +1126,51 @@ fun main(args: Array<String>) {
                 }
             }
             // A project requested from the Start Screen needs a live renderer host first.
-            LaunchedEffect(preview, pendingProject, pendingPsdOpen) {
+            LaunchedEffect(preview, pendingProject, pendingPsdOpen, pendingProjectFile) {
                 val p = preview ?: return@LaunchedEffect
                 val project = pendingProject
                 val psd = pendingPsdOpen
-                if (project == null && psd == null) return@LaunchedEffect
+                val projectFile = pendingProjectFile
+                if (project == null && psd == null && projectFile == null) return@LaunchedEffect
+                // Ждём именно готовности нативного хоста, а не первого кадра: если кадр по
+                // какой-то причине не пришёл, документ всё равно должен открыться (раньше
+                // «PSD не грузится» означало ровно это ожидание).
                 var attempts = 0
-                while (attempts < 600 && p.framesCompleted == 0 && p.lastError == null) {
+                while (attempts < 600 && !p.hostReady && p.lastError == null) {
                     delay(50)
                     attempts++
                 }
-                if (p.framesCompleted > 0 && p.lastError == null) {
+                VtLog.i("open", "открытие документа: hostReady=${p.hostReady} frames=${p.framesCompleted} " +
+                    "error=${p.lastError} project=${project != null} psd=$psd ожидание=${attempts * 50} ms")
+                if (p.hostReady && p.lastError == null) {
                     documentLoading = true
                     if (project != null) {
                         if (!p.newStarterDocument(project.width, project.height)) {
                             documentLoading = false
                             metadataMessage = "New project could not start: renderer is busy"
                         }
+                    } else if (projectFile != null) {
+                        if (!p.openProjectDocument(projectFile)) {
+                            documentLoading = false
+                            metadataMessage = "Проект не открыт: ${p.openDocumentRejection ?: "неизвестная причина"}"
+                        }
                     } else if (psd != null) {
                         if (!p.openPsdDocument(psd)) {
                             documentLoading = false
                             metadataMessage = "PSD не открыт: ${p.openDocumentRejection ?: "неизвестная причина"}"
+                            VtLog.w("open", "PSD отклонён: ${p.openDocumentRejection}")
+                        } else {
+                            VtLog.i("open", "PSD отправлен в рабочий поток: $psd")
                         }
                     }
                     if (!p.latestLayerPanel.selecting) documentLoading = false
-                } else metadataMessage = p.lastError ?: "Renderer did not become ready"
+                } else {
+                    metadataMessage = p.lastError ?: "Renderer did not become ready"
+                    VtLog.e("open", "рендерер не готов: hostReady=${p.hostReady} error=${p.lastError}")
+                }
                 pendingProject = null
                 pendingPsdOpen = null
+                pendingProjectFile = null
             }
             // Страховка: если загрузка документа не завершилась за 30 с, баннер «Loading project…»
             // не должен висеть вечно — показываем причину и снимаем блокировку.
@@ -1114,9 +1215,12 @@ fun main(args: Array<String>) {
                             "File",
                             listOf(
                                 StudioMenuEntry("New Project…", "Ctrl+N") { newProjectOpen = true },
-                                StudioMenuEntry("Open File…", "Ctrl+O", preview != null) { choosePsd() },
-                                StudioMenuEntry("Save Session Metadata…", "Ctrl+S", interactiveReady) { saveMetadata() },
-                                StudioMenuEntry("Load Session Metadata…", "", interactiveReady) { loadMetadata() },
+                                StudioMenuEntry("Open Project…", "", interactiveReady) { chooseProjectOpen() },
+                                StudioMenuEntry("Open PSD…", "Ctrl+O", preview != null) { choosePsd() },
+                                StudioMenuEntry("Save Project", "Ctrl+S", interactiveReady) { saveProjectQuick() },
+                                StudioMenuEntry("Save Project As…", "Ctrl+Shift+S", interactiveReady) { saveProjectAs() },
+                                StudioMenuEntry("Save Tool Metadata…", "", interactiveReady) { saveMetadata() },
+                                StudioMenuEntry("Load Tool Metadata…", "", interactiveReady) { loadMetadata() },
                                 null,
                                 StudioMenuEntry("Export PNG…", "", interactiveReady) { exportSession(ExportFormat.PNG) },
                                 StudioMenuEntry("Export ZIP…", "", interactiveReady) { exportSession(ExportFormat.ZIP) },
@@ -1273,6 +1377,7 @@ fun main(args: Array<String>) {
                                 enabled = preview != null,
                                 onNewProject = { newProjectOpen = true },
                                 onOpenImage = { choosePsd() },
+                                onOpenProject = { chooseProjectOpen() },
                                 onOpenRecent = { openRecent(it) },
                                 onClearRecent = {
                                     recentProjects = runCatching { RecentProjectsStore.clear() }
@@ -1295,6 +1400,7 @@ fun main(args: Array<String>) {
                                 StudioChip("\u21B7", false, interactiveReady && strokeRedo) {
                                     preview?.moveStrokeHistory(true)
                                 }
+                                StudioChip("Save", false, interactiveReady) { saveProjectQuick() }
                                 Spacer(Modifier.width(10.dp))
                                 StudioBrushMenu(
                                     currentName = labPresets.firstOrNull { it.name == brushLab.current.name }?.name
@@ -1678,6 +1784,9 @@ fun main(args: Array<String>) {
                                 onChangeCurve = { curve ->
                                     val id = selectedLayerRecord(layerPanel)?.layer?.id
                                     if (id != null) preview?.setLayerCurve(id, curve)
+                                },
+                                onResizeCelStart = { layerId, frameIndex, newStart ->
+                                    preview?.resizeCelGroupLeft(layerId, frameIndex, newStart)
                                 },
                                 onResizeCel = { layerId, frameIndex, newLength ->
                                     preview?.resizeCelGroup(layerId, frameIndex, newLength)

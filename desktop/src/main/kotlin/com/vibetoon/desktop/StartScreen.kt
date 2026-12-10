@@ -124,6 +124,7 @@ internal fun StartScreen(
     enabled: Boolean,
     onNewProject: () -> Unit,
     onOpenImage: () -> Unit,
+    onOpenProject: () -> Unit,
     onOpenRecent: (RecentProjectEntry) -> Unit,
     onClearRecent: () -> Unit,
 ) {
@@ -142,7 +143,9 @@ internal fun StartScreen(
             Spacer(Modifier.height(8.dp))
             StartScreenAction("New Project", "Ctrl+N", "Create a new canvas or animation", enabled, onNewProject)
             Spacer(Modifier.height(8.dp))
-            StartScreenAction("Open File", "Ctrl+O", "Open a Photoshop PSD document", enabled, onOpenImage)
+            StartScreenAction("Open PSD", "Ctrl+O", "Open a Photoshop PSD document", enabled, onOpenImage)
+            Spacer(Modifier.height(8.dp))
+            StartScreenAction("Open Project", "", "Open a saved .vtproj project", enabled, onOpenProject)
             Spacer(Modifier.height(24.dp))
             Text("WORKSPACE", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
             Spacer(Modifier.height(8.dp))
@@ -150,6 +153,12 @@ internal fun StartScreen(
                 "Neutral graphite workspace · steel-blue tools · multi-layer cels, " +
                     "nested PSD groups and onion-skinned timeline.",
                 fontSize = 11.sp,
+                color = StudioPalette.TextDisabled,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Ctrl+S сохраняет проект в .vtproj и запоминает путь — он сразу появляется в списке справа.",
+                fontSize = 10.sp,
                 color = StudioPalette.TextDisabled,
             )
         }
@@ -175,7 +184,17 @@ internal fun StartScreen(
             Spacer(Modifier.height(10.dp))
             if (recent.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No recent images yet", fontSize = 12.sp, color = StudioPalette.TextDisabled)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Пока пусто", fontSize = 13.sp, color = StudioPalette.TextDim)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Открытые PSD и сохранённые проекты (.vtproj) появятся здесь с эскизом и путём к файлу.",
+                            fontSize = 11.sp,
+                            color = StudioPalette.TextDisabled,
+                            modifier = Modifier.width(340.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
                 }
             } else {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {

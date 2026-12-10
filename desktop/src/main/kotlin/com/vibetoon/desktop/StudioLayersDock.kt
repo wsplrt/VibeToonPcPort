@@ -70,8 +70,10 @@ internal sealed interface LayerDropTarget {
 /** Resolve a row-local vertical hit into a distinct separator or group-interior drop affordance. */
 internal fun resolveLayerDropTarget(row: LayerRow, fractionY: Float): LayerDropTarget {
     val fraction = fractionY.coerceIn(0f, 1f)
+    // Средняя полоса любой строки = «сделать эту строку родителем». Раньше так работали
+    // только папки, и перетащить слой «в» обычный слой было нельзя.
     return when {
-        row.isGroup && fraction in 0.25f..0.75f -> LayerDropTarget.Inside(row.layer.id)
+        fraction in 0.3f..0.7f -> LayerDropTarget.Inside(row.layer.id)
         fraction < 0.5f -> LayerDropTarget.Before(row.layer.id)
         else -> LayerDropTarget.After(row.layer.id)
     }
@@ -461,13 +463,30 @@ internal fun StudioLayersDock(
             }
         }
         StudioHairline()
+        // Управление слоями: две короткие строки с воздухом вместо одной слипшейся.
         Row(
-            Modifier.fillMaxWidth().height(34.dp).background(StudioPalette.Panel).padding(horizontal = 6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).background(StudioPalette.Panel),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            StudioChip("+", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddLayer() }
-            StudioChip("Group", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddGroup() }
+            StudioChip("+ Layer", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddLayer() }
+            StudioChip("+ Group", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddGroup() }
+            Spacer(Modifier.weight(1f))
+            StudioChip("\u2191", false, canInteract && siblingIndex in 0 until siblings.lastIndex) {
+                focusedIndex?.let { onMove(it, 1) }
+            }
+            StudioChip("\u2193", false, canInteract && siblingIndex > 0) {
+                focusedIndex?.let { onMove(it, -1) }
+            }
+            StudioChip("Del", false, canInteract && focusedIndex != null && panel.layers.size > 1) {
+                focusedIndex?.let(onDeleteLayer)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).background(StudioPalette.Panel),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             StudioChip("Multi", multiSelectMode, canInteract) {
                 multiSelectMode = !multiSelectMode
                 multiSelectedIds = setOfNotNull(focusedLayer?.id)
@@ -476,22 +495,8 @@ internal fun StudioLayersDock(
                 onGroupSelection(groupedIds)
                 multiSelectMode = false
             }
-            StudioChip("Del", false, canInteract && focusedIndex != null && panel.layers.size > 1) {
-                focusedIndex?.let(onDeleteLayer)
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().height(30.dp).background(StudioPalette.Panel).padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text("Drop between rows to reorder; drop into folder to nest", fontSize = 9.sp,
-                color = StudioPalette.TextDisabled, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            StudioChip("Down", false, canInteract && siblingIndex > 0) {
-                focusedIndex?.let { onMove(it, -1) }
-            }
-            StudioChip("Up", false, canInteract && siblingIndex in 0 until siblings.lastIndex) {
-                focusedIndex?.let { onMove(it, 1) }
+            StudioChip("Ungroup", false, canInteract && focusedLayer != null && focusedLayer.parentId >= 0) {
+                focusedLayer?.let { onMoveOut(it.id) }
             }
         }
     }

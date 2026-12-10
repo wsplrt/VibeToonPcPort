@@ -72,6 +72,9 @@ class RendererPreview(
     @Volatile private var cursorVisible = false
     @Volatile var activePsdPath: String? = initialPsdPath
         private set
+    /** Путь последнего сохранённого/открытого проекта `.vtproj` (для «Сохранить» без диалога). */
+    @Volatile var activeProjectPath: String? = null
+        private set
     private var tool = StrokeTool.BRUSH // EDT only
     private var studioTool = StudioTool.BRUSH // EDT only: pick/pan/zoom never open a stroke
     @Volatile private var paintStyle = PaintStyle(0.10f, 0.10f, 0.12f, 1f, false)
@@ -214,6 +217,11 @@ class RendererPreview(
     @Volatile internal var frameSignature = 0L
         private set
     @Volatile var framesCompleted = 0
+    /** Нативный хост создан: документ можно открывать, не дожидаясь первого кадра. */
+    @Volatile var hostReady = false
+    /** Текущая длинная задача рабочего потока: по ней сторож пишет, где именно зависло. */
+    @Volatile private var taskName = ""
+    @Volatile private var taskStartedAt = 0L
         private set
     @Volatile var lastError: String? = null
     /** Причина, по которой последний запрос на открытие документа не приняли. */
@@ -230,6 +238,27 @@ class RendererPreview(
         get() = !triangle && (activePsdPath != null || enableStarterCanvas || latestTimelineSnapshot != null)
 
     init {
+        // Сторож: рабочий поток однопоточный, поэтому зависание внутри нативного вызова
+        // выглядит как «навсегда инициализируется». Пишем это в лог с именем задачи.
+        Thread({
+            var lastReport = 0L
+            while (!closed) {
+                try {
+                    Thread.sleep(1000)
+                } catch (interrupted: InterruptedException) {
+                    return@Thread
+                }
+                val started = taskStartedAt
+                if (started == 0L || !busy) continue
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                if (elapsedMs < 5_000) continue
+                val now = System.nanoTime()
+                if (now - lastReport < 10_000_000_000L) continue
+                lastReport = now
+                VtLog.w("render", "задача «$taskName» идёт $elapsedMs ms — вероятно зависание в нативном коде")
+            }
+        }, "vibetoon-watchdog").apply { isDaemon = true }.start()
+
         // Neutral graphite behind the rendered frame so the canvas never shows a tinted window.
         background = Color(0x23, 0x23, 0x23)
         layout = BorderLayout()
@@ -1292,19 +1321,23 @@ class RendererPreview(
      */
     internal fun openPsdDocument(path: String): Boolean {
         check(SwingUtilities.isEventDispatchThread())
-        if (closed) { openDocumentRejection = "окно уже закрыто"; return false }
-        if (failed) { openDocumentRejection = "рендерер в состоянии ошибки"; return false }
-        if (recovering) { openDocumentRejection = "идёт восстановление устройства"; return false }
-        if (operationLocked) { openDocumentRejection = "идёт другая операция"; return false }
+        VtLog.i("psd", "запрос открытия: $path (host=${host != 0L}, hostReady=$hostReady, busy=$busy, " +
+            "selecting=${latestLayerPanel.selecting}, stroke=${strokePending()})")
+        if (closed) { openDocumentRejection = "окно уже закрыто"; VtLog.w("psd", "отказ: окно закрыто"); return false }
+        if (failed) { openDocumentRejection = "рендерер в состоянии ошибки"; VtLog.w("psd", "отказ: рендерер в ошибке"); return false }
+        if (recovering) { openDocumentRejection = "идёт восстановление устройства"; VtLog.w("psd", "отказ: восстановление"); return false }
+        if (operationLocked) { openDocumentRejection = "идёт другая операция"; VtLog.w("psd", "отказ: операция заблокирована"); return false }
         if (triangle) { openDocumentRejection = "диагностический режим"; return false }
-        if (strokePending()) { openDocumentRejection = "не завершён штрих"; return false }
+        if (strokePending()) { openDocumentRejection = "не завершён штрих"; VtLog.w("psd", "отказ: незавершённый штрих"); return false }
         if (latestLayerPanel.selecting) {
             // Замок leftover от прерванной операции снимаем только если рабочий поток
             // простаивает: иначе это настоящая операция, и лезть в неё нельзя.
             if (busy) {
                 openDocumentRejection = "идёт операция с документом"
+                VtLog.w("psd", "отказ: рабочий поток занят (selecting leftover)")
                 return false
             }
+            VtLog.w("psd", "снят leftover-замок панели слоёв перед открытием")
             latestLayerPanel = latestLayerPanel.copy(selecting = false)
             onLayersChanged?.invoke(latestLayerPanel)
         }
@@ -1315,10 +1348,16 @@ class RendererPreview(
         worker.execute {
             if (workerTerminalFailure) return@execute
             val closeTracker = PsdCloseTracker()
+            val startedAt = System.nanoTime()
+            taskName = "openPsd"
+            taskStartedAt = startedAt
             try {
                 check(host != 0L) { "Preview is still starting" }
+                VtLog.i("psd", "рабочий поток: начинаем разбор $path (host=$host)")
                 val candidateState = DesktopLayerState()
                 val loaded = loadPsdEditableSession(path, null, candidateState, closeTracker)
+                VtLog.i("psd", "разбор завершён за ${(System.nanoTime() - startedAt) / 1_000_000} ms: " +
+                    "слоёв=${candidateState.layers.size}, кадров=${loaded.frameCount}")
                 activePsdPath = path
                 originalPsdBaseline = candidateState.layers.toList()
                 session = loaded
@@ -1333,13 +1372,20 @@ class RendererPreview(
                     }
                 }
             } catch (e: Throwable) {
+                VtLog.e("psd", "открытие не удалось: $path — ${diagnosticDetail(e)}", e)
                 logPreviewRelatedFailures(e)
                 val closeFailure = psdCloseFailureDetail(closeTracker, e)
-                if (closeFailure != null) { publishRendererFailure(closeFailure); return@execute }
+                if (closeFailure != null) {
+                    VtLog.e("psd", "закрытие файла тоже упало: $closeFailure")
+                    publishRendererFailure(closeFailure)
+                    return@execute
+                }
                 if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) {
                     publishLayers(LayerPanelState.from(layerState, diagnosticDetail(e)))
                 }
             } finally {
+                taskStartedAt = 0L
+                taskName = ""
                 // Замок панели снимаем в любом случае: иначе следующая загрузка PSD
                 // молча ничего не делает (это и выглядело как «PSD не грузятся»).
                 SwingUtilities.invokeLater {
@@ -1351,6 +1397,104 @@ class RendererPreview(
             }
         }
         return true
+    }
+
+    /**
+     * Открывает проект `.vtproj` (полный документ: холст, слои, кадры и рисунки) на рабочем
+     * потоке. Отдельный путь от PSD: пиксели уже наши, декодировать нечего.
+     */
+    internal fun openProjectDocument(path: String): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        VtLog.i("project", "открытие проекта: $path (host=${host != 0L}, busy=$busy)")
+        if (closed || failed || recovering || operationLocked || triangle || strokePending()) {
+            openDocumentRejection = "рендерер занят"
+            VtLog.w("project", "отказ: рендерер занят (closed=$closed failed=$failed recovering=$recovering locked=$operationLocked)")
+            return false
+        }
+        if (latestLayerPanel.selecting && busy) {
+            openDocumentRejection = "идёт операция с документом"
+            return false
+        }
+        openDocumentRejection = null
+        operationEpoch++
+        latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
+        onLayersChanged?.invoke(latestLayerPanel)
+        worker.execute {
+            if (workerTerminalFailure) return@execute
+            taskName = "openProject"
+            taskStartedAt = System.nanoTime()
+            val startedAt = System.nanoTime()
+            try {
+                check(host != 0L) { "Preview is still starting" }
+                val loaded = EditableSessionModel.loadProject(Path.of(path))
+                activePsdPath = null
+                activeProjectPath = path
+                originalPsdBaseline = emptyList()
+                session = loaded
+                isolateSelectedLayer = false
+                syncSessionToHost(loaded, reloadAllTextures = true)
+                publishLayers(LayerPanelState.from(layerState))
+                publishStrokeAvailability()
+                VtLog.i("project", "проект открыт за ${(System.nanoTime() - startedAt) / 1_000_000} ms: " +
+                    "кадров=${loaded.frameCount}, слоёв=${loaded.layers.size}")
+                SwingUtilities.invokeLater {
+                    if (!closed) {
+                        ensurePointerAdapterInstalled()
+                        invalidateFrame()
+                    }
+                }
+            } catch (e: Throwable) {
+                VtLog.e("project", "проект не открылся: $path", e)
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) {
+                    publishRendererFailure(diagnosticDetail(e))
+                }
+            } finally {
+                taskStartedAt = 0L
+                taskName = ""
+                SwingUtilities.invokeLater {
+                    if (!closed && latestLayerPanel.selecting) {
+                        latestLayerPanel = latestLayerPanel.copy(selecting = false)
+                        onLayersChanged?.invoke(latestLayerPanel)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /** Сохраняет текущий проект в [path] на рабочем потоке; результат — через [onDone]. */
+    internal fun saveProject(path: String, onDone: (String?) -> Unit) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed || operationLocked) {
+            onDone("рендерер занят")
+            return
+        }
+        if (strokePending()) {
+            onDone("не завершён штрих")
+            return
+        }
+        operationLocked = true
+        worker.execute {
+            taskName = "saveProject"
+            taskStartedAt = System.nanoTime()
+            var failure: String? = null
+            try {
+                val model = session ?: error("нет открытого документа")
+                model.saveProject(Path.of(path))
+                activeProjectPath = path
+                VtLog.i("project", "сохранено: $path")
+            } catch (e: Throwable) {
+                failure = diagnosticDetail(e)
+                VtLog.e("project", "сохранение не удалось: $path", e)
+            } finally {
+                taskStartedAt = 0L
+                taskName = ""
+                SwingUtilities.invokeLater {
+                    operationLocked = false
+                    if (!closed) onDone(failure)
+                }
+            }
+        }
     }
 
     /**
@@ -1525,6 +1669,9 @@ class RendererPreview(
      */
     internal fun resizeCelGroup(layerId: Int, frameIndex: Int, newLength: Int): Boolean =
         mutateSession(reloadTextures = false) { it.resizeCelGroup(layerId, frameIndex, newLength) }
+
+    internal fun resizeCelGroupLeft(layerId: Int, frameIndex: Int, newStart: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.resizeCelGroupLeft(layerId, frameIndex, newStart) }
 
     /** Кнопки `+1`/`-1` у группы рисунков. */
     internal fun stepCelGroupLength(layerId: Int, frameIndex: Int, delta: Int): Boolean =
@@ -1845,11 +1992,17 @@ class RendererPreview(
         worker.execute {
             if (workerTerminalFailure) return@execute
             val started = System.nanoTime()
+            taskName = "render"
+            taskStartedAt = started
             val closeTracker = PsdCloseTracker()
             try {
                 if (host == 0L) {
                     hostWidth = pixelWidth; hostHeight = pixelHeight
+                    val hostStartedAt = System.nanoTime()
+                    VtLog.i("render", "создаём нативный хост ${pixelWidth}x$pixelHeight")
                     host = if (triangle) NativeSmoke.createTriangleHost(pixelWidth, pixelHeight) else NativeSmoke.createHost(pixelWidth, pixelHeight)
+                    hostReady = true
+                    VtLog.i("render", "хост создан за ${(System.nanoTime() - hostStartedAt) / 1_000_000} ms (host=$host)")
                     val psd = activePsdPath
                     if (psd != null) {
                         val loaded = loadPsdEditableSession(psd, layerIndex, layerState, closeTracker)
@@ -2006,6 +2159,10 @@ class RendererPreview(
                         paintedOnionImages = onionsForFrame
                         frameSignature = signature
                         framesCompleted++
+                        if (framesCompleted == 1) {
+                            VtLog.i("render", "первый кадр готов за ${(System.nanoTime() - started) / 1_000_000} ms " +
+                                "(${image.width}x${image.height}, present=$presentMode)")
+                        }
                         message = if (triangle) {
                             samples.addLast(elapsed)
                             if (samples.size > 120) samples.removeFirst()
@@ -2035,6 +2192,9 @@ class RendererPreview(
                 }
                 if (isPreviewContextLoss(e)) return@execute
                 publishRendererFailure(diagnosticDetail(e))
+            } finally {
+                taskStartedAt = 0L
+                taskName = ""
             }
         }
     }

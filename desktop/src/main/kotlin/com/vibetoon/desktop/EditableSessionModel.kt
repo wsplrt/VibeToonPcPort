@@ -234,6 +234,135 @@ internal class EditableSessionModel(
             val total = before.rgba.size.toLong() + after.rgba.size.toLong()
             return if (total in 1L..Int.MAX_VALUE.toLong()) total.toInt() else -1
         }
+
+    const val PROJECT_MAGIC = "VIBETOON-PROJECT"
+    const val PROJECT_VERSION = 1
+    const val PROJECT_EXTENSION = "vtproj"
+
+    /** Читает проект, сохранённый [saveProject]. Бросает исключение с понятной причиной. */
+    fun loadProject(path: java.nio.file.Path, documentId: String = path.toString()): EditableSessionModel {
+        val blobs = HashMap<String, ByteArray>()
+        var manifestRaw: String? = null
+        java.util.zip.ZipInputStream(
+            java.io.BufferedInputStream(java.nio.file.Files.newInputStream(path)),
+        ).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                val bytes = zip.readBytes()
+                if (entry.name == "manifest.txt") manifestRaw = String(bytes, Charsets.UTF_8)
+                else blobs[entry.name] = bytes
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+        }
+        val manifestText = manifestRaw ?: error("В архиве нет manifest.txt — это не проект VibeToon")
+        val lines = manifestText.lineSequence().filter { it.isNotBlank() }.toList()
+        val header = lines.firstOrNull()?.split(' ') ?: error("Пустой манифест проекта")
+        require(header.size == 2 && header[0] == PROJECT_MAGIC) { "Это не файл проекта VibeToon" }
+        require(header[1].toInt() == PROJECT_VERSION) {
+            "Проект сохранён несовместимой версией (${header[1]}), ожидается $PROJECT_VERSION"
+        }
+        var width = 0
+        var height = 0
+        var activeIndex = 0
+        var nextFrame = 2
+        var nextLayer = 1
+        var selected = -1
+        var passThrough: Set<Int> = emptySet()
+        var locked: Set<Int> = emptySet()
+        val layerInfos = ArrayList<LayerInfo>()
+        val visibleFlags = ArrayList<Boolean>()
+        val framePlan = ArrayList<Pair<Int, String>>()
+        val celPlan = ArrayList<IntArray>()      // index, layerId, length, art, bytes
+        val basePlan = ArrayList<Pair<Int, Int>>() // layerId, bytes
+        for (line in lines.drop(1)) {
+            val parts = line.split(' ')
+            when (parts[0]) {
+                "canvas" -> {
+                    width = parts[1].toInt()
+                    height = parts[2].toInt()
+                }
+                "active" -> activeIndex = parts[1].toInt()
+                "nextFrame" -> nextFrame = parts[1].toInt()
+                "nextLayer" -> nextLayer = parts[1].toInt()
+                "selected" -> selected = parts[1].toInt()
+                "passThrough" -> passThrough = parts.getOrNull(1).orEmpty()
+                    .split(',').mapNotNull { it.toIntOrNull() }.toSet()
+                "locked" -> locked = parts.getOrNull(1).orEmpty()
+                    .split(',').mapNotNull { it.toIntOrNull() }.toSet()
+                "layer" -> {
+                    require(parts.size >= 14) { "Повреждена запись слоя" }
+                    layerInfos.add(
+                        LayerInfo(
+                            id = parts[1].toInt(),
+                            name = parts.drop(13).joinToString(" "),
+                            width = parts[6].toInt(),
+                            height = parts[7].toInt(),
+                            x = parts[4].toInt(),
+                            y = parts[5].toInt(),
+                            opacity = parts[8].toFloat(),
+                            blendMode = parts[12].replace('_', ' '),
+                            kindCode = parts[3].toInt(),
+                            parentId = parts[2].toInt(),
+                            isClipped = parts[9] == "1",
+                            isVisible = parts[11] == "1",
+                            hasAlphaChannel = parts[10] == "1",
+                        )
+                    )
+                    visibleFlags.add(parts[11] == "1")
+                }
+                "frame" -> framePlan.add(parts[2].toInt() to parts.drop(3).joinToString(" "))
+                "cel" -> celPlan.add(
+                    intArrayOf(parts[1].toInt(), parts[2].toInt(), parts[3].toInt(), parts[4].toInt(), parts[5].toInt())
+                )
+                "base" -> basePlan.add(parts[1].toInt() to parts[2].toInt())
+            }
+        }
+        require(width > 0 && height > 0) { "В проекте нет размеров холста" }
+        require(layerInfos.isNotEmpty()) { "В проекте нет слоёв" }
+        val model = EditableSessionModel(
+            documentId = documentId,
+            canvasWidth = width,
+            canvasHeight = height,
+            compositeCanvas = canCompositePsdCanvas(width, height),
+            initialLayers = layerInfos.mapIndexed { index, info -> LayerEntry(info, visibleFlags[index], isPreviewable(info)) },
+            passThroughLayers = passThrough,
+        )
+        model.layerEntries.clear()
+        model.layerEntries.addAll(
+            layerInfos.mapIndexed { index, info -> LayerEntry(info, visibleFlags[index], isPreviewable(info)) }
+        )
+        model.frames.clear()
+        val celsByFrame = celPlan.groupBy { it[0] }
+        for ((index, idAndLabel) in framePlan.withIndex()) {
+            val cell = FrameCell(idAndLabel.first, idAndLabel.second)
+            for (cel in celsByFrame[index].orEmpty()) {
+                val layerId = cel[1]
+                val bytes = blobs["cel_${index}_$layerId"] ?: error("В проекте нет данных рисунка кадра ${index + 1}")
+                require(bytes.size == cel[4]) { "Повреждены данные рисунка кадра ${index + 1}" }
+                cell.layerBuffers[layerId] = bytes
+                cell.celLengths[layerId] = cel[2].coerceAtLeast(1)
+                if (cel[3] == 1) cell.celArt.add(layerId)
+            }
+            model.frames.add(cell)
+        }
+        require(model.frames.isNotEmpty()) { "В проекте нет кадров" }
+        for ((layerId, expected) in basePlan) {
+            val bytes = blobs["base_$layerId"] ?: continue
+            require(bytes.size == expected) { "Повреждены данные слоя $layerId" }
+            model.baseLayerPixels[layerId] = bytes
+        }
+        model.activeFrameIndex = activeIndex.coerceIn(model.frames.indices)
+        model.nextFrameId = maxOf(nextFrame, model.frames.size + 1, model.frames.maxOf { it.id } + 1)
+        model.nextLayerId = maxOf(nextLayer, layerInfos.maxOf { it.id } + 1)
+        model.selectedLayerId = selected.takeIf { id -> layerInfos.any { it.id == id } }
+            ?: layerInfos.firstOrNull { isPreviewable(it) }?.id
+        model.lockedLayerIds.clear()
+        model.lockedLayerIds.addAll(locked)
+        model.clampCelLengths()
+        model.invalidateAllCelThumbnails()
+        return model
+    }
     }
 
     init {
@@ -506,7 +635,28 @@ internal class EditableSessionModel(
     fun applyLayerDrop(layerId: Int, target: LayerDropTarget): Boolean = when (target) {
         is LayerDropTarget.Before -> moveLayerRelativeTo(layerId, target.targetId, above = true)
         is LayerDropTarget.After -> moveLayerRelativeTo(layerId, target.targetId, above = false)
-        is LayerDropTarget.Inside -> moveLayerIntoGroup(layerId, target.targetId)
+        is LayerDropTarget.Inside -> moveLayerAsChild(layerId, target.targetId)
+    }
+
+    /**
+     * Перетаскивание одного слоя **на** другой: цель становится родителем, перетащенный слой
+     * уходит в её детей (даже если цель — обычный пиксельный слой). Запись, у которой есть
+     * дети, ведёт себя как папка (см. [isFolder]), поэтому отдельная «папка-обёртка» не нужна.
+     */
+    fun moveLayerAsChild(layerId: Int, parentId: Int): Boolean {
+        if (layerId == parentId) return false
+        val host = layerEntries.firstOrNull { it.info.id == parentId } ?: return false
+        if (layerEntries.none { it.info.id == layerId }) return false
+        // Разделитель секции (kindCode 3) не может быть родителем: это не слой.
+        if (host.info.kindCode == 3) return false
+        val moving = descendantIds(layerId)
+        if (parentId in moving) return false
+        val rest = layerEntries.filterNot { it.info.id in moving }
+        val targetChildren = descendantIds(parentId) - parentId
+        val lastChild = rest.indexOfLast { it.info.id in targetChildren }
+        val parentIndex = rest.indexOfFirst { it.info.id == parentId }
+        // Внутрь цели, сразу под её последним ребёнком — так порядок стека не «переворачивается».
+        return relocateSubtree(layerId, parentId, maxOf(lastChild + 1, parentIndex))
     }
 
     /** Drops a layer (with its subtree) inside [groupId] as that folder's topmost child, studio-style. */
@@ -1336,6 +1486,32 @@ internal class EditableSessionModel(
         return true
     }
 
+    /**
+     * Тянем **левый** край cel'а: рисунок переезжает на [newStart], а правый край остаётся на
+     * месте, поэтому длительность меняется сама. Это тот же «hold frame», только с другой
+     * стороны: растяжение влево = кадр держится дольше, вправо = короче.
+     */
+    fun resizeCelGroupLeft(layerId: Int, frameIndex: Int, newStart: Int): Boolean {
+        if (layerEntries.none { it.info.id == layerId && it.previewable }) return false
+        val start = celStartIndex(layerId, frameIndex) ?: return false
+        val end = start + celLength(frames[start], layerId)
+        // Левее не пускаем предыдущий рисунок этой дорожки, правее — минимум один кадр.
+        val prevEnd = celSpansByLayer()[layerId].orEmpty()
+            .filter { it.start < start }
+            .maxOfOrNull { it.start + it.length } ?: 0
+        val target = newStart.coerceIn(prevEnd, end - 1)
+        if (target == start) return false
+        val destination = frames.getOrNull(target) ?: return false
+        if (destination.layerBuffers.containsKey(layerId)) return false
+        pushTimelineUndo()
+        moveCel(layerId, start, target)
+        frames[target].celLengths[layerId] = end - target
+        activeFrameIndex = activeFrameIndex.coerceIn(0, frames.lastIndex)
+        clampCelLengths()
+        invalidateAllCelThumbnails()
+        return true
+    }
+
     /** Быстрые действия ±1 кадр к длительности группы рисунков (одна запись Undo). */
     fun stepCelGroupLength(layerId: Int, frameIndex: Int, delta: Int): Boolean {
         val start = celStartIndex(layerId, frameIndex) ?: return false
@@ -1486,6 +1662,78 @@ internal class EditableSessionModel(
         nextFrameId = snap.nextFrameId
         clampCelLengths()
         invalidateAllCelThumbnails()
+    }
+
+    // --- Сохранение и загрузка проекта (.vtproj) ---
+
+    /**
+     * Пишет проект в zip: текстовый манифест со структурой (холст, слои, кадры, cel'ы,
+     * длительности) плюс сырые RGBA-буферы. Формат внутренний, версия в первой строке;
+     * при несовпадении версии загрузка честно отказывает, а не читает мусор.
+     *
+     * Вызывается с рабочего потока рендера (пиксели живут там же).
+     */
+    fun saveProject(path: java.nio.file.Path) {
+        val manifest = StringBuilder(1024)
+        manifest.append(PROJECT_MAGIC).append(' ').append(PROJECT_VERSION).append('\n')
+        manifest.append("canvas ").append(canvasWidth).append(' ').append(canvasHeight).append('\n')
+        manifest.append("active ").append(activeFrameIndex).append('\n')
+        manifest.append("nextFrame ").append(nextFrameId).append('\n')
+        manifest.append("nextLayer ").append(nextLayerId).append('\n')
+        manifest.append("selected ").append(selectedLayerId ?: -1).append('\n')
+        manifest.append("passThrough ").append(passThroughLayerIds.joinToString(",")).append('\n')
+        manifest.append("locked ").append(lockedLayerIds.joinToString(",")).append('\n')
+        for (entry in layerEntries) {
+            val info = entry.info
+            manifest.append("layer ")
+                .append(info.id).append(' ')
+                .append(info.parentId).append(' ')
+                .append(info.kindCode).append(' ')
+                .append(info.x).append(' ')
+                .append(info.y).append(' ')
+                .append(info.width).append(' ')
+                .append(info.height).append(' ')
+                .append(info.opacity).append(' ')
+                .append(if (info.isClipped) 1 else 0).append(' ')
+                .append(if (info.hasAlphaChannel) 1 else 0).append(' ')
+                .append(if (entry.visible) 1 else 0).append(' ')
+                .append(info.blendMode.replace(' ', '_')).append(' ')
+                .append(info.name.replace('\n', ' '))
+                .append('\n')
+        }
+        for ((layerId, bytes) in baseLayerPixels) {
+            manifest.append("base ").append(layerId).append(' ').append(bytes.size).append('\n')
+        }
+        for ((index, cell) in frames.withIndex()) {
+            manifest.append("frame ").append(index).append(' ').append(cell.id).append(' ')
+                .append(cell.label.replace('\n', ' ')).append('\n')
+            for ((layerId, bytes) in cell.layerBuffers) {
+                manifest.append("cel ").append(index).append(' ')
+                    .append(layerId).append(' ')
+                    .append(cell.celLengths[layerId] ?: 1).append(' ')
+                    .append(if (layerId in cell.celArt) 1 else 0).append(' ')
+                    .append(bytes.size).append('\n')
+            }
+        }
+        java.util.zip.ZipOutputStream(
+            java.io.BufferedOutputStream(java.nio.file.Files.newOutputStream(path)),
+        ).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("manifest.txt"))
+            zip.write(manifest.toString().toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            for ((layerId, bytes) in baseLayerPixels) {
+                zip.putNextEntry(java.util.zip.ZipEntry("base_$layerId"))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            for ((index, cell) in frames.withIndex()) {
+                for ((layerId, bytes) in cell.layerBuffers) {
+                    zip.putNextEntry(java.util.zip.ZipEntry("cel_${index}_$layerId"))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
+            }
+        }
     }
 
     // --- Scene & Export Composition ---

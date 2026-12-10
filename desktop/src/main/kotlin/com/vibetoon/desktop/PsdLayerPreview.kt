@@ -84,13 +84,19 @@ internal fun loadPsdEditableSession(
     state: DesktopLayerState,
     closeTracker: PsdCloseTracker = PsdCloseTracker(),
 ): EditableSessionModel {
+    val openStartedAt = System.nanoTime()
+    VtLog.i("psd", "разбор файла: $path")
     return withPsdDocument({ PsdNative.nativeOpen(path) }, { PsdNative.nativeClose(it) }, closeTracker) { doc ->
         val document = PsdNative.nativeGetDocumentInfo(doc)
         check(document.size == 4 && document[0] > 0 && document[1] > 0) { "Invalid PSD canvas metadata" }
         val canvasW = document[0]
         val canvasH = document[1]
         System.err.println("PSD canvas metadata: ${canvasW}x${canvasH}, bits=${document[2]}, mode=${document[3]}")
-        val records = (0 until PsdNative.nativeGetLayerCount(doc)).map { PsdNative.nativeGetLayerInfo(doc, it) }
+        VtLog.i("psd", "PSD открыт нативно за ${(System.nanoTime() - openStartedAt) / 1_000_000} ms: " +
+            "холст ${canvasW}x${canvasH}, bits=${document[2]}, mode=${document[3]}")
+        val layerCount = PsdNative.nativeGetLayerCount(doc)
+        VtLog.i("psd", "записей в файле: $layerCount")
+        val records = (0 until layerCount).map { PsdNative.nativeGetLayerInfo(doc, it) }
         val passThroughIds = records.indices
             .filter { (PsdNative.nativeGetLayerFeatures(doc, it) and LAYER_FEATURE_PASS_THROUGH) != 0 }
             .mapTo(LinkedHashSet()) { records[it].id }
@@ -131,6 +137,8 @@ internal fun loadPsdEditableSession(
         }
         check(model.selectLayerIndex(initialIndex)) { "Failed to select initial PSD layer $initialIndex" }
         check(state.selectPhysicalIndex(initialIndex)) { "Invalid PSD record index: $initialIndex" }
+        VtLog.i("psd", "сессия готова: decoded=${model.layers.count { model.hasLayerPixelsAnywhere(it.info.id) }}/${records.size}, " +
+            "composite=$canComposite, память=${model.workingBytesUsed() / (1024 * 1024)} MiB")
         model
     }
 }
@@ -177,7 +185,14 @@ private fun decodePsdLayerIntoSession(
     }
     val stride = Math.multiplyExact(info.width, 4)
     val direct = ByteBuffer.allocateDirect(size.toInt())
-    check(PsdNative.nativeDecodeLayer(doc, physicalIndex, direct, stride) == stride)
+    val decodeStartedAt = System.nanoTime()
+    val decoded = PsdNative.nativeDecodeLayer(doc, physicalIndex, direct, stride)
+    if (decoded != stride) {
+        VtLog.e("psd", "декодирование слоя $physicalIndex (${info.name}) вернуло $decoded вместо $stride")
+    }
+    VtLog.i("psd", "слой $physicalIndex «${info.name}» ${info.width}x${info.height} декодирован за " +
+        "${(System.nanoTime() - decodeStartedAt) / 1_000_000} ms")
+    check(decoded == stride)
     val rgba = ByteArray(size.toInt())
     direct.position(0)
     direct.get(rgba)

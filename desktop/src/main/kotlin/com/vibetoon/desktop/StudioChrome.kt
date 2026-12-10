@@ -498,20 +498,33 @@ internal fun StudioChip(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    Text(
-        label,
-        fontSize = 11.sp,
-        color = when {
-            !enabled -> StudioPalette.TextDisabled
-            selected -> StudioPalette.TextOnAccent
-            else -> StudioPalette.TextDim
-        },
-        modifier = Modifier
-            .clip(RoundedCornerShape(3.dp))
-            .background(if (selected && enabled) StudioPalette.Accent else StudioPalette.PanelRaised)
-            .clickable(enabled = enabled) { onClick() }
-            // Воздух между кнопками: впритык друг к другу элементы слипались визуально.
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+    // Разделяем кнопки снаружи, а не «раздуванием» изнутри: внутренний отступ
+    // остаётся компактным, а зазор между чипами даёт внешний padding(end).
+    Box(Modifier.padding(end = 6.dp)) {
+        Text(
+            label,
+            fontSize = 11.sp,
+            color = when {
+                !enabled -> StudioPalette.TextDisabled
+                selected -> StudioPalette.TextOnAccent
+                else -> StudioPalette.TextDim
+            },
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier
+                .clip(RoundedCornerShape(3.dp))
+                .background(if (selected && enabled) StudioPalette.Accent else StudioPalette.PanelRaised)
+                .clickable(enabled = enabled) { onClick() }
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+        )
+    }
+}
+
+/** Вертикальный разделитель в строке кнопок: визуально группирует, не занимая места. */
+@Composable
+internal fun StudioHairlineVertical() {
+    Box(
+        Modifier.padding(horizontal = 4.dp).width(1.dp).height(18.dp).background(StudioPalette.Border),
     )
 }
 

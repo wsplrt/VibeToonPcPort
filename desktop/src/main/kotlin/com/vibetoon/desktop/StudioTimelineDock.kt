@@ -208,15 +208,20 @@ private fun CelSpanCell(
     maxLength: Int,
     onSeek: (Int) -> Unit,
     onResize: (Int) -> Unit,
+    onResizeStart: (Int) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val celWidthPx = with(density) { CEL_WIDTH.dp.toPx() }.coerceAtLeast(1f)
     // Накопленное смещение ручки в кадрах: применяется одним вызовом при отпускании.
     var dragFrames by remember(span) { mutableStateOf(0) }
     var dragStartX by remember(span) { mutableStateOf(0f) }
+    // Левый край: сколько кадров «отъехали» вправо (положительное) или влево (отрицательное).
+    var dragLeftFrames by remember(span) { mutableStateOf(0) }
+    var dragLeftStartX by remember(span) { mutableStateOf(0f) }
     val previewLength = (span.length + dragFrames).coerceAtLeast(1)
     // Спан занимает ровно length ячеек: ручка лежит поверх правой границы, поэтому сетка кадров
     // соседних дорожек и линейка остаются выровненными.
+    val previewLeft = (span.start + dragLeftFrames)
     Box(
         Modifier.width((CEL_WIDTH * previewLength).dp).height(CEL_HEIGHT.dp)
             .border(
@@ -235,6 +240,31 @@ private fun CelSpanCell(
                 modifier = Modifier.align(Alignment.BottomStart).padding(start = 3.dp, bottom = 1.dp),
             )
         }
+        // Ручка левой границы: тянем cel за левый край — тот же hold frame, только рисунок
+        // переезжает по времени, а правый край остаётся на месте.
+        Box(
+            Modifier.align(Alignment.CenterStart).width(7.dp).fillMaxHeight()
+                .background(if (active) StudioPalette.AccentCelSoft else StudioPalette.PanelRaised)
+                .pointerInput(span, enabled, previewLeft) {
+                    if (!enabled) return@pointerInput
+                    detectDragGestures(
+                        onDragStart = { position ->
+                            dragLeftFrames = 0
+                            dragLeftStartX = position.x
+                        },
+                        onDragEnd = {
+                            val committed = span.start + dragLeftFrames
+                            dragLeftFrames = 0
+                            if (committed != span.start) onResizeStart(committed)
+                        },
+                        onDragCancel = { dragLeftFrames = 0 },
+                    ) { change, _ ->
+                        val deltaFrames = ((change.position.x - dragLeftStartX) / celWidthPx).roundToInt()
+                        // Нельзя уехать за начало дорожки и нельзя «съесть» последний кадр.
+                        dragLeftFrames = deltaFrames.coerceIn(-span.start, span.length - 1)
+                    }
+                },
+        )
         // Ручка правой границы спана: тянется по кадрам и применяет длину на отпускании.
         Box(
             Modifier.align(Alignment.CenterEnd).width(7.dp).fillMaxHeight()
@@ -323,6 +353,7 @@ internal fun StudioTimelineDock(
     onSelectPlayResolution: (PlayResolution) -> Unit = {},
     onChangeCurve: (AnimationCurve?) -> Unit = {},
     onResizeCel: (layerId: Int, frameIndex: Int, newLength: Int) -> Unit = { _, _, _ -> },
+    onResizeCelStart: (layerId: Int, frameIndex: Int, newStart: Int) -> Unit = { _, _, _ -> },
     onStepCelLength: (layerId: Int, frameIndex: Int, delta: Int) -> Unit = { _, _, _ -> },
 ) {
     val frameCount = timeline?.frameCount ?: 0
@@ -462,46 +493,40 @@ internal fun StudioTimelineDock(
                 )
             }
         }
+        // Управление кадрами и cel'ами: две группы, без дублей. Всё, что касается длины
+        // рисунка, делается мышью за края cel'а, поэтому кнопок «Hold» больше нет.
         Row(
-            Modifier.fillMaxWidth().height(30.dp).horizontalScroll(rememberScrollState())
-                .background(StudioPalette.Panel).padding(horizontal = 6.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .background(StudioPalette.Panel).padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StudioChip("+ Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onAddBlank() }
-            StudioChip("Dup Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicate() }
-            StudioChip("Del Frame", false, canEdit && frameCount > 1) { onDelete() }
-            StudioChip("Hold Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onExtend() }
-            Spacer(Modifier.width(6.dp))
+            StudioChip("Dup", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicate() }
+            StudioChip("Del", false, canEdit && frameCount > 1) { onDelete() }
+            StudioHairlineVertical()
             StudioChip("+ Cel", false, canEdit && selectedLayerId != null) { onAddCel() }
             StudioChip("Dup Cel", false, canEdit && selectedLayerId != null && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicateCel() }
-            StudioChip("Hold Cel", false, canEdit && selectedLayerId != null) { onExtendCel() }
             StudioChip("Del Cel", false, canEdit && selectedLayerId != null) { onDeleteCel() }
-            Spacer(Modifier.width(8.dp))
-            StudioChip("Undo", false, canEdit && timeline?.canUndoTimeline == true) { onUndoTimeline() }
-            StudioChip("Redo", false, canEdit && timeline?.canRedoTimeline == true) { onRedoTimeline() }
-            Spacer(Modifier.width(8.dp))
-            // Длительность активной группы рисунков: быстрые ±1 к кадру и текущее значение.
+            StudioHairlineVertical()
             val activeSpan = selectedLayerId?.let { id ->
                 cels[id].orEmpty().firstOrNull { activeIndex >= it.start && activeIndex < it.start + it.length }
             }
-            StudioChip("Cel -1", false, canEdit && activeSpan != null && activeSpan.length > 1) {
-                if (activeSpan != null && selectedLayerId != null) onStepCelLength(selectedLayerId, activeSpan.start, -1)
-            }
-            StudioChip("Cel +1", false, canEdit && activeSpan != null) {
-                if (activeSpan != null && selectedLayerId != null) onStepCelLength(selectedLayerId, activeSpan.start, 1)
-            }
             Text(
-                if (activeSpan != null) "cel ${activeSpan.length}f" else "cel -",
+                if (activeSpan != null) "cel ${activeSpan.length}f · тянется за края" else "cel —",
                 fontSize = 10.sp,
                 color = StudioPalette.TextDim,
+                maxLines = 1,
             )
-            Spacer(Modifier.width(8.dp))
-            Text("Play quality", fontSize = 10.sp, color = StudioPalette.TextDisabled)
-            for (resolution in PlayResolution.entries) {
-                StudioChip(resolution.label, playResolution == resolution, canEdit) { onSelectPlayResolution(resolution) }
-            }
+            StudioHairlineVertical()
+            StudioChip("\u21B6", false, canEdit && timeline?.canUndoTimeline == true) { onUndoTimeline() }
+            StudioChip("\u21B7", false, canEdit && timeline?.canRedoTimeline == true) { onRedoTimeline() }
             Spacer(Modifier.weight(1f))
+            // Качество воспроизведения — один циклический чип вместо трёх.
+            StudioChip("Play: ${playResolution.label}", playResolution != PlayResolution.AUTO, canEdit) {
+                val next = PlayResolution.entries[(PlayResolution.entries.indexOf(playResolution) + 1) % PlayResolution.entries.size]
+                onSelectPlayResolution(next)
+            }
             StudioChip("Cels", !curvesTab, false) { curvesTab = false }
             StudioChip("Curves", curvesTab, false) { curvesTab = true }
         }
@@ -573,6 +598,7 @@ internal fun StudioTimelineDock(
                                         maxLength = (frameCount - span.start).coerceAtLeast(1),
                                         onSeek = onSeek,
                                         onResize = { length -> onResizeCel(layer.id, span.start, length) },
+                                        onResizeStart = { newStart -> onResizeCelStart(layer.id, span.start, newStart) },
                                     )
                                     cursor = span.start + span.length
                                 }

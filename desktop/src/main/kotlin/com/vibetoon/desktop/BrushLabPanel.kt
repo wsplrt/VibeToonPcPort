@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -290,23 +291,28 @@ private fun QrView(matrix: QrMatrix, modifier: Modifier) {
     }
 }
 
-/** Живой предпросмотр: тот же движок штриха, что и на холсте. */
+/**
+ * Предпросмотр кисти: три честные плитки вместо одной картинки.
+ *
+ * 1. «Мазок» — тот же [StrokeEngine], что и на холсте: интерполяция, taper, давление.
+ * 2. «Печать» — оттиски с шагом Spacing: видно, где начнут появляться промежутки.
+ * 3. «Точка» — профиль края по Hardness (жёсткое ядро и мягкая кромка).
+ *
+ * Раньше здесь был только мазок, и по нему нельзя было понять, что даст Spacing или
+ * жёсткость — предпросмотр «показывал не то».
+ */
 @Composable
 private fun StrokePreview(preset: BrushPreset) {
     val stroke = remember(preset) { BrushPreview.build(preset) }
-    Box(
-        Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(3.dp)).background(Color.White),
-    ) {
-        Canvas(Modifier.fillMaxWidth().fillMaxHeight().padding(6.dp)) {
-            if (stroke.count == 0) return@Canvas
+    val ink = Color(0xFF101820)
+    Column(Modifier.fillMaxWidth()) {
+        PreviewPaper("Мазок · давление ${(preset.pressureOpacity * 100f).toInt()}% · taper") {
+            if (stroke.count == 0) return@PreviewPaper
             val spanX = max(1f, stroke.maxX - stroke.minX)
             val spanY = max(1f, stroke.maxY - stroke.minY)
             val scale = min(size.width / spanX, size.height / spanY)
             val offsetX = (size.width - spanX * scale) * 0.5f - stroke.minX * scale
             val offsetY = (size.height - spanY * scale) * 0.5f - stroke.minY * scale
-            val paint = Color(0xFF101820)
-            // Шаг штампов как на холсте: при большом Spacing между оттисками видны промежутки,
-            // и предпросмотр обязан показывать именно это.
             val minGap = (preset.spacing * preset.diameter).coerceAtLeast(0.4f)
             var lastX = Float.NaN
             var lastY = Float.NaN
@@ -323,17 +329,61 @@ private fun StrokePreview(preset: BrushPreset) {
                 val radius = max(0.35f, stroke.radii[i] * scale)
                 val alpha = (stroke.alphas[i] * preset.opacity).coerceIn(0.02f, 1f)
                 val center = Offset(px * scale + offsetX, py * scale + offsetY)
-                // Мягкость кромки: жёсткое ядро плюс полупрозрачная «шуба» до полного радиуса.
-                drawCircle(paint.copy(alpha = alpha), radius * (0.45f + 0.55f * preset.hardness), center)
+                drawCircle(ink.copy(alpha = alpha), radius * (0.45f + 0.55f * preset.hardness), center)
                 if (preset.hardness < 0.98f) {
-                    drawCircle(
-                        paint.copy(alpha = alpha * (1f - preset.hardness) * 0.55f),
-                        radius,
-                        center,
-                    )
+                    drawCircle(ink.copy(alpha = alpha * (1f - preset.hardness) * 0.5f), radius, center)
                 }
             }
+        }
+        Spacer(Modifier.height(4.dp))
+        PreviewPaper("Печать · spacing ${(preset.spacing * 100f).toInt()}%") {
+            val radius = min(size.height * 0.34f, 14.dp.toPx())
+            val step = (radius * 2f * preset.spacing).coerceAtLeast(1.5f)
+            val alpha = preset.opacity.coerceIn(0.05f, 1f)
+            var x = radius + 2.dp.toPx()
+            var guard = 0
+            while (x < size.width - radius && guard++ < 400) {
+                drawCircle(ink.copy(alpha = alpha * 0.9f), radius * (0.45f + 0.55f * preset.hardness), Offset(x, size.height * 0.5f))
+                if (preset.hardness < 0.98f) {
+                    drawCircle(ink.copy(alpha = alpha * (1f - preset.hardness) * 0.5f), radius, Offset(x, size.height * 0.5f))
+                }
+                x += step
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        PreviewPaper("Точка · жёсткость ${(preset.hardness * 100f).toInt()}%") {
+            val radius = min(size.height * 0.42f, size.width * 0.18f)
+            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+            val hard = preset.hardness.coerceIn(0.01f, 1f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(0f to ink, hard to ink, 1f to ink.copy(alpha = 0f)),
+                    center = center,
+                    radius = radius,
+                ),
+                radius = radius,
+                center = center,
+                alpha = preset.opacity.coerceIn(0.05f, 1f),
+            )
+            drawCircle(
+                Color(0x22000000),
+                radius = radius,
+                center = center,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(1f),
+            )
         }
     }
 }
 
+/** Белая «бумага» с подписью параметра: одна плитка предпросмотра. */
+@Composable
+private fun PreviewPaper(caption: String, content: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(caption, fontSize = 9.sp, color = StudioPalette.TextDisabled, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Canvas(
+            Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(3.dp)).background(Color.White)
+                .padding(4.dp),
+        ) { content() }
+    }
+}
