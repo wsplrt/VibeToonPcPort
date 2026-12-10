@@ -566,8 +566,10 @@ internal fun StudioTimelineDock(
                 val next = PlayResolution.entries[(PlayResolution.entries.indexOf(playResolution) + 1) % PlayResolution.entries.size]
                 onSelectPlayResolution(next)
             }
-            StudioChip("Cels", !curvesTab, false) { curvesTab = false }
-            StudioChip("Curves", curvesTab, false) { curvesTab = true }
+            // Вкладки должны быть кликабельными всегда: раньше enabled=false отключал
+            // clickable, и до раздела Curves было невозможно добраться.
+            StudioChip("Cels", !curvesTab, true) { curvesTab = false }
+            StudioChip("Curves", curvesTab, true) { curvesTab = true }
         }
         Column(
             Modifier.fillMaxWidth().height(tracksHeight.coerceAtLeast(72.dp)).verticalScroll(vertical),

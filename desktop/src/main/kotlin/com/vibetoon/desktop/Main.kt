@@ -1062,13 +1062,16 @@ fun main(args: Array<String>) {
             }
         }
 
+        // Окно нужно и в onCloseRequest (Alt+F4), где Compose-scope ещё не доступен.
+        val windowHolder = remember { java.util.concurrent.atomic.AtomicReference<java.awt.Window?>(null) }
+        fun closeImmediately() {
+            // Кнопка закрытия должна срабатывать сразу: прячем окно, потом разбираем
+            // ресурсы (освобождение D3D-хоста не мгновенное).
+            runCatching { windowHolder.get()?.isVisible = false }
+            exitApplication()
+        }
         Window(
-            onCloseRequest = {
-                // Кнопка закрытия должна срабатывать сразу: сначала прячем окно, потом
-                // разбираем ресурсы (освобождение D3D-хоста не мгновенное).
-                runCatching { state.window?.isVisible = false }
-                exitApplication()
-            },
+            onCloseRequest = { closeImmediately() },
             title = if (triangle) "D3D11 triangle preview" else "VibeToon Windows renderer preview",
             state = state,
             undecorated = !triangle,
@@ -1076,6 +1079,7 @@ fun main(args: Array<String>) {
             onPreviewKeyEvent = { event -> handleKey(event) },
         ) {
             val awtWindow = window
+            windowHolder.set(awtWindow)
             // Минимальный размер окна: интерфейс ломается (обрезанный текст, слипшиеся кнопки),
             // если тянуть окно до нуля.
             DisposableEffect(awtWindow) {
@@ -1441,7 +1445,7 @@ fun main(args: Array<String>) {
                             window = awtWindow,
                             documentLabel = documentLabel,
                             subtitle = if (showStart) "" else geometryText,
-                            onClose = { exitApplication() },
+                            onClose = { closeImmediately() },
                         )
                         StudioMenuBar(menus)
                         StudioHairline()
