@@ -701,7 +701,13 @@ fun main(args: Array<String>) {
 
         fun choosePsd() {
             val p = preview ?: return
-            if (metadataBusy || p.strokePending()) return
+            if (metadataBusy || p.strokePending()) {
+                // Раньше здесь был тихий return: нажатие «Open» ничего не делало и выглядело
+                // как «PSD не открывается».
+                metadataMessage = "Открытие отложено: идёт другая операция с документом"
+                VtLog.w("open", "choosePsd отложен: metadataBusy=$metadataBusy stroke=${p.strokePending()}")
+                return
+            }
             setTimelinePlayback(false)
             val chooser = JFileChooser().apply {
                 dialogTitle = "Open PSD document"
@@ -1676,55 +1682,6 @@ fun main(args: Array<String>) {
                                         onDeleteLayer = { index -> preview?.deleteLayer(index) },
                                         modifier = Modifier.weight(1f),
                                     )
-                                    StudioHairline()
-                                    Column(Modifier.fillMaxWidth().height(168.dp).background(StudioPalette.Panel)) {
-                                        StudioDockHeader("Tool Options")
-                                        Column(Modifier.padding(horizontal = 8.dp)) {
-                                            StudioSliderBar(
-                                                "Smoothing",
-                                                "${(smoothingAmount * 100f).toInt()}%",
-                                                smoothingAmount,
-                                                interactiveReady,
-                                                { smoothingAmount = it },
-                                            )
-                                            StudioSliderBar(
-                                                "Taper",
-                                                if (taperSpec.enabled) "${taperSpec.entryLength.toInt()} px" else "off",
-                                                if (taperSpec.enabled) {
-                                                    (taperSpec.entryLength / 64f).coerceIn(0f, 1f)
-                                                } else {
-                                                    0f
-                                                },
-                                                interactiveReady && taperSpec.enabled,
-                                                {
-                                                    val length = (it * 64f).coerceIn(0f, 64f)
-                                                    taperSpec = taperSpec.copy(entryLength = length, exitLength = length)
-                                                },
-                                            )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                // Off / Soft / Strong: достройка дуг между событиями пера.
-                                                for (mode in StrokeInterpolation.entries) {
-                                                    StudioChip(mode.label, strokeInterpolation == mode, interactiveReady) {
-                                                        strokeInterpolation = mode
-                                                    }
-                                                }
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                StudioChip("Taper", taperSpec.enabled, interactiveReady) {
-                                                    taperSpec = taperSpec.copy(enabled = !taperSpec.enabled)
-                                                }
-                                                StudioChip("Brush Lab", brushLabOpen, interactiveReady) {
-                                                    brushLabOpen = !brushLabOpen
-                                                }
-                                                StudioChip("Stabilizer", stabilizerEnabled, interactiveReady) {
-                                                    stabilizerEnabled = !stabilizerEnabled
-                                                }
-                                                StudioChip("Alpha lock", alphaLock, interactiveReady) {
-                                                    alphaLock = !alphaLock
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
                             }
                             StudioTimelineDock(
