@@ -244,6 +244,7 @@ internal fun NewProjectDialog(
     var height by remember { mutableStateOf(initial.height.toString()) }
     var fps by remember { mutableStateOf(initial.fps) }
     var transparent by remember { mutableStateOf(initial.transparentBackground) }
+    var mode by remember { mutableStateOf(initial.mode) }
     var presetIndex by remember { mutableStateOf(0) }
     val parsedW = width.toIntOrNull()
     val parsedH = height.toIntOrNull()
@@ -263,6 +264,23 @@ internal fun NewProjectDialog(
                 .padding(16.dp),
         ) {
             Text("New Project", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
+            Spacer(Modifier.height(12.dp))
+            Text("MODE", fontSize = 10.sp, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioChip("Покадровая анимация", mode == ProjectMode.ANIMATION) { mode = ProjectMode.ANIMATION }
+                StudioChip("Чистое рисование", mode == ProjectMode.DRAWING) { mode = ProjectMode.DRAWING }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (mode == ProjectMode.DRAWING) {
+                    "Один холст без таймлайна: кадры, cel'ы и калька скрыты."
+                } else {
+                    "Холст + таймлайнер с кадрами и cel'ами; калька и воспроизведение включены."
+                },
+                fontSize = 10.sp,
+                color = StudioPalette.TextDisabled,
+            )
             Spacer(Modifier.height(12.dp))
             Text("PRESET", fontSize = 10.sp, color = StudioPalette.TextDim)
             Spacer(Modifier.height(6.dp))
@@ -319,6 +337,7 @@ internal fun NewProjectDialog(
                                 fps = fps,
                                 transparentBackground = transparent,
                                 backgroundArgb = if (transparent) 0x00000000 else 0xFFFFFFFF.toInt(),
+                                mode = mode,
                             ).validated(),
                         )
                     },

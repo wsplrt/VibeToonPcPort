@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +30,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -150,8 +162,18 @@ private fun EyeGlyph(visible: Boolean, tint: Color) {
             drawPath(p, tint, style = Stroke(stroke))
             drawCircle(tint, radius = size.minDimension * 0.16f, center = Offset(size.width / 2f, size.height / 2f))
         } else {
-            drawLine(tint, Offset(1f, 1f), Offset(size.width - 1f, size.height - 1f), stroke)
-            drawLine(tint, Offset(size.width - 1f, 1f), Offset(1f, size.height - 1f), stroke)
+            // Невидимый слой: тот же глаз, но приглушённый и перечёркнутый — читается как
+            // «скрыто», а не как «удалить» (крестик раньше путал).
+            val faded = tint.copy(alpha = 0.45f)
+            val p = Path().apply {
+                moveTo(0f, size.height / 2f)
+                cubicTo(size.width * 0.25f, 0f, size.width * 0.75f, 0f, size.width, size.height / 2f)
+                cubicTo(size.width * 0.75f, size.height, size.width * 0.25f, size.height, 0f, size.height / 2f)
+                close()
+            }
+            drawPath(p, faded, style = Stroke(stroke))
+            drawCircle(faded, radius = size.minDimension * 0.14f, center = Offset(size.width / 2f, size.height / 2f))
+            drawLine(tint, Offset(0f, size.height), Offset(size.width, 0f), stroke)
         }
     }
 }
@@ -189,8 +211,16 @@ private fun LayerRowView(
     onDragOver: (Offset) -> Unit,
     onDragFinish: (Boolean) -> Unit,
     onMoveOut: () -> Unit,
+    renaming: Boolean,
+    onRenameStart: () -> Unit,
+    onRenameCommit: (String) -> Unit,
+    onRenameCancel: () -> Unit,
 ) {
     val latestStart by rememberUpdatedState(onDragStart)
+    val latestRenameStart by rememberUpdatedState(onRenameStart)
+    // Двойной клик по названию — переименование. Отдельный detectTapGestures на тексте нельзя:
+    // он съедает down и ломает перетаскивание слоя, поэтому считаем время между тапами здесь.
+    var lastTapAt by remember(row.layer.id) { mutableStateOf(0L) }
     val latestOver by rememberUpdatedState(onDragOver)
     val latestFinish by rememberUpdatedState(onDragFinish)
     val latestSelect by rememberUpdatedState(onSelect)
@@ -222,7 +252,14 @@ private fun LayerRowView(
                     val slop = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
                     if (slop == null) {
                         if (currentEvent.changes.any { it.id == down.id && it.previousPressed && !it.pressed && !it.isConsumed }) {
-                            latestSelect()
+                            val now = System.currentTimeMillis()
+                            if (now - lastTapAt < 420L) {
+                                lastTapAt = 0L
+                                latestRenameStart()
+                            } else {
+                                lastTapAt = now
+                                latestSelect()
+                            }
                         }
                         return@awaitEachGesture
                     }
@@ -274,8 +311,35 @@ private fun LayerRowView(
             }
             Spacer(Modifier.width(6.dp))
             Column(Modifier.weight(1f)) {
-                Text(row.layer.name.ifBlank { "Layer ${row.layer.id}" }, fontSize = 11.sp, color = foreground,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (renaming) {
+                    val focusRequester = remember { FocusRequester() }
+                    var draft by remember(row.layer.id) { mutableStateOf(row.layer.name) }
+                    LaunchedEffect(Unit) {
+                        focusRequester.requestFocus()
+                    }
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it.take(80) },
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = StudioPalette.Text),
+                        cursorBrush = SolidColor(StudioPalette.Accent),
+                        modifier = Modifier.fillMaxWidth().height(20.dp)
+                            .focusRequester(focusRequester)
+                            .onKeyEvent { key ->
+                                if (key.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                when (key.key) {
+                                    Key.Enter -> { onRenameCommit(draft); true }
+                                    Key.Escape -> { onRenameCancel(); true }
+                                    else -> false
+                                }
+                            }
+                            .clip(RoundedCornerShape(2.dp)).background(StudioPalette.Sunken)
+                            .padding(horizontal = 3.dp, vertical = 2.dp),
+                    )
+                } else {
+                    Text(row.layer.name.ifBlank { "Layer ${row.layer.id}" }, fontSize = 11.sp, color = foreground,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Text(
                     (if (row.isGroup) "folder" else "${row.layer.width}×${row.layer.height}") +
                         (if (isPreviewable(row.layer)) "" else if (row.isGroup) "" else " · metadata only") +
@@ -340,6 +404,7 @@ internal fun StudioLayersDock(
     onAddGroup: () -> Unit,
     onGroupSelection: (Set<Int>) -> Unit,
     onDeleteLayer: (Int) -> Unit,
+    onRename: (layerId: Int, name: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(panel.layers, collapsedGroups) { flattenLayerRows(panel.layers, collapsedGroups) }
@@ -356,6 +421,7 @@ internal fun StudioLayersDock(
     val rowBounds = remember { HashMap<Int, Pair<Offset, Int>>() }
     var listBounds by remember { mutableStateOf(Rect.Zero) }
     var draggingLayerId by remember { mutableStateOf<Int?>(null) }
+    var renamingLayerId by remember { mutableStateOf<Int?>(null) }
     var dropTarget by remember { mutableStateOf<LayerDropTarget?>(null) }
     val byId = remember(panel.layers) { panel.layers.associateBy { it.id } }
     val indicator = resolveDropIndicator(rows, dropTarget)
@@ -379,21 +445,24 @@ internal fun StudioLayersDock(
         }
     }
 
-    Column(modifier.width(268.dp).fillMaxHeight().background(StudioPalette.Panel).border(1.dp, StudioPalette.Border)) {
+    Column(modifier.fillMaxWidth().fillMaxHeight().background(StudioPalette.Panel).border(1.dp, StudioPalette.Border)) {
         StudioDockHeader(if (compositeMode) "Layers · composited" else "Layers") {
             Text("${panel.layers.size}", fontSize = 10.sp, color = StudioPalette.TextDisabled)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Раньше здесь был Text, стилизованный под кнопку-поле: клик ничего не делал.
+            // Нативный слой не умеет менять режим наложения, поэтому это просто подпись.
             Text(
-                when (focusedLayer?.blendMode) {
+                "ƒ " + when (focusedLayer?.blendMode) {
                     "pass" -> "Pass-through"
                     null, "", "norm" -> "Normal"
                     else -> focusedLayer.blendMode
                 },
-                fontSize = 11.sp,
-                color = StudioPalette.Text,
-                modifier = Modifier.width(108.dp).clip(RoundedCornerShape(3.dp)).background(StudioPalette.Sunken)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                fontSize = 10.sp,
+                color = StudioPalette.TextDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 96.dp),
             )
             Spacer(Modifier.width(8.dp))
             StudioSliderBar(
@@ -403,6 +472,9 @@ internal fun StudioLayersDock(
                 canInteract && focusedIndex != null,
                 { value -> focusedIndex?.let { onSetOpacity(it, value) } },
                 modifier = Modifier.weight(1f),
+                number = StudioSliderNumber(0f..100f, (focusedLayer?.opacity ?: 1f).coerceIn(0f, 1f) * 100f, "%", 0) {
+                    focusedIndex?.let { index -> onSetOpacity(index, (it / 100f).coerceIn(0f, 1f)) }
+                },
             )
         }
         when (val message = layerPanelMessage(hasSession, panel)) {
@@ -459,6 +531,10 @@ internal fun StudioLayersDock(
                         if (commit && source != null && destination != null) onDrop(source, destination)
                     },
                     onMoveOut = { onMoveOut(id) },
+                    renaming = renamingLayerId == id,
+                    onRenameStart = { renamingLayerId = id; focusedFolderId = null },
+                    onRenameCommit = { text -> renamingLayerId = null; onRename(id, text) },
+                    onRenameCancel = { renamingLayerId = null },
                 )
             }
         }

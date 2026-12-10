@@ -148,6 +148,9 @@ internal fun BrushLabPanel(
             (preset.diameter - MIN_BRUSH_DIAMETER) / (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER),
             enabled,
             { onEdit { p -> p.copy(diameter = MIN_BRUSH_DIAMETER + it * (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER)) } },
+            number = StudioSliderNumber(MIN_BRUSH_DIAMETER..MAX_BRUSH_DIAMETER, preset.diameter, " px", 0) {
+                onEdit { p -> p.copy(diameter = it.coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)) }
+            },
         )
         StudioSliderBar(
             "Opacity",
@@ -155,11 +158,20 @@ internal fun BrushLabPanel(
             preset.opacity,
             enabled,
             { onEdit { p -> p.copy(opacity = it.coerceIn(BrushPreset.MIN_OPACITY, 1f)) } },
+            number = StudioSliderNumber(1f..100f, preset.opacity * 100f, "%", 0) {
+                onEdit { p -> p.copy(opacity = (it / 100f).coerceIn(BrushPreset.MIN_OPACITY, 1f)) }
+            },
         )
         StudioSliderBar("Hardness", "${(preset.hardness * 100f).toInt()}%", preset.hardness, enabled,
-            { onEdit { p -> p.copy(hardness = it) } })
+            { onEdit { p -> p.copy(hardness = it) } },
+            number = StudioSliderNumber(0f..100f, preset.hardness * 100f, "%", 0) {
+                onEdit { p -> p.copy(hardness = (it / 100f).coerceIn(0f, 1f)) }
+            })
         StudioSliderBar("Spacing", "${(preset.spacing * 100f).toInt()}%", preset.spacing, enabled,
-            { onEdit { p -> p.copy(spacing = it.coerceAtLeast(BrushPreset.MIN_SPACING)) } })
+            { onEdit { p -> p.copy(spacing = it.coerceAtLeast(BrushPreset.MIN_SPACING)) } },
+            number = StudioSliderNumber(1f..200f, preset.spacing * 100f, "%", 0) {
+                onEdit { p -> p.copy(spacing = (it / 100f).coerceAtLeast(BrushPreset.MIN_SPACING)) }
+            })
 
         BrushLabSection("PRESSURE & TILT")
         StudioSliderBar("Press→size", "${(preset.pressureSize * 100f).toInt()}%", preset.pressureSize, enabled,

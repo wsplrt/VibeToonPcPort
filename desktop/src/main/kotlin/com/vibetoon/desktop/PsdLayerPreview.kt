@@ -54,10 +54,18 @@ private fun uploadLayer(host: Long, doc: Long, index: Int, state: DesktopLayerSt
  * coordinate space (each layer texture is still bounded by MAX_PREVIEW_PIXELS and GL_MAX_TEXTURE_SIZE),
  * so canvases above 4096 px must not fall back to the selected-layer-only view.
  */
-internal const val MAX_COMPOSITE_CANVAS_SIDE = 30000
+internal const val MAX_COMPOSITE_CANVAS_SIDE = 16384
+
+/**
+ * Композит возможен, пока холст влезает в текстуры D3D11 (16384 px по стороне) и его
+ * аккумуляторы не съедают всю видеопамять: 40 Mpx ≈ 160 МБ на пару буферов.
+ * 4800x7000 (33.6 Mpx) — типичный «большой арт» — проходит.
+ */
+internal const val MAX_COMPOSITE_CANVAS_PIXELS = 40_000_000L
 
 internal fun canCompositePsdCanvas(width: Int, height: Int): Boolean =
-    width in 1..MAX_COMPOSITE_CANVAS_SIDE && height in 1..MAX_COMPOSITE_CANVAS_SIDE
+    width in 1..MAX_COMPOSITE_CANVAS_SIDE && height in 1..MAX_COMPOSITE_CANVAS_SIDE &&
+        width.toLong() * height.toLong() <= MAX_COMPOSITE_CANVAS_PIXELS
 
 /** Returns supported layer indices after the required initial layer, with visible artwork first. */
 internal fun prioritizedPsdLayerIndices(

@@ -56,6 +56,13 @@ internal val STUDIO_SHORTCUTS: List<Pair<String, List<StudioShortcut>>> = listOf
         StudioShortcut("Ctrl+0 / 0", "Reset view / 100% zoom"),
         StudioShortcut("F1", "This shortcut list"),
     ),
+    "Canvas & windows" to listOf(
+        StudioShortcut("Middle drag", "Pan the canvas"),
+        StudioShortcut("Wheel", "Zoom at cursor"),
+        StudioShortcut("Right click", "Radial menu: tools, brushes, canvas rotation"),
+        StudioShortcut("Drag panel edge", "Resize a dock; drag above timeline — resize timeline"),
+        StudioShortcut("Drag the number", "Scrub any slider value; double-click to type it"),
+    ),
 )
 
 @Composable
@@ -97,6 +104,56 @@ internal fun ShortcutsOverlay(onDismiss: () -> Unit) {
         }
     }
 }
+
+/** «About» — отдельное окно, потому что оверлей в главном окне уходит под D3D-холст. */
+@Composable
+internal fun AboutPanel(onDismiss: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().background(StudioPalette.Panel),
+        contentAlignment = Alignment.TopStart,
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Text("VibeToon", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
+            Spacer(Modifier.height(4.dp))
+            Text("Windows desktop port · Direct3D 11 renderer", fontSize = 12.sp, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "2D animation and painting studio: PSD documents, per-layer cels, onion skin, " +
+                    "interpolation curves and brush lab.",
+                fontSize = 11.sp,
+                color = StudioPalette.TextDim,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text("Логи: %USERPROFILE%\\.vibetoon\\vibetoon.log", fontSize = 10.sp, color = StudioPalette.TextDisabled)
+            Spacer(Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Button(onClick = onDismiss) { Text("Close", fontSize = 12.sp) }
+            }
+        }
+    }
+}
+
+/** Инструкция к вкладке Curves — вместо «непонятных» кривых без объяснения. */
+@Composable
+internal fun CurvesHelpBlock() {
+    Column(Modifier.fillMaxWidth().padding(8.dp)) {
+        Text("How curves work", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
+        Spacer(Modifier.height(6.dp))
+        for (line in CURVES_HELP) {
+            Text("• $line", fontSize = 10.sp, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(3.dp))
+        }
+    }
+}
+
+internal val CURVES_HELP: List<String> = listOf(
+    "«Animate layer» создаёт кривую для выделенного слоя: слева кадр 0, справа последний кадр cel'а.",
+    "Точки — ключи. Тяните точку мышью вверх/вниз: это значение свойства на этом кадре.",
+    "Пресеты Linear / Ease In / Ease Out / Ease In-Out задают форму движения одним кликом.",
+    "Custom открывает вертикальные ручки Безье: чем длиннее ручка, тем мягче разгон.",
+    "Loop: Once — один раз, Loop — повтор, Ping-Pong — туда-обратно, Offset — со сдвигом.",
+    "Clear удаляет кривую: слой снова показывается без анимации свойства.",
+)
 
 /** Small clickable text link used in dock headers. */
 @Composable

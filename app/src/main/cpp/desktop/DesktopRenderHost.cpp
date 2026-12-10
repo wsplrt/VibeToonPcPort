@@ -33,8 +33,16 @@ int64_t freshGeneration() {
     return value;
 }
 
-bool validSize(int w, int h) {
-    return w > 0 && h > 0 && w <= 4096 && h <= 4096;
+// Предел **слоя**, а не превью-окна: D3D11 FL11_0 даёт текстуры до 16384 px. Раньше здесь
+// стоял 4096, и слой PSD высотой 4527 px не загружался вовсе — документ 4800x7000 не
+// открывался с ошибкой «Host layer upload failed».
+bool validLayerSize(int w, int h) {
+    return w > 0 && h > 0 && w <= kMaxLayerSide && h <= kMaxLayerSide;
+}
+
+// Размер самого окна предпросмотра (вейпорт/свапчейн) по-прежнему ограничен разумными 8K.
+bool validPreviewSize(int w, int h) {
+    return w > 0 && h > 0 && w <= 8192 && h <= 8192;
 }
 
 void writeLittleEndianInt(uint8_t* out, int value) {
@@ -83,8 +91,8 @@ bool DesktopRenderHost::lostFailure(std::string& error) {
 }
 
 bool DesktopRenderHost::initialize(int width, int height, std::string& error, bool triangle) {
-    if (!validSize(width, height)) {
-        error = "invalid preview size (1..4096)";
+    if (!validPreviewSize(width, height)) {
+        error = "invalid preview size (1..8192)";
         return false;
     }
     std::unique_ptr<vt::d3d11::RendererD3D11> renderer;
@@ -107,7 +115,7 @@ bool DesktopRenderHost::resize(int width, int height, std::string& error) {
         error = "render host called from wrong thread";
         return false;
     }
-    if (!validSize(width, height)) {
+    if (!validPreviewSize(width, height)) {
         error = "invalid preview size (1..4096)";
         return false;
     }
@@ -173,7 +181,7 @@ bool DesktopRenderHost::uploadLayer(int layerId, int width, int height, const un
         error = "Invalid layer id";
         return false;
     }
-    if (!validSize(width, height) || !rgba || stride < static_cast<size_t>(width) * 4) {
+    if (!validLayerSize(width, height) || !rgba || stride < static_cast<size_t>(width) * 4) {
         error = "Host layer upload failed (size, budget or buffer)";
         return false;
     }

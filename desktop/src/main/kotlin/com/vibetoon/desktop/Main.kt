@@ -57,6 +57,39 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.system.exitProcess
 
+/**
+ * Сторож UI-потока: если EDT занят дольше 1.5 с, в лог уходит стек его текущей работы.
+ * Без этого «приложение зависло при старте» невозможно отличить от ожидания D3D.
+ */
+private fun installEdtWatchdog() {
+    val watchdog = Thread({
+        while (true) {
+            try {
+                Thread.sleep(500)
+            } catch (interrupted: InterruptedException) {
+                return@Thread
+            }
+            val latch = java.util.concurrent.CountDownLatch(1)
+            try {
+                SwingUtilities.invokeLater { latch.countDown() }
+            } catch (error: Throwable) {
+                VtLog.w("startup", "EDT недоступен: ${error.message}")
+                continue
+            }
+            if (!latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                val edt = Thread.getAllStackTraces().entries.firstOrNull {
+                    it.key.name.startsWith("AWT-EventQueue")
+                }?.value
+                val frames = edt?.take(16)?.joinToString(" <- ") {
+                    "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
+                } ?: "стек недоступен"
+                VtLog.w("startup", "EDT занят >1.5 c: $frames")
+            }
+        }
+    }, "vibetoon-edt-watchdog").apply { isDaemon = true }
+    watchdog.start()
+}
+
 fun main(args: Array<String>) {
     // Логи ставим до всего остального: если падает загрузка JNI/Compose, причина уже в файле.
     VtLog.install()
@@ -81,6 +114,7 @@ fun main(args: Array<String>) {
         flatPsdPreview(flatRequest.path, flatRequest.smoke)
         return
     }
+    installEdtWatchdog()
     application {
         val triangleSmoke = args.contains("--triangle-smoke")
         val psdSmoke = args.contains("--psd-smoke")
@@ -596,6 +630,12 @@ fun main(args: Array<String>) {
         var brushHardness by remember { mutableStateOf(0.6f) }
         // Конструктор кистей: пресет с историей правок, библиотека на диске и QR-обмен.
         var brushLabOpen by remember { mutableStateOf(false) }
+        // Ширины доков и высота таймлайна: пользователь двигает их за перетаскиваемые границы.
+        var leftDockWidth by remember { mutableStateOf(252.dp) }
+        var rightDockWidth by remember { mutableStateOf(268.dp) }
+        var timelineTracksHeight by remember { mutableStateOf(TIMELINE_TRACKS_HEIGHT.dp) }
+        // «Чистое рисование»: таймлайна нет совсем (выбор режима — в New Project).
+        var drawingOnly by remember { mutableStateOf(false) }
         var labRevision by remember { mutableStateOf(0) }
         var labPresets by remember { mutableStateOf(listOf<BrushPreset>()) }
         var labStatus by remember { mutableStateOf<String?>(null) }
@@ -643,6 +683,7 @@ fun main(args: Array<String>) {
         var showStart by remember { mutableStateOf(!smoke && !triangle && initialPsdPath == null) }
         var newProjectOpen by remember { mutableStateOf(false) }
         var showShortcuts by remember { mutableStateOf(false) }
+        var showAbout by remember { mutableStateOf(false) }
         var textEditing by remember { mutableStateOf(false) }
         var projectName by remember { mutableStateOf("Без названия") }
         var projectConfig by remember { mutableStateOf(NewProjectConfig()) }
@@ -697,6 +738,7 @@ fun main(args: Array<String>) {
             exportFps = validated.fps
             projectConfig = validated
             projectName = validated.name
+            drawingOnly = validated.isDrawingOnly
             newProjectOpen = false
             showStart = false
             pendingProject = validated
@@ -1021,7 +1063,12 @@ fun main(args: Array<String>) {
         }
 
         Window(
-            onCloseRequest = ::exitApplication,
+            onCloseRequest = {
+                // Кнопка закрытия должна срабатывать сразу: сначала прячем окно, потом
+                // разбираем ресурсы (освобождение D3D-хоста не мгновенное).
+                runCatching { window.isVisible = false }
+                exitApplication()
+            },
             title = if (triangle) "D3D11 triangle preview" else "VibeToon Windows renderer preview",
             state = state,
             undecorated = !triangle,
@@ -1029,21 +1076,46 @@ fun main(args: Array<String>) {
             onPreviewKeyEvent = { event -> handleKey(event) },
         ) {
             val awtWindow = window
+            // Минимальный размер окна: интерфейс ломается (обрезанный текст, слипшиеся кнопки),
+            // если тянуть окно до нуля.
+            DisposableEffect(awtWindow) {
+                awtWindow.minimumSize = java.awt.Dimension(1180, 720)
+                onDispose { }
+            }
+            // Потеря фокуса окна: закрываем все меню-попапы. Иначе они остаются висеть
+            // поверх других приложений (попапы живут отдельными окнами слоя WINDOW).
+            DisposableEffect(awtWindow) {
+                val listener = object : java.awt.event.WindowAdapter() {
+                    override fun windowDeactivated(e: java.awt.event.WindowEvent) {
+                        StudioPopups.dismissAll()
+                        showShortcuts = false
+                        newProjectOpen = false
+                        showAbout = false
+                    }
+                }
+                awtWindow.addWindowFocusListener(listener)
+                onDispose { awtWindow.removeWindowFocusListener(listener) }
+            }
             val latestAwtKeyHandler by rememberUpdatedState<(java.awt.event.KeyEvent) -> Boolean>(::handleAwtKey)
             DisposableEffect(awtWindow, preview) {
                 val focusManager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
                 val dispatcher = java.awt.KeyEventDispatcher { event ->
-                    // A heavyweight AWT canvas receives keys outside Compose's preview route.
+                    // Раньше клавиша принималась только если её источник лежал ВНУТРИ панели
+                    // предпросмотра. Клик по любой панели (слои, таймлайн) — и Ctrl+S/Space
+                    // переставали работать. Теперь достаточно, чтобы окно было нашим.
+                    if (event.id != java.awt.event.KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
                     val source = event.component
-                    event.id == java.awt.event.KeyEvent.KEY_PRESSED &&
-                        preview != null && source != null && SwingUtilities.isDescendingFrom(source, preview) &&
-                        SwingUtilities.getWindowAncestor(source) === awtWindow && latestAwtKeyHandler(event)
+                    val owner = if (source != null) SwingUtilities.getWindowAncestor(source) else awtWindow
+                    // Диалоги (JFileChooser и т.п.) — чужие окна: их клавиши не трогаем.
+                    if (owner !== awtWindow) return@KeyEventDispatcher false
+                    latestAwtKeyHandler(event)
                 }
                 focusManager.addKeyEventDispatcher(dispatcher)
                 onDispose { focusManager.removeKeyEventDispatcher(dispatcher) }
             }
             DisposableEffect(preview) {
                 preview?.onStrokeHistoryChanged = { undo, redo -> strokeUndo = undo; strokeRedo = redo }
+                preview?.onActionRejected = { reason -> metadataMessage = reason }
                 preview?.onTimelineChanged = { snap -> timelineSnap = snap }
                 preview?.onLayersChanged = {
                     layerPanel = it
@@ -1123,12 +1195,13 @@ fun main(args: Array<String>) {
                         break
                     }
                     waited += 60
-                    if (waited == 12_000) {
-                        // Долгая инициализация: подсказываем, что делать и куда смотреть.
-                        VtLog.w("startup", "12 c без первого кадра (сцена: $warmupStage)")
+                    if (waited == 2_000) {
+                        VtLog.w("startup", "2 c без первого кадра (сцена: $warmupStage)")
                     }
-                    if (waited > 30_000) {
-                        VtLog.e("startup", "30 c без первого кадра — старт прерван по таймауту")
+                    if (waited > 4_000) {
+                        // Держать человека на заставке нельзя: интерфейс показываем, а первый
+                        // кадр догревается в фоне (в шапке виден статус «Starting renderer…»).
+                        VtLog.w("startup", "4 c без первого кадра (сцена: $warmupStage) — показываем интерфейс")
                         break
                     }
                     delay(60)
@@ -1359,7 +1432,7 @@ fun main(args: Array<String>) {
                             "Help",
                             listOf(
                                 StudioMenuEntry("Keyboard Shortcuts", "F1") { showShortcuts = true },
-                                StudioMenuEntry("About VibeToon", "") { metadataMessage = "VibeToon desktop preview · Direct3D 11 renderer" },
+                                StudioMenuEntry("About VibeToon", "") { showAbout = true },
                             ),
                         ),
                     )
@@ -1415,10 +1488,11 @@ fun main(args: Array<String>) {
                                 // Верхняя строка — только быстрые настройки кисти и отмена.
                                 // New/Open/Save живут в меню File, инструменты — в левом доке:
                                 // дублирующих кнопок быть не должно.
-                                StudioChip("\u21B6", false, interactiveReady && strokeUndo) {
+                                // Undo/Redo — заметно крупнее остальных: это самые частые кнопки.
+                                StudioChip("\u21B6 Undo", false, interactiveReady && strokeUndo, emphasis = true) {
                                     preview?.moveStrokeHistory(false)
                                 }
-                                StudioChip("\u21B7", false, interactiveReady && strokeRedo) {
+                                StudioChip("Redo \u21B7", false, interactiveReady && strokeRedo, emphasis = true) {
                                     preview?.moveStrokeHistory(true)
                                 }
                                 StudioChip("Save", false, interactiveReady) { saveProjectQuick() }
@@ -1427,6 +1501,7 @@ fun main(args: Array<String>) {
                                     currentName = labPresets.firstOrNull { it.name == brushLab.current.name }?.name
                                         ?: brushLab.current.name,
                                     presets = labPresets,
+                                    current = brushLab.current,
                                     enabled = interactiveReady,
                                     onPick = { preset ->
                                         brushLab.replace(preset)
@@ -1442,7 +1517,10 @@ fun main(args: Array<String>) {
                                     strokeOpacity,
                                     interactiveReady,
                                     { strokeOpacity = it.coerceIn(0.01f, 1f) },
-                                    modifier = Modifier.width(168.dp),
+                                    modifier = Modifier.width(188.dp),
+                                    number = StudioSliderNumber(0f..100f, strokeOpacity * 100f, "%", 0) {
+                                        strokeOpacity = (it / 100f).coerceIn(0.01f, 1f)
+                                    },
                                 )
                                 StudioSliderBar(
                                     "Size",
@@ -1453,13 +1531,17 @@ fun main(args: Array<String>) {
                                         brushDiameter = (MIN_BRUSH_DIAMETER + it * (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER))
                                             .coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
                                     },
-                                    modifier = Modifier.width(168.dp),
+                                    modifier = Modifier.width(188.dp),
+                                    number = StudioSliderNumber(MIN_BRUSH_DIAMETER..MAX_BRUSH_DIAMETER, brushDiameter, " px", 0) {
+                                        brushDiameter = it.coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
+                                    },
                                 )
                                 Spacer(Modifier.weight(1f))
                             }
                             StudioHairline()
                             Row(Modifier.weight(1f).fillMaxWidth()) {
                                 StudioToolBox(
+                                    modifier = Modifier.width(leftDockWidth.coerceIn(220.dp, 420.dp)),
                                     tool = studioTool,
                                     enabled = interactiveReady,
                                     color = color,
@@ -1479,7 +1561,7 @@ fun main(args: Array<String>) {
                                     onTextFocus = { textEditing = it },
                                     onOpenBrushLab = { brushLabOpen = !brushLabOpen },
                                 )
-                                StudioVHairline()
+                                StudioSplitterVertical { dx -> leftDockWidth = (leftDockWidth + dx.dp).coerceIn(220.dp, 420.dp) }
                                 if (brushLabOpen) {
                                     BrushLabPanel(
                                         preset = remember(labRevision) { brushLab.current },
@@ -1672,8 +1754,8 @@ fun main(args: Array<String>) {
                                         samplesText = if (metadataBusy) "Working…" else "",
                                     )
                                 }
-                                StudioVHairline()
-                                Column(Modifier.width(268.dp).fillMaxHeight()) {
+                                StudioSplitterVertical { dx -> rightDockWidth = (rightDockWidth - dx.dp).coerceIn(220.dp, 460.dp) }
+                                Column(Modifier.width(rightDockWidth.coerceIn(220.dp, 460.dp)).fillMaxHeight()) {
                                     StudioLayersDock(
                                         panel = layerPanel,
                                         hasSession = hasSession,
@@ -1695,11 +1777,18 @@ fun main(args: Array<String>) {
                                         onAddGroup = { preview?.addGroup() },
                                         onGroupSelection = { ids -> preview?.groupLayers(ids) },
                                         onDeleteLayer = { index -> preview?.deleteLayer(index) },
+                                        onRename = { id, name -> preview?.renameLayer(id, name) },
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
                             }
-                            StudioTimelineDock(
+                            if (!drawingOnly) {
+                                StudioSplitterHorizontal { dy ->
+                                    timelineTracksHeight = (timelineTracksHeight - dy.dp).coerceIn(88.dp, 420.dp)
+                                }
+                            }
+                            if (!drawingOnly) StudioTimelineDock(
+                                tracksHeight = timelineTracksHeight,
                                 sceneName = sceneName,
                                 timeline = timelineSnap,
                                 panel = layerPanel,
@@ -1787,8 +1876,27 @@ fun main(args: Array<String>) {
                             )
                         }
                     }
+                    // Справка — в отдельном окне, не оверлеем: heavyweight D3D-холст рисуется
+                    // поверх Compose-контента, поэтому раздел Hotkeys «уезжал под холст».
+                    if (showAbout) {
+                        DialogWindow(
+                            onCloseRequest = { showAbout = false },
+                            title = "About VibeToon",
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(460.dp, 320.dp)),
+                            resizable = false,
+                        ) {
+                            AboutPanel(onDismiss = { showAbout = false })
+                        }
+                    }
                     if (showShortcuts) {
-                        ShortcutsOverlay(onDismiss = { showShortcuts = false })
+                        DialogWindow(
+                            onCloseRequest = { showShortcuts = false },
+                            title = "VibeToon · Help",
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(660.dp, 620.dp)),
+                            resizable = true,
+                        ) {
+                            ShortcutsOverlay(onDismiss = { showShortcuts = false })
+                        }
                     }
                     if (!triangle) StudioWindowResizeHandles(window = awtWindow)
                     // Заставка поверх всего: пользователь видит лого и этапы прогрева.

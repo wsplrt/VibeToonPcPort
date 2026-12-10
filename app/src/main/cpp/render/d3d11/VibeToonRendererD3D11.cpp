@@ -1905,12 +1905,20 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     // пересобиралась область, и она масштабируется вместе с холстом.
     bool onionDrawn = false;
     stats_.onionLayers = 0;
-    if (!ensureOnionCanvas(error)) return false;
+    // Текстуру кальки не создаём, пока калька выключена: на холсте 4800x7000 это лишние 134 МБ.
+    bool anyOnionSlot = false;
+    for (const auto& slot : onion_) {
+        if (slot.ready && slot.params.active && slot.params.alpha > 0.0f) {
+            anyOnionSlot = true;
+            break;
+        }
+    }
+    if (anyOnionSlot && !ensureOnionCanvas(error)) return false;
     {
         // Кальку чистим целиком каждый кадр: финальный проход сэмплит её по всему холсту,
         // поэтому частичная очистка оставляла бы «призраков» от прошлой раскладки кадров.
         const float clearOnion[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
+        if (onionCanvasRtv_) context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
         onionCanvasHasContent_ = false;
     }
     for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {

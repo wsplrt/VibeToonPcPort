@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibetoon.desktop.theme.StudioPalette
@@ -115,10 +117,30 @@ private fun TransportGlyph(kind: String, tint: Color) {
                 drawLine(tint, Offset(size.width * 0.3f, size.height * 0.16f), Offset(size.width * 0.72f, size.height * 0.5f), stroke)
                 drawLine(tint, Offset(size.width * 0.72f, size.height * 0.5f), Offset(size.width * 0.3f, size.height * 0.84f), stroke)
             }
+            // «Первый кадр» и «последний кадр»: полоска-упор + треугольник. Раньше обе
+            // кнопки рисовались одинаковыми «двумя палочками» и не читались.
+            "first" -> {
+                drawLine(tint, Offset(size.width * 0.16f, size.height * 0.14f), Offset(size.width * 0.16f, size.height * 0.86f), stroke * 1.4f)
+                val p = Path().apply {
+                    moveTo(size.width * 0.86f, size.height * 0.16f)
+                    lineTo(size.width * 0.34f, size.height * 0.5f)
+                    lineTo(size.width * 0.86f, size.height * 0.84f)
+                    close()
+                }
+                drawPath(p, tint)
+            }
+            "last" -> {
+                drawLine(tint, Offset(size.width * 0.84f, size.height * 0.14f), Offset(size.width * 0.84f, size.height * 0.86f), stroke * 1.4f)
+                val p = Path().apply {
+                    moveTo(size.width * 0.14f, size.height * 0.16f)
+                    lineTo(size.width * 0.66f, size.height * 0.5f)
+                    lineTo(size.width * 0.14f, size.height * 0.84f)
+                    close()
+                }
+                drawPath(p, tint)
+            }
             else -> {
                 drawLine(tint, Offset(1f, size.height * 0.5f), Offset(size.width - 1f, size.height * 0.5f), stroke)
-                drawLine(tint, Offset(size.width * 0.34f, size.height * 0.22f), Offset(size.width * 0.34f, size.height * 0.78f), stroke)
-                drawLine(tint, Offset(size.width * 0.66f, size.height * 0.22f), Offset(size.width * 0.66f, size.height * 0.78f), stroke)
             }
         }
     }
@@ -127,7 +149,7 @@ private fun TransportGlyph(kind: String, tint: Color) {
 @Composable
 private fun TransportButton(kind: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.size(24.dp).clip(RoundedCornerShape(3.dp)).background(StudioPalette.PanelRaised)
+        Modifier.size(26.dp).clip(RoundedCornerShape(3.dp)).background(StudioPalette.PanelRaised)
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) { TransportGlyph(kind, if (enabled) StudioPalette.Text else StudioPalette.TextDisabled) }
@@ -352,6 +374,7 @@ internal fun StudioTimelineDock(
     onOnionSettings: (OnionSkinSettings) -> Unit = {},
     onSelectPlayResolution: (PlayResolution) -> Unit = {},
     onChangeCurve: (AnimationCurve?) -> Unit = {},
+    tracksHeight: Dp = TIMELINE_TRACKS_HEIGHT.dp,
     onResizeCel: (layerId: Int, frameIndex: Int, newLength: Int) -> Unit = { _, _, _ -> },
     onResizeCelStart: (layerId: Int, frameIndex: Int, newStart: Int) -> Unit = { _, _, _ -> },
     onStepCelLength: (layerId: Int, frameIndex: Int, delta: Int) -> Unit = { _, _, _ -> },
@@ -373,7 +396,10 @@ internal fun StudioTimelineDock(
     val vertical = rememberScrollState()
     Column(Modifier.fillMaxWidth().background(StudioPalette.Sunken).border(1.dp, StudioPalette.Border)) {
         Row(
-            Modifier.fillMaxWidth().height(28.dp).background(StudioPalette.Panel).padding(horizontal = 6.dp),
+            // heightIn, а не height: при 125–150 % DPI и крупном системном шрифте строка
+            // 28 dp обрезала текст кнопок сверху и снизу.
+            Modifier.fillMaxWidth().heightIn(min = 32.dp).background(StudioPalette.Panel)
+                .padding(horizontal = 6.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -513,11 +539,24 @@ internal fun StudioTimelineDock(
                 cels[id].orEmpty().firstOrNull { activeIndex >= it.start && activeIndex < it.start + it.length }
             }
             Text(
-                if (activeSpan != null) "cel ${activeSpan.length}f · тянется за края" else "cel —",
+                if (activeSpan != null) "cel ${activeSpan.length}f" else "cel —",
                 fontSize = 10.sp,
                 color = StudioPalette.TextDim,
                 maxLines = 1,
             )
+            // Длину cel'а можно менять и кнопками (не только мышью за края).
+            val spanLayer = selectedLayerId
+            val spanStart = activeSpan?.start
+            val spanLen = activeSpan?.length
+            val canShorten = canEdit && spanLayer != null && spanStart != null && spanLen != null && spanLen > 1
+            val canLengthen = canEdit && spanLayer != null && spanStart != null && spanLen != null &&
+                spanLen < EditableSessionModel.MAX_FRAMES
+            StudioChip("Cel −1f", false, canShorten) {
+                if (spanLayer != null && spanStart != null) onStepCelLength(spanLayer, spanStart, -1)
+            }
+            StudioChip("Cel +1f", false, canLengthen) {
+                if (spanLayer != null && spanStart != null) onStepCelLength(spanLayer, spanStart, 1)
+            }
             StudioHairlineVertical()
             StudioChip("\u21B6", false, canEdit && timeline?.canUndoTimeline == true) { onUndoTimeline() }
             StudioChip("\u21B7", false, canEdit && timeline?.canRedoTimeline == true) { onRedoTimeline() }
@@ -531,7 +570,7 @@ internal fun StudioTimelineDock(
             StudioChip("Curves", curvesTab, false) { curvesTab = true }
         }
         Column(
-            Modifier.fillMaxWidth().height(TIMELINE_TRACKS_HEIGHT.dp).verticalScroll(vertical),
+            Modifier.fillMaxWidth().height(tracksHeight.coerceAtLeast(72.dp)).verticalScroll(vertical),
         ) {
             Row(Modifier.fillMaxWidth()) {
                 Column(Modifier.width(TRACK_HEADER_WIDTH.dp)) {

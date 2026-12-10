@@ -128,7 +128,7 @@ internal class EditableSessionModel(
         const val MAX_FRAMES = 300
         const val MAX_HISTORY_ENTRIES = 128
         const val MAX_PATCH_HISTORY_BYTES = 32 * 1024 * 1024 // 32 MiB bounded stroke undo/redo
-        const val MAX_WORKING_PIXEL_BYTES = 96L * 1024 * 1024 // 96 MiB bounded CPU layer/frame pixels
+        const val MAX_WORKING_PIXEL_BYTES = 192L * 1024 * 1024 // 192 MiB bounded CPU layer/frame pixels
         const val MAX_TIMELINE_HISTORY_BYTES = 32L * 1024 * 1024 // 32 MiB bounded timeline frame snapshots
         const val MAX_TIMELINE_HISTORY_ENTRIES = 32
         /** Timeline thumbnails kept alive at once; a full eviction just re-rasterizes on demand. */
@@ -438,6 +438,20 @@ internal class EditableSessionModel(
     }
 
     fun toggleLayerLock(layerId: Int): Boolean = setLayerLocked(layerId, layerId !in lockedLayerIds)
+
+    /**
+     * Переименование слоя. Имя живёт только в Kotlin-модели (в нативную сцену уходят id,
+     * геометрия и режимы), поэтому это чисто локальная правка — без перестройки сцены.
+     */
+    fun renameLayer(layerId: Int, name: String): Boolean {
+        val index = layerEntries.indexOfFirst { it.info.id == layerId }
+        if (index < 0) return false
+        val clean = name.trim().take(80).ifBlank { layerEntries[index].info.name }
+        if (clean == layerEntries[index].info.name) return false
+        val entry = layerEntries[index]
+        layerEntries[index] = entry.copy(info = entry.info.copy(name = clean))
+        return true
+    }
 
     /** A layer is paint-locked when it or any ancestor folder is locked (locking a folder locks its subtree). */
     fun isLayerLockedEffective(layerId: Int): Boolean =

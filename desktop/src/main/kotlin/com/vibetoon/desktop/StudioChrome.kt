@@ -3,6 +3,8 @@ package com.vibetoon.desktop
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,6 +45,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +58,9 @@ import java.awt.Frame
 import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.Window as AwtWindow
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal val StudioTitleHeight = 38.dp
 internal val StudioMenuHeight = 30.dp
@@ -267,6 +274,20 @@ internal fun StudioTitleBar(
  * незакрашенного хвоста.
  */
 @Composable
+/**
+ * Числовое поле ползунка: реальный диапазон величины. Благодаря ему значение можно
+ * набрать с клавиатуры (клик по числу) и «проскрабить» перетаскиванием по подписи —
+ * как в Krita/Blender, где любое число рядом с ползунком тянется мышью.
+ */
+internal data class StudioSliderNumber(
+    val range: ClosedFloatingPointRange<Float>,
+    val value: Float,
+    val suffix: String = "",
+    val decimals: Int = 0,
+    val onChange: (Float) -> Unit,
+)
+
+@Composable
 internal fun StudioSliderBar(
     label: String,
     valueText: String,
@@ -274,12 +295,43 @@ internal fun StudioSliderBar(
     enabled: Boolean,
     onFraction: (Float) -> Unit,
     modifier: Modifier = Modifier.fillMaxWidth(),
+    number: StudioSliderNumber? = null,
 ) {
     val value = fraction.coerceIn(0f, 1f)
-    Row(modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+    val span = number?.let { (it.range.endInclusive - it.range.start).takeIf { d -> d > 0f } }
+    var editing by remember(label) { mutableStateOf(false) }
+    var draft by remember(label) { mutableStateOf("") }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val shownText = number?.let {
+        val digits = it.decimals
+        val text = if (digits <= 0) it.value.roundToInt().toString() else "%.${digits}f".format(it.value)
+        text + it.suffix
+    } ?: valueText
+    Row(modifier.heightIn(min = 30.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             label,
-            modifier = Modifier.widthIn(min = 48.dp),
+            modifier = Modifier.widthIn(min = 48.dp).then(
+                if (number != null && enabled) {
+                    // Скраб по подписи: 1 единица за ~4 px, Shift — в 5 раз точнее.
+                    Modifier.pointerInput(number, enabled) {
+                        var accumulated = 0f
+                        var startValue = 0f
+                        detectDragGestures(
+                            onDragStart = { accumulated = 0f; startValue = number.value },
+                            onDragEnd = {},
+                        ) { change, drag ->
+                            accumulated += drag.x
+                            val step = if (change.pressed) 1f else 1f
+                            val units = accumulated / 4f
+                            val next = (startValue + units).coerceIn(number.range.start, number.range.endInclusive)
+                            number.onChange(next)
+                            change.consume()
+                        }
+                    }.pointerInput(number, enabled) {
+                        detectTapGestures(onDoubleTap = { editing = true; draft = shownText.filter { it.isDigit() || it == '.' || it == '-' } })
+                    }
+                } else Modifier
+            ),
             fontSize = 11.sp,
             color = StudioPalette.TextDim,
             maxLines = 1,
@@ -347,12 +399,59 @@ internal fun StudioSliderBar(
             )
         }
         Spacer(Modifier.width(6.dp))
-        Text(
-            valueText,
-            fontSize = 11.sp,
-            color = if (enabled) StudioPalette.Text else StudioPalette.TextDisabled,
-            maxLines = 1,
-        )
+        if (editing && number != null) {
+            BasicTextField(
+                value = draft,
+                onValueChange = { raw -> draft = raw.filter { it.isDigit() || it == '.' || it == '-' }.take(8) },
+                singleLine = true,
+                enabled = enabled,
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = StudioPalette.Text),
+                cursorBrush = SolidColor(StudioPalette.AccentCel),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Done,
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = {
+                    draft.toFloatOrNull()?.let { typed ->
+                        number.onChange(typed.coerceIn(number.range.start, number.range.endInclusive))
+                    }
+                    editing = false
+                    focusManager.clearFocus()
+                }),
+                modifier = Modifier.width(62.dp).height(20.dp)
+                    .clip(RoundedCornerShape(3.dp)).background(StudioPalette.Sunken)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        } else {
+            Text(
+                shownText,
+                modifier = Modifier.then(
+                    if (number != null && enabled) {
+                        Modifier.pointerInput(number, enabled) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    editing = true
+                                    draft = shownText.filter { it.isDigit() || it == '.' || it == '-' }
+                                },
+                            )
+                        }
+                    } else Modifier
+                ),
+                fontSize = 11.sp,
+                color = if (enabled) StudioPalette.Text else StudioPalette.TextDisabled,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** Регистр открытых меню-попапов: при деактивации окна их нужно закрыть все сразу. */
+internal object StudioPopups {
+    var epoch by mutableStateOf(0)
+        private set
+
+    fun dismissAll() {
+        epoch++
     }
 }
 
@@ -458,6 +557,7 @@ internal fun StudioBrushMenu(
     enabled: Boolean,
     onPick: (BrushPreset) -> Unit,
     onOpenLab: () -> Unit,
+    current: BrushPreset? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -476,30 +576,75 @@ internal fun StudioBrushMenu(
             )
             Text("  \u25BE", fontSize = 9.sp, color = StudioPalette.TextDisabled)
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        StudioDropdown(expanded = expanded, onDismissRequest = { expanded = false }, width = 552.dp, maxHeight = 520.dp) {
+            // Выбор кисти — отдельное меню с превью ВСЕХ кистей, а не лаборатория:
+            // Brush Lab отвечает только за создание и правку пресета.
+            Text("Кисти · ${presets.size}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
+            Spacer(Modifier.height(6.dp))
             if (presets.isEmpty()) {
-                DropdownMenuItem(onClick = { expanded = false; onOpenLab() }) {
-                    Text("Библиотека пуста — открыть конструктор", fontSize = 11.sp)
-                }
+                Text(
+                    "Библиотека пуста. Создайте кисть в Brush Lab.",
+                    fontSize = 11.sp,
+                    color = StudioPalette.TextDim,
+                )
             }
-            for (preset in presets) {
-                DropdownMenuItem(onClick = { expanded = false; onPick(preset) }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(preset.name.take(24), fontSize = 11.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "${preset.diameter.toInt()} px",
-                            fontSize = 10.sp,
-                            color = StudioPalette.TextDim,
-                        )
+            val chosen = current?.name ?: currentName
+            for (row in presets.chunked(3)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (preset in row) {
+                        BrushCard(preset, preset.name == chosen, enabled) {
+                            expanded = false
+                            onPick(preset)
+                        }
                     }
+                    // Добиваем ряд пустыми местами, чтобы карточки не растягивались.
+                    repeat(3 - row.size) { Spacer(Modifier.width(168.dp)) }
                 }
+                Spacer(Modifier.height(6.dp))
             }
             Divider(color = StudioPalette.BorderSoft)
-            DropdownMenuItem(onClick = { expanded = false; onOpenLab() }) {
-                Text("Brush Lab…", fontSize = 11.sp)
+            StudioDropdownItem(label = "Открыть Brush Lab (создание кисти)") { expanded = false; onOpenLab() }
+        }
+    }
+}
+
+/** Карточка кисти: живой мазок тем же движком, что и на холсте, плюс ключевые числа. */
+@Composable
+private fun BrushCard(preset: BrushPreset, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val stroke = remember(preset) { BrushPreview.build(preset, capacity = 512) }
+    Column(
+        Modifier.width(168.dp).height(76.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (selected) StudioPalette.AccentSoft else StudioPalette.Sunken)
+            .border(1.dp, if (selected) StudioPalette.AccentHover else StudioPalette.Border, RoundedCornerShape(4.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(5.dp),
+    ) {
+        Canvas(Modifier.fillMaxWidth().height(38.dp)) {
+            if (stroke.count > 0) {
+                val spanX = max(1f, stroke.maxX - stroke.minX)
+                val spanY = max(1f, stroke.maxY - stroke.minY)
+                val scale = min(size.width / spanX, size.height / spanY)
+                val offsetX = (size.width - spanX * scale) * 0.5f - stroke.minX * scale
+                val offsetY = (size.height - spanY * scale) * 0.5f - stroke.minY * scale
+                for (i in 0 until stroke.count) {
+                    val radius = max(0.4f, stroke.radii[i] * scale)
+                    val alpha = (stroke.alphas[i] * preset.opacity).coerceIn(0.03f, 1f)
+                    drawCircle(
+                        StudioPalette.Text.copy(alpha = alpha),
+                        radius,
+                        Offset(stroke.xs[i] * scale + offsetX, stroke.ys[i] * scale + offsetY),
+                    )
+                }
             }
         }
+        Text(preset.name.take(22), fontSize = 10.sp, color = StudioPalette.Text, maxLines = 1)
+        Text(
+            "${preset.diameter.roundToInt()} px · ${(preset.opacity * 100f).roundToInt()}% · H${(preset.hardness * 100f).roundToInt()}",
+            fontSize = 9.sp,
+            color = StudioPalette.TextDisabled,
+            maxLines = 1,
+        )
     }
 }
 
@@ -508,14 +653,17 @@ internal fun StudioChip(
     label: String,
     selected: Boolean,
     enabled: Boolean = true,
+    emphasis: Boolean = false,
     onClick: () -> Unit,
 ) {
     // Разделяем кнопки снаружи, а не «раздуванием» изнутри: внутренний отступ
     // остаётся компактным, а зазор между чипами даёт внешний padding(end).
+    // emphasis — крупная кнопка (Undo/Redo): 13 sp и больше воздуха, чтобы попадать мышью
+    // и читать подпись без прищуривания.
     Box(Modifier.padding(end = 6.dp)) {
         Text(
             label,
-            fontSize = 11.sp,
+            fontSize = if (emphasis) 14.sp else 11.sp,
             color = when {
                 !enabled -> StudioPalette.TextDisabled
                 selected -> StudioPalette.TextOnAccent
@@ -527,9 +675,58 @@ internal fun StudioChip(
                 .clip(RoundedCornerShape(3.dp))
                 .background(if (selected && enabled) StudioPalette.Accent else StudioPalette.PanelRaised)
                 .clickable(enabled = enabled) { onClick() }
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(
+                    horizontal = if (emphasis) 12.dp else 8.dp,
+                    vertical = if (emphasis) 7.dp else 5.dp,
+                ),
         )
     }
+}
+
+/**
+ * Перетаскиваемая граница панели. Пользователь двигает её мышью; ширина панели
+ * ограничивается вызывающей стороной (минимум/максимум), поэтому панель нельзя
+ * «сложить в ноль» и нельзя растянуть до бесконечности.
+ */
+@Composable
+internal fun StudioSplitterVertical(onDrag: (Float) -> Unit) {
+    var hovered by remember { mutableStateOf(false) }
+    Box(
+        Modifier.width(6.dp).fillMaxHeight()
+            .background(if (hovered) StudioPalette.AccentSoft else StudioPalette.Border)
+            .pointerHoverIcon(java.awt.Cursor(java.awt.Cursor.E_RESIZE_CURSOR))
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { hovered = true },
+                    onDragEnd = { hovered = false },
+                    onDragCancel = { hovered = false },
+                ) { change, drag ->
+                    onDrag(drag.x)
+                    change.consume()
+                }
+            },
+    )
+}
+
+/** Горизонтальная перетаскиваемая граница (между холстом и таймлайном). */
+@Composable
+internal fun StudioSplitterHorizontal(onDrag: (Float) -> Unit) {
+    var hovered by remember { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxWidth().height(6.dp)
+            .background(if (hovered) StudioPalette.AccentSoft else StudioPalette.Border)
+            .pointerHoverIcon(java.awt.Cursor(java.awt.Cursor.N_RESIZE_CURSOR))
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { hovered = true },
+                    onDragEnd = { hovered = false },
+                    onDragCancel = { hovered = false },
+                ) { change, drag ->
+                    onDrag(drag.y)
+                    change.consume()
+                }
+            },
+    )
 }
 
 /** Вертикальный разделитель в строке кнопок: визуально группирует, не занимая места. */

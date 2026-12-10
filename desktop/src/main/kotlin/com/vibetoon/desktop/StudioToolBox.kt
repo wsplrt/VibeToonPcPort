@@ -421,7 +421,31 @@ private fun ChannelRow(
         for (index in labels.indices) {
             val maximum = maxima[index]
             val label = labels[index]
-            Text(label, fontSize = 11.sp, color = StudioPalette.TextDim, maxLines = 1)
+            // Скраб по букве канала: тянем «R» вправо/вверх — значение растёт. Так же,
+            // как в 3D-редакторах, где любая метка числа тянется мышью.
+            Text(
+                label,
+                fontSize = 11.sp,
+                color = StudioPalette.TextDim,
+                maxLines = 1,
+                modifier = Modifier.pointerInput(enabled, maximum, index, rowId) {
+                    if (!enabled) return@pointerInput
+                    var accumulated = 0f
+                    var start = 0f
+                    detectDragGestures(
+                        onDragStart = {
+                            accumulated = 0f
+                            start = values[index].toFloat()
+                        },
+                        onDragEnd = {},
+                    ) { change, drag ->
+                        accumulated += drag.x - drag.y
+                        val next = (start + accumulated / 3f).roundToInt().coerceIn(0, maximum)
+                        onValue(index, next, hue)
+                        change.consume()
+                    }
+                },
+            )
             ColorTextField(
                 id = "$rowId$index",
                 label = "$title $label (0–$maximum)",
@@ -461,6 +485,7 @@ internal fun StudioToolBox(
     onSmoothing: (Float) -> Unit,
     onTextFocus: (Boolean) -> Unit = {},
     onOpenBrushLab: () -> Unit = {},
+    modifier: Modifier = Modifier.widthIn(min = 238.dp, max = 280.dp),
 ) {
     // Keep one focus signal for the window's shortcut dispatcher. Initial callbacks from newly
     // composed, unfocused fields and disposal of an unfocused dock must not clear another input.
@@ -480,7 +505,7 @@ internal fun StudioToolBox(
     val hex = remember(color) { color.toHex() }
     val colorArgb = remember(color) { color.argbInt }
     val focusManager = LocalFocusManager.current
-    Column(Modifier.widthIn(min = 238.dp, max = 280.dp).fillMaxSize().background(StudioPalette.Panel)) {
+    Column(modifier.fillMaxSize().background(StudioPalette.Panel)) {
         StudioDockHeader("Tools")
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (row in StudioTool.entries.chunked(3)) {
