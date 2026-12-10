@@ -27,14 +27,13 @@ int main() {
     assert(segment(a,b,5,64,64,out));
     // Шаг оттисков — 12% ширины кисти: на 20 px при радиусе 5 это ~34 оттиска
     // (было 8 при шаге 50% — из-за него полупрозрачный мазок шёл «валиком»).
-    {
-        const std::size_t dabs = out.size() / kStride;
-        assert(out.size() % kStride == 0);
-        assert(dabs >= 30 && dabs <= 40);
-        assert(std::abs(out.front() - (10.f + 20.f / static_cast<float>(dabs))) < .01f);
-    }
+    const std::size_t dabs = out.size() / kStride;
+    assert(out.size() % kStride == 0);
+    assert(dabs >= 30 && dabs <= 40);
+    assert(std::abs(out.front() - (10.f + 20.f / static_cast<float>(dabs))) < .01f);
     assert(out[out.size()-kStride] == 30.f);
-    assert(std::abs(out[3] - .125f) < .001f && out[out.size()-kStride+3] == 1.f);
+    // Давление интерполируется по оттискам: первый — 1/dabs (t=1/steps), последний — 1.0.
+    assert(std::abs(out[3] - (1.f / static_cast<float>(dabs))) < .001f && out[out.size()-kStride+3] == 1.f);
     assert(segment(a,a,5,64,64,out) && out.empty());
     assert(segment(a,Sample{10,10,1},5,64,64,out) && out.size()==kStride && out[3]==1);
     assert(segment(Sample{-1000000,10,.5f},Sample{1000000,10,.5f},5,64,64,out));
