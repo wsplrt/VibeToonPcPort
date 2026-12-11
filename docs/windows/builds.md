@@ -30,7 +30,10 @@ gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
 
 | Релиз | Прогон | Содержимое |
 | --- | --- | --- |
-| `build-48757265202` | [48757265202](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48757265202) | `VibeToonPreview-portable-windows-x64.zip` (раунд 8, коммит `3b24ac9`) |
+| [`build-48757265202`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48757265202) | [48757265202](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48757265202) | `VibeToonPreview-portable-windows-x64.zip` — 87 478 868 байт (раунд 8, коммит `3b24ac9`) |
+
+Прямая ссылка на файл:
+<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48757265202/VibeToonPreview-portable-windows-x64.zip>
 
 Диагностика (`sprint1-diagnostics`) остаётся в артефактах прогона — она нужна только при разборе
 проблем и весит немного.
