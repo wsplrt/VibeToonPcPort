@@ -373,7 +373,8 @@ private object PieIcons {
         val stream = PieIcons::class.java.getResourceAsStream("/$path") ?: return null
         val bytes = stream.use { it.readBytes() }
         val dom = org.jetbrains.skia.svg.SVGDOM(org.jetbrains.skia.Data.makeFromBytes(bytes))
-        dom.setContainerSize(org.jetbrains.skia.Rect.makeWH(sizePx.toFloat(), sizePx.toFloat()))
+        // В skiko размер контейнера svg задаётся точкой (ширина, высота).
+        dom.setContainerSize(org.jetbrains.skia.Point(sizePx.toFloat(), sizePx.toFloat()))
         val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(sizePx, sizePx)
         surface.canvas.clear(0x00000000)
         dom.render(surface.canvas)
