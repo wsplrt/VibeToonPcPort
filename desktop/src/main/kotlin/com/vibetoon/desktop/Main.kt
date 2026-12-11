@@ -1202,7 +1202,7 @@ fun main(args: Array<String>) {
                         newProjectOpen = false
                         showAbout = false
                         textEditing = false
-                        pie.hide()
+                        pieMenu.hide()
                         pieOpen = false
                     }
                 }
@@ -2081,15 +2081,15 @@ fun main(args: Array<String>) {
                         // и иначе перекрывает Compose-оверлеи). Окно не забирает фокус и «сквозное»
                         // для мыши: события остаются на холсте, поэтому жест вращения работает.
                         val density = androidx.compose.ui.platform.LocalDensity.current.density
-                        val half = pie.halfWindow
+                        val half = pieMenu.halfWindow
                         val halfDp = (half / density).dp
                         DialogWindow(
-                            onCloseRequest = { pie.hide(); pieOpen = false },
+                            onCloseRequest = { pieMenu.hide(); pieOpen = false },
                             state = rememberDialogState(
                                 size = androidx.compose.ui.unit.DpSize(halfDp * 2, halfDp * 2),
                                 position = androidx.compose.ui.window.WindowPosition(
-                                    ((pie.centerX - half) / density).dp,
-                                    ((pie.centerY - half) / density).dp,
+                                    ((pieMenu.centerX - half) / density).dp,
+                                    ((pieMenu.centerY - half) / density).dp,
                                 ),
                             ),
                             undecorated = true,
@@ -2099,13 +2099,13 @@ fun main(args: Array<String>) {
                             alwaysOnTop = true,
                         ) {
                             val pieWindow = window
-                            LaunchedEffect(pie.centerX, pie.centerY) {
+                            LaunchedEffect(pieMenu.centerX, pieMenu.centerY) {
                                 // Точные пиксели: dp пересчитываются плотностью, а курсор живёт в пикселях.
                                 pieWindow.setSize(half * 2, half * 2)
-                                pieWindow.setLocation(pie.centerX - half, pie.centerY - half)
+                                pieWindow.setLocation(pieMenu.centerX - half, pieMenu.centerY - half)
                                 configurePieWindow(pieWindow)
                             }
-                            PieMenuWindowContent(pie, pieRevision)
+                            PieMenuWindowContent(pieMenu, pieRevision)
                         }
                     }
                     if (showSettings) {

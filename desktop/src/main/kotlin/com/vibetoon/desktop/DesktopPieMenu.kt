@@ -321,7 +321,7 @@ private fun PieIcon(
 /** Делает окно колеса «сквозным» для мыши и не забирает фокус. */
 internal fun configurePieWindow(window: Window) {
     runCatching {
-        window.isFocusableWindowState = false
+        // Окно уже создано с focusable = false (DialogWindow); здесь только «поверх всех».
         window.isAlwaysOnTop = true
     }
     runCatching {
