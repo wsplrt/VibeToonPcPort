@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -315,22 +316,112 @@ private fun CelSpanCell(
 }
 
 @Composable
-private fun TrackHeader(layer: LayerInfo, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun TrackHeader(
+    layer: LayerInfo,
+    depth: Int = 0,
+    isGroup: Boolean = false,
+    expanded: Boolean = true,
+    selected: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit = {},
+    onClick: () -> Unit,
+) {
     Row(
         Modifier.width(TRACK_HEADER_WIDTH.dp).height(CEL_HEIGHT.dp)
             .background(if (selected) StudioPalette.AccentCelSoft else StudioPalette.Panel)
             .border(1.dp, StudioPalette.Border)
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 6.dp),
+            .padding(start = (6 + depth * 10).dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (isGroup) {
+            // ▾/▸ сворачивает дорожки группы: у папки с десятком слоёв это половина экрана.
+            Text(
+                if (expanded) "\u25BE" else "\u25B8",
+                fontSize = 10.sp,
+                color = StudioPalette.TextDim,
+                modifier = Modifier.clickable(enabled = enabled) { onToggle() }.padding(end = 4.dp),
+            )
+        }
+        if (depth > 0 && isGroup) {
+            Text("\u25A4 ", fontSize = 10.sp, color = StudioPalette.AccentCel, maxLines = 1)
+        }
         Text(
-            layer.name.ifBlank { "Layer ${layer.id}" },
+            layer.name.ifBlank { if (isGroup) "Group ${layer.id}" else "Layer ${layer.id}" },
             fontSize = 10.sp,
+            fontWeight = if (isGroup) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) StudioPalette.Text else StudioPalette.TextDim,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/**
+ * Строка группы в ленте кадров: одна полоса на весь диапазон, который занимают рисунки
+ * слоёв папки. Тянется по кадрам, при отпускании сдвигает всю группу одной записью истории.
+ */
+@Composable
+private fun GroupTrackCell(
+    label: String,
+    range: IntRange,
+    frameCount: Int,
+    selected: Boolean,
+    enabled: Boolean,
+    activeFrame: Int,
+    onSeek: (Int) -> Unit,
+    onShift: (Int) -> Unit,
+) {
+    val celWidthPx = with(LocalDensity.current) { CEL_WIDTH.dp.toPx() }
+    var dragFrames by remember(range) { mutableStateOf(0) }
+    var dragStartX by remember(range) { mutableStateOf(0f) }
+    var dragTotal by remember(range) { mutableStateOf(0f) }
+    val count = (range.last - range.first + 1).coerceAtMost(frameCount - range.first).coerceAtLeast(1)
+    Row(Modifier.height(CEL_HEIGHT.dp)) {
+        Spacer(Modifier.width(CEL_WIDTH.dp * range.first))
+        Box(
+            Modifier.width(CEL_WIDTH.dp * count).height(CEL_HEIGHT.dp)
+                .padding(horizontal = 1.dp, vertical = 3.dp)
+                .offset { IntOffset((dragFrames * celWidthPx).roundToInt(), 0) }
+                .clip(RoundedCornerShape(3.dp))
+                .background(if (selected) StudioPalette.AccentCelSoft else StudioPalette.PanelRaised)
+                .border(1.dp, StudioPalette.AccentCel, RoundedCornerShape(3.dp))
+                .pointerInput(range, enabled) {
+                    if (!enabled) return@pointerInput
+                    detectDragGestures(
+                        onDragStart = { position ->
+                            dragStartX = position.x
+                            dragTotal = 0f
+                            dragFrames = 0
+                        },
+                        onDragEnd = {
+                            val committed = dragFrames
+                            dragFrames = 0
+                            dragTotal = 0f
+                            if (committed != 0) onShift(committed)
+                        },
+                        onDragCancel = {
+                            dragFrames = 0
+                            dragTotal = 0f
+                        },
+                    ) { change, dragAmount ->
+                        dragTotal += dragAmount.x
+                        val deltaFrames = (dragTotal / celWidthPx).roundToInt()
+                        dragFrames = deltaFrames.coerceIn(-range.first, (frameCount - range.last - 1).coerceAtLeast(0))
+                    }
+                }
+                .clickable(enabled = enabled) { onSeek(activeFrame.coerceIn(range.first, range.last)) },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(
+                "\u25A4 $label",
+                fontSize = 9.sp,
+                color = if (selected) StudioPalette.Text else StudioPalette.TextDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
     }
 }
 
@@ -378,6 +469,7 @@ internal fun StudioTimelineDock(
     onResizeCel: (layerId: Int, frameIndex: Int, newLength: Int) -> Unit = { _, _, _ -> },
     onResizeCelStart: (layerId: Int, frameIndex: Int, newStart: Int) -> Unit = { _, _, _ -> },
     onStepCelLength: (layerId: Int, frameIndex: Int, delta: Int) -> Unit = { _, _, _ -> },
+    onShiftCelGroup: (groupId: Int, delta: Int) -> Unit = { _, _ -> },
 ) {
     val frameCount = timeline?.frameCount ?: 0
     val activeIndex = timeline?.activeIndex ?: 0
@@ -390,8 +482,36 @@ internal fun StudioTimelineDock(
     var onionMenuOpen by remember { mutableStateOf(false) }
     // Две нижние вкладки: кадры (лента cel'ов) и редактор кривых интерполяции.
     var curvesTab by remember { mutableStateOf(false) }
-    // Folders own no cels of their own, so only drawable records get a track.
-    val tracks = panel.layers.asReversed().filter { isPreviewable(it) }
+    // Дорожки повторяют дерево слоёв: папка — своя строка, её дети — с отступом.
+    // Свернуть группу можно (▾/▸), тогда её дорожки в таймлайне скрыты.
+    var collapsedTracks by remember { mutableStateOf(setOf<Int>()) }
+    val trackRows = remember(panel.layers, collapsedTracks) {
+        flattenLayerRows(panel.layers, collapsedTracks)
+            .filter { isPreviewable(it.layer) || it.isGroup }
+    }
+    val childrenByParent = remember(panel.layers) { panel.layers.groupBy { it.parentId } }
+    fun descendantIdsOf(id: Int): Set<Int> {
+        val out = LinkedHashSet<Int>()
+        val queue = ArrayDeque<Int>()
+        queue.addLast(id)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (!out.add(current)) continue
+            childrenByParent[current].orEmpty().forEach { queue.addLast(it.id) }
+        }
+        return out
+    }
+    fun groupRange(id: Int): IntRange? {
+        var first = Int.MAX_VALUE
+        var last = -1
+        for (child in descendantIdsOf(id)) {
+            for (span in cels[child].orEmpty()) {
+                first = minOf(first, span.start)
+                last = maxOf(last, span.start + span.length - 1)
+            }
+        }
+        return if (last >= first) first..last else null
+    }
     val horizontal = rememberScrollState()
     val vertical = rememberScrollState()
     Column(Modifier.fillMaxWidth().background(StudioPalette.Sunken).border(1.dp, StudioPalette.Border)) {
@@ -580,11 +700,22 @@ internal fun StudioTimelineDock(
                         Modifier.fillMaxWidth().height(22.dp).background(StudioPalette.Panel),
                         contentAlignment = Alignment.CenterStart,
                     ) { Text("  Layers / cels", fontSize = 10.sp, color = StudioPalette.TextDisabled) }
-                    for (layer in tracks) {
+                    for (row in trackRows) {
+                        val layer = row.layer
                         val physicalIndex = panel.layers.indexOfFirst { it.id == layer.id }
-                        TrackHeader(layer, layer.id == selectedLayerId, canEdit && physicalIndex >= 0) {
-                            if (physicalIndex >= 0) onSelectLayer(physicalIndex)
-                        }
+                        TrackHeader(
+                            layer = layer,
+                            depth = row.depth,
+                            isGroup = row.isGroup,
+                            expanded = row.expanded,
+                            selected = layer.id == selectedLayerId,
+                            enabled = canEdit && physicalIndex >= 0,
+                            onToggle = {
+                                collapsedTracks = if (layer.id in collapsedTracks) collapsedTracks - layer.id
+                                else collapsedTracks + layer.id
+                            },
+                            onClick = { if (physicalIndex >= 0) onSelectLayer(physicalIndex) },
+                        )
                     }
                 }
                 Column(Modifier.horizontalScroll(horizontal)) {
@@ -608,8 +739,37 @@ internal fun StudioTimelineDock(
                             }
                         }
                     }
-                    for (layer in tracks) {
+                    for (row in trackRows) {
+                        val layer = row.layer
                         val selected = layer.id == selectedLayerId
+                        if (row.isGroup) {
+                            // Строка группы: одна полоса на весь занимаемый ею диапазон.
+                            // Тянется мышью по кадрам и двигает все слои группы разом.
+                            val range = groupRange(layer.id)
+                            if (range == null) {
+                                Row {
+                                    for (index in 0 until frameCount) {
+                                        Box(
+                                            Modifier.width(CEL_WIDTH.dp).height(CEL_HEIGHT.dp)
+                                                .border(width = 1.dp, color = StudioPalette.Border)
+                                                .clickable(enabled = canEdit) { onSeek(index) },
+                                        ) { Box(Modifier.fillMaxSize().background(StudioPalette.Panel)) }
+                                    }
+                                }
+                            } else {
+                                GroupTrackCell(
+                                    label = layer.name.ifBlank { "Group ${layer.id}" },
+                                    range = range,
+                                    frameCount = frameCount,
+                                    selected = selected,
+                                    enabled = canEdit,
+                                    activeFrame = activeIndex,
+                                    onSeek = onSeek,
+                                    onShift = { delta -> onShiftCelGroup(layer.id, delta) },
+                                )
+                            }
+                            continue
+                        }
                         val spans = cels[layer.id].orEmpty().sortedBy { it.start }
                         Row {
                             var cursor = 0
@@ -646,7 +806,7 @@ internal fun StudioTimelineDock(
                             }
                         }
                     }
-                    if (tracks.isEmpty()) StudioCaption("No layer tracks", Modifier.padding(8.dp))
+                    if (trackRows.isEmpty()) StudioCaption("No layer tracks", Modifier.padding(8.dp))
                 }
             }
         }

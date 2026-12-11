@@ -8,6 +8,13 @@ import kotlin.math.roundToInt
 
 /** Working editable session model for multi-layer, multi-frame interactive desktop drawing.
  * Pure CPU/JVM logic; GPU textures are synchronized by the render worker on RendererPreview. */
+/**
+ * Какая из двух историй отменится следующей. Штрихи и правки таймлайна живут в разных
+ * стеках, но `Ctrl+Z` обязан идти по общей хронологии — иначе изменение кадров
+ * «не отменялось».
+ */
+internal enum class HistoryTarget { STROKES, TIMELINE }
+
 internal class EditableSessionModel(
     val documentId: String,
     val canvasWidth: Int,
@@ -424,6 +431,19 @@ internal class EditableSessionModel(
     private val redoStack = ArrayDeque<EditAction>()
     private var patchBytesUsed = 0
 
+    /**
+     * Монотонная метка «когда запись истории появилась». Одна на обе истории — штриховую и
+     * таймлайновую: без неё `Ctrl+Z` умел отменять только штрихи, а изменение кадров молча
+     * игнорировал («undo не работает»). Метки параллельны стекам, размеры всегда совпадают.
+     */
+    private var historyClock = 0L
+    private val undoStamps = ArrayDeque<Long>()
+    private val redoStamps = ArrayDeque<Long>()
+    private val timelineUndoStamps = ArrayDeque<Long>()
+    private val timelineRedoStamps = ArrayDeque<Long>()
+
+    private fun nextHistoryStamp(): Long = ++historyClock
+
     /** Кривые интерполяции по id слоя; живут вне пиксельных данных и пишутся одной записью Undo. */
     private val layerCurves = LinkedHashMap<Int, AnimationCurve>()
     private val timelineUndo = ArrayDeque<TimelineSnapshotInternal>()
@@ -513,6 +533,34 @@ internal class EditableSessionModel(
 
     val canUndoEdit: Boolean get() = undoStack.isNotEmpty()
     val canRedoEdit: Boolean get() = redoStack.isNotEmpty()
+
+    /** Метка самой свежей отменяемой записи (штрихи и таймлайн сравниваются по ней). */
+    fun nextUndoTarget(): HistoryTarget? = pickNewer(
+        strokesEmpty = undoStack.isEmpty(),
+        strokeStamp = undoStamps.lastOrNull() ?: Long.MIN_VALUE,
+        timelineEmpty = timelineUndo.isEmpty(),
+        timelineStamp = timelineUndoStamps.lastOrNull() ?: Long.MIN_VALUE,
+    )
+
+    fun nextRedoTarget(): HistoryTarget? = pickNewer(
+        strokesEmpty = redoStack.isEmpty(),
+        strokeStamp = redoStamps.lastOrNull() ?: Long.MIN_VALUE,
+        timelineEmpty = timelineRedo.isEmpty(),
+        timelineStamp = timelineRedoStamps.lastOrNull() ?: Long.MIN_VALUE,
+    )
+
+    private fun pickNewer(
+        strokesEmpty: Boolean,
+        strokeStamp: Long,
+        timelineEmpty: Boolean,
+        timelineStamp: Long,
+    ): HistoryTarget? = when {
+        strokesEmpty && timelineEmpty -> null
+        strokesEmpty -> HistoryTarget.TIMELINE
+        timelineEmpty -> HistoryTarget.STROKES
+        strokeStamp >= timelineStamp -> HistoryTarget.STROKES
+        else -> HistoryTarget.TIMELINE
+    }
     val canUndoTimeline: Boolean get() = timelineUndo.isNotEmpty()
     val canRedoTimeline: Boolean get() = timelineRedo.isNotEmpty()
 
@@ -1004,6 +1052,7 @@ internal class EditableSessionModel(
         while (redoStack.isNotEmpty()) {
             releaseAction(redoStack.removeLast())
         }
+        redoStamps.clear()
     }
 
     private fun pushEdit(action: EditAction) {
@@ -1012,8 +1061,10 @@ internal class EditableSessionModel(
         while (undoStack.isNotEmpty() &&
             (undoStack.size >= MAX_HISTORY_ENTRIES || patchBytesUsed + cost > MAX_PATCH_HISTORY_BYTES)) {
             releaseAction(undoStack.removeFirst())
+            undoStamps.removeFirstOrNull()
         }
         undoStack.addLast(action)
+        undoStamps.addLast(nextHistoryStamp())
         patchBytesUsed += cost
     }
 
@@ -1026,12 +1077,14 @@ internal class EditableSessionModel(
     fun undoEdit(): AppliedEdit? {
         while (undoStack.isNotEmpty()) {
             val action = undoStack.removeLast()
+            val stamp = undoStamps.removeLastOrNull() ?: 0L
             val outcome = applyEdit(action, redo = false)
             if (!outcome.applied) {
                 releaseAction(action)
                 continue
             }
             redoStack.addLast(action)
+            redoStamps.addLast(stamp)
             return AppliedEdit(action, redo = false, switchedFrame = outcome.switchedFrame)
         }
         return null
@@ -1040,12 +1093,14 @@ internal class EditableSessionModel(
     fun redoEdit(): AppliedEdit? {
         while (redoStack.isNotEmpty()) {
             val action = redoStack.removeLast()
+            val stamp = redoStamps.removeLastOrNull() ?: 0L
             val outcome = applyEdit(action, redo = true)
             if (!outcome.applied) {
                 releaseAction(action)
                 continue
             }
             undoStack.addLast(action)
+            undoStamps.addLast(stamp)
             return AppliedEdit(action, redo = true, switchedFrame = outcome.switchedFrame)
         }
         return null
@@ -1302,27 +1357,40 @@ internal class EditableSessionModel(
         while (timelineRedo.isNotEmpty()) {
             timelineBytesUsed -= timelineRedo.removeLast().estimatedBytes()
         }
+        timelineRedoStamps.clear()
     }
 
     private fun pruneEvictedFrameEdits() {
         val liveFrameIds = frames.mapTo(hashSetOf()) { it.id }
         val retainedUndo = ArrayList<EditAction>(undoStack.size)
-        for (act in undoStack) {
+        val retainedUndoStamps = ArrayList<Long>(undoStamps.size)
+        undoStack.forEachIndexed { index, act ->
             if (act is EditAction.Stroke && act.frameId !in liveFrameIds) {
                 patchBytesUsed -= actionBytes(act)
-            } else retainedUndo.add(act)
+            } else {
+                retainedUndo.add(act)
+                retainedUndoStamps.add(undoStamps.elementAtOrNull(index) ?: 0L)
+            }
         }
         undoStack.clear()
         undoStack.addAll(retainedUndo)
+        undoStamps.clear()
+        undoStamps.addAll(retainedUndoStamps)
 
         val retainedRedo = ArrayList<EditAction>(redoStack.size)
-        for (act in redoStack) {
+        val retainedRedoStamps = ArrayList<Long>(redoStamps.size)
+        redoStack.forEachIndexed { index, act ->
             if (act is EditAction.Stroke && act.frameId !in liveFrameIds) {
                 patchBytesUsed -= actionBytes(act)
-            } else retainedRedo.add(act)
+            } else {
+                retainedRedo.add(act)
+                retainedRedoStamps.add(redoStamps.elementAtOrNull(index) ?: 0L)
+            }
         }
         redoStack.clear()
         redoStack.addAll(retainedRedo)
+        redoStamps.clear()
+        redoStamps.addAll(retainedRedoStamps)
     }
 
     private fun pushTimelineUndo() {
@@ -1333,13 +1401,16 @@ internal class EditableSessionModel(
             while (timelineUndo.isNotEmpty()) {
                 timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
             }
+            timelineUndoStamps.clear()
             return
         }
         while (timelineUndo.isNotEmpty() &&
             (timelineUndo.size >= MAX_TIMELINE_HISTORY_ENTRIES || timelineBytesUsed + cost > MAX_TIMELINE_HISTORY_BYTES)) {
             timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
+            timelineUndoStamps.removeFirstOrNull()
         }
         timelineUndo.addLast(snap)
+        timelineUndoStamps.addLast(nextHistoryStamp())
         timelineBytesUsed += cost
     }
 
@@ -1566,6 +1637,62 @@ internal class EditableSessionModel(
         return true
     }
 
+    /**
+     * Двигает всю дорожку группы (папки) во времени: все рисунки слоёв внутри неё
+     * переезжают на [delta] кадров одной записью истории. Сдвиг ограничен краями
+     * таймлайна, а переезд на занятую колонку отклоняется целиком — половину группы
+     * двигать нельзя.
+     */
+    fun shiftCelGroup(groupLayerId: Int, delta: Int): Boolean {
+        if (delta == 0) return false
+        // Группа без детей просто не имеет рисунков — shiftCels вернёт false.
+        return shiftCels(descendantIds(groupLayerId), delta)
+    }
+
+    fun shiftCels(layerIds: Set<Int>, delta: Int): Boolean {
+        if (delta == 0 || layerIds.isEmpty()) return false
+        val spansByLayer = celSpansByLayer()
+        // (слой, кадр-начало, длительность) — Triple вместо локального data-класса.
+        val moves = ArrayList<Triple<Int, Int, Int>>()
+        var minStart = Int.MAX_VALUE
+        var maxEnd = Int.MIN_VALUE
+        for (id in layerIds) {
+            for (span in spansByLayer[id].orEmpty()) {
+                moves.add(Triple(id, span.start, span.length))
+                minStart = minOf(minStart, span.start)
+                maxEnd = maxOf(maxEnd, span.start + span.length)
+            }
+        }
+        if (moves.isEmpty()) return false
+        val shift = delta.coerceAtLeast(-minStart)
+        if (shift == 0) return false
+        val neededFrames = maxEnd + shift
+        if (neededFrames > MAX_FRAMES) return false
+        // Куда переезжает каждый рисунок: цели внутри сдвига освобождаются сами.
+        val vacated = moves.mapTo(HashSet<Pair<Int, Int>>()) { (layerId, from, _) -> layerId to from }
+        for ((layerId, from, _) in moves) {
+            val to = from + shift
+            if (to < 0) return false
+            if (frames.getOrNull(to)?.layerBuffers?.containsKey(layerId) == true && (layerId to to) !in vacated) {
+                return false
+            }
+        }
+        pushTimelineUndo()
+        while (frames.size < neededFrames) {
+            val id = nextFrameId++
+            frames.add(FrameCell(id, "Frame $id"))
+        }
+        // Порядок переезда: при сдвиге вправо — от последних кадров к первым, иначе наоборот.
+        val ordered = if (shift > 0) moves.sortedByDescending { it.third } else moves.sortedBy { it.third }
+        for ((layerId, from, _) in ordered) moveCel(layerId, from, from + shift)
+        val trimmed = trimTrailingEmptyFrames()
+        activeFrameIndex = activeFrameIndex.coerceIn(0, frames.lastIndex)
+        clampCelLengths()
+        invalidateAllCelThumbnails()
+        if (trimmed) pruneEvictedFrameEdits()
+        return true
+    }
+
     /** Быстрые действия ±1 кадр к длительности группы рисунков (одна запись Undo). */
     fun stepCelGroupLength(layerId: Int, frameIndex: Int, delta: Int): Boolean {
         val start = celStartIndex(layerId, frameIndex) ?: return false
@@ -1657,6 +1784,7 @@ internal class EditableSessionModel(
 
     fun undoTimeline(): Boolean {
         val snap = timelineUndo.removeLastOrNull() ?: return false
+        val stamp = timelineUndoStamps.removeLastOrNull() ?: 0L
         timelineBytesUsed -= snap.estimatedBytes()
         val current = captureTimeline()
         val currentCost = current.estimatedBytes()
@@ -1666,14 +1794,17 @@ internal class EditableSessionModel(
         for (b in baseLayerPixels.values) baseOnlyBytes += b.size
         if (baseOnlyBytes + targetBytes > workingPixelBudget) {
             timelineUndo.addLast(snap)
+            timelineUndoStamps.addLast(stamp)
             timelineBytesUsed += snap.estimatedBytes()
             return false
         }
         if (currentCost <= MAX_TIMELINE_HISTORY_BYTES) {
             while (timelineUndo.isNotEmpty() && timelineBytesUsed + currentCost > MAX_TIMELINE_HISTORY_BYTES) {
                 timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
+                timelineUndoStamps.removeFirstOrNull()
             }
             timelineRedo.addLast(current)
+            timelineRedoStamps.addLast(stamp)
             timelineBytesUsed += currentCost
         }
         restoreTimeline(snap)
@@ -1682,6 +1813,7 @@ internal class EditableSessionModel(
 
     fun redoTimeline(): Boolean {
         val snap = timelineRedo.removeLastOrNull() ?: return false
+        val stamp = timelineRedoStamps.removeLastOrNull() ?: 0L
         timelineBytesUsed -= snap.estimatedBytes()
         val current = captureTimeline()
         val currentCost = current.estimatedBytes()
@@ -1691,14 +1823,17 @@ internal class EditableSessionModel(
         for (b in baseLayerPixels.values) baseOnlyBytes += b.size
         if (baseOnlyBytes + targetBytes > workingPixelBudget) {
             timelineRedo.addLast(snap)
+            timelineRedoStamps.addLast(stamp)
             timelineBytesUsed += snap.estimatedBytes()
             return false
         }
         if (currentCost <= MAX_TIMELINE_HISTORY_BYTES) {
             while (timelineRedo.isNotEmpty() && timelineBytesUsed + currentCost > MAX_TIMELINE_HISTORY_BYTES) {
                 timelineBytesUsed -= timelineRedo.removeFirst().estimatedBytes()
+                timelineRedoStamps.removeFirstOrNull()
             }
             timelineUndo.addLast(current)
+            timelineUndoStamps.addLast(stamp)
             timelineBytesUsed += currentCost
         }
         restoreTimeline(snap)

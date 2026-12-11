@@ -1000,8 +1000,8 @@ fun main(args: Array<String>) {
         fun runAction(action: ActionId): Boolean {
             val p = preview
             when (action) {
-                ActionId.UNDO -> { p?.moveStrokeHistory(false) ?: return false }
-                ActionId.REDO -> { p?.moveStrokeHistory(true) ?: return false }
+                ActionId.UNDO -> { p?.undoSmart(false) ?: return false }
+                ActionId.REDO -> { p?.undoSmart(true) ?: return false }
                 ActionId.SAVE -> saveProjectQuick()
                 ActionId.SAVE_AS -> saveProjectAs()
                 ActionId.NEW_PROJECT -> newProjectOpen = true
@@ -1030,53 +1030,17 @@ fun main(args: Array<String>) {
 
         fun handleKey(event: KeyEvent): Boolean {
             if (event.type != KeyEventType.KeyDown) return false
-            // Горячие клавиши разбирает единый реестр в AWT-пути (KeyEventDispatcher идёт
-            // раньше Compose), поэтому здесь остаётся только резервный разбор.
-            val p = preview
+            // Здесь остаётся только Escape для наших Compose-оверлеев. Все остальные клавиши
+            // разбирает ровно один маршрут — AWT-диспетчер (handleAwtKey): две маршрутизации
+            // на одно нажатие давали двойной undo и «два разных» поведения одного хоткея.
             if (newProjectOpen || showShortcuts) {
                 if (event.key == Key.Escape) {
                     newProjectOpen = false
                     showShortcuts = false
                     return true
                 }
-                return false
             }
-            val ctrl = event.isCtrlPressed
-            val shift = event.isShiftPressed
-            // Ctrl-комбинации обрабатываются до проверки textEditing: иначе «залипший»
-            // флаг редактирования текста съедал Ctrl+Z/Y целиком (повторный баг undo/redo).
-            if (ctrl) {
-                return when (event.key) {
-                    Key.N -> { newProjectOpen = true; true }
-                    Key.O -> { choosePsd(); true }
-                    Key.S -> { if (shift) saveProjectAs() else saveProjectQuick(); true }
-                    Key.Comma -> { showSettings = true; true }
-                    Key.Z -> { p?.moveStrokeHistory(shift); true }
-                    Key.Y -> { p?.moveStrokeHistory(true); true }
-                    Key.Zero -> { p?.resetCamera(); true }
-                    else -> false
-                }
-            }
-            if (textEditing) return false
-            return when (event.key) {
-                Key.LeftBracket -> { brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true }
-                Key.RightBracket -> { brushDiameter = (brushDiameter * 1.15f).coerceAtMost(MAX_BRUSH_DIAMETER); true }
-                Key.DirectionLeft -> { stepFrame(-1); true }
-                Key.DirectionRight -> { stepFrame(1); true }
-                Key.Spacebar -> { toggleTimelinePlay(); true }
-                Key.Equals, Key.Plus -> { p?.zoomBy(1.25f); true }
-                Key.Minus -> { p?.zoomBy(1f / 1.25f); true }
-                Key.Zero -> { p?.setCameraZoom(1f); true }
-                Key.F1 -> { showShortcuts = true; true }
-                Key.Escape -> { selectTool(StudioTool.BRUSH); true }
-                Key.B -> { selectTool(StudioTool.BRUSH); true }
-                Key.M -> { selectTool(StudioTool.MARKER); true }
-                Key.E -> { selectTool(StudioTool.ERASER); true }
-                Key.I -> { selectTool(StudioTool.EYEDROPPER); true }
-                Key.H -> { selectTool(StudioTool.HAND); true }
-                Key.Z -> { selectTool(StudioTool.ZOOM); true }
-                else -> false
-            }
+            return false
         }
 
         // Тяжёлый AWT-компонент (холст) забирает клавиатуру мимо Compose, поэтому горячие клавиши
@@ -1085,7 +1049,10 @@ fun main(args: Array<String>) {
         // (ClassCastException в InternalKeyEvent). Поэтому здесь отдельная таблица по AWT-кодам.
         fun handleAwtKey(event: java.awt.event.KeyEvent): Boolean {
             if (event.id != java.awt.event.KeyEvent.KEY_PRESSED) return false
-            val code = event.keyCode
+            // Код берём раскладко-независимый: при русской раскладке Windows отдаёт для
+            // буквенных клавиш коды вне VK, и Ctrl+Z/Y/S/N/O молча не находили действие.
+            val code = layoutKeyCode(event)
+            if (code == 0) return false
             // Модификаторы сами по себе — не комбинация: иначе Ctrl-Ctrl что-нибудь запускал.
             if (code == java.awt.event.KeyEvent.VK_CONTROL || code == java.awt.event.KeyEvent.VK_SHIFT ||
                 code == java.awt.event.KeyEvent.VK_ALT || code == java.awt.event.KeyEvent.VK_META ||
@@ -1108,7 +1075,13 @@ fun main(args: Array<String>) {
             // Единая маршрутизация через реестр действий. Ниже остаётся резервный разбор для
             // клавиш, которых в реестре нет (и он же работает, если профиль сломан).
             val resolved = shortcuts.resolve(chord, inTextField = textEditing, popupOpen = pieOpen)
-            if (resolved != null && runAction(resolved)) return true
+            if (resolved != null) {
+                VtLog.i("keys", "${chord.token()} → ${resolved.name} (${chord.display()})")
+                if (runAction(resolved)) return true
+            } else if (event.isControlDown || event.isAltDown) {
+                // Видимая причина «ctrl+клавиша не работает»: клавиша дошла, но привязки нет.
+                VtLog.w("keys", "нет действия для ${chord.token()} (${chord.display()}), текст=$textEditing")
+            }
             val p = preview
             if (newProjectOpen || showShortcuts) {
                 if (event.keyCode == java.awt.event.KeyEvent.VK_ESCAPE) {
@@ -1124,19 +1097,19 @@ fun main(args: Array<String>) {
             // «залипший» флаг textEditing убивал Ctrl+Z/Y/S/N/O целиком, и это выглядело
             // как «снова не работает undo/redo».
             if (ctrl) {
-                return when (event.keyCode) {
+                return when (code) {
                     java.awt.event.KeyEvent.VK_N -> { newProjectOpen = true; true }
                     java.awt.event.KeyEvent.VK_O -> { choosePsd(); true }
                     java.awt.event.KeyEvent.VK_S -> { if (shift) saveProjectAs() else saveProjectQuick(); true }
                     java.awt.event.KeyEvent.VK_COMMA -> { showSettings = true; true }
-                    java.awt.event.KeyEvent.VK_Z -> { p?.moveStrokeHistory(shift); true }
-                    java.awt.event.KeyEvent.VK_Y -> { p?.moveStrokeHistory(true); true }
+                    java.awt.event.KeyEvent.VK_Z -> { p?.undoSmart(shift); true }
+                    java.awt.event.KeyEvent.VK_Y -> { p?.undoSmart(true); true }
                     java.awt.event.KeyEvent.VK_0 -> { p?.resetCamera(); true }
                     else -> false
                 }
             }
             if (textEditing) return false
-            return when (event.keyCode) {
+            return when (code) {
                 java.awt.event.KeyEvent.VK_OPEN_BRACKET -> {
                     brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true
                 }
@@ -1903,18 +1876,15 @@ fun main(args: Array<String>) {
                                         Spacer(Modifier.width(4.dp))
                                         val selected = selectedLayerRecord(layerPanel)?.layer
                                         StudioChip(
-                                            if (selected == null) "Isolated Layer" else "Layer: ${selected.name.take(16)}",
+                                            // Полное имя слоя: обрезка «Layer: ИмяСло…» не давала
+                                            // понять, что за слой открыт в изоляции.
+                                            if (selected == null) "Isolated Layer" else "Layer: ${selected.name}",
                                             isolatedLayerTab,
                                             interactiveReady && selected != null,
                                         ) {
                                             if (!isolatedLayerTab && preview?.showSelectedLayerInIsolation(true) == true) {
                                                 isolatedLayerTab = true
                                             }
-                                        }
-                                        Spacer(Modifier.width(6.dp))
-                                        StudioChip("×", false, interactiveReady) {
-                                            setTimelinePlayback(false)
-                                            showStart = true
                                         }
                                         Spacer(Modifier.weight(1f))
                                         val notice = metadataMessage
@@ -2043,6 +2013,9 @@ fun main(args: Array<String>) {
                                 onStepCelLength = { layerId, frameIndex, delta ->
                                     preview?.stepCelGroupLength(layerId, frameIndex, delta)
                                 },
+                                onShiftCelGroup = { groupId, delta ->
+                                    preview?.shiftCelGroup(groupId, delta)
+                                },
                             )
                         }
                     }
@@ -2151,4 +2124,77 @@ fun main(args: Array<String>) {
             }
         }
     }
+}
+
+/**
+ * Раскладко-независимый код клавиши для хоткеев.
+ *
+ * Windows с русской (и любой нелатинской) раскладкой отдаёт для буквенных клавиш либо
+ * `VK_UNDEFINED`, либо коды вне диапазона `VK_A..VK_Z` — и тогда `Ctrl+Z`, `Ctrl+S`,
+ * `Ctrl+O`, `Ctrl+N` молча не находили действие: «ctrl+клавиша не работает». Здесь символ
+ * раскладки переводится в латинский VK по позиции клавиши (ЙЦУКЕН = QWERTY), поэтому
+ * `Ctrl+Я` = `Ctrl+Z`, а `Ctrl+Ы` = `Ctrl+S`.
+ *
+ * Приоритет у управляющих символов: с зажатым Ctrl буква приходит кодом 1..26 вне
+ * зависимости от раскладки — это самый надёжный сигнал.
+ */
+private val CYRILLIC_TO_KEY: Map<Char, Int> = mapOf(
+    'й' to java.awt.event.KeyEvent.VK_Q,
+    'ц' to java.awt.event.KeyEvent.VK_W,
+    'у' to java.awt.event.KeyEvent.VK_E,
+    'к' to java.awt.event.KeyEvent.VK_R,
+    'е' to java.awt.event.KeyEvent.VK_T,
+    'н' to java.awt.event.KeyEvent.VK_Y,
+    'г' to java.awt.event.KeyEvent.VK_U,
+    'ш' to java.awt.event.KeyEvent.VK_I,
+    'щ' to java.awt.event.KeyEvent.VK_O,
+    'з' to java.awt.event.KeyEvent.VK_P,
+    'х' to java.awt.event.KeyEvent.VK_OPEN_BRACKET,
+    'ъ' to java.awt.event.KeyEvent.VK_CLOSE_BRACKET,
+    'ф' to java.awt.event.KeyEvent.VK_A,
+    'ы' to java.awt.event.KeyEvent.VK_S,
+    'в' to java.awt.event.KeyEvent.VK_D,
+    'а' to java.awt.event.KeyEvent.VK_F,
+    'п' to java.awt.event.KeyEvent.VK_G,
+    'р' to java.awt.event.KeyEvent.VK_H,
+    'о' to java.awt.event.KeyEvent.VK_J,
+    'л' to java.awt.event.KeyEvent.VK_K,
+    'д' to java.awt.event.KeyEvent.VK_L,
+    'ж' to java.awt.event.KeyEvent.VK_SEMICOLON,
+    'э' to java.awt.event.KeyEvent.VK_QUOTE,
+    'я' to java.awt.event.KeyEvent.VK_Z,
+    'ч' to java.awt.event.KeyEvent.VK_X,
+    'с' to java.awt.event.KeyEvent.VK_C,
+    'м' to java.awt.event.KeyEvent.VK_V,
+    'и' to java.awt.event.KeyEvent.VK_B,
+    'т' to java.awt.event.KeyEvent.VK_N,
+    'ь' to java.awt.event.KeyEvent.VK_M,
+    'б' to java.awt.event.KeyEvent.VK_COMMA,
+    'ю' to java.awt.event.KeyEvent.VK_PERIOD,
+    'ё' to java.awt.event.KeyEvent.VK_BACK_QUOTE,
+)
+
+internal fun layoutKeyCode(event: java.awt.event.KeyEvent): Int {
+    val typed = event.keyChar
+    if (typed != java.awt.event.KeyEvent.CHAR_UNDEFINED && typed.code != 0) {
+        if (typed.code in 1..26 && (event.isControlDown || event.isAltDown)) {
+            // Ctrl+буква: код символа совпадает с позицией клавиши A..Z и не зависит
+            // от раскладки. Без модификатора такие коды — это Tab/Enter и их не трогаем.
+            return java.awt.event.KeyEvent.VK_A + typed.code - 1
+        }
+        val ch = typed.lowercaseChar()
+        CYRILLIC_TO_KEY[ch]?.let { return it }
+        if (ch in 'a'..'z') return java.awt.event.KeyEvent.VK_A + (ch - 'a')
+        if (ch in '0'..'9') return java.awt.event.KeyEvent.VK_0 + (ch - '0')
+        when (ch) {
+            '-' -> return java.awt.event.KeyEvent.VK_MINUS
+            '=', '+' -> return java.awt.event.KeyEvent.VK_EQUALS
+            '.' -> return java.awt.event.KeyEvent.VK_PERIOD
+            ',' -> return java.awt.event.KeyEvent.VK_COMMA
+            '/' -> return java.awt.event.KeyEvent.VK_SLASH
+            ' ' -> return java.awt.event.KeyEvent.VK_SPACE
+        }
+    }
+    val direct = event.keyCode
+    return if (direct == java.awt.event.KeyEvent.VK_UNDEFINED) 0 else direct
 }

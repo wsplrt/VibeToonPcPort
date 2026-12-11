@@ -110,7 +110,18 @@ class RendererPreview(
     /** HWND тяжелого AWT-Canvas, снятый с EDT через JAWT. */
     @Volatile private var presentHwnd = 0L
     /** Аварийный выключатель режима окна: одного отказа достаточно, чтобы вернуться на AWT. */
-    @Volatile private var presentSwapsEnabled = System.getProperty("vibetoon.present", "true") != "false"
+    /** Пользовательский запрет present-пути (`-Dvibetoon.present=false`) — только он постоянный. */
+    private val presentAllowed = System.getProperty("vibetoon.present", "true") != "false"
+
+    @Volatile private var presentSwapsEnabled = presentAllowed
+
+    /** Когда снова пробовать привязать окно после сбоя present-пути (nanoTime). */
+    @Volatile private var presentRetryAt = 0L
+    @Volatile private var presentRetryDelayMs = 2_000L
+
+    /** Окно подсчёта кадров/с для лога: «2 fps» из отчёта должно быть видно в логе. */
+    private var fpsWindowStartNanos = 0L
+    private var fpsWindowFrames = 0
     private var panStartX = 0f
     private var panStartY = 0f
     internal var onColorPicked: ((Int) -> Unit)? = null // EDT only
@@ -701,14 +712,49 @@ class RendererPreview(
                 if (!closed && presentMode) NativeSmoke.redrawCursorRing(handle)
             } catch (e: Throwable) {
                 VtLog.w("render", "кольцо курсора: present не удался (${e.message}) — переходим на AWT-кадр")
-                presentMode = false
-                presentSwapsEnabled = false
-                runCatching { NativeSmoke.detachPresentSurface(handle) }
+                dropPresentMode(handle, "кольцо курсора: ${e.message}")
                 SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
             } finally {
                 SwingUtilities.invokeLater { ringRedrawPending = false }
             }
         }
+    }
+
+    /**
+     * Отдаёт кадр на экран через CPU и планирует повторную попытку привязать окно.
+     *
+     * Раньше любой сбой present-пути (resize, исключение, кольцо курсора) навсегда ставил
+     * `presentSwapsEnabled = false`: приложение до перезапуска рисовало полный кадр через
+     * readback — на большом PSD это «2 fps» и мусорные пиксели на холсте. Теперь поверхность
+     * сначала отцепляется (нативный рендерер возвращается к CPU-кадру), а привязка
+     * повторяется с нарастающей паузой.
+     */
+    /** Раз в ~5 c пишет фактическую частоту кадров: по ней видно и лаги, и смену present-пути. */
+    private fun noteFrameForFpsLog() {
+        val now = System.nanoTime()
+        if (fpsWindowStartNanos == 0L) {
+            fpsWindowStartNanos = now
+            fpsWindowFrames = 0
+        }
+        fpsWindowFrames++
+        val elapsedMs = (now - fpsWindowStartNanos) / 1_000_000.0
+        if (elapsedMs < 5_000.0) return
+        val fps = fpsWindowFrames * 1000.0 / elapsedMs
+        VtLog.i("render", "%.1f кадр/с (%.0f мс, present=%b, %dx%d)".format(fps, elapsedMs, presentMode, hostWidth, hostHeight))
+        fpsWindowStartNanos = now
+        fpsWindowFrames = 0
+    }
+
+    private fun dropPresentMode(handle: Long, reason: String) {
+        if (presentMode) {
+            VtLog.w("render", "present-путь отключён ($reason): кадр через CPU, повторная попытка через " +
+                "${presentRetryDelayMs} мс")
+        }
+        presentMode = false
+        runCatching { if (handle != 0L) NativeSmoke.detachPresentSurface(handle) }
+        presentSwapsEnabled = presentAllowed
+        presentRetryAt = System.nanoTime() + presentRetryDelayMs * 1_000_000L
+        presentRetryDelayMs = (presentRetryDelayMs * 2).coerceAtMost(30_000L)
     }
 
     /** Перерисовка только прямоугольника вокруг кольца: полный repaint холста на каждое движение пера — это лаги. */
@@ -1467,6 +1513,31 @@ class RendererPreview(
         if (model.activeCelIsSharedWithOnionNeighbor(selected.info.id)) onionRevision.incrementAndGet()
     }
 
+    /**
+     * Единый `Ctrl+Z` / `Ctrl+Shift+Z`: отменяет самую свежую запись — штрих или изменение
+     * кадров (длительность cel'а, добавление кадра, перенос группы). Раньше здесь был только
+     * штриховой стек, поэтому правки таймлайна «не отменялись вовсе».
+     */
+    internal fun undoSmart(redo: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed || recovering || historyBusy || mouseDown || finishingStroke) {
+            // Причины те же, что у штриховой истории: сообщаем их в лог, а не молчим.
+            VtLog.w("history", "undo/redo отклонён (redo=$redo): closed=$closed failed=$failed " +
+                "recovering=$recovering busy=$historyBusy mouseDown=$mouseDown штрих=$finishingStroke")
+            return
+        }
+        val model = session
+        val target = model?.let {
+            runCatching { if (redo) it.nextRedoTarget() else it.nextUndoTarget() }.getOrNull()
+        }
+        if (target == HistoryTarget.TIMELINE) {
+            val action = if (redo) WorkingTimelineAction.REDO else WorkingTimelineAction.UNDO
+            if (applyTimelineAction(action)) return
+            // Таймлайн занят (идёт выбор слоя и т.п.) — пробуем штриховую историю.
+        }
+        moveStrokeHistory(redo)
+    }
+
     internal fun moveStrokeHistory(redo: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
         // Undo/redo больше не зависит от «замка операций» и busy панели слоёв: раньше
@@ -1973,6 +2044,10 @@ class RendererPreview(
     internal fun resizeCelGroupLeft(layerId: Int, frameIndex: Int, newStart: Int): Boolean =
         mutateSession(reloadTextures = false) { it.resizeCelGroupLeft(layerId, frameIndex, newStart) }
 
+    /** Сдвиг всей дорожки группы (папки) по времени — одна запись истории. */
+    internal fun shiftCelGroup(groupLayerId: Int, delta: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.shiftCelGroup(groupLayerId, delta) }
+
     /** Кнопки `+1`/`-1` у группы рисунков. */
     internal fun stepCelGroupLength(layerId: Int, frameIndex: Int, delta: Int): Boolean =
         mutateSession(reloadTextures = false) { it.stepCelGroupLength(layerId, frameIndex, delta) }
@@ -2409,7 +2484,11 @@ class RendererPreview(
                         presentMode = runCatching {
                             NativeSmoke.attachPresentSurface(host, presentHwnd)
                         }.getOrDefault(false)
-                        if (!presentMode) presentSwapsEnabled = false
+                        if (presentMode) {
+                            presentRetryDelayMs = 2_000L
+                        } else {
+                            dropPresentMode(host, "привязка окна при открытии документа")
+                        }
                     }
                 } else if (hostWidth != pixelWidth || hostHeight != pixelHeight) {
                     if (!sizeSettled) {
@@ -2431,16 +2510,30 @@ class RendererPreview(
                     if (hadPresent && resized.isSuccess) {
                         presentMode = runCatching { NativeSmoke.attachPresentSurface(host, presentHwnd) }
                             .getOrDefault(false)
-                        if (!presentMode) presentSwapsEnabled = false
+                        if (presentMode) presentRetryDelayMs = 2_000L else dropPresentMode(host, "привязка окна после resize")
                     }
                     if (resized.isFailure) {
-                        presentMode = false
-                        presentSwapsEnabled = false
-                        runCatching { NativeSmoke.detachPresentSurface(host) }
+                        dropPresentMode(host, "resize буферов")
                         frame = null
                         NativeSmoke.resizeHost(host, pixelWidth, pixelHeight)
                     }
                     hostWidth = pixelWidth; hostHeight = pixelHeight
+                }
+                // Повторная привязка окна после сбоя present-пути. Без неё приложение до
+                // перезапуска оставалось на медленном CPU-кадре — это и есть «рисование 2 fps».
+                if (!triangle && !presentMode && presentSwapsEnabled && presentHwnd != 0L && host != 0L &&
+                    sizeSettled && System.nanoTime() >= presentRetryAt
+                ) {
+                    presentMode = runCatching { NativeSmoke.attachPresentSurface(host, presentHwnd) }
+                        .getOrDefault(false)
+                    if (presentMode) {
+                        presentRetryDelayMs = 2_000L
+                        hostWidth = pixelWidth
+                        hostHeight = pixelHeight
+                        VtLog.i("render", "present-путь восстановлен: кадр снова уходит в окно напрямую")
+                    } else {
+                        dropPresentMode(host, "повторная привязка окна не удалась")
+                    }
                 }
                 // Кэш кадров воспроизведения: кадр, уже посчитанный при этой ревизии содержимого и
                 // в этом размере, публикуется без обращения к GPU (цикл Play не пересобирает кадры).
@@ -2455,6 +2548,7 @@ class RendererPreview(
                                 frame = cached
                                 frameSignature = NativeSmoke.frameHash(host)
                                 framesCompleted++
+                                noteFrameForFpsLog()
                                 canvas.repaint()
                                 if (dirty) requestFrame()
                             }
@@ -2511,8 +2605,7 @@ class RendererPreview(
                     // Рендерер мог отцепить поверхность (например, после сбоя ResizeBuffers):
                     // тогда переходим на AWT-кадр, иначе окно осталось бы чёрным.
                     if (!NativeSmoke.presentsToWindow(host)) {
-                        presentMode = false
-                        presentSwapsEnabled = false
+                        dropPresentMode(host, "поверхность окна отвалилась")
                         SwingUtilities.invokeLater {
                             if (!closed) {
                                 frame = null
@@ -2552,6 +2645,7 @@ class RendererPreview(
                         paintedOnionImages = onionsForFrame
                         frameSignature = signature
                         framesCompleted++
+                        noteFrameForFpsLog()
                         if (framesCompleted == 1) {
                             VtLog.i("render", "первый кадр готов за ${(System.nanoTime() - started) / 1_000_000} ms " +
                                 "(${image.width}x${image.height}, present=$presentMode)")
@@ -2572,9 +2666,7 @@ class RendererPreview(
                 logPreviewRelatedFailures(e)
                 if (presentMode) {
                     // Отказ present-пути не должен уносить сессию: возвращаемся на AWT-кадр.
-                    presentMode = false
-                    presentSwapsEnabled = false
-                    runCatching { NativeSmoke.detachPresentSurface(host) }
+                    dropPresentMode(host, "исключение при кадре: ${e.javaClass.simpleName}")
                     frame = null
                 }
                 val closeFailure = psdCloseFailureDetail(closeTracker, e)
