@@ -109,4 +109,5 @@ jobs:
             gh release create $tag @paths --title "VibeToon build $runId" --notes ($notes -join "`n") --repo $env:GITHUB_REPOSITORY
             if ($LASTEXITCODE -ne 0) { Write-Error "Не удалось создать релиз $tag"; exit 1 }
           }
-          gh release view $tag --repo $env:GITHUB_REPOSITORY --json url,assets -q '.url + " :: " + ((.assets | ForEach-Object { $_.name }) -join ", ")'
+          # jq-выражение (не PowerShell): печатаем ссылку на релиз и список файлов.
+          gh release view $tag --repo $env:GITHUB_REPOSITORY --json url,assets -q '.url + " :: " + ([.assets[].name] | join(", "))'
