@@ -253,7 +253,7 @@ internal class ShortcutRegistry(private val profilePath: Path? = defaultProfileP
         for (match in actionPattern.findAll(text)) {
             val action = ActionId.byName(match.groupValues[1]) ?: continue
             val tokens = Regex("\"([^\"]*)\"").findAll(match.groupValues[2]).map { it.groupValues[1] }
-            val chords = tokens.mapNotNull { KeyChord.parse(it) }
+            val chords = tokens.mapNotNull { KeyChord.parse(it) }.toList()
             overrides[action] = chords
             applied++
         }
