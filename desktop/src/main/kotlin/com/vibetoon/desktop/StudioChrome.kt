@@ -767,6 +767,7 @@ internal fun StudioStatusBar(
     zoomText: String,
     message: String?,
     samplesText: String,
+    trailing: @Composable () -> Unit = {},
 ) {
     Row(
         Modifier.fillMaxWidth().height(StudioStatusHeight).background(StudioPalette.Surface)
@@ -793,6 +794,7 @@ internal fun StudioStatusBar(
             Text(samplesText, fontSize = 10.sp, color = StudioPalette.TextDisabled)
             Spacer(Modifier.width(10.dp))
         }
+        trailing()
         Text(zoomText, fontSize = 11.sp, color = StudioPalette.Text)
     }
 }

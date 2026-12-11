@@ -1953,6 +1953,18 @@ fun main(args: Array<String>) {
                                         zoomText = zoomLabel(camera.zoom),
                                         message = metadataMessage,
                                         samplesText = if (metadataBusy) "Working…" else "",
+                                        trailing = {
+                                            // Выход из «холст замер, управление пропало»: пересоздать
+                                            // превью с тем же документом, не открывая новый проект.
+                                            if (layerPanel.error != null) {
+                                                StudioChip("Перезапустить превью", false, !metadataBusy) {
+                                                    preview?.retryAfterFailure()
+                                                }
+                                                androidx.compose.foundation.layout.Spacer(
+                                                    androidx.compose.ui.Modifier.width(8.dp),
+                                                )
+                                            }
+                                        },
                                     )
                                 }
                                 StudioSplitterVertical { dx -> rightDockWidth = (rightDockWidth - dx.dp).coerceIn(220.dp, 460.dp) }

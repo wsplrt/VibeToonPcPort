@@ -82,7 +82,7 @@ class RendererPreview(
     private var closed = false // EDT only
     private var busy = false
     private var dirty = false
-    private var failed = false
+    @Volatile private var failed = false
     private var playing = true
     @Volatile private var timelinePlaybackActive = false
     // Курсор кисти: три волатильных поля вместо Pair — на движении мыши это событие в кадре,
@@ -224,9 +224,11 @@ class RendererPreview(
         const val INPUT_QUEUE_SOFT_LIMIT = 1024
         /** Фаза «перо в воздухе»: пришла позиция, штриха нет. */
         const val HOVER_PHASE = 4
+        /** Сколько кадров подряд можно «лечить» повтором, прежде чем честно остановить превью. */
+        const val MAX_FRAME_SOFT_RETRIES = 3
     }
     private var workerStrokeFailed = false // worker only
-    private var workerTerminalFailure = false // worker only; reject queued work after a fatal failure
+    @Volatile private var workerTerminalFailure = false // worker mostly; сбрасывается кнопкой «перезапустить превью»
     private var failRecoveryForSmoke = false // worker only; deterministic process smoke
     @Volatile private var recoveryEpoch = 0
     @Volatile private var recovering = false
@@ -787,7 +789,65 @@ class RendererPreview(
         fpsWindowFrames = 0
     }
 
-    private fun dropPresentMode(handle: Long, reason: String) {
+    /**
+     * Шаг, на котором сейчас считается кадр. Попадает в лог при падении: раньше в сообщении
+     * было только имя класса исключения («IllegalStateException»), поэтому причину сбоя
+     * present-пути невозможно было понять даже по логу.
+     */
+    @Volatile private var frameStep = ""
+
+    /**
+     * Сколько кадров подряд упало с исключением. Первые попытки лечатся на месте: раньше
+     * любое исключение кадра переводило превью в «failed», холст замирал, управление
+     * пропадало до создания нового проекта.
+     */
+    @Volatile private var frameFailures = 0
+
+    /** Уже пробовали «безопасный режим» (только CPU-кадры) в текущей серии сбоев. */
+    @Volatile private var frameSafeModeTried = false
+
+    /** Ручной перезапуск превью: рабочий поток пересоздаст хост на следующем кадре. */
+    @Volatile private var forceHostRecreate = false
+
+    /**
+     * Worker: пересоздаёт нативный хост, не теряя документ.
+     *
+     * Нужен, когда кадр падает повторно: закрытый/залипший present-путь или хост в
+     * полусломанном состоянии. Текстуры заново загружаются из модели (правки на месте),
+     * поэтому «зависший холст» лечится сам, без создания нового проекта.
+     */
+    private fun rebuildHostKeepingSession(pixelWidth: Int, pixelHeight: Int): Boolean {
+        val w = pixelWidth.coerceAtLeast(1)
+        val h = pixelHeight.coerceAtLeast(1)
+        return runCatching {
+            val old = host
+            host = 0L
+            hostReady = false
+            presentMode = false
+            if (old != 0L) runCatching { NativeSmoke.closeHost(old) }
+            recoveryEpoch++ // вход, поставленный в очередь для старого хоста, больше не нужен
+            host = if (triangle) NativeSmoke.createTriangleHost(w, h) else NativeSmoke.createHost(w, h)
+            applyPressureResponse(host)
+            hostWidth = w
+            hostHeight = h
+            hostReady = true
+            uploadedLayerGenerations.clear()
+            uploadedCelBuffers.clear()
+            onionBuiltRevision = -1
+            cameraDirty = true
+            session?.let { syncSessionToHost(it, reloadAllTextures = true) }
+            presentSwapsEnabled = presentAllowed
+            presentRetryDelayMs = 2_000L
+            presentRetryAt = System.nanoTime() + 500_000_000L
+            VtLog.i("render", "хост пересоздан после сбоя кадра ${w}x$h: документ и правки сохранены")
+            true
+        }.getOrElse {
+            VtLog.e("render", "пересоздание хоста после сбоя кадра не удалось: ${diagnosticText(it.message)}", it)
+            false
+        }
+    }
+
+    private fun dropPresentMode(handle: Long, reason: String, penalize: Boolean = true) {
         if (presentMode) {
             VtLog.w("render", "present-путь отключён ($reason): кадр через CPU, повторная попытка через " +
                 "${presentRetryDelayMs} мс")
@@ -800,7 +860,9 @@ class RendererPreview(
         if (stillPresenting) VtLog.w("render", "поверхность окна не отцепилась: кадр может быть устаревшим")
         presentSwapsEnabled = presentAllowed
         presentRetryAt = System.nanoTime() + presentRetryDelayMs * 1_000_000L
-        presentRetryDelayMs = (presentRetryDelayMs * 2).coerceAtMost(30_000L)
+        // Отказ без вины present-пути (например, просто нет CPU-кадра после ресайза)
+        // не должен удлинять паузу до повторной привязки.
+        if (penalize) presentRetryDelayMs = (presentRetryDelayMs * 2).coerceAtMost(30_000L)
     }
 
     /** Перерисовка только прямоугольника вокруг кольца: полный repaint холста на каждое движение пера — это лаги. */
@@ -1732,6 +1794,44 @@ class RendererPreview(
         }
     }
 
+    /**
+     * Ручной перезапуск превью после фатального сбоя кадра.
+     *
+     * Снимает признак [failed], пересоздаёт нативный хост и заново загружает текстуры из
+     * модели, поэтому открытый документ остаётся на месте. Раньше единственным выходом из
+     * «холст замер, управление пропало» было создание нового проекта или перезапуск.
+     */
+    internal fun retryAfterFailure(): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed) return false
+        if (!failed && !latestLayerPanel.unavailable) {
+            // Превью работает: перезапуск не нужен (кнопка может быть видна из-за
+            // некритичной ошибки панели слоёв).
+            VtLog.i("render", "перезапуск превью не требуется: кадры идут нормально")
+            return false
+        }
+        VtLog.w("render", "перезапуск превью после сбоя: ${lastError ?: "без текста"}")
+        failed = false
+        workerTerminalFailure = false
+        lastError = null
+        message = ""
+        busy = false
+        dirty = true
+        frame = null
+        presentMode = false
+        presentSwapsEnabled = presentAllowed
+        presentRetryDelayMs = 2_000L
+        frameFailures = 0
+        frameSafeModeTried = false
+        forceHostRecreate = true
+        timer.stop()
+        // Панель перестаёт быть «недоступной»: интерфейс снова можно использовать.
+        latestLayerPanel = latestLayerPanel.copy(unavailable = false, selecting = false, error = null)
+        onLayersChanged?.invoke(latestLayerPanel)
+        requestFrame()
+        return true
+    }
+
     /** Worker creates the snapshot; all renderer/UI state changes happen together on the EDT. */
     private fun publishRendererFailure(detail: String) {
         workerTerminalFailure = true
@@ -2354,6 +2454,7 @@ class RendererPreview(
             host = if (triangle) NativeSmoke.createTriangleHost(hostWidth, hostHeight) else NativeSmoke.createHost(hostWidth, hostHeight)
             applyPressureResponse(host)
             val psd = activePsdPath
+            var editsSurvived = false
             if (psd != null) {
                 val previousSelectedId = layerState.selectedLayer?.id
                 val reloaded = loadPsdEditableSession(psd, layerIndex, layerState)
@@ -2367,7 +2468,15 @@ class RendererPreview(
                 }
                 session = reloaded
                 syncSessionToHost(reloaded, reloadAllTextures = true)
-            } else if ((enableStarterCanvas || session != null) && !triangle) {
+            } else if (session != null && !triangle) {
+                // Проект: пиксели живут в модели, поэтому потеря устройства не отнимает
+                // работу — после пересоздания хоста текстуры просто загружаются заново.
+                // Раньше здесь создавался пустой стартовый холст, то есть рисунок пропадал.
+                val kept = checkNotNull(session)
+                isolateSelectedLayer = false
+                syncSessionToHost(kept, reloadAllTextures = true)
+                editsSurvived = true
+            } else if (enableStarterCanvas && !triangle) {
                 val fresh = EditableSessionModel.starter()
                 session = fresh
                 isolateSelectedLayer = false
@@ -2375,7 +2484,9 @@ class RendererPreview(
             }
             recoveryCount++
             if (isInteractiveSession) {
-                publishLayers(LayerPanelState.from(layerState, "Render device reset: unsaved preview edits were lost"))
+                // Сообщение об ошибке показываем только когда правки действительно потеряны.
+                val note = if (editsSurvived) null else "Render device reset: unsaved preview edits were lost"
+                publishLayers(LayerPanelState.from(layerState, note))
                 publishStrokeAvailability()
             }
             SwingUtilities.invokeLater {
@@ -2542,6 +2653,21 @@ class RendererPreview(
             val started = System.nanoTime()
             taskName = "render"
             taskStartedAt = started
+            frameStep = "подготовка"
+            if (forceHostRecreate) {
+                forceHostRecreate = false
+                val old = host
+                host = 0L
+                hostReady = false
+                if (old != 0L) runCatching { NativeSmoke.closeHost(old) }
+                uploadedLayerGenerations.clear()
+                uploadedCelBuffers.clear()
+                onionBuiltRevision = -1
+                hostWidth = 0
+                hostHeight = 0
+                cameraDirty = true
+                VtLog.i("render", "пересоздание хоста по запросу «перезапустить превью»")
+            }
             val closeTracker = PsdCloseTracker()
             try {
                 if (host == 0L) {
@@ -2558,6 +2684,13 @@ class RendererPreview(
                         originalPsdBaseline = layerState.layers.toList()
                         session = loaded
                         syncSessionToHost(loaded, reloadAllTextures = true)
+                        publishLayers(LayerPanelState.from(layerState))
+                        publishStrokeAvailability()
+                    } else if (session != null && !triangle) {
+                        // Хост пересоздан (например, после сбоя кадра): документ в модели
+                        // остаётся открытым, текстуры загружаются заново. Раньше в этом
+                        // случае холст был пустым и оставался только «создать новый проект».
+                        syncSessionToHost(checkNotNull(session), reloadAllTextures = true)
                         publishLayers(LayerPanelState.from(layerState))
                         publishStrokeAvailability()
                     } else if (enableStarterCanvas && !triangle) {
@@ -2649,14 +2782,29 @@ class RendererPreview(
                     // The triangle diagnostic host has no scene renderer, so camera sync only applies to
                     // the interactive preview.
                     if (!triangle) {
-                        NativeSmoke.setCameraView(host, cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY)
+                        frameStep = "камера"
+                        // «Cannot update camera during stroke» — штатный отказ, когда камера
+                        // меняется во время незакрытого штриха. Раньше он валил весь кадр
+                        // и вместе с ним present-путь, а приложение замирало.
+                        val applied = runCatching {
+                            NativeSmoke.setCameraView(host, cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY)
+                        }
+                        if (applied.isFailure) {
+                            if (frameFailures == 0) {
+                                VtLog.i("render", "камера не применилась (${applied.exceptionOrNull()?.message}) — повторю на следующем кадре")
+                            }
+                        } else {
+                            cameraDirty = false
+                        }
+                    } else {
+                        cameraDirty = false
                     }
-                    cameraDirty = false
                 }
                 val onionPlan = onionSettings.slots
                 val drawOnion = onionSettings.enabled && onionPlan.isNotEmpty() && !timelinePlaybackActive &&
                     !isolateSelectedLayer
                 if (drawOnion) {
+                    frameStep = "калька"
                     val revision = onionRevision.get()
                     if (onionBuiltRevision != revision) {
                         val active = session
@@ -2687,8 +2835,16 @@ class RendererPreview(
                     onionBuiltRevision = -1 // Rebuild when playback ends or the project tab returns.
                     NativeSmoke.clearOnionFrames(host)
                 }
+                // В режиме окна пиксели в JVM не нужны, но «нет кадра» (например, сразу после
+                // ресайза) нельзя закрывать прямым чтением буфера: нативный CPU-буфер в этот
+                // момент пуст, и это давало IllegalStateException на кадре. Возвращаемся на
+                // AWT-кадр, а present-путь переподключится сам по таймеру повтора.
+                if (presentMode && frame == null) {
+                    dropPresentMode(host, "нет CPU-кадра в режиме окна", penalize = false)
+                }
                 // Кадр приходит прямым буфером: копии пикселей в int[] больше нет.
                 if (presentMode) {
+                    frameStep = "present"
                     // Кадр рисуется и сразу уходит в окно; пиксели в JVM не копируются.
                     NativeSmoke.renderHostPresented(host)
                     // Рендерер мог отцепить поверхность (например, после сбоя ResizeBuffers):
@@ -2718,6 +2874,7 @@ class RendererPreview(
                     // мыши, рамка, преобразования): берём их один раз, дальше не читаем.
                     frame ?: frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
                 } else {
+                    frameStep = "кадр через CPU"
                     frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
                 }
                 val signature = if (presentMode) 0L else NativeSmoke.frameHash(host)
@@ -2734,6 +2891,19 @@ class RendererPreview(
                         paintedOnionImages = onionsForFrame
                         frameSignature = signature
                         framesCompleted++
+                        if (frameFailures != 0 || frameSafeModeTried) {
+                            VtLog.i("render", "кадр снова считается нормально (было $frameFailures сбоев подряд, " +
+                                "безопасный режим=$frameSafeModeTried)")
+                            frameFailures = 0
+                        }
+                        if (frameSafeModeTried) {
+                            // Кадр пошёл — снова разрешаем прямую презентацию: она вернётся
+                            // сама по таймеру повтора.
+                            frameSafeModeTried = false
+                            presentSwapsEnabled = presentAllowed
+                            presentRetryAt = System.nanoTime() + 1_000_000_000L
+                        }
+                        frameStep = ""
                         noteFrameForFpsLog()
                         if (framesCompleted == 1) {
                             VtLog.i("render", "первый кадр готов за ${(System.nanoTime() - started) / 1_000_000} ms " +
@@ -2753,9 +2923,13 @@ class RendererPreview(
                 }
             } catch (e: Throwable) {
                 logPreviewRelatedFailures(e)
+                // Раньше здесь оставалось только имя класса исключения, и по логу нельзя было
+                // понять, что именно случилось: «IllegalStateException» без текста и места.
+                val detail = "${e.javaClass.simpleName}: ${diagnosticText(e.message)}"
+                VtLog.e("render", "кадр упал на шаге «${frameStep.ifEmpty { "подготовка" }}»: $detail", e)
                 if (presentMode) {
                     // Отказ present-пути не должен уносить сессию: возвращаемся на AWT-кадр.
-                    dropPresentMode(host, "исключение при кадре: ${e.javaClass.simpleName}")
+                    dropPresentMode(host, "исключение при кадре (шаг «${frameStep.ifEmpty { "подготовка" }}»): $detail")
                     frame = null
                 }
                 val closeFailure = psdCloseFailureDetail(closeTracker, e)
@@ -2765,6 +2939,45 @@ class RendererPreview(
                     return@execute
                 }
                 if (isPreviewContextLoss(e)) return@execute
+                // Мягкое восстановление: снимаем «busy» и повторяем кадр. Только третье
+                // подряд исключение закрывает превью — раньше первое же делало это,
+                // холст замирал и управление пропадало до создания нового проекта.
+                frameFailures++
+                if (frameFailures <= MAX_FRAME_SOFT_RETRIES) {
+                    VtLog.w("render", "мягкое восстановление кадра #$frameFailures: " +
+                        "сбрасываю кадр и повторяю (шаг «${frameStep.ifEmpty { "подготовка" }}»)")
+                    // Второй сбой подряд: хост мог остаться в полусломанном состоянии
+                    // (потерянная поверхность, залипший stroke). Пересоздаём его, сохраняя
+                    // документ и правки в модели, — перезапуск приложения больше не нужен.
+                    if (frameFailures >= 2) rebuildHostKeepingSession(pixelWidth, pixelHeight)
+                    SwingUtilities.invokeLater {
+                        if (!closed && !failed) {
+                            busy = false
+                            dirty = true
+                            invalidateFrame()
+                        }
+                    }
+                    return@execute
+                }
+                if (!frameSafeModeTried) {
+                    // Последняя попытка оживить холст своими силами: полностью убираем
+                    // present-путь и пересоздаём хост. Медленнее, но приложение живёт.
+                    frameSafeModeTried = true
+                    frameFailures = 0
+                    VtLog.w("render", "кадр падает повторно — перехожу на безопасный режим (только CPU-кадры)")
+                    presentMode = false
+                    presentSwapsEnabled = false
+                    rebuildHostKeepingSession(pixelWidth, pixelHeight)
+                    SwingUtilities.invokeLater {
+                        if (!closed && !failed) {
+                            busy = false
+                            dirty = true
+                            invalidateFrame()
+                        }
+                    }
+                    return@execute
+                }
+                VtLog.e("render", "кадр падает подряд $frameFailures раз — превью останавливается", e)
                 publishRendererFailure(diagnosticDetail(e))
             } finally {
                 taskStartedAt = 0L

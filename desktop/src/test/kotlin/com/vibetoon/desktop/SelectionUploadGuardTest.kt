@@ -159,4 +159,17 @@ class SelectionUploadGuardTest {
         assertFalse(isPreviewContextLoss(IllegalStateException("not lost")))
         assertEquals(42, guardSelectionUpload { mark -> mark(); 42 })
     }
+
+    /**
+     * Потеря устройства может прийти из DXGI без нашего префикса. Раньше такой отказ
+     * считался «неизвестной ошибкой кадра», превью останавливалось, и приложение выглядело
+     * зависшим: холст замирал, управление пропадало до создания нового проекта.
+     */
+    @Test fun deviceLossIsRecognisedFromRawDxgiText() {
+        assertTrue(isPreviewContextLoss(IllegalStateException("Present: устройство потеряно")))
+        assertTrue(isPreviewContextLoss(IllegalStateException("Present: 0x887A0005 (DXGI_ERROR_DEVICE_REMOVED)")))
+        assertTrue(isPreviewContextLoss(IllegalStateException("Present(stretch): device reset")))
+        // Обычный сбой present-пути потерей устройства не является.
+        assertFalse(isPreviewContextLoss(IllegalStateException("Present: ResizeBuffers DXGI_ERROR_INVALID_CALL")))
+    }
 }

@@ -2360,7 +2360,10 @@ bool RendererD3D11::presentStretchedFrame(std::string& error) {
     // 0 в первом аргументе — не ждать vblank: во время drag важно отдать кадр как можно раньше.
     const HRESULT hr = swapChain_->Present(0, 0);
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-        error = "Present(stretch): устройство потеряно";
+        // Префикс D3D11_DEVICE_LOST: — контракт с Kotlin: по нему кадр считается потерей
+        // устройства и хост пересоздаётся. Без префикса потеря драйвера выглядела как
+        // «IllegalStateException» и приложение замирало до перезапуска.
+        error = "D3D11_DEVICE_LOST: Present(stretch): устройство потеряно";
         return false;
     }
     if (hr == DXGI_STATUS_OCCLUDED) return true;   // окно скрыто — кадр не потерян
@@ -2429,7 +2432,8 @@ bool RendererD3D11::presentFrameInternal(std::string& error, int depth) {
 
     const HRESULT presented = swapChain_->Present(1, 0);
     if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET) {
-        error = "Present: устройство потеряно";
+        // См. выше: только с этим префиксом Kotlin понимает, что нужен recovery устройства.
+        error = "D3D11_DEVICE_LOST: Present: устройство потеряно";
         return false;
     }
     if (presented == DXGI_STATUS_OCCLUDED) return true;   // окно скрыто — кадр не потерян
