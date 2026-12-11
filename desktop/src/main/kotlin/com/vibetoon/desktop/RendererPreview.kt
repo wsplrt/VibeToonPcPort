@@ -752,6 +752,10 @@ class RendererPreview(
         }
         presentMode = false
         runCatching { if (handle != 0L) NativeSmoke.detachPresentSurface(handle) }
+        // После отцепления нативный рендерер обязан вернуться к CPU-кадру: иначе
+        // renderHostDirect отдаёт пиксели, которых никто не заполняет (на экране — мусор).
+        val stillPresenting = runCatching { handle != 0L && NativeSmoke.presentsToWindow(handle) }.getOrDefault(false)
+        if (stillPresenting) VtLog.w("render", "поверхность окна не отцепилась: кадр может быть устаревшим")
         presentSwapsEnabled = presentAllowed
         presentRetryAt = System.nanoTime() + presentRetryDelayMs * 1_000_000L
         presentRetryDelayMs = (presentRetryDelayMs * 2).coerceAtMost(30_000L)
