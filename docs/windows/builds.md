@@ -21,7 +21,7 @@ Workflow `.github/workflows/publish-build.yml` («Publish build to repository»)
 gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport
 # конкретный прогон / свой тег / заметка:
 gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
-  -f run_id=48757265202 -f tag=build-48757265202 -f notes="раунд 8: колесо, хоткеи, плавный ресайз"
+  -f run_id=48812128202 -f tag=build-48812128202 -f notes="раунд 9: хоткеи в любой раскладке, группы дорожек"
 ```
 
 Список: `gh release list`, скачивание: `gh release download build-<run_id>`.
@@ -30,10 +30,11 @@ gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
 
 | Релиз | Прогон | Содержимое |
 | --- | --- | --- |
+| [`build-48812128202`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48812128202) | [48812128202](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48812128202) | `VibeToonPreview-portable-windows-x64.zip` — 87 501 181 байт (раунд 9, коммит `50136fc`) |
 | [`build-48757265202`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48757265202) | [48757265202](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48757265202) | `VibeToonPreview-portable-windows-x64.zip` — 87 478 868 байт (раунд 8, коммит `3b24ac9`) |
 
 Прямая ссылка на файл:
-<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48757265202/VibeToonPreview-portable-windows-x64.zip>
+<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48812128202/VibeToonPreview-portable-windows-x64.zip>
 
 Диагностика (`sprint1-diagnostics`) остаётся в артефактах прогона — она нужна только при разборе
 проблем и весит немного.
