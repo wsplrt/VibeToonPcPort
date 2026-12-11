@@ -1,0 +1,36 @@
+# Готовые сборки в репозитории
+
+Портативные сборки Windows x64 лежат не в git-дереве, а в **Releases** этого репозитория:
+<https://github.com/wsplrt/VibeToonPcPort/releases>
+
+Причина: архив ~80 МиБ. В git он раздувал бы историю на каждый билд, а GitHub отклоняет
+файлы больше 100 МиБ. Релиз же принадлежит репозиторию, постоянный (артефакты прогонов
+Actions живут 90 дней) и качается одной ссылкой.
+
+## Как публикуется
+
+Workflow `.github/workflows/publish-build.yml` («Publish build to repository»):
+
+1. берёт артефакт `vibetoon-experimental-windows-x64-portable` у прогона «Sprint 1 Windows build»
+   (по умолчанию — последний успешный);
+2. создаёт релиз `build-<run_id>` (или дополняет существующий) и прикладывает zip.
+
+По просьбе («загрузи последний билд в репозиторий») запуск:
+
+```bash
+gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport
+# конкретный прогон / свой тег / заметка:
+gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
+  -f run_id=48757265202 -f tag=build-48757265202 -f notes="раунд 8: колесо, хоткеи, плавный ресайз"
+```
+
+Список: `gh release list`, скачивание: `gh release download build-<run_id>`.
+
+## Текущий релиз
+
+| Релиз | Прогон | Содержимое |
+| --- | --- | --- |
+| `build-48757265202` | [48757265202](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48757265202) | `VibeToonPreview-portable-windows-x64.zip` (раунд 8, коммит `3b24ac9`) |
+
+Диагностика (`sprint1-diagnostics`) остаётся в артефактах прогона — она нужна только при разборе
+проблем и весит немного.
