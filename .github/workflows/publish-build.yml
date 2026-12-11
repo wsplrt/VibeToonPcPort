@@ -4,11 +4,13 @@ name: Publish build to repository
 #
 # Зачем: артефакты прогонов Actions живут 90 дней и не видны в репозитории. Здесь архив
 # прикладывается к релизу `build-<run_id>` — он постоянный, лежит в разделе Releases этого
-# репозитория и качается одной ссылкой.
+# репозитория и качается одной ссылкой (см. docs/windows/builds.md).
 #
-# Запуск (по просьбе, не автоматически):
-#   gh workflow run publish-build.yml --ref <ветка> -f run_id=<id прогона>
-# Если run_id не указан — берётся последний успешный прогон «Sprint 1 Windows build».
+# Как запускается:
+#  1) push в файл `.github/publish-build.json` — основной путь (работает с любой ветки,
+#     потому что push-триггеры читают workflow из самого коммита);
+#  2) вручную `gh workflow run publish-build.yml --ref <ветка>` — когда файл уже в ветке
+#     по умолчанию (workflow_dispatch GitHub регистрирует только оттуда).
 
 on:
   workflow_dispatch:
@@ -22,9 +24,12 @@ on:
         required: false
         default: ''
       notes:
-        description: 'Что нового (короткая заметка к релизу)'
+        description: 'Короткая заметка к релизу'
         required: false
         default: ''
+  push:
+    paths:
+      - '.github/publish-build.json'
 
 permissions:
   contents: write
@@ -35,68 +40,73 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 25
     steps:
-      - name: Resolve run id
+      - uses: actions/checkout@v4
+
+      - name: Resolve build to publish
         id: resolve
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $id = "${{ inputs.run_id }}".Trim()
-          if (-not $id) {
-            $id = gh run list --repo $env:GITHUB_REPOSITORY --workflow "Sprint 1 Windows build" `
-                    --status success --limit 1 --json databaseId -q '.[0].databaseId'
+          $runId = "${{ inputs.run_id }}".Trim()
+          $tag = "${{ inputs.tag }}".Trim()
+          $notes = "${{ inputs.notes }}".Trim()
+          if (-not $runId) {
+            $cfg = Get-Content .github/publish-build.json -Raw | ConvertFrom-Json
+            $runId = "$($cfg.run_id)".Trim()
+            if (-not $tag) { $tag = "$($cfg.tag)".Trim() }
+            if (-not $notes) { $notes = "$($cfg.notes)".Trim() }
           }
-          if (-not $id) { Write-Error "Не найден успешный прогон сборки"; exit 1 }
-          Write-Host "Публикуем прогон: $id"
-          "run_id=$id" >> $env:GITHUB_OUTPUT
+          if (-not $runId -or $runId -eq 'latest') {
+            $runId = gh run list --repo $env:GITHUB_REPOSITORY --workflow "Sprint 1 Windows build" `
+                      --status success --limit 1 --json databaseId -q '.[0].databaseId'
+          }
+          if (-not $runId) { Write-Error "Не найден прогон сборки для публикации"; exit 1 }
+          if (-not $tag) { $tag = "build-$runId" }
 
-      - name: Check the artifact exists
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $runId = "${{ steps.resolve.outputs.run_id }}"
           $json = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$runId/artifacts" | ConvertFrom-Json
           $artifact = $json.artifacts | Where-Object { $_.name -eq 'vibetoon-experimental-windows-x64-portable' } | Select-Object -First 1
           if (-not $artifact) { Write-Error "У прогона $runId нет портативного артефакта"; exit 1 }
-          if ($artifact.expired) { Write-Error "Артефакт прогона $runId истёк"; exit 1 }
-          Write-Host ("Размер архива: {0:N1} МиБ" -f ($artifact.size_in_bytes / 1MB))
+          if ($artifact.expired) { Write-Error "Артефакт прогона $runId истёк (артефакты живут 90 дней)"; exit 1 }
+
+          Write-Host ("Публикуем прогон {0} -> релиз {1} ({2:N1} МиБ)" -f $runId, $tag, ($artifact.size_in_bytes / 1MB))
+          "run_id=$runId" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "notes=$notes" >> $env:GITHUB_OUTPUT
 
       - name: Download the portable build
         uses: actions/download-artifact@v4
         with:
           name: vibetoon-experimental-windows-x64-portable
           run-id: ${{ steps.resolve.outputs.run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ github.token }}
           path: dist
 
       - name: Publish release
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $runId = "${{ steps.resolve.outputs.run_id }}"
-          $tag = "${{ inputs.tag }}".Trim()
-          if (-not $tag) { $tag = "build-$runId" }
+          $tag = "${{ steps.resolve.outputs.tag }}"
           $files = @(Get-ChildItem -Path dist -File -Recurse | Where-Object { $_.Length -gt 0 })
           if ($files.Count -eq 0) { Write-Error "В артефакте нет файлов"; exit 1 }
           foreach ($f in $files) { Write-Host ("Файл: {0} ({1:N1} МиБ)" -f $f.Name, ($f.Length / 1MB)) }
 
-          $extra = "${{ inputs.notes }}".Trim()
           $notes = @(
             "Портативная сборка VibeToon (Windows x64).",
             "",
             "Прогон сборки: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$runId",
-            "Коммит: $env:GITHUB_SHA"
+            "Опубликовано коммитом: $env:GITHUB_SHA"
           )
+          $extra = "${{ steps.resolve.outputs.notes }}".Trim()
           if ($extra) { $notes += @("", $extra) }
-          $notesText = ($notes -join "`n")
 
-          # Сначала пытаемся дополнить существующий релиз (повторная публикация того же прогона).
-          $paths = ($files | ForEach-Object { $_.FullName })
+          $paths = @($files | ForEach-Object { $_.FullName })
+          # Сначала пробуем дополнить существующий релиз (повторная публикация того же прогона).
           gh release upload $tag @paths --clobber --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag @paths --title "VibeToon build $runId" --notes $notesText --repo $env:GITHUB_REPOSITORY
+            gh release create $tag @paths --title "VibeToon build $runId" --notes ($notes -join "`n") --repo $env:GITHUB_REPOSITORY
             if ($LASTEXITCODE -ne 0) { Write-Error "Не удалось создать релиз $tag"; exit 1 }
           }
           gh release view $tag --repo $env:GITHUB_REPOSITORY --json url,assets -q '.url + " :: " + ((.assets | ForEach-Object { $_.name }) -join ", ")'
