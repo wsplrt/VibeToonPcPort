@@ -2289,6 +2289,13 @@ void RendererD3D11::detachSwapChain() {
 bool RendererD3D11::drawCursorRing(ID3D11RenderTargetView* target, std::string& error) {
     if (!target || !ringPs_) return true;
     const float radius = std::max(ring_.radius, 1.0f);
+    // Кольцо рисуется с инверсией цвета: испорченный радиус (NaN или размер с ошибкой
+    // масштаба) иначе инвертировал бы весь холст — на экране появлялся сплошной
+    // «жёлтый» кадр вместо рисунка. Ограничение сверху — защита от такого кадра.
+    if (!std::isfinite(radius) || radius > 8192.0f || !std::isfinite(ring_.x) ||
+        !std::isfinite(ring_.y) || !std::isfinite(ring_.width)) {
+        return true;
+    }
     const int pad = static_cast<int>(ring_.width) + 2;
     const int x0 = std::max(0, static_cast<int>(ring_.x - radius) - pad);
     const int y0 = std::max(0, static_cast<int>(ring_.y - radius) - pad);
@@ -2349,12 +2356,46 @@ bool RendererD3D11::presentFrame(std::string& error) { return presentFrameIntern
 
 bool RendererD3D11::presentStretchedFrame(std::string& error) {
     if (!swapChain_) return true;   // поверхности нет — презентовать нечего, это не ошибка
+    // Кадра ещё нет: back buffer не инициализирован, и Present показал бы мусор.
+    // Именно это выглядело как «сплошной жёлтый холст» сразу после запуска проекта.
+    if (!frame_ || !frameRtv_ || !frameReady_) return true;
     // Пока окно тянут, размер клиентской области может быть нулевым (окно свернулось внутри
     // системного цикла перетаскивания): Present в этот момент ничего не даёт и только копит ошибки.
     if (swapHwnd_ != nullptr) {
         RECT client{};
         if (::GetClientRect(static_cast<HWND>(swapHwnd_), &client)) {
             if (client.right <= client.left || client.bottom <= client.top) return true;
+        }
+    }
+    // Флип-модель держит два back buffer'а, поэтому «просто Present» без копии кадра
+    // показывает содержимое буфера, который обновлялся раньше: на холсте оставались
+    // прошлые кадры и старые кольца курсора (рассыпанные кружки). Пока размеры совпадают,
+    // копируем текущий кадр и перерисовываем кольцо — но без ResizeBuffers, окно может
+    // быть ещё не того размера, и DXGI растягивает картинку сам.
+    if (frame_ && frameRtv_ && context_) {
+        ComPtr<ID3D11Texture2D> backBuffer;
+        if (SUCCEEDED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&backBuffer)))) {
+            D3D11_TEXTURE2D_DESC backDesc{};
+            backBuffer->GetDesc(&backDesc);
+            const bool sameSize = static_cast<int>(backDesc.Width) == viewportWidth_ &&
+                                  static_cast<int>(backDesc.Height) == viewportHeight_;
+            if (sameSize) {
+                ComPtr<ID3D11RenderTargetView> backRtv;
+                if (SUCCEEDED(device_->CreateRenderTargetView(backBuffer.Get(), nullptr, &backRtv))) {
+                    context_->CopyResource(backBuffer.Get(), frame_.Get());
+                    backWidth_ = viewportWidth_;
+                    backHeight_ = viewportHeight_;
+                    if (ring_.visible) {
+                        const bool ringOk = drawCursorRing(backRtv.Get(), error);
+                        backRtv.Reset();
+                        backBuffer.Reset();
+                        if (!ringOk) return false;
+                    } else {
+                        backRtv.Reset();
+                    }
+                }
+            }
+            backBuffer.Reset();
         }
     }
     // 0 в первом аргументе — не ждать vblank: во время drag важно отдать кадр как можно раньше.

@@ -226,6 +226,8 @@ class RendererPreview(
         const val HOVER_PHASE = 4
         /** Сколько кадров подряд можно «лечить» повтором, прежде чем честно остановить превью. */
         const val MAX_FRAME_SOFT_RETRIES = 3
+        /** Сколько раз пытаемся вернуть прямой вывод на окно, прежде чем остаться на CPU-кадре. */
+        const val MAX_PRESENT_RETRY_ATTEMPTS = 4
     }
     private var workerStrokeFailed = false // worker only
     @Volatile private var workerTerminalFailure = false // worker mostly; сбрасывается кнопкой «перезапустить превью»
@@ -809,6 +811,9 @@ class RendererPreview(
     /** Ручной перезапуск превью: рабочий поток пересоздаст хост на следующем кадре. */
     @Volatile private var forceHostRecreate = false
 
+    /** Сколько автоматических попыток вернуть прямой вывод уже сделано. */
+    @Volatile private var presentRetryAttempts = 0
+
     /**
      * Worker: пересоздаёт нативный хост, не теряя документ.
      *
@@ -847,6 +852,24 @@ class RendererPreview(
         }
     }
 
+    /**
+     * Планирует кадр к моменту повторной привязки окна.
+     *
+     * Раньше present возвращался только если пользователь сам вызывал перерисовку: после
+     * любого сброса приложение оставалось на медленном CPU-кадре до первого штриха.
+     */
+    private fun schedulePresentRetry() {
+        if (closed || failed || !presentSwapsEnabled || presentHwnd == 0L) return
+        // Без предела неудачная привязка окна заставляла бы считать кадры вечно (холст
+        // «дышит», приложение ест CPU, а тест «idle не рендерит» падает).
+        if (presentRetryAttempts >= MAX_PRESENT_RETRY_ATTEMPTS) return
+        presentRetryAttempts++
+        val delay = ((presentRetryAt - System.nanoTime()) / 1_000_000L).coerceIn(60L, 5_000L).toInt()
+        javax.swing.Timer(delay) {
+            if (!closed && !failed && !presentMode) invalidateFrame()
+        }.apply { isRepeats = false; start() }
+    }
+
     private fun dropPresentMode(handle: Long, reason: String, penalize: Boolean = true) {
         if (presentMode) {
             VtLog.w("render", "present-путь отключён ($reason): кадр через CPU, повторная попытка через " +
@@ -863,6 +886,8 @@ class RendererPreview(
         // Отказ без вины present-пути (например, просто нет CPU-кадра после ресайза)
         // не должен удлинять паузу до повторной привязки.
         if (penalize) presentRetryDelayMs = (presentRetryDelayMs * 2).coerceAtMost(30_000L)
+        if (SwingUtilities.isEventDispatchThread()) schedulePresentRetry()
+        else SwingUtilities.invokeLater { if (!closed) schedulePresentRetry() }
     }
 
     /** Перерисовка только прямоугольника вокруг кольца: полный repaint холста на каждое движение пера — это лаги. */
@@ -2543,7 +2568,9 @@ class RendererPreview(
      * Windows крутит модальный цикл перемещения окна.
      */
     internal fun presentCachedForInteraction() {
-        if (!presentMode || interactivePresentBroken || closed || failed) return
+        // Без готового кадра показывать нечего: на старте back buffer ещё не инициализирован,
+        // и повторный Present выводил на экран мусор (сплошной жёлтый холст).
+        if (!presentMode || frame == null || interactivePresentBroken || closed || failed) return
         if (!interactivePresentPending.compareAndSet(false, true)) return
         worker.execute {
             try {
@@ -2701,7 +2728,10 @@ class RendererPreview(
                         publishStrokeAvailability()
                     }
                     cameraDirty = true
-                    if (!triangle && presentHwnd != 0L && presentSwapsEnabled) {
+                    // Привязываем окно только когда кадр уже есть: на самом первом кадре
+                    // CPU-буфера ещё нет, и present-путь приходилось отключать сразу же
+                    // после привязки — приложение стартовало на медленном AWT-кадре.
+                    if (!triangle && presentHwnd != 0L && presentSwapsEnabled && (frame != null || framesCompleted > 0)) {
                         // Режим окна: кадр уходит на экран без чтения пикселей в CPU.
                         presentMode = runCatching {
                             NativeSmoke.attachPresentSurface(host, presentHwnd)
@@ -2750,6 +2780,7 @@ class RendererPreview(
                         .getOrDefault(false)
                     if (presentMode) {
                         presentRetryDelayMs = 2_000L
+                        presentRetryAttempts = 0
                         hostWidth = pixelWidth
                         hostHeight = pixelHeight
                         VtLog.i("render", "present-путь восстановлен: кадр снова уходит в окно напрямую")
@@ -2839,7 +2870,7 @@ class RendererPreview(
                 // ресайза) нельзя закрывать прямым чтением буфера: нативный CPU-буфер в этот
                 // момент пуст, и это давало IllegalStateException на кадре. Возвращаемся на
                 // AWT-кадр, а present-путь переподключится сам по таймеру повтора.
-                if (presentMode && frame == null) {
+                if (presentMode && frame == null && framesCompleted > 0) {
                     dropPresentMode(host, "нет CPU-кадра в режиме окна", penalize = false)
                 }
                 // Кадр приходит прямым буфером: копии пикселей в int[] больше нет.
@@ -2884,6 +2915,23 @@ class RendererPreview(
                 // Калька рисуется видеокартой под слоями: AWT-оверлей больше не нужен.
                 val onionsForFrame = OnionImages()
                 val elapsed = (System.nanoTime() - started) / 1_000_000.0
+                // Окно привязывается сразу после первого кадра: до него в CPU-буфере нет
+                // картинки, и present-путь приходилось выключать в тот же момент (старт
+                // выглядел как «рендер жутко лагает» на медленном AWT-кадре).
+                if (!presentMode && !triangle && presentHwnd != 0L && presentSwapsEnabled && framesCompleted == 0) {
+                    val attached = runCatching { NativeSmoke.attachPresentSurface(host, presentHwnd) }.getOrDefault(false)
+                    if (attached) {
+                        presentMode = true
+                        presentRetryDelayMs = 2_000L
+                        presentRetryAttempts = 0
+                        hostWidth = pixelWidth
+                        hostHeight = pixelHeight
+                        VtLog.i("render", "прямой вывод подключён после первого кадра")
+                        SwingUtilities.invokeLater { if (!closed && !failed) { dirty = true; requestFrame() } }
+                    } else {
+                        dropPresentMode(host, "привязка окна после первого кадра")
+                    }
+                }
                 SwingUtilities.invokeLater {
                     if (!closed && !failed) {
                         busy = false
@@ -3093,7 +3141,17 @@ class RendererPreview(
         )
         // Кольцо считаем в пикселях вьюпорта (hostWidth), AWT-координаты — логические.
         val scale = if (targetW > 0) hostWidth.toFloat() / targetW else 1f
-        NativeSmoke.setCursorRing(handle, true, cursorX * scale, cursorY * scale, radius * scale, 1.5f)
+        val ringRadius = radius * scale
+        // Прицел рисуется с инверсией цвета, поэтому мусорный радиус (NaN или размер,
+        // посчитанный по чужим координатам) инвертировал бы весь холст. Не отправляем
+        // такое значение в натив: лучше кадр без прицела, чем «жёлтый» холст.
+        if (!ringRadius.isFinite() || !(cursorX * scale).isFinite() || !(cursorY * scale).isFinite() ||
+            ringRadius > 8192f || ringRadius <= 0f
+        ) {
+            NativeSmoke.setCursorRing(handle, false, 0f, 0f, 0f, 0f)
+            return
+        }
+        NativeSmoke.setCursorRing(handle, true, cursorX * scale, cursorY * scale, ringRadius, 1.5f)
     }
 
     private fun paintPreview(g: Graphics) {
