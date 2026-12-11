@@ -731,7 +731,16 @@ fun main(args: Array<String>) {
         }
 
         var pieOpen by remember { mutableStateOf(false) }
-        var pieRevision by remember { mutableIntStateOf(0) }
+        // Вращение холста от колеса применяется не чаще ~30 раз в секунду. Раньше каждый
+        // пиксель движения курсора запускал полный пересчёт кадра на большом PSD, и окно
+        // выглядело зависшим.
+        val pieRotationMilli = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+        val pieRotateTimer = remember(preview) {
+            javax.swing.Timer(33) { _ ->
+                val milli = pieRotationMilli.getAndSet(0)
+                if (milli != 0) preview?.rotateCameraBy(milli / 1000f)
+            }.apply { isRepeats = true }
+        }
         val pieMenu = remember {
             PieMenuController(
                 onPick = { action ->
@@ -740,16 +749,17 @@ fun main(args: Array<String>) {
                         PieAction.MARKER -> selectTool(StudioTool.MARKER)
                         PieAction.ERASER -> selectTool(StudioTool.ERASER)
                         PieAction.EYEDROPPER -> selectTool(StudioTool.EYEDROPPER)
-                        PieAction.UNDO -> preview?.moveStrokeHistory(false)
-                        PieAction.REDO -> preview?.moveStrokeHistory(true)
+                        PieAction.UNDO -> preview?.undoSmart(false)
+                        PieAction.REDO -> preview?.undoSmart(true)
                         PieAction.ROTATE_LEFT -> preview?.rotateCameraBy(-15f)
                         PieAction.ROTATE_RIGHT -> preview?.rotateCameraBy(15f)
                         PieAction.RESET -> preview?.resetCamera()
                     }
                 },
-                // Свободное вращение: холст поворачивается на угол, который курсор обвёл вокруг центра.
-                onRotate = { delta -> preview?.rotateCameraBy(delta) },
-            ).also { ctrl -> ctrl.onChanged = { pieRevision++ } }
+                // Свободное вращение: холст поворачивается на угол, который курсор обвёл
+                // вокруг центра. Угол копится и применяется таймером, а не на каждое событие.
+                onRotate = { delta -> pieRotationMilli.addAndGet((delta * 1000f).toInt()) },
+            )
         }
 
         fun stepFrame(delta: Int) {
@@ -1157,6 +1167,20 @@ fun main(args: Array<String>) {
         ) {
             val awtWindow = window
             windowHolder.set(awtWindow)
+            // Колесо живёт в постоянном лёгком AWT-окне: создавать прозрачное окно прямо
+            // в обработчике правой кнопки — это и был «зависший» редактор.
+            var pieOverlay by remember { mutableStateOf<PieMenuOverlay?>(null) }
+            DisposableEffect(awtWindow, pieMenu) {
+                val overlay = PieMenuOverlay(pieMenu, awtWindow)
+                pieMenu.onChanged = { overlay.refresh() }
+                pieOverlay = overlay
+                onDispose {
+                    if (pieMenu.onChanged != null) pieMenu.onChanged = null
+                    overlay.dispose()
+                    pieOverlay = null
+                    pieRotateTimer.stop()
+                }
+            }
             // Минимальный размер окна: интерфейс ломается (обрезанный текст, слипшиеся кнопки),
             // если тянуть окно до нуля.
             DisposableEffect(awtWindow) {
@@ -1176,6 +1200,8 @@ fun main(args: Array<String>) {
                         showAbout = false
                         textEditing = false
                         pieMenu.hide()
+                        pieOverlay?.hide()
+                        pieRotateTimer.stop()
                         pieOpen = false
                     }
                 }
@@ -1261,21 +1287,37 @@ fun main(args: Array<String>) {
                 preview?.pieMenuHost = object : RendererPreview.PieMenuHost {
                     override fun pieShow(screenX: Int, screenY: Int) {
                         pie.showAt(screenX, screenY)
+                        pieOverlay?.show(screenX, screenY)
+                        if (!pieRotateTimer.isRunning) pieRotateTimer.start()
                         pieOpen = true
                     }
                     override fun pieMove(screenX: Int, screenY: Int) {
+                        // Перерисовку окна делает onChanged контроллера (Swing сам склеивает
+                        // несколько repaint в один), камера — таймер вращения.
                         pie.pointerMoved(screenX, screenY)
                     }
                     override fun pieCommit(screenX: Int, screenY: Int) {
                         pie.commit(screenX, screenY)
+                        pieOverlay?.hide()
+                        val milli = pieRotationMilli.getAndSet(0)
+                        if (milli != 0) preview?.rotateCameraBy(milli / 1000f)
+                        pieRotateTimer.stop()
                         pieOpen = false
                     }
                     override fun pieCancel() {
                         pie.hide()
+                        pieOverlay?.hide()
+                        pieRotateTimer.stop()
                         pieOpen = false
                     }
                 }
-                onDispose { preview?.pieMenuHost = null; pie.hide(); pieOpen = false }
+                onDispose {
+                    preview?.pieMenuHost = null
+                    pie.hide()
+                    pieOverlay?.hide()
+                    pieRotateTimer.stop()
+                    pieOpen = false
+                }
                 preview?.onTimelineChanged = { snap -> timelineSnap = snap }
                 preview?.onLayersChanged = {
                     layerPanel = it
@@ -2047,38 +2089,6 @@ fun main(args: Array<String>) {
                             resizable = false,
                         ) {
                             AboutPanel(onDismiss = { showAbout = false })
-                        }
-                    }
-                    if (pieOpen) {
-                        // Колесо — отдельное прозрачное окно поверх D3D-холста (холст heavyweight
-                        // и иначе перекрывает Compose-оверлеи). Окно не забирает фокус и «сквозное»
-                        // для мыши: события остаются на холсте, поэтому жест вращения работает.
-                        val density = androidx.compose.ui.platform.LocalDensity.current.density
-                        val half = pieMenu.halfWindow
-                        val halfDp = (half / density).dp
-                        DialogWindow(
-                            onCloseRequest = { pieMenu.hide(); pieOpen = false },
-                            state = rememberDialogState(
-                                size = androidx.compose.ui.unit.DpSize(halfDp * 2, halfDp * 2),
-                                position = androidx.compose.ui.window.WindowPosition(
-                                    ((pieMenu.centerX - half) / density).dp,
-                                    ((pieMenu.centerY - half) / density).dp,
-                                ),
-                            ),
-                            undecorated = true,
-                            transparent = true,
-                            resizable = false,
-                            focusable = false,
-                            alwaysOnTop = true,
-                        ) {
-                            val pieWindow = window
-                            LaunchedEffect(pieMenu.centerX, pieMenu.centerY) {
-                                // Точные пиксели: dp пересчитываются плотностью, а курсор живёт в пикселях.
-                                pieWindow.setSize(half * 2, half * 2)
-                                pieWindow.setLocation(pieMenu.centerX - half, pieMenu.centerY - half)
-                                configurePieWindow(pieWindow)
-                            }
-                            PieMenuWindowContent(pieMenu, pieRevision)
                         }
                     }
                     if (showSettings) {

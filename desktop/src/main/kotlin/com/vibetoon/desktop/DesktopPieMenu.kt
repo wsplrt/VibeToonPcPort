@@ -1,31 +1,23 @@
 package com.vibetoon.desktop
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import java.awt.BasicStroke
+import java.awt.Color
+import java.awt.Font
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
 import java.awt.Window
+import java.awt.geom.Arc2D
+import java.awt.geom.Ellipse2D
+import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
+import javax.swing.JComponent
+import javax.swing.JWindow
+import javax.swing.SwingUtilities
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.hypot
+import kotlin.math.max
 
 /**
  * Действие сектора пирог-меню. Сектор рисуется **иконкой из реального набора ассетов**
@@ -184,148 +176,210 @@ internal class PieMenuController(
     }
 }
 
-/**
- * Окно колеса. Прозрачное, без рамки, «сквозное» для мыши: события остаются на холсте,
- * поэтому подсветка сектора и свободное вращение работают без захвата курсора.
- */
-@Composable
-internal fun PieMenuWindowContent(controller: PieMenuController, revision: Int) {
-    val density = LocalDensity.current
-    // Толщина и радиусы в пикселях: окно позиционируется в пикселях экрана.
-    val inner = controller.inner
-    val outer = controller.outer
-    val iconSize = with(density) {
-        (PieMenuController.OUTER_DP - PieMenuController.INNER_DP).dp.toPx() * 0.52f
-    }
-    val iconSizeDp = with(density) { iconSize.toDp() }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        // revision — ключ перерисовки: колесо обновляется на каждое движение курсора.
-        val repaintKey = revision
-        Canvas(Modifier.fillMaxSize()) {
-            if (repaintKey < 0) return@Canvas
-            // Небольшая «тень» под колесом, чтобы оно читалось на любом фоне.
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            drawCircle(Color(0x33000000), radius = outer + 10f, center = Offset(cx, cy))
+/**
+ * Окно колеса: **лёгкое AWT-окно (JWindow), созданное один раз**, содержимое рисуется
+ * Java2D по тем же координатам, что и попадания курсора.
+ *
+ * Почему так: раньше колесо открывалось новым Compose-`DialogWindow` (прозрачный,
+ * always-on-top, click-through через JAWT). Создание такого окна прямо в обработчике правой
+ * кнопки подвешивало всё приложение, а иконки позиционировались в пикселях внутри
+ * Compose-`Box` с центровкой — из-за этого они «съезжали» с кольца. Теперь окно живёт всё
+ * время, пока открыт редактор, а открытие колеса — это `setLocation` + `setVisible` для уже
+ * существующего окна.
+ */
+internal class PieMenuOverlay(
+    private val controller: PieMenuController,
+    owner: Window,
+) {
+    private val canvas = PieMenuCanvas(controller)
+    private val window: JWindow = JWindow(owner).apply {
+        isAlwaysOnTop = true
+        // Колесо — подсказка, а не диалог: фокус остаётся у холста.
+        focusableWindowState = false
+        // UTILITY — только чтобы окно не появлялось отдельной кнопкой на панели задач.
+        runCatching { type = Window.Type.UTILITY }
+        // Per-pixel прозрачность без собственных native-вызовов: Java делает окно
+        // layered сама, поэтому уголки кольца не закрашиваются чёрным.
+        background = Color(0, 0, 0, 0)
+        contentPane = canvas
+        (rootPane as? JComponent)?.isOpaque = false
+    }
+
+    init {
+        canvas.isOpaque = false
+        // Peer создаём заранее: первое открытие колеса не должно создавать AWT-окно
+        // в обработчике правой кнопки — именно это и подвешивало редактор.
+        runCatching {
+            val side = controller.halfWindow * 2
+            canvas.preferredSize = java.awt.Dimension(side, side)
+            window.setSize(side, side)
+            window.pack()
+        }
+        // «Сквозное» окно настраиваем один раз при старте, а не в обработчике правой кнопки:
+        // JAWT-вызов в момент открытия колеса — это тоже лишний шанс подвесить EDT.
+        SwingUtilities.invokeLater {
+            runCatching {
+                val hwnd = NativeSmoke.hwndOfComponent(window)
+                if (hwnd != 0L) NativeSmoke.setWindowClickThrough(hwnd, true)
+            }.onFailure { VtLog.w("ui", "колесо: окно не стало сквозным (${it.message})") }
+        }
+    }
+
+    fun show(centerX: Int, centerY: Int) {
+        val half = controller.halfWindow
+        val side = half * 2
+        window.setSize(side, side)
+        window.setLocation(centerX - half, centerY - half)
+        if (!window.isVisible) window.isVisible = true
+        canvas.repaint()
+    }
+
+    fun refresh() {
+        if (window.isVisible) canvas.repaint()
+    }
+
+    fun hide() {
+        if (window.isVisible) window.isVisible = false
+    }
+
+    fun dispose() {
+        runCatching { window.dispose() }
+    }
+}
+
+/** Рисование колеса в Java2D: центр — середина окна, всё в одних и тех же пикселях. */
+private class PieMenuCanvas(private val controller: PieMenuController) : JComponent() {
+    override fun paintComponent(g0: Graphics) {
+        if (!controller.isOpen) return
+        val g = g0.create() as Graphics2D
+        try {
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
+            val cx = width / 2.0
+            val cy = height / 2.0
+            val outer = controller.outer.toDouble()
+            val inner = controller.inner.toDouble()
+            val scale = controller.scale.toDouble()
             val sectors = PieAction.WHEEL
-            val step = 360f / sectors.size
+            val step = 360.0 / sectors.size
+            val side = outer * 2.0
+            val x0 = cx - outer
+            val y0 = cy - outer
+
+            // Тень под колесом, чтобы оно читалось на светлом холсте.
+            g.color = Color(0, 0, 0, 0x33)
+            val shadow = outer + 10.0
+            g.fill(Ellipse2D.Double(cx - shadow, cy - shadow, shadow * 2, shadow * 2))
+
+            // Секторы. В Java2D углы отсчитываются против часовой стрелки от 3 часов,
+            // а в контроллере — по часовой (экранные координаты), поэтому знак обратный.
+            val fillStroke = BasicStroke((1.2 * scale).toFloat())
             for ((index, action) in sectors.withIndex()) {
-                val center = -90f + index * step // 0° — верх, дальше по часовой
+                val center = -90.0 + index * step
+                val startScreen = center - step / 2.0
                 val active = controller.hovered == action
-                val start = center - step / 2f
-                drawArc(
-                    color = if (active) Color(0xE62E6089) else Color(0xE61B1F26),
-                    startAngle = start,
-                    sweepAngle = step - 1.2f,
-                    useCenter = true,
-                    topLeft = Offset(cx - outer, cy - outer),
-                    size = Size(outer * 2f, outer * 2f),
-                )
-                drawArc(
-                    color = if (active) Color(0x8899D8FF) else Color(0x5568707A),
-                    startAngle = start,
-                    sweepAngle = step - 1.2f,
-                    useCenter = false,
-                    topLeft = Offset(cx - outer, cy - outer),
-                    size = Size(outer * 2f, outer * 2f),
-                    style = Stroke(width = 1.2f * controller.scale),
-                )
+                val arc = Arc2D.Double(x0, y0, side, side, -startScreen, -(step - 1.2), Arc2D.PIE)
+                g.color = if (active) Color(0xE6, 0x2E, 0x60, 0x89) else Color(0xE6, 0x1B, 0x1F, 0x26)
+                g.fill(arc)
+                val outline = Arc2D.Double(x0, y0, side, side, -startScreen, -(step - 1.2), Arc2D.OPEN)
+                g.color = if (active) Color(0x88, 0x99, 0xD8, 0xFF) else Color(0x55, 0x68, 0x70, 0x7A)
+                g.stroke = fillStroke
+                g.draw(outline)
             }
+
             // Центральная кнопка «сброс вида».
             val centerActive = controller.hovered == PieAction.RESET
-            drawCircle(
-                color = if (centerActive) Color(0xF22E6089) else Color(0xF214171B),
-                radius = inner,
-                center = Offset(cx, cy),
-            )
-            drawCircle(
-                color = if (centerActive) Color(0x8899D8FF) else Color(0x5568707A),
-                radius = inner,
-                center = Offset(cx, cy),
-                style = Stroke(width = 1.2f * controller.scale),
-            )
-            if (controller.rotating) {
-                // Индикатор свободного вращения: дуга + угол.
-                val sweep = controller.gestureDegrees
-                drawArc(
-                    color = Color(0xCC3BA55D),
-                    startAngle = -90f,
-                    sweepAngle = sweep,
-                    useCenter = false,
-                    topLeft = Offset(cx - outer - 10f * controller.scale, cy - outer - 10f * controller.scale),
-                    size = Size((outer + 10f * controller.scale) * 2f, (outer + 10f * controller.scale) * 2f),
-                    style = Stroke(width = 2.5f * controller.scale, cap = StrokeCap.Round),
-                )
-            }
+            g.color = if (centerActive) Color(0xF2, 0x2E, 0x60, 0x89) else Color(0xF2, 0x14, 0x17, 0x1B)
+            g.fill(Ellipse2D.Double(cx - inner, cy - inner, inner * 2, inner * 2))
+            g.color = if (centerActive) Color(0x88, 0x99, 0xD8, 0xFF) else Color(0x55, 0x68, 0x70, 0x7A)
+            g.draw(Ellipse2D.Double(cx - inner, cy - inner, inner * 2, inner * 2))
+
             // Тонкое кольцо-подсказка «здесь начинается вращение».
-            drawCircle(
-                color = Color(0x33FFFFFF),
-                radius = outer + 12f * controller.scale,
-                center = Offset(cx, cy),
-                style = Stroke(width = 1f * controller.scale, cap = StrokeCap.Round),
-            )
-        }
+            g.color = Color(0x33, 0xFF, 0xFF, 0xFF)
+            g.stroke = BasicStroke(max(1.0, scale).toFloat())
+            val hint = outer + 12.0 * scale
+            g.draw(Ellipse2D.Double(cx - hint, cy - hint, hint * 2, hint * 2))
 
-        // Иконки секторов — реальные UI-ассеты (те же svg, что в панелях редактора).
-        val step = 360f / PieAction.WHEEL.size
-        val radius = (inner + outer) / 2f
-        val centerPx = controller.halfWindow.toFloat()
-        for ((index, action) in PieAction.WHEEL.withIndex()) {
-            val angle = Math.toRadians((-90f + index * step).toDouble())
-            val x = centerPx + (Math.cos(angle) * radius).toFloat()
-            val y = centerPx + (Math.sin(angle) * radius).toFloat()
-            PieIcon(
-                action = action,
-                painter = painterResource(action.icon),
-                active = controller.hovered == action,
-                sizeDp = iconSizeDp,
-                offset = IntOffset((x - iconSize / 2f).toInt(), (y - iconSize / 2f).toInt()),
-            )
-        }
-        PieIcon(
-            action = PieAction.RESET,
-            painter = painterResource(PieAction.RESET.icon),
-            active = controller.hovered == PieAction.RESET,
-            sizeDp = iconSizeDp,
-            offset = IntOffset((centerPx - iconSize / 2f).toInt(), (centerPx - iconSize / 2f).toInt()),
-        )
-        if (controller.rotating) {
-            Text(
-                text = "${controller.gestureDegrees.toInt()}°",
-                color = Color(0xFFEAF4FF),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.align(Alignment.TopCenter).offset(y = 4.dp),
-            )
+            if (controller.rotating) {
+                // Индикатор свободного вращения: дуга от верхней точки.
+                g.color = Color(0xCC, 0x3B, 0xA5, 0x5D)
+                g.stroke = BasicStroke((2.5 * scale).toFloat(), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
+                val r = outer + 10.0 * scale
+                g.draw(Arc2D.Double(cx - r, cy - r, r * 2, r * 2, 90.0, -controller.gestureDegrees.toDouble(), Arc2D.OPEN))
+            }
+
+            // Иконки секторов: те же ассеты, что в панелях редактора.
+            val iconSize = ((PieMenuController.OUTER_DP - PieMenuController.INNER_DP) * controller.scale * 0.52f)
+                .toInt().coerceAtLeast(12)
+            val radius = (inner + outer) / 2.0
+            for ((index, action) in sectors.withIndex()) {
+                val angle = Math.toRadians(-90.0 + index * step)
+                val x = cx + Math.cos(angle) * radius
+                val y = cy + Math.sin(angle) * radius
+                drawIcon(g, action, x, y, iconSize)
+            }
+            drawIcon(g, PieAction.RESET, cx, cy, iconSize)
+
+            if (controller.rotating) {
+                val text = "${controller.gestureDegrees.toInt()}\u00B0"
+                g.font = Font(Font.SANS_SERIF, Font.PLAIN, (12 * controller.scale).toInt().coerceAtLeast(10))
+                g.color = Color(0xEA, 0xF4, 0xFF)
+                val metrics = g.fontMetrics
+                g.drawString(text, (cx - metrics.stringWidth(text) / 2.0).toFloat(), (cy - outer + metrics.ascent).toFloat())
+            }
+        } finally {
+            g.dispose()
         }
     }
-}
 
-@Composable
-private fun PieIcon(
-    action: PieAction,
-    painter: Painter,
-    active: Boolean,
-    sizeDp: androidx.compose.ui.unit.Dp,
-    offset: IntOffset,
-) {
-    androidx.compose.foundation.Image(
-        painter = painter,
-        contentDescription = action.name,
-        colorFilter = ColorFilter.tint(if (active) Color(0xFFFFFFFF) else Color(0xFFCBD3DC)),
-        modifier = Modifier.offset { offset }.size(sizeDp),
-    )
-}
-
-/** Делает окно колеса «сквозным» для мыши и не забирает фокус. */
-internal fun configurePieWindow(window: Window) {
-    runCatching {
-        // Окно уже создано с focusable = false (DialogWindow); здесь только «поверх всех».
-        window.isAlwaysOnTop = true
+    private fun drawIcon(g: Graphics2D, action: PieAction, x: Double, y: Double, sizePx: Int) {
+        val icon = PieIcons.icon(action.icon, sizePx, controller.hovered == action) ?: return
+        g.drawImage(icon, (x - sizePx / 2.0).toInt(), (y - sizePx / 2.0).toInt(), null)
     }
-    runCatching {
-        val hwnd = NativeSmoke.hwndOfComponent(window)
-        if (hwnd != 0L) NativeSmoke.setWindowClickThrough(hwnd, true)
-    }.onFailure { VtLog.w("ui", "колесо: окно не стало сквозным (${it.message})") }
+
+}
+
+/**
+ * SVG-иконки колеса, растрированные через Skia и перекрашенные в цвет панели.
+ * Кэш на процесс: раскодирование svg в обработчике правой кнопки — это те же «тормоза»,
+ * что и создание окна, поэтому иконки готовятся один раз.
+ */
+private object PieIcons {
+    private val rasterized = HashMap<String, BufferedImage?>()
+    private val tinted = HashMap<Int, BufferedImage?>()
+
+    fun icon(path: String, sizePx: Int, active: Boolean): BufferedImage? {
+        val rgb = if (active) 0xFFFFFF else 0xCBD3DC
+        val key = path.hashCode() * 31 + sizePx
+        return tinted.getOrPut(key * 31 + rgb) {
+            val mono = rasterized.getOrPut("$path@$sizePx") { runCatching { rasterize(path, sizePx) }.getOrNull() }
+            mono?.let { paint(it, rgb) }
+        }
+    }
+
+    private fun paint(source: BufferedImage, rgb: Int): BufferedImage {
+        val out = BufferedImage(source.width, source.height, BufferedImage.TYPE_INT_ARGB)
+        for (y in 0 until source.height) {
+            for (x in 0 until source.width) {
+                val alpha = (source.getRGB(x, y) ushr 24) and 0xFF
+                out.setRGB(x, y, (alpha shl 24) or rgb)
+            }
+        }
+        return out
+    }
+
+    private fun rasterize(path: String, sizePx: Int): BufferedImage? {
+        val stream = PieIcons::class.java.getResourceAsStream("/$path") ?: return null
+        val bytes = stream.use { it.readBytes() }
+        val dom = org.jetbrains.skia.svg.SVGDOM(org.jetbrains.skia.Data.makeFromBytes(bytes))
+        dom.setContainerSize(org.jetbrains.skia.Rect.makeWH(sizePx.toFloat(), sizePx.toFloat()))
+        val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(sizePx, sizePx)
+        surface.canvas.clear(0x00000000)
+        dom.render(surface.canvas)
+        val data = surface.makeImageSnapshot().encodeToData() ?: return null
+        val image = ImageIO.read(java.io.ByteArrayInputStream(data.bytes)) ?: return null
+        surface.close()
+        return image
+    }
 }
