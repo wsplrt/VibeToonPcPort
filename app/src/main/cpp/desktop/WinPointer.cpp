@@ -16,7 +16,9 @@
 namespace {
 struct Adapter {
     HWND hwnd; JavaVM* vm; jobject receiver; jmethodID eventMethod; jmethodID statusMethod;
-    HHOOK hook = nullptr, destroyHook = nullptr; uintptr_t cookie = 0; bool installed = false, destroyBeforeInstallForSmoke = false;
+    jmethodID sessionMethod;   // onNativeWindowSession(kind, width, height): перетаскивание/ресайз окна
+    HHOOK hook = nullptr, destroyHook = nullptr, msgHook = nullptr;
+    uintptr_t cookie = 0; bool installed = false, destroyBeforeInstallForSmoke = false;
     UINT32 active = 0; bool hasActive = false; int kind = 0, eraser = 0;
     float x = 0, y = 0, pressure = 1, tiltX = 0, tiltY = 0;
 };
@@ -47,6 +49,35 @@ void emit(Adapter* a, int phase) {
         a->x, a->y, a->pressure, a->tiltX, a->tiltY);
     if (e.env->ExceptionCheck()) e.env->ExceptionClear();
 }
+// WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE/WM_SIZE: пока Windows крутит модальный цикл перемещения
+// окна, кадр нужно пере-презентовать, а тяжёлый ResizeBuffers — отложить. Отдаём это в Java.
+void emitSession(Adapter* a, int kind, int width, int height) {
+    if (!a->receiver || !a->sessionMethod) return;
+    Env e(a->vm); if (!e.env) return;
+    e.env->CallVoidMethod(a->receiver, a->sessionMethod, static_cast<jint>(kind),
+                          static_cast<jint>(width), static_cast<jint>(height));
+    if (e.env->ExceptionCheck()) e.env->ExceptionClear();
+}
+// Постоянный WH_GETMESSAGE перехватчик потока окна: WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE приходят
+// только верхнеуровневому окну (рамке), а вложенный холст их не видит. Здесь ловим их и сообщаем
+// в Java, чтобы на время модального цикла перетаскивания/ресайза кадр только пере-презентовался.
+LRESULT CALLBACK messageHook(int code, WPARAM wp, LPARAM lp) {
+    if (code >= 0) {
+        auto* m = reinterpret_cast<MSG*>(lp);
+        if (m && m->hwnd && (m->message == WM_ENTERSIZEMOVE || m->message == WM_EXITSIZEMOVE)) {
+            std::shared_ptr<Adapter> a;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                for (auto& entry : adapters) {
+                    if (!entry.second->installed || !entry.second->sessionMethod) continue;
+                    if (entry.first == m->hwnd || GetAncestor(entry.first, GA_ROOT) == m->hwnd) { a = entry.second; break; }
+                }
+            }
+            if (a) emitSession(a.get(), m->message == WM_ENTERSIZEMOVE ? 1 : 2, 0, 0);
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
 void destroy(const std::shared_ptr<Adapter>& a) {
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -57,6 +88,7 @@ void destroy(const std::shared_ptr<Adapter>& a) {
     if (GetPropW(a->hwnd, kOwnerProperty) == reinterpret_cast<HANDLE>(a->cookie)) RemovePropW(a->hwnd, kOwnerProperty);
     if (a->hook) { UnhookWindowsHookEx(a->hook); a->hook = nullptr; }
     if (a->destroyHook) { UnhookWindowsHookEx(a->destroyHook); a->destroyHook = nullptr; }
+    if (a->msgHook) { UnhookWindowsHookEx(a->msgHook); a->msgHook = nullptr; }
     Env e(a->vm); if (e.env && a->receiver) e.env->DeleteGlobalRef(a->receiver);
     a->receiver = nullptr;
 }
@@ -79,6 +111,15 @@ LRESULT CALLBACK subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id
         if (a->hasActive) { emit(a.get(), 3); a->hasActive = false; }
         RemoveWindowSubclass(hwnd, subclass, id);
         LRESULT result = DefSubclassProc(hwnd, msg, wp, lp); destroy(a); return result;
+    }
+    if (msg == WM_ENTERSIZEMOVE || msg == WM_EXITSIZEMOVE || msg == WM_SIZE) {
+        // 1 — начался жест перемещения/ресайза (WM_ENTERSIZEMOVE),
+        // 2 — жест закончился (WM_EXITSIZEMOVE), 3 — очередной WM_SIZE с новым клиентским размером.
+        const int kind = msg == WM_ENTERSIZEMOVE ? 1 : msg == WM_EXITSIZEMOVE ? 2 : 3;
+        const int cw = msg == WM_SIZE ? static_cast<int>(LOWORD(lp)) : 0;
+        const int ch = msg == WM_SIZE ? static_cast<int>(HIWORD(lp)) : 0;
+        emitSession(a.get(), kind, cw, ch);
+        return DefSubclassProc(hwnd, msg, wp, lp);
     }
     if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && vt::pointer::promotedMouse(static_cast<uintptr_t>(GetMessageExtraInfo()))) return 0;
     if (msg == WM_POINTERDOWN || msg == WM_POINTERUPDATE || msg == WM_POINTERUP || msg == WM_POINTERCAPTURECHANGED) {
@@ -154,6 +195,10 @@ LRESULT CALLBACK installHook(int code, WPARAM wp, LPARAM lp) {
             const bool ok = IsWindow(a->hwnd) && GetPropW(a->hwnd, kOwnerProperty) == reinterpret_cast<HANDLE>(a->cookie) &&
                 SetWindowSubclass(a->hwnd, subclass, 1, reinterpret_cast<DWORD_PTR>(a.get())) != FALSE;
             a->installed = ok;
+            if (ok) {
+                // Тот же поток окна: перехватчик видит WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE рамки.
+                a->msgHook = SetWindowsHookExW(WH_GETMESSAGE, messageHook, nullptr, GetCurrentThreadId());
+            }
             HHOOK h = a->hook; a->hook = nullptr; if (h) UnhookWindowsHookEx(h);
             h = a->destroyHook; a->destroyHook = nullptr; if (h) UnhookWindowsHookEx(h);
             if (!ok) std::fprintf(stderr, "Pointer adapter: subclass installation failed\n");
@@ -184,9 +229,13 @@ jlong scheduleAdapter(JNIEnv* env, HWND hwnd, jobject receiver, bool destroyForS
     jclass cls = env->GetObjectClass(receiver);
     jmethodID event = env->GetMethodID(cls, "onNativePointer", "(IIIIFFFFF)V");
     jmethodID result = env->GetMethodID(cls, "onNativePointerStatus", "(Z)V");
+    // Необязательный колбэк: если Java-сторона его не объявила, жест просто не сообщается.
+    jmethodID session = env->GetMethodID(cls, "onNativeWindowSession", "(III)V");
+    if (!session) env->ExceptionClear();
     env->DeleteLocalRef(cls);
     if (!event || !result) return 0;
     auto a = std::make_shared<Adapter>(); a->hwnd = hwnd; a->eventMethod = event; a->statusMethod = result; a->destroyBeforeInstallForSmoke = destroyForSmoke;
+    a->sessionMethod = session;
     env->GetJavaVM(&a->vm); a->receiver = env->NewGlobalRef(receiver); a->cookie = nextCookie.fetch_add(1);
     if (!a->receiver) return 0;
     const uintptr_t cookie = a->cookie;

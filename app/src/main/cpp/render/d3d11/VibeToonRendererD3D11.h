@@ -163,6 +163,14 @@ public:
     bool readbackEnabled() const { return readbackEnabled_; }
     // Копия кадра в back buffer + кольцо + Present. Без чтения пикселей в CPU.
     bool presentFrame(std::string& error);
+    /**
+     * Быстрая презентация последнего отправленного кадра без копирования и без ResizeBuffers:
+     * DXGI сам растягивает back buffer на клиентскую область окна. По этой причине перетаскивание
+     * и ресайз окна идут без единой аллокации на пиксель и без чтения пикселей в CPU — нужна
+     * только повторная презентация, чтобы картинка не «замерзала», пока Windows крутит свой
+     * модальный цикл WM_ENTERSIZEMOVE.
+     */
+    bool presentStretchedFrame(std::string& error);
     // Копия уже нарисованного кадра в CPU (пипетка, экспорт, снимок Undo): без перерисовки.
     bool readbackFrame(std::string& error) { return readback(pixels_, error); }
 

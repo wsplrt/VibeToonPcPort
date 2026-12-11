@@ -2324,6 +2324,31 @@ bool RendererD3D11::drawCursorRing(ID3D11RenderTargetView* target, std::string& 
 
 bool RendererD3D11::presentFrame(std::string& error) { return presentFrameInternal(error, 0); }
 
+bool RendererD3D11::presentStretchedFrame(std::string& error) {
+    if (!swapChain_) return true;   // поверхности нет — презентовать нечего, это не ошибка
+    // Пока окно тянут, размер клиентской области может быть нулевым (окно свернулось внутри
+    // системного цикла перетаскивания): Present в этот момент ничего не даёт и только копит ошибки.
+    if (swapHwnd_ != nullptr) {
+        RECT client{};
+        if (::GetClientRect(static_cast<HWND>(swapHwnd_), &client)) {
+            if (client.right <= client.left || client.bottom <= client.top) return true;
+        }
+    }
+    // 0 в первом аргументе — не ждать vblank: во время drag важно отдать кадр как можно раньше.
+    const HRESULT hr = swapChain_->Present(0, 0);
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        error = "Present(stretch): устройство потеряно";
+        return false;
+    }
+    if (hr == DXGI_STATUS_OCCLUDED) return true;   // окно скрыто — кадр не потерян
+    if (FAILED(hr)) {
+        error = "Present(stretch): " + hresultText(hr);
+        return false;
+    }
+    ++stats_.presents;
+    return true;
+}
+
 bool RendererD3D11::presentFrameInternal(std::string& error, int depth) {
     if (!device_ || !context_) {
         error = "Present: устройство D3D11 недоступно";

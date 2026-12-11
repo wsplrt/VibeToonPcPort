@@ -48,6 +48,11 @@ public:
      * пересчитывая сцену: движение пера по холсту не должно стоить полного кадра.
      */
     bool presentCursorRing(std::string& error);
+    /**
+     * Перетаскивание/ресайз окна: отдать уже нарисованный кадр заново, растянув его на
+     * клиентскую область. Ни ResizeBuffers, ни пересчёта сцены, ни копий — только Present.
+     */
+    bool presentInteractiveFrame(std::string& error);
     bool renderTriangle(std::vector<unsigned char>& pixels, float angle, std::string& error);
     bool showLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error);
     bool uploadLayer(int layerId, int width, int height, const unsigned char* rgba, size_t stride, std::string& error);

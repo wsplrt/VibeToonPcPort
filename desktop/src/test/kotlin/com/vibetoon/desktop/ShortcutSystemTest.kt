@@ -1,0 +1,149 @@
+package com.vibetoon.desktop
+
+import java.awt.event.KeyEvent
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Единая система горячих клавиш: маршрутизация по контекстам, приоритет конкретного
+ * контекста над глобальным, блокировка в текстовых полях и попапах, переназначение,
+ * сброс и JSON-профиль.
+ */
+internal class ShortcutSystemTest {
+    private fun chord(code: Int, ctrl: Boolean = false, shift: Boolean = false, alt: Boolean = false) =
+        KeyChord(code, ctrl = ctrl, shift = shift, alt = alt)
+
+    @Test
+    fun defaultsAreResolved() {
+        val registry = ShortcutRegistry(profilePath = null)
+        assertEquals(ActionId.UNDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true)))
+        assertEquals(ActionId.REDO, registry.resolve(chord(KeyEvent.VK_Y, ctrl = true)))
+        assertEquals(ActionId.REDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true, shift = true)))
+        assertEquals(ActionId.TOOL_BRUSH, registry.resolve(chord(KeyEvent.VK_B)))
+        assertEquals(ActionId.PLAY_TOGGLE, registry.resolve(chord(KeyEvent.VK_SPACE)))
+        assertEquals(ActionId.HELP, registry.resolve(chord(KeyEvent.VK_F1)))
+    }
+
+    @Test
+    fun ctrlZeroResetsViewAndPlainZeroIsNotResetView() {
+        val registry = ShortcutRegistry(profilePath = null)
+        assertEquals(ActionId.RESET_VIEW, registry.resolve(chord(KeyEvent.VK_0, ctrl = true)))
+        // «0» без Ctrl — не действие реестра (100 % зум живёт на холсте), конфликта нет.
+        assertNull(registry.resolve(chord(KeyEvent.VK_0)))
+    }
+
+    @Test
+    fun textFieldBlocksLetterShortcutsButKeepsCtrlOnes() {
+        val registry = ShortcutRegistry(profilePath = null)
+        // «B» в текстовом поле — это буква, а не кисть.
+        assertNull(registry.resolve(chord(KeyEvent.VK_B), inTextField = true))
+        // Ctrl+Z обязан работать и при вводе текста.
+        assertEquals(ActionId.UNDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true), inTextField = true))
+    }
+
+    @Test
+    fun popupKeepsOnlyGlobalActions() {
+        val registry = ShortcutRegistry(profilePath = null)
+        assertEquals(ActionId.UNDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true), popupOpen = true))
+        assertNull(registry.resolve(chord(KeyEvent.VK_B), popupOpen = true))
+    }
+
+    @Test
+    fun remapMovesChordFromPreviousOwner() {
+        val registry = ShortcutRegistry(profilePath = null)
+        // Кисть уезжает на «Q», а «B» теперь — маркер: у каждого действия одна комбинация.
+        registry.assign(ActionId.TOOL_BRUSH, listOf(chord(KeyEvent.VK_Q)))
+        assertEquals(ActionId.TOOL_BRUSH, registry.resolve(chord(KeyEvent.VK_Q)))
+        assertNull(registry.resolve(chord(KeyEvent.VK_B)))
+        registry.assign(ActionId.TOOL_MARKER, listOf(chord(KeyEvent.VK_B)))
+        assertTrue(registry.isCustomized(ActionId.TOOL_MARKER))
+    }
+
+    @Test
+    fun assigningSameChordTwiceLeavesSingleOwner() {
+        val registry = ShortcutRegistry(profilePath = null)
+        registry.assign(ActionId.TOOL_ERASER, listOf(chord(KeyEvent.VK_B)))
+        // «B» больше не принадлежит кисти — конфликта нет.
+        assertTrue(registry.conflicts().none { it.first == ActionId.TOOL_BRUSH || it.second == ActionId.TOOL_BRUSH })
+        assertEquals(ActionId.TOOL_ERASER, registry.resolve(chord(KeyEvent.VK_B)))
+    }
+
+    @Test
+    fun resetRestoresDefault() {
+        val registry = ShortcutRegistry(profilePath = null)
+        registry.assign(ActionId.UNDO, listOf(chord(KeyEvent.VK_U, ctrl = true)))
+        assertEquals(ActionId.UNDO, registry.resolve(chord(KeyEvent.VK_U, ctrl = true)))
+        registry.reset(ActionId.UNDO)
+        assertEquals(ActionId.UNDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true)))
+        assertNull(registry.resolve(chord(KeyEvent.VK_U, ctrl = true)))
+    }
+
+    @Test
+    fun multipleChordsPerAction() {
+        val registry = ShortcutRegistry(profilePath = null)
+        registry.add(ActionId.TOOL_BRUSH, chord(KeyEvent.VK_P))
+        assertEquals(ActionId.TOOL_BRUSH, registry.resolve(chord(KeyEvent.VK_P)))
+        assertEquals(ActionId.TOOL_BRUSH, registry.resolve(chord(KeyEvent.VK_B)))
+    }
+
+    @Test
+    fun jsonProfileRoundTrip() {
+        val dir = Files.createTempDirectory("vt-shortcuts")
+        val file = dir.resolve("shortcuts.json")
+        val registry = ShortcutRegistry(profilePath = file)
+        registry.assign(ActionId.TOOL_ERASER, listOf(chord(KeyEvent.VK_E, shift = true)))
+        registry.assign(ActionId.RESET_VIEW, listOf(chord(KeyEvent.VK_HOME)))
+        assertTrue(registry.save())
+        val json = Files.readString(file)
+        assertTrue(json.contains("\"TOOL_ERASER\""))
+
+        val restored = ShortcutRegistry(profilePath = file)
+        assertEquals(2, restored.load())
+        assertEquals(ActionId.TOOL_ERASER, restored.resolve(chord(KeyEvent.VK_E, shift = true)))
+        assertEquals(ActionId.RESET_VIEW, restored.resolve(chord(KeyEvent.VK_HOME)))
+        // Незатронутые действия остались по умолчанию.
+        assertEquals(ActionId.UNDO, restored.resolve(chord(KeyEvent.VK_Z, ctrl = true)))
+        dir.toFile().deleteRecursively()
+    }
+
+    @Test
+    fun brokenProfileIsIgnored() {
+        val registry = ShortcutRegistry(profilePath = null)
+        val applied = registry.loadJson("{ \"bindings\": { \"NOT_AN_ACTION\": [\"ctrl+90\"], \"UNDO\": [\"мусор\"] } }")
+        assertEquals(1, applied)   // UNDO распознан, но с пустым списком — мусорная комбинация отброшена
+        assertNull(registry.resolve(chord(KeyEvent.VK_Z, ctrl = true)))
+    }
+
+    @Test
+    fun chordTokensAreStable() {
+        assertEquals("ctrl+shift+90", KeyChord(KeyEvent.VK_Z, ctrl = true, shift = true).token())
+        val parsed = KeyChord.parse("ctrl+shift+90")
+        assertNotNull(parsed)
+        assertEquals(KeyEvent.VK_Z, parsed.keyCode)
+        assertTrue(parsed.ctrl && parsed.shift && !parsed.alt)
+        assertNull(KeyChord.parse("ctrl+"))
+        assertNull(KeyChord.parse("ctrl+shift"))
+    }
+
+    @Test
+    fun chordDisplayIsHumanReadable() {
+        val text = KeyChord(KeyEvent.VK_Z, ctrl = true, shift = true).display()
+        assertTrue(text.startsWith("Ctrl+"))
+        assertTrue(text.endsWith("Z"))
+    }
+
+    @Test
+    fun everyActionHasAContextAndUniqueDefaultChord() {
+        for (action in ActionId.entries) {
+            assertTrue(action.title.isNotBlank())
+            val duplicates = action.default.groupBy { it }.filterValues { it.size > 1 }
+            assertTrue(duplicates.isEmpty(), "${action.name}: повтор комбинации в списке по умолчанию")
+        }
+        // По умолчанию две привязки одного контекста не должны совпадать.
+        assertTrue(ShortcutRegistry(profilePath = null).conflicts().isEmpty())
+    }
+}

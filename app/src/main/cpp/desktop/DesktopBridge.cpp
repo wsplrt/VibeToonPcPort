@@ -269,6 +269,20 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_redr
     }
 }
 
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_presentInteractiveFrame(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) return JNI_FALSE;
+    try {
+        std::string error;
+        if (!host->presentInteractiveFrame(error)) { fail(env, error); return JNI_FALSE; }
+        return JNI_TRUE;
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+        return JNI_FALSE;
+    }
+}
+
 extern "C" JNIEXPORT jobject JNICALL Java_com_vibetoon_desktop_NativeSmoke_renderHostDirect(JNIEnv* env, jobject,
                                                                                             jlong handle) {
     auto* host = from(handle);

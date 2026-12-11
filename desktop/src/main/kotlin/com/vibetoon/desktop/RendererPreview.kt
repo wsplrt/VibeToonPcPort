@@ -35,10 +35,10 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 // Ресайз окна дебаунсится: пока размер меняется чаще, чем раз в это окно, буферы не трогаем.
+// Сама политика (когда пере-презентовать, когда пересчитывать) — в ResizeSmoothing.
 /** Шаг поворота холста на один щелчок колеса (кнопка 3 / Shift). */
 private const val ROTATION_STEP_DEGREES = 4f
 
-private const val RESIZE_SETTLE_MILLIS = 120L
 private const val RESIZE_RETRY_MILLIS = 140
 
 /** Immutable brush colour state handed to the native paint pipeline for each stroke. */
@@ -252,7 +252,10 @@ class RendererPreview(
     internal fun noteWindowInteraction(millis: Int = 200) {
         val now = System.nanoTime()
         // Новый «жест» начинается после паузы: иначе один длинный драг копил бы паузу вечно.
-        if (now - lastInteractionNanos > 300_000_000L) interactionStartNanos = now
+        if (now - lastInteractionNanos > 300_000_000L) {
+            interactionStartNanos = now
+            interactivePresentBroken = false   // новый жест — пробуем быстрый путь снова
+        }
         lastInteractionNanos = now
         // Жёсткий потолок на всю серию событий: кадр обязан появиться максимум через 1.2 с,
         // даже если Windows сыплет resize/move без остановки.
@@ -314,10 +317,14 @@ class RendererPreview(
                 cancelMouseStroke()
                 noteWindowInteraction()
                 invalidateFrame()
+                // Пока тянут рамку, полный кадр не считается: уже показанный кадр просто
+                // пере-презентуется (DXGI растягивает его на новую клиентскую область).
+                presentCachedForInteraction()
             }
             override fun componentMoved(e: ComponentEvent) {
                 noteWindowInteraction()
                 invalidateFrame()
+                presentCachedForInteraction()
             }
             override fun componentShown(e: ComponentEvent) = invalidateFrame()
         }
@@ -522,6 +529,36 @@ class RendererPreview(
         check(SwingUtilities.isEventDispatchThread())
         if (pointerAdapter != 0L) { NativeSmoke.removePointerAdapter(pointerAdapter); pointerAdapter = 0L }
         pointerInstalled = false
+    }
+
+    /**
+     * Сессия перемещения/ресайза окна из Win32 (`WM_ENTERSIZEMOVE` = 1, `WM_EXITSIZEMOVE` = 2,
+     * `WM_SIZE` = 3). Пока Windows крутит модальный цикл, тяжёлый `ResizeBuffers` и полный кадр
+     * откладываются, а готовый кадр пере-презентуется — холст не «замерзает» под рамкой.
+     */
+    fun onNativeWindowSession(kind: Int, width: Int, height: Int) {
+        SwingUtilities.invokeLater {
+            if (closed || failed) return@invokeLater
+            when (kind) {
+                1 -> {
+                    noteWindowInteraction(400)
+                    VtLog.i("render", "окно: начался жест перемещения/ресайза")
+                }
+                2 -> {
+                    // Жест закончился: размер фиксируем сразу, полный кадр — следующим шагом.
+                    lastSizeChangeNanos = System.nanoTime() - (ResizeSmoothing.SETTLE_MILLIS + 1) * 1_000_000L
+                    interactionUntilNanos = 0L
+                    interactivePresentBroken = false
+                    dirty = true
+                    requestFrame()
+                    VtLog.i("render", "окно: жест закончился, кадр пересчитывается")
+                }
+                else -> {
+                    if (width > 0 && height > 0) noteWindowInteraction(180)
+                    presentCachedForInteraction()
+                }
+            }
+        }
     }
 
     // Invoked on the HWND thread; always marshal to EDT and bound the pending queue.
@@ -2220,6 +2257,35 @@ class RendererPreview(
         requestFrame()
     }
 
+    /** В работе ли сейчас дёшевая пере-презентация кадра (не даём копить задачи в очереди). */
+    private val interactivePresentPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Серия жестов, в которой быстрый путь уже отвалился: не повторяем ошибку каждый пиксель. */
+    @Volatile private var interactivePresentBroken = false
+
+    /**
+     * Пере-презентация готового кадра во время перетаскивания/ресайза: одна [Present] на
+     * рабочем потоке, ноль аллокаций, ноль копий. Именно она держит картинку «живой», пока
+     * Windows крутит модальный цикл перемещения окна.
+     */
+    internal fun presentCachedForInteraction() {
+        if (!presentMode || interactivePresentBroken || closed || failed) return
+        if (!interactivePresentPending.compareAndSet(false, true)) return
+        worker.execute {
+            try {
+                if (!closed && !failed && presentMode && host != 0L) {
+                    val ok = runCatching { NativeSmoke.presentInteractiveFrame(host) }.getOrDefault(false)
+                    if (!ok) {
+                        interactivePresentBroken = true
+                        VtLog.w("render", "быстрая презентация при ресайзе недоступна — обычный путь")
+                        SwingUtilities.invokeLater { if (!closed && !failed) invalidateFrame() }
+                    }
+                }
+            } finally {
+                interactivePresentPending.set(false)
+            }
+        }
+    }
+
     /** EDT: повторный запрос кадра после паузы в ресайзе (окно перестало менять размер). */
     private fun scheduleResizeRetry() {
         check(SwingUtilities.isEventDispatchThread())
@@ -2245,22 +2311,49 @@ class RendererPreview(
         val compW = canvas.width.takeIf { it > 0 } ?: width
         val compH = canvas.height.takeIf { it > 0 } ?: height
         if (closed || failed || busy || !dirty || compW <= 0 || compH <= 0) return
-        if (System.nanoTime() < interactionUntilNanos) {
-            // Окно двигают/тянут — ждём, кадр не отбрасываем.
-            scheduleResizeRetry()
-            return
-        }
-        dirty = false
-        busy = true
-        busySinceNanos = System.nanoTime()
         val nowNanos = System.nanoTime()
-        if (compW != lastCompWidth || compH != lastCompHeight) {
+        val sizeChanged = compW != lastCompWidth || compH != lastCompHeight
+        if (sizeChanged) {
             lastCompWidth = compW
             lastCompHeight = compH
             lastSizeChangeNanos = nowNanos
         }
+        // Политика перетаскивания/ресайза: во время жеста не пересчитываем сцену и не трогаем
+        // D3D-ресурсы, а пере-презентуем готовый кадр (растягивает DXGI). Полный кадр —
+        // когда размер устоялся, но не позже потолка ResizeSmoothing.MAX_DEFER_MILLIS.
+        when (ResizeSmoothing.decide(
+            nowNanos = nowNanos,
+            lastSizeChangeNanos = lastSizeChangeNanos,
+            gestureStartNanos = interactionStartNanos,
+            interactiveUntilNanos = interactionUntilNanos,
+            presentMode = presentMode,
+            hasFrame = frame != null,
+            sizeChanged = sizeChanged,
+        )) {
+            ResizeSmoothing.Action.PRESENT_CACHED -> {
+                // Ни busy, ни dirty не трогаем: кадр считается «уже показанным».
+                presentCachedForInteraction()
+                scheduleResizeRetry()
+                return
+            }
+            ResizeSmoothing.Action.DEFER -> {
+                // Жест идёт, размер ещё прыгает: кадр не отбрасываем, повторим позже.
+                scheduleResizeRetry()
+                return
+            }
+            ResizeSmoothing.Action.RENDER -> {
+                // Если полный кадр всё же сделан посреди жеста (сработал потолок ожидания),
+                // начинаем новый отрезок откладывания: иначе каждый следующий WM_SIZE снова
+                // тянул бы тяжёлый ресайз.
+                if (nowNanos < interactionUntilNanos) interactionStartNanos = nowNanos
+            }
+        }
+        dirty = false
+        busy = true
+        busySinceNanos = System.nanoTime()
         // Размер считаем «устоявшимся», только если он не менялся ~120 мс.
-        val sizeSettled = (nowNanos - lastSizeChangeNanos) / 1_000_000L >= RESIZE_SETTLE_MILLIS
+        val sizeSettled = ResizeSmoothing.millisBetween(lastSizeChangeNanos, nowNanos) >=
+            ResizeSmoothing.SETTLE_MILLIS
         val transform = (canvas.graphicsConfiguration ?: graphicsConfiguration)?.defaultTransform
         // Play Resolution: во время воспроизведения кадр считается в понижённом разрешении,
         // на паузе сразу возвращается полное качество (масштаб 1.0).
@@ -2272,7 +2365,10 @@ class RendererPreview(
         // (component -> frame -> layer) считаются по устаревшему размеру, и штрих уезжает
         // от курсора — именно это и наблюдалось после ресайза окна.
         val currentFrame = frame
-        if (currentFrame != null && (currentFrame.width != pixelWidth || currentFrame.height != pixelHeight)) {
+        if (currentFrame != null && (currentFrame.width != pixelWidth || currentFrame.height != pixelHeight) &&
+            sizeSettled) {
+            // Гасим устаревший кадр только когда размер устоялся: раньше это происходило на каждом
+            // пикселе ресайза, и холст мигал чёрным. Пока тянут — старый кадр честно растягивается.
             frame = null
             paintedOnionImages = OnionImages()
         }

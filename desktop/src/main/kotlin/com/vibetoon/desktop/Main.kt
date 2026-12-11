@@ -687,6 +687,15 @@ fun main(args: Array<String>) {
         var showStart by remember { mutableStateOf(!smoke && !triangle && initialPsdPath == null) }
         var newProjectOpen by remember { mutableStateOf(false) }
         var showShortcuts by remember { mutableStateOf(false) }
+        // Единый реестр горячих клавиш: действия, контексты, переназначение и JSON-профиль.
+        val shortcuts = remember {
+            ShortcutRegistry().also { reg ->
+                val applied = reg.load()
+                VtLog.i("keys", "профиль горячих клавиш: применено привязок $applied")
+            }
+        }
+        var hotkeyRevision by remember { mutableStateOf(0) }
+        var hotkeyCapture by remember { mutableStateOf<ActionId?>(null) }
         var showAbout by remember { mutableStateOf(false) }
         var textEditing by remember { mutableStateOf(false) }
         var projectName by remember { mutableStateOf("Без названия") }
@@ -721,8 +730,10 @@ fun main(args: Array<String>) {
             chosen.strokeTool?.let { preview?.setTool(it); tool = it }
         }
 
+        var pieOpen by remember { mutableStateOf(false) }
+        var pieRevision by remember { mutableIntStateOf(0) }
         val pieMenu = remember {
-            PieMenuWindow(
+            PieMenuController(
                 onPick = { action ->
                     when (action) {
                         PieAction.BRUSH -> selectTool(StudioTool.BRUSH)
@@ -736,8 +747,9 @@ fun main(args: Array<String>) {
                         PieAction.RESET -> preview?.resetCamera()
                     }
                 },
-                onRotateDelta = { delta -> preview?.rotateCameraBy(delta) },
-            )
+                // Свободное вращение: холст поворачивается на угол, который курсор обвёл вокруг центра.
+                onRotate = { delta -> preview?.rotateCameraBy(delta) },
+            ).also { ctrl -> ctrl.onChanged = { pieRevision++ } }
         }
 
         fun stepFrame(delta: Int) {
@@ -980,8 +992,46 @@ fun main(args: Array<String>) {
             }
         }
 
+        /**
+         * Исполнение действия из реестра горячих клавиш. Одно место для всех входов
+         * (Compose-клавиши, AWT-диспетчер, пост-процессор, глобальный слушатель) — иначе
+         * одно действие обрабатывалось по-разному в зависимости от того, кто поймал клавишу.
+         */
+        fun runAction(action: ActionId): Boolean {
+            val p = preview
+            when (action) {
+                ActionId.UNDO -> { p?.moveStrokeHistory(false) ?: return false }
+                ActionId.REDO -> { p?.moveStrokeHistory(true) ?: return false }
+                ActionId.SAVE -> saveProjectQuick()
+                ActionId.SAVE_AS -> saveProjectAs()
+                ActionId.NEW_PROJECT -> newProjectOpen = true
+                ActionId.OPEN_PSD -> choosePsd()
+                ActionId.SETTINGS -> showSettings = true
+                ActionId.RESET_VIEW -> { p?.resetCamera() ?: return false }
+                ActionId.HELP -> showShortcuts = true
+                ActionId.TOOL_BRUSH -> selectTool(StudioTool.BRUSH)
+                ActionId.TOOL_MARKER -> selectTool(StudioTool.MARKER)
+                ActionId.TOOL_ERASER -> selectTool(StudioTool.ERASER)
+                ActionId.TOOL_EYEDROPPER -> selectTool(StudioTool.EYEDROPPER)
+                ActionId.TOOL_HAND -> selectTool(StudioTool.HAND)
+                ActionId.TOOL_ZOOM -> selectTool(StudioTool.ZOOM)
+                ActionId.CANCEL_TOOL -> selectTool(StudioTool.BRUSH)
+                ActionId.BRUSH_SMALLER -> brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER)
+                ActionId.BRUSH_LARGER -> brushDiameter = (brushDiameter * 1.15f).coerceAtMost(MAX_BRUSH_DIAMETER)
+                ActionId.ZOOM_IN -> { p?.zoomBy(1.25f) ?: return false }
+                ActionId.ZOOM_OUT -> { p?.zoomBy(1f / 1.25f) ?: return false }
+                ActionId.PLAY_TOGGLE -> toggleTimelinePlay()
+                ActionId.FRAME_PREV -> stepFrame(-1)
+                ActionId.FRAME_NEXT -> stepFrame(1)
+            }
+            VtLog.i("keys", "действие ${action.name} (${action.title})")
+            return true
+        }
+
         fun handleKey(event: KeyEvent): Boolean {
             if (event.type != KeyEventType.KeyDown) return false
+            // Горячие клавиши разбирает единый реестр в AWT-пути (KeyEventDispatcher идёт
+            // раньше Compose), поэтому здесь остаётся только резервный разбор.
             val p = preview
             if (newProjectOpen || showShortcuts) {
                 if (event.key == Key.Escape) {
@@ -1035,6 +1085,30 @@ fun main(args: Array<String>) {
         // (ClassCastException в InternalKeyEvent). Поэтому здесь отдельная таблица по AWT-кодам.
         fun handleAwtKey(event: java.awt.event.KeyEvent): Boolean {
             if (event.id != java.awt.event.KeyEvent.KEY_PRESSED) return false
+            val code = event.keyCode
+            // Модификаторы сами по себе — не комбинация: иначе Ctrl-Ctrl что-нибудь запускал.
+            if (code == java.awt.event.KeyEvent.VK_CONTROL || code == java.awt.event.KeyEvent.VK_SHIFT ||
+                code == java.awt.event.KeyEvent.VK_ALT || code == java.awt.event.KeyEvent.VK_META ||
+                code == java.awt.event.KeyEvent.VK_WINDOWS) {
+                return false
+            }
+            val chord = KeyChord(code, ctrl = event.isControlDown, shift = event.isShiftDown, alt = event.isAltDown)
+            if (hotkeyCapture != null) {
+                val target = hotkeyCapture ?: return false
+                hotkeyCapture = null
+                if (code != java.awt.event.KeyEvent.VK_ESCAPE) {
+                    shortcuts.assign(target, listOf(chord))
+                    shortcuts.save()
+                    metadataMessage = "${target.title}: ${chord.display()}"
+                    VtLog.i("keys", "переназначено ${target.name} -> ${chord.token()}")
+                }
+                hotkeyRevision++
+                return true
+            }
+            // Единая маршрутизация через реестр действий. Ниже остаётся резервный разбор для
+            // клавиш, которых в реестре нет (и он же работает, если профиль сломан).
+            val resolved = shortcuts.resolve(chord, inTextField = textEditing, popupOpen = pieOpen)
+            if (resolved != null && runAction(resolved)) return true
             val p = preview
             if (newProjectOpen || showShortcuts) {
                 if (event.keyCode == java.awt.event.KeyEvent.VK_ESCAPE) {
@@ -1124,10 +1198,12 @@ fun main(args: Array<String>) {
                     override fun windowDeactivated(e: java.awt.event.WindowEvent) {
                         StudioPopups.dismissAll()
                         showShortcuts = false
+                        hotkeyCapture = null
                         newProjectOpen = false
                         showAbout = false
                         textEditing = false
-                        pieMenu.hide()
+                        pie.hide()
+                        pieOpen = false
                     }
                 }
                 awtWindow.addWindowFocusListener(listener)
@@ -1210,12 +1286,23 @@ fun main(args: Array<String>) {
                 // Пирог-меню по правой кнопке: окно живёт в AWT, холст только сообщает позицию.
                 val pie = pieMenu
                 preview?.pieMenuHost = object : RendererPreview.PieMenuHost {
-                    override fun pieShow(screenX: Int, screenY: Int) = pie.showAt(screenX, screenY)
-                    override fun pieMove(screenX: Int, screenY: Int) = pie.updatePointer(screenX, screenY)
-                    override fun pieCommit(screenX: Int, screenY: Int) = pie.commit(screenX, screenY)
-                    override fun pieCancel() = pie.hide()
+                    override fun pieShow(screenX: Int, screenY: Int) {
+                        pie.showAt(screenX, screenY)
+                        pieOpen = true
+                    }
+                    override fun pieMove(screenX: Int, screenY: Int) {
+                        pie.pointerMoved(screenX, screenY)
+                    }
+                    override fun pieCommit(screenX: Int, screenY: Int) {
+                        pie.commit(screenX, screenY)
+                        pieOpen = false
+                    }
+                    override fun pieCancel() {
+                        pie.hide()
+                        pieOpen = false
+                    }
                 }
-                onDispose { preview?.pieMenuHost = null; pie.hide() }
+                onDispose { preview?.pieMenuHost = null; pie.hide(); pieOpen = false }
                 preview?.onTimelineChanged = { snap -> timelineSnap = snap }
                 preview?.onLayersChanged = {
                     layerPanel = it
@@ -1989,6 +2076,38 @@ fun main(args: Array<String>) {
                             AboutPanel(onDismiss = { showAbout = false })
                         }
                     }
+                    if (pieOpen) {
+                        // Колесо — отдельное прозрачное окно поверх D3D-холста (холст heavyweight
+                        // и иначе перекрывает Compose-оверлеи). Окно не забирает фокус и «сквозное»
+                        // для мыши: события остаются на холсте, поэтому жест вращения работает.
+                        val density = androidx.compose.ui.platform.LocalDensity.current.density
+                        val half = pie.halfWindow
+                        val halfDp = (half / density).dp
+                        DialogWindow(
+                            onCloseRequest = { pie.hide(); pieOpen = false },
+                            state = rememberDialogState(
+                                size = androidx.compose.ui.unit.DpSize(halfDp * 2, halfDp * 2),
+                                position = androidx.compose.ui.window.WindowPosition(
+                                    ((pie.centerX - half) / density).dp,
+                                    ((pie.centerY - half) / density).dp,
+                                ),
+                            ),
+                            undecorated = true,
+                            transparent = true,
+                            resizable = false,
+                            focusable = false,
+                            alwaysOnTop = true,
+                        ) {
+                            val pieWindow = window
+                            LaunchedEffect(pie.centerX, pie.centerY) {
+                                // Точные пиксели: dp пересчитываются плотностью, а курсор живёт в пикселях.
+                                pieWindow.setSize(half * 2, half * 2)
+                                pieWindow.setLocation(pie.centerX - half, pie.centerY - half)
+                                configurePieWindow(pieWindow)
+                            }
+                            PieMenuWindowContent(pie, pieRevision)
+                        }
+                    }
                     if (showSettings) {
                         // Отдельное окно по той же причине, что Help/About: D3D-холст
                         // рисуется поверх Compose-оверлеев главного окна.
@@ -2011,11 +2130,18 @@ fun main(args: Array<String>) {
                     if (showShortcuts) {
                         DialogWindow(
                             onCloseRequest = { showShortcuts = false },
-                            title = "VibeToon · Help",
-                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(660.dp, 620.dp)),
+                            title = "VibeToon · Горячие клавиши",
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(700.dp, 620.dp)),
                             resizable = true,
                         ) {
-                            ShortcutsOverlay(onDismiss = { showShortcuts = false })
+                            ShortcutsOverlay(
+                                registry = shortcuts,
+                                revision = hotkeyRevision,
+                                capture = hotkeyCapture,
+                                onCapture = { hotkeyCapture = it },
+                                onChanged = { hotkeyRevision++ },
+                                onDismiss = { hotkeyCapture = null; showShortcuts = false },
+                            )
                         }
                     }
                     if (!triangle) StudioWindowResizeHandles(window = awtWindow)

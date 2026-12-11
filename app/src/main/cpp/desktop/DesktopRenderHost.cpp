@@ -115,8 +115,14 @@ bool DesktopRenderHost::resize(int width, int height, std::string& error) {
         error = "render host called from wrong thread";
         return false;
     }
+    // Нулевой/отрицательный размер — это свёрнутое или ещё не показанное окно (WM_SIZE с 0x0):
+    // это не ошибка, ресурсы D3D просто не трогаем, иначе холст падал на ResizeBuffers(0,0).
+    if (width <= 0 || height <= 0) {
+        std::fprintf(stderr, "[resize] пропуск нулевого размера %dx%d\n", width, height);
+        return true;
+    }
     if (!validPreviewSize(width, height)) {
-        error = "invalid preview size (1..4096)";
+        error = "invalid preview size (1..8192)";
         return false;
     }
     if (contextLost_) return lostFailure(error);
@@ -650,6 +656,17 @@ bool DesktopRenderHost::presentCursorRing(std::string& error) {
     // Без привязанной поверхности кольцо рисует AWT — здесь делать нечего.
     if (!renderer_->presentsToWindow() || !frameValid_) return true;
     return renderer_->presentFrame(error);
+}
+
+bool DesktopRenderHost::presentInteractiveFrame(std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) return true;
+    if (contextLost_) return lostFailure(error);
+    if (!renderer_->presentsToWindow()) return true;
+    return renderer_->presentStretchedFrame(error);
 }
 
 bool DesktopRenderHost::render(std::vector<unsigned char>& pixels, bool& needsMore, std::string& error) {

@@ -73,6 +73,12 @@ object NativeSmoke {
     /** Пере-презентовать последний кадр с новым кольцом курсора (без пересчёта сцены). */
     external fun redrawCursorRing(host: Long): Boolean
 
+    /**
+     * Перетаскивание/ресайз окна: пере-презентовать уже готовый кадр без ResizeBuffers и без
+     * пересчёта сцены (DXGI растягивает back buffer на клиентскую область). Дёшево: одна Present.
+     */
+    external fun presentInteractiveFrame(host: Long): Boolean
+
     external fun installPointerAdapter(canvas: java.awt.Canvas, receiver: RendererPreview): Long
     external fun removePointerAdapter(cookie: Long)
     external fun probePointerAdapter(cookie: Long): Boolean
