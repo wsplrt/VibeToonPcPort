@@ -99,7 +99,11 @@ internal fun resolveLayerDropTarget(row: LayerRow, fractionY: Float): LayerDropT
  */
 internal fun flattenLayerRows(layers: List<LayerInfo>, collapsed: Set<Int>): List<LayerRow> {
     if (layers.isEmpty()) return emptyList()
-    val ids = layers.mapTo(HashSet()) { it.id }
+    val ids = layers.mapTo(HashSet(), { it.id })
+    // Индекс по id строится один раз: раньше layers.indexOfFirst вызывался внутри обхода
+    // дерева, и на PSD с тысячами слоёв панель слоёв перестраивалась квадратично.
+    val indexById = HashMap<Int, Int>(layers.size * 2)
+    layers.forEachIndexed { index, layer -> indexById.putIfAbsent(layer.id, index) }
     val byParent = layers.groupBy { if (it.parentId >= 0 && it.parentId in ids) it.parentId else null }
     val rows = ArrayList<LayerRow>(layers.size)
     // Reachability ignores the collapse state: a folded folder still owns its children, so they
@@ -117,8 +121,7 @@ internal fun flattenLayerRows(layers: List<LayerInfo>, collapsed: Set<Int>): Lis
         val children = byParent[parent] ?: return
         // Physical order is bottom-to-top, so the display stack is reversed.
         for (layer in children.asReversed()) {
-            val index = layers.indexOfFirst { it.id == layer.id }
-            if (index < 0) continue
+            val index = indexById[layer.id] ?: continue
             val kids = byParent[layer.id].orEmpty()
             val hasChildren = kids.isNotEmpty()
             val isGroup = layer.kindCode in 1..2 || hasChildren
@@ -130,8 +133,8 @@ internal fun flattenLayerRows(layers: List<LayerInfo>, collapsed: Set<Int>): Lis
     // Records whose parent chain is broken (e.g. filtered by the PSD reader) stay reachable.
     for (layer in layers.asReversed()) {
         if (layer.id in reachable) continue
-        val index = layers.indexOfFirst { it.id == layer.id }
-        if (index >= 0) rows.add(LayerRow(index, layer, 0, false, false))
+        val index = indexById[layer.id]
+        if (index != null) rows.add(LayerRow(index, layer, 0, false, false))
     }
     return rows
 }

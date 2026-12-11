@@ -7,6 +7,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -46,6 +49,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -659,10 +664,14 @@ internal fun StudioChip(
     // остаётся компактным, а зазор между чипами даёт внешний padding(end).
     // emphasis — крупная кнопка (Undo/Redo): 13 sp и больше воздуха, чтобы попадать мышью
     // и читать подпись без прищуривания.
+    // Межстрочный интервал задаётся явно: при maxLines=1 и шрифте по умолчанию Compose
+    // обрезал нижние выносные элементы подписи («y», «» у стрелок) на один-два пикселя.
+    val fontSize = if (emphasis) 14.sp else 11.sp
     Box(Modifier.padding(end = 6.dp)) {
         Text(
             label,
-            fontSize = if (emphasis) 14.sp else 11.sp,
+            fontSize = fontSize,
+            lineHeight = (fontSize.value * 1.5f).sp,
             color = when {
                 !enabled -> StudioPalette.TextDisabled
                 selected -> StudioPalette.TextOnAccent
@@ -671,61 +680,75 @@ internal fun StudioChip(
             maxLines = 1,
             softWrap = false,
             modifier = Modifier
-                .clip(RoundedCornerShape(3.dp))
+                .clip(RoundedCornerShape(4.dp))
                 .background(if (selected && enabled) StudioPalette.Accent else StudioPalette.PanelRaised)
                 .clickable(enabled = enabled) { onClick() }
                 .padding(
                     horizontal = if (emphasis) 12.dp else 8.dp,
-                    vertical = if (emphasis) 7.dp else 5.dp,
+                    vertical = if (emphasis) 6.dp else 5.dp,
                 ),
         )
     }
 }
 
 /**
- * Перетаскиваемая граница панели. Пользователь двигает её мышью; ширина панели
- * ограничивается вызывающей стороной (минимум/максимум), поэтому панель нельзя
- * «сложить в ноль» и нельзя растянуть до бесконечности.
+ * Перетаскиваемая граница панели.
+ *
+ * Зона захвата 10 dp, но видимая линия — 2 dp по центру: раньше полоска была 6 dp,
+ * попасть по ней мышью и стилусом было тяжело («ресайз неудобный»). Курсор над
+ * границей меняется на ↔/↕, а при наведении линия подсвечивается ещё до нажатия.
  */
 @Composable
 internal fun StudioSplitterVertical(onDrag: (Float) -> Unit) {
-    var hovered by remember { mutableStateOf(false) }
-    Box(
-        Modifier.width(6.dp).fillMaxHeight()
-            .background(if (hovered) StudioPalette.AccentSoft else StudioPalette.Border)
-            
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { hovered = true },
-                    onDragEnd = { hovered = false },
-                    onDragCancel = { hovered = false },
-                ) { change, drag ->
-                    onDrag(drag.x)
-                    change.consume()
-                }
-            },
-    )
+    StudioSplitter(onDrag, vertical = true)
 }
 
 /** Горизонтальная перетаскиваемая граница (между холстом и таймлайном). */
 @Composable
 internal fun StudioSplitterHorizontal(onDrag: (Float) -> Unit) {
-    var hovered by remember { mutableStateOf(false) }
+    StudioSplitter(onDrag, vertical = false)
+}
+
+@Composable
+private fun StudioSplitter(onDrag: (Float) -> Unit, vertical: Boolean) {
+    var dragging by remember { mutableStateOf(false) }
+    // Наведение через стабильный foundation-API (hoverable), а не через
+    // экспериментальный onPointerEvent: подсветка появляется до нажатия.
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val cursor = remember(vertical) {
+        PointerIcon(
+            java.awt.Cursor.getPredefinedCursor(
+                if (vertical) java.awt.Cursor.E_RESIZE_CURSOR else java.awt.Cursor.S_RESIZE_CURSOR,
+            ),
+        )
+    }
+    val hitArea = if (vertical) Modifier.width(10.dp).fillMaxHeight() else Modifier.fillMaxWidth().height(10.dp)
     Box(
-        Modifier.fillMaxWidth().height(6.dp)
-            .background(if (hovered) StudioPalette.AccentSoft else StudioPalette.Border)
-            
-            .pointerInput(Unit) {
+        hitArea
+            .pointerHoverIcon(cursor)
+            .hoverable(interaction)
+            .pointerInput(vertical) {
                 detectDragGestures(
-                    onDragStart = { hovered = true },
-                    onDragEnd = { hovered = false },
-                    onDragCancel = { hovered = false },
+                    onDragStart = { dragging = true },
+                    onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false },
                 ) { change, drag ->
-                    onDrag(drag.y)
+                    onDrag(if (vertical) drag.x else drag.y)
                     change.consume()
                 }
             },
-    )
+        contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+        val thickness = if (dragging) 4.dp else if (hovered) 3.dp else 2.dp
+        Box(
+            if (vertical) {
+                Modifier.width(thickness).fillMaxHeight(0.9f)
+            } else {
+                Modifier.height(thickness).fillMaxWidth(0.9f)
+            }.background(if (hovered || dragging) StudioPalette.AccentCel else StudioPalette.Border),
+        )
+    }
 }
 
 /** Вертикальный разделитель в строке кнопок: визуально группирует, не занимая места. */

@@ -534,6 +534,12 @@ internal class EditableSessionModel(
     val canUndoEdit: Boolean get() = undoStack.isNotEmpty()
     val canRedoEdit: Boolean get() = redoStack.isNotEmpty()
 
+    /** Глубины обеих историй: по ним Ctrl+Z выбирает путь и пишет диагностику. */
+    val strokeUndoDepth: Int get() = undoStack.size
+    val strokeRedoDepth: Int get() = redoStack.size
+    val timelineUndoDepth: Int get() = timelineUndo.size
+    val timelineRedoDepth: Int get() = timelineRedo.size
+
     /** Метка самой свежей отменяемой записи (штрихи и таймлайн сравниваются по ней). */
     fun nextUndoTarget(): HistoryTarget? = pickNewer(
         strokesEmpty = undoStack.isEmpty(),

@@ -386,7 +386,10 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     // Антиалиасное кольцо: снаружи гаснет за 1 пиксель, изнутри — тоже за 1 пиксель.
     float a = (1.0 - smoothstep(outer - 1.0, outer, r)) * smoothstep(inner - 1.0, inner, r);
     a *= gDabColor.a;
-    return float4(gDabColor.rgb * a, a);   // premultiplied: blend alphaBlend_ (ONE / INV_SRC_ALPHA)
+    // Цвет контура — инверсия того, что под ним: прицел не закрашивает рисунок, а
+    // выворачивает цвет. Смешивание INV_DEST_COLOR/INV_SRC_COLOR даёт
+    // dst' = a * (1 - dst) + dst * (1 - a), то есть плавную инверсию с антиалиасингом.
+    return float4(a, a, a, 1.0);
 }
 )";
 
@@ -663,6 +666,26 @@ bool RendererD3D11::createBlendStates(std::string& error) {
         const HRESULT hr = device_->CreateBlendState(&desc, &alphaBlend_);
         if (FAILED(hr)) {
             error = "CreateBlendState(alpha): " + hresultText(hr);
+            return false;
+        }
+    }
+
+    // Кольцо-прицел: инверсия цвета под контуром. Для RGB:
+    //   dst' = src * (1 - dst) + dst * (1 - src)  -> при src = a (покрытие) получается
+    //   плавная инверсия с антиалиасингом; альфа назначения сохраняется как есть.
+    {
+        D3D11_BLEND_DESC desc{};
+        desc.RenderTarget[0].BlendEnable = TRUE;
+        desc.RenderTarget[0].SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
+        desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_COLOR;
+        desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+        desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+        desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        const HRESULT hr = device_->CreateBlendState(&desc, &ringInvertBlend_);
+        if (FAILED(hr)) {
+            error = "CreateBlendState(cursor ring): " + hresultText(hr);
             return false;
         }
     }
@@ -2315,7 +2338,7 @@ bool RendererD3D11::drawCursorRing(ID3D11RenderTargetView* target, std::string& 
     ID3D11ShaderResourceView* noSrv[1] = {nullptr};
     context_->PSSetShaderResources(0, 1, noSrv);
     context_->PSSetShader(ringPs_.Get(), nullptr, 0);
-    context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+    context_->OMSetBlendState(ringInvertBlend_.Get(), nullptr, 0xFFFFFFFF);
     context_->Draw(3, 0);
     ID3D11RenderTargetView* none[1] = {nullptr};
     context_->OMSetRenderTargets(1, none, nullptr);

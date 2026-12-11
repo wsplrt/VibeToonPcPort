@@ -320,6 +320,7 @@ private fun TrackHeader(
     layer: LayerInfo,
     depth: Int = 0,
     isGroup: Boolean = false,
+    expandable: Boolean = false,
     expanded: Boolean = true,
     selected: Boolean,
     enabled: Boolean,
@@ -334,7 +335,7 @@ private fun TrackHeader(
             .padding(start = (6 + depth * 10).dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (isGroup) {
+        if (isGroup || expandable) {
             // ▾/▸ сворачивает дорожки группы: у папки с десятком слоёв это половина экрана.
             Text(
                 if (expanded) "\u25BE" else "\u25B8",
@@ -486,8 +487,25 @@ internal fun StudioTimelineDock(
     // Свернуть группу можно (▾/▸), тогда её дорожки в таймлайне скрыты.
     var collapsedTracks by remember { mutableStateOf(setOf<Int>()) }
     val trackRows = remember(panel.layers, collapsedTracks) {
-        flattenLayerRows(panel.layers, collapsedTracks)
-            .filter { isPreviewable(it.layer) || it.isGroup }
+        // В дорожках слои с детьми больше не считаются «группами»: у слоя-родителя своя
+        // дорожка с превью кадров, а папка (kind 1..2) — полоса группы без превью.
+        // Родитель, у которого нет своих пикселей, остаётся в дереве ради видимых детей.
+        val rows = flattenLayerRows(panel.layers, collapsedTracks)
+        val byId = panel.layers.associateBy { it.id }
+        val keep = HashSet<Int>()
+        for (row in rows) {
+            val layer = row.layer
+            if (!isPreviewable(layer) && layer.kindCode !in 1..2) continue
+            var id = layer.id
+            var guard = 0
+            while (guard++ < 64) {
+                if (!keep.add(id)) break
+                val parent = byId[id]?.parentId ?: -1
+                if (parent < 0 || byId[parent] == null) break
+                id = parent
+            }
+        }
+        rows.filter { it.layer.id in keep }
     }
     val childrenByParent = remember(panel.layers) { panel.layers.groupBy { it.parentId } }
     fun descendantIdsOf(id: Int): Set<Int> {
@@ -702,11 +720,13 @@ internal fun StudioTimelineDock(
                     ) { Text("  Layers / cels", fontSize = 10.sp, color = StudioPalette.TextDisabled) }
                     for (row in trackRows) {
                         val layer = row.layer
-                        val physicalIndex = panel.layers.indexOfFirst { it.id == layer.id }
+                        // row.index — позиция в модели (порядок PSD), без indexOfFirst по всему списку.
+                        val physicalIndex = row.index
                         TrackHeader(
                             layer = layer,
                             depth = row.depth,
-                            isGroup = row.isGroup,
+                            isGroup = layer.kindCode in 1..2,
+                            expandable = row.hasChildren,
                             expanded = row.expanded,
                             selected = layer.id == selectedLayerId,
                             enabled = canEdit && physicalIndex >= 0,
@@ -742,7 +762,7 @@ internal fun StudioTimelineDock(
                     for (row in trackRows) {
                         val layer = row.layer
                         val selected = layer.id == selectedLayerId
-                        if (row.isGroup) {
+                        if (layer.kindCode in 1..2) {
                             // Строка группы: одна полоса на весь занимаемый ею диапазон.
                             // Тянется мышью по кадрам и двигает все слои группы разом.
                             val range = groupRange(layer.id)

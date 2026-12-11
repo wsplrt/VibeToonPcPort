@@ -54,6 +54,22 @@ internal data class CameraState(
     val flipY: Boolean,
 )
 
+/**
+ * Прозрачный курсор холста: платформа не умеет «совсем без курсора», поэтому над холстом
+ * ставится полностью прозрачная картинка, а видимый прицел рисует рендерер.
+ * Объявлен на верхнем уровне, потому что init-блок класса обращается к нему раньше,
+ * чем инициализировались бы поля экземпляра, объявленные ниже по тексту.
+ */
+private val hiddenAwtCursor: java.awt.Cursor by lazy {
+    runCatching {
+        val image = BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
+        val toolkit = java.awt.Toolkit.getDefaultToolkit()
+        toolkit.createCustomCursor(image, java.awt.Point(0, 0), "vibetoon-hidden-cursor")
+    }.getOrElse {
+        java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.CROSSHAIR_CURSOR)
+    }
+}
+
 /** D3D11-устройство принадлежит одному рабочему потоку; планирование и отрисовка — на EDT. */
 class RendererPreview(
     private val triangle: Boolean = false,
@@ -343,13 +359,15 @@ class RendererPreview(
         canvas.addComponentListener(resizeAdapter)
         addPropertyChangeListener("graphicsConfiguration") { cancelMouseStroke(); invalidateFrame() }
         canvas.isFocusable = true
+        // Курсор скрыт с первого кадра: виден только контурный прицел.
+        refreshCanvasCursor()
         val mouse = object : MouseAdapter() {
             /** Начало панорамирования: средняя кнопка, Space+ЛКМ и инструмент «рука». */
             private fun beginPan(x: Int, y: Int) {
                 panAnchor = x to y
                 panStartX = cameraPanX
                 panStartY = cameraPanY
-                canvas.cursor = java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.MOVE_CURSOR)
+                canvas.cursor = hiddenAwtCursor
             }
 
             override fun mousePressed(e: MouseEvent) {
@@ -660,6 +678,30 @@ class RendererPreview(
         return moved
     }
 
+    /** Пока true — пользователь только что менял размер кисти: прицел показывает новый размер. */
+    private var sizePreviewUntilNanos = 0L
+
+    private fun sizePreviewActive(): Boolean = System.nanoTime() < sizePreviewUntilNanos
+
+    /** Кольцо нужно, когда курсор на холсте или сразу после смены размера кисти. */
+    private fun ringWanted(): Boolean =
+        (cursorVisible || sizePreviewActive()) && !timelinePlaybackActive && studioTool.strokeTool != null
+
+    /** Гасит прицел через полторы секунды после последнего изменения размера. */
+    private val sizePreviewTimer = Timer(120) { sizePreviewTick() }
+
+    private fun sizePreviewTick() {
+        if (sizePreviewActive()) return
+        sizePreviewTimer.stop()
+        if (!cursorVisible) refreshCursorVisual()
+    }
+
+    internal fun showBrushSizePreview() {
+        sizePreviewUntilNanos = System.nanoTime() + 1_500_000_000L
+        if (!sizePreviewTimer.isRunning) sizePreviewTimer.start()
+        refreshCursorVisual()
+    }
+
     /**
      * Дешёвое обновление прицела: в режиме окна достаточно пере-презентовать последний кадр
      * с новым кольцом (без пересчёта сцены), в AWT-режиме — перерисовать только область кольца.
@@ -918,19 +960,15 @@ class RendererPreview(
     }
 
     /**
-     * Курсор холста всегда соответствует инструменту (перекрестие для кисти, рука для панорамы).
-     * Стилус не генерирует AWT mouseMoved, поэтому курсор нужно явно возвращать после каждого
-     * штрichа/панорамы — иначе Windows оставлял системную стрелку на холсте.
+     * Системный курсор над холстом полностью скрыт: остаётся только контурное кольцо прицела,
+     * которое рисует рендерер (инверсия цвета под контуром). Раньше на холсте висела стрелка
+     * или перекрестие, а стилус вообще оставлял системную стрелку, потому что не присылал
+     * AWT mouseMoved.
      */
     private fun refreshCanvasCursor() {
-        canvas.cursor = when {
-            spaceHeld || panAnchor != null -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.MOVE_CURSOR)
-            studioTool == StudioTool.EYEDROPPER || studioTool == StudioTool.ZOOM ->
-                java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.CROSSHAIR_CURSOR)
-            studioTool == StudioTool.HAND -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.MOVE_CURSOR)
-            else -> java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.CROSSHAIR_CURSOR)
-        }
+        canvas.cursor = hiddenAwtCursor
     }
+
 
     /** Colour/opacity/alpha-lock for the next stroke; applied on the render thread before paintBegin. */
     internal fun setPaintStyle(color: StudioColor, opacity: Float, alphaLock: Boolean) {
@@ -948,8 +986,11 @@ class RendererPreview(
     /** Brush size in layer pixels (diameter); the stroke pipeline receives a radius. */
     internal fun setBrushDiameter(diameter: Float) {
         check(SwingUtilities.isEventDispatchThread())
+        val changed = brushRadius != brushRadiusForDiameter(diameter)
         brushRadius = brushRadiusForDiameter(diameter)
         canvas.repaint()
+        // Новый размер должен быть виден: прицел появляется даже если мышь уже не двигалась.
+        if (changed) showBrushSizePreview()
     }
 
     /** Timeline playback is independent from the triangle-demo animation flag. */
@@ -1055,6 +1096,27 @@ class RendererPreview(
         onCameraChanged?.invoke(cameraState())
     }
 
+    private var cameraPublishNanos = 0L
+
+    /**
+     * Камера публикуется не чаще ~8 раз в секунду: подписчик — состояние Compose
+     * (бейдж поворота в шапке), и запись на каждый тик вращения перекрашивала весь UI,
+     * из-за чего вращение холста выглядело как «20 fps». Последнее значение досылается
+     * отложенно, чтобы бейдж не застревал на промежуточном угле.
+     */
+    private val cameraPublishTimer = Timer(140) { if (!closed) publishCamera() }.apply { isRepeats = false }
+
+    private fun publishCameraThrottled() {
+        val now = System.nanoTime()
+        cameraPublishTimer.stop()
+        if (now - cameraPublishNanos < 120_000_000L) {
+            cameraPublishTimer.restart()
+            return
+        }
+        cameraPublishNanos = now
+        publishCamera()
+    }
+
     internal fun setCameraZoom(zoom: Float) {
         check(SwingUtilities.isEventDispatchThread())
         cameraZoom = clampZoom(zoom)
@@ -1114,7 +1176,7 @@ class RendererPreview(
         if (!deltaDegrees.isFinite()) return
         cameraRotationDeg = ((cameraRotationDeg + deltaDegrees) % 360f + 360f) % 360f
         cameraDirty = true
-        publishCamera()
+        publishCameraThrottled()
         if (!mouseDown) invalidateFrame()
     }
 
@@ -1534,6 +1596,11 @@ class RendererPreview(
         val target = model?.let {
             runCatching { if (redo) it.nextRedoTarget() else it.nextUndoTarget() }.getOrNull()
         }
+        // Диагностика: без этой строки «Ctrl+Z нажимается, но ничего не делает» неотличим
+        // от «история пуста» и от «ход ушёл в таймлайн».
+        VtLog.i("history", "undo(redo=$redo): сессия=${model != null} " +
+            "штрихи=${model?.strokeUndoDepth}/${model?.strokeRedoDepth} " +
+            "таймлайн=${model?.timelineUndoDepth}/${model?.timelineRedoDepth} выбор=${target ?: "пусто"}")
         if (target == HistoryTarget.TIMELINE) {
             val action = if (redo) WorkingTimelineAction.REDO else WorkingTimelineAction.UNDO
             if (applyTimelineAction(action)) return
@@ -1564,6 +1631,14 @@ class RendererPreview(
             var failure: String? = null
             try {
                 val model = session
+                if (workerTerminalFailure || model == null) {
+                    // Раньше этот путь молчал: «Ctrl+Z читается, но ничего не происходит».
+                    VtLog.w("history", "undo/redo невозможен (redo=$redo): " +
+                        "terminal=$workerTerminalFailure сессия=${model != null}")
+                    SwingUtilities.invokeLater {
+                        onActionRejected?.invoke("Undo: документ не готов")
+                    }
+                }
                 if (!workerTerminalFailure && model != null) {
                     val applied = if (redo) model.redoEdit() else model.undoEdit()
                     if (applied == null) {
@@ -1648,6 +1723,9 @@ class RendererPreview(
         )
         SwingUtilities.invokeLater {
             if (!closed && !failed) {
+                // Ничего не поменялось — не дёргаем Compose: на PSD с тысячами слоёв
+                // каждая публикация перестраивала всю панель слоёв.
+                if (merged == latestLayerPanel) return@invokeLater
                 if (latestLayerPanel.selecting && !merged.selecting) operationEpoch++
                 latestLayerPanel = merged; onLayersChanged?.invoke(merged)
             }
@@ -2200,6 +2278,13 @@ class RendererPreview(
                     WorkingTimelineAction.DELETE -> model.deleteActiveFrame()
                     WorkingTimelineAction.UNDO -> model.undoTimeline()
                     WorkingTimelineAction.REDO -> model.redoTimeline()
+                }
+                if (!changed && (action == WorkingTimelineAction.UNDO || action == WorkingTimelineAction.REDO)) {
+                    // В таймлайне нечего отменять: отдаём нажатие штриховой истории,
+                    // иначе Ctrl+Z «срабатывает» и ничего не делает.
+                    val redo = action == WorkingTimelineAction.REDO
+                    VtLog.i("history", "правок таймлайна нет — отдаю ${if (redo) "redo" else "undo"} штрихам")
+                    SwingUtilities.invokeLater { if (!closed && !failed) moveStrokeHistory(redo) }
                 }
                 if (changed) {
                     val navigation = when (action) {
@@ -2774,7 +2859,7 @@ class RendererPreview(
     private fun pushCursorRing() {
         val handle = host
         if (!presentMode || handle == 0L) return
-        if (!cursorVisible) {
+        if (!ringWanted()) {
             NativeSmoke.setCursorRing(handle, false, 0f, 0f, 0f, 0f)
             return
         }
@@ -2810,8 +2895,7 @@ class RendererPreview(
         if (image == null) { g.color = canvas.background; g.fillRect(0, 0, targetW, targetH) }
         else g.drawImage(image, 0, 0, targetW, targetH, null)
         val layer = inputPreviewLayer(latestLayerPanel)
-        if (!timelinePlaybackActive && cursorVisible && layer != null &&
-            studioTool.strokeTool != null && targetW > 0 && targetH > 0 && image != null) {
+        if (ringWanted() && layer != null && targetW > 0 && targetH > 0 && image != null) {
             val radius = previewScreenBrushRadius(
                 brushRadius, targetW, targetH, image.width, image.height,
                 if (compositeSession) activeCanvasWidth else layer.width,

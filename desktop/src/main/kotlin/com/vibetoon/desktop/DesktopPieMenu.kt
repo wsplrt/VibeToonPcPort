@@ -248,14 +248,30 @@ internal class PieMenuOverlay(
     }
 }
 
-/** Рисование колеса в Java2D: центр — середина окна, всё в одних и тех же пикселях. */
+/**
+ * Рисование колеса в Java2D: центр — середина окна, всё в одних и тех же пикселях.
+ *
+ * Палитра — та же графитовая, что у панелей приложения (StudioPalette): раньше цвета
+ * задавались в порядке ARGB как в Compose, а `java.awt.Color(r, g, b, a)` принимает RGBA,
+ * поэтому колесо выходило красным.
+ */
 private class PieMenuCanvas(private val controller: PieMenuController) : JComponent() {
+    private val sectorFill = Color(0x31, 0x31, 0x31, 0xEE)
+    private val sectorFillActive = Color(0x4A, 0x69, 0x84, 0xF2)
+    private val sectorEdge = Color(0x3F, 0x3F, 0x3F, 0x88)
+    private val sectorEdgeActive = Color(0x6C, 0xB4, 0xC8, 0xCC)
+    private val centerFill = Color(0x1E, 0x1E, 0x1E, 0xF2)
+    private val centerFillActive = Color(0x4A, 0x69, 0x84, 0xF2)
+    private val hint = Color(0xFF, 0xFF, 0xFF, 0x22)
+    private val rotationArc = Color(0x6C, 0xB4, 0xC8, 0xCC)
+
     override fun paintComponent(g0: Graphics) {
         if (!controller.isOpen) return
         val g = g0.create() as Graphics2D
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
             val cx = width / 2.0
             val cy = height / 2.0
             val outer = controller.outer.toDouble()
@@ -267,50 +283,50 @@ private class PieMenuCanvas(private val controller: PieMenuController) : JCompon
             val x0 = cx - outer
             val y0 = cy - outer
 
-            // Тень под колесом, чтобы оно читалось на светлом холсте.
-            g.color = Color(0, 0, 0, 0x33)
-            val shadow = outer + 10.0
+            // Мягкая тень под колесом, чтобы оно читалось на светлом холсте.
+            g.color = Color(0, 0, 0, 0x3C)
+            val shadow = outer + 9.0 * scale
             g.fill(Ellipse2D.Double(cx - shadow, cy - shadow, shadow * 2, shadow * 2))
 
             // Секторы. В Java2D углы отсчитываются против часовой стрелки от 3 часов,
             // а в контроллере — по часовой (экранные координаты), поэтому знак обратный.
-            val fillStroke = BasicStroke((1.2 * scale).toFloat())
+            val edgeStroke = BasicStroke((1.4 * scale).toFloat())
             for ((index, action) in sectors.withIndex()) {
                 val center = -90.0 + index * step
                 val startScreen = center - step / 2.0
                 val active = controller.hovered == action
-                val arc = Arc2D.Double(x0, y0, side, side, -startScreen, -(step - 1.2), Arc2D.PIE)
-                g.color = if (active) Color(0xE6, 0x2E, 0x60, 0x89) else Color(0xE6, 0x1B, 0x1F, 0x26)
-                g.fill(arc)
-                val outline = Arc2D.Double(x0, y0, side, side, -startScreen, -(step - 1.2), Arc2D.OPEN)
-                g.color = if (active) Color(0x88, 0x99, 0xD8, 0xFF) else Color(0x55, 0x68, 0x70, 0x7A)
-                g.stroke = fillStroke
-                g.draw(outline)
+                val pie = Arc2D.Double(x0, y0, side, side, -startScreen, -(step - 1.6), Arc2D.PIE)
+                g.color = if (active) sectorFillActive else sectorFill
+                g.fill(pie)
+                g.color = if (active) sectorEdgeActive else sectorEdge
+                g.stroke = edgeStroke
+                g.draw(Arc2D.Double(x0, y0, side, side, -startScreen, -(step - 1.6), Arc2D.OPEN))
             }
 
             // Центральная кнопка «сброс вида».
             val centerActive = controller.hovered == PieAction.RESET
-            g.color = if (centerActive) Color(0xF2, 0x2E, 0x60, 0x89) else Color(0xF2, 0x14, 0x17, 0x1B)
+            g.color = if (centerActive) centerFillActive else centerFill
             g.fill(Ellipse2D.Double(cx - inner, cy - inner, inner * 2, inner * 2))
-            g.color = if (centerActive) Color(0x88, 0x99, 0xD8, 0xFF) else Color(0x55, 0x68, 0x70, 0x7A)
+            g.color = if (centerActive) sectorEdgeActive else sectorEdge
+            g.stroke = edgeStroke
             g.draw(Ellipse2D.Double(cx - inner, cy - inner, inner * 2, inner * 2))
 
             // Тонкое кольцо-подсказка «здесь начинается вращение».
-            g.color = Color(0x33, 0xFF, 0xFF, 0xFF)
+            g.color = hint
             g.stroke = BasicStroke(max(1.0, scale).toFloat())
-            val hint = outer + 12.0 * scale
-            g.draw(Ellipse2D.Double(cx - hint, cy - hint, hint * 2, hint * 2))
+            val hintRadius = outer + 12.0 * scale
+            g.draw(Ellipse2D.Double(cx - hintRadius, cy - hintRadius, hintRadius * 2, hintRadius * 2))
 
             if (controller.rotating) {
                 // Индикатор свободного вращения: дуга от верхней точки.
-                g.color = Color(0xCC, 0x3B, 0xA5, 0x5D)
+                g.color = rotationArc
                 g.stroke = BasicStroke((2.5 * scale).toFloat(), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
                 val r = outer + 10.0 * scale
                 g.draw(Arc2D.Double(cx - r, cy - r, r * 2, r * 2, 90.0, -controller.gestureDegrees.toDouble(), Arc2D.OPEN))
             }
 
             // Иконки секторов: те же ассеты, что в панелях редактора.
-            val iconSize = ((PieMenuController.OUTER_DP - PieMenuController.INNER_DP) * controller.scale * 0.52f)
+            val iconSize = ((PieMenuController.OUTER_DP - PieMenuController.INNER_DP) * controller.scale * 0.5f)
                 .toInt().coerceAtLeast(12)
             val radius = (inner + outer) / 2.0
             for ((index, action) in sectors.withIndex()) {
@@ -324,7 +340,7 @@ private class PieMenuCanvas(private val controller: PieMenuController) : JCompon
             if (controller.rotating) {
                 val text = "${controller.gestureDegrees.toInt()}\u00B0"
                 g.font = Font(Font.SANS_SERIF, Font.PLAIN, (12 * controller.scale).toInt().coerceAtLeast(10))
-                g.color = Color(0xEA, 0xF4, 0xFF)
+                g.color = Color(0xDC, 0xDC, 0xDC)
                 val metrics = g.fontMetrics
                 g.drawString(text, (cx - metrics.stringWidth(text) / 2.0).toFloat(), (cy - outer + metrics.ascent).toFloat())
             }
@@ -337,20 +353,21 @@ private class PieMenuCanvas(private val controller: PieMenuController) : JCompon
         val icon = PieIcons.icon(action.icon, sizePx, controller.hovered == action) ?: return
         g.drawImage(icon, (x - sizePx / 2.0).toInt(), (y - sizePx / 2.0).toInt(), null)
     }
-
 }
 
 /**
  * SVG-иконки колеса, растрированные через Skia и перекрашенные в цвет панели.
- * Кэш на процесс: раскодирование svg в обработчике правой кнопки — это те же «тормоза»,
- * что и создание окна, поэтому иконки готовятся один раз.
+ *
+ * Иконка сначала рисуется с запасом (3x), затем обрезается по непрозрачным пикселям и
+ * вписывается в квадрат нужного размера. Без этого tabler-иконки с полями 24x24
+ * прижимались к левому верхнему углу картинки и казались «съехавшими» с сектора.
  */
 private object PieIcons {
     private val rasterized = HashMap<String, BufferedImage?>()
     private val tinted = HashMap<Int, BufferedImage?>()
 
     fun icon(path: String, sizePx: Int, active: Boolean): BufferedImage? {
-        val rgb = if (active) 0xFFFFFF else 0xCBD3DC
+        val rgb = if (active) 0xF3F3F3 else 0x9A9A9A
         val key = path.hashCode() * 31 + sizePx
         return tinted.getOrPut(key * 31 + rgb) {
             val mono = rasterized.getOrPut("$path@$sizePx") { runCatching { rasterize(path, sizePx) }.getOrNull() }
@@ -372,15 +389,53 @@ private object PieIcons {
     private fun rasterize(path: String, sizePx: Int): BufferedImage? {
         val stream = PieIcons::class.java.getResourceAsStream("/$path") ?: return null
         val bytes = stream.use { it.readBytes() }
+        val renderSize = (sizePx * 3).coerceAtLeast(24)
         val dom = org.jetbrains.skia.svg.SVGDOM(org.jetbrains.skia.Data.makeFromBytes(bytes))
         // В skiko размер контейнера svg задаётся точкой (ширина, высота).
-        dom.setContainerSize(org.jetbrains.skia.Point(sizePx.toFloat(), sizePx.toFloat()))
-        val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(sizePx, sizePx)
+        dom.setContainerSize(org.jetbrains.skia.Point(renderSize.toFloat(), renderSize.toFloat()))
+        val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(renderSize, renderSize)
         surface.canvas.clear(0x00000000)
         dom.render(surface.canvas)
         val data = surface.makeImageSnapshot().encodeToData() ?: return null
         val image = ImageIO.read(java.io.ByteArrayInputStream(data.bytes)) ?: return null
         surface.close()
-        return image
+        return normalize(image, sizePx)
+    }
+
+    /** Обрезает прозрачные поля и вписывает содержимое в квадрат [sizePx] по центру. */
+    private fun normalize(source: BufferedImage, sizePx: Int): BufferedImage {
+        var minX = source.width
+        var minY = source.height
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until source.height) {
+            for (x in 0 until source.width) {
+                if (((source.getRGB(x, y) ushr 24) and 0xFF) <= 8) continue
+                if (x < minX) minX = x
+                if (y < minY) minY = y
+                if (x > maxX) maxX = x
+                if (y > maxY) maxY = y
+            }
+        }
+        val out = BufferedImage(sizePx, sizePx, BufferedImage.TYPE_INT_ARGB)
+        if (maxX < minX || maxY < minY) return out
+        val boxW = maxX - minX + 1
+        val boxH = maxY - minY + 1
+        val fit = minOf(sizePx.toDouble() / boxW, sizePx.toDouble() / boxH) * 0.94
+        val drawW = (boxW * fit).toInt().coerceAtLeast(1)
+        val drawH = (boxH * fit).toInt().coerceAtLeast(1)
+        val g = out.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            g.drawImage(
+                source,
+                (sizePx - drawW) / 2, (sizePx - drawH) / 2, (sizePx - drawW) / 2 + drawW, (sizePx - drawH) / 2 + drawH,
+                minX, minY, maxX + 1, maxY + 1,
+                null,
+            )
+        } finally {
+            g.dispose()
+        }
+        return out
     }
 }

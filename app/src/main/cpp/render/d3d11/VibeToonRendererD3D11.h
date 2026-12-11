@@ -350,6 +350,8 @@ private:
     ComPtr<ID3D11SamplerState> sampler_;
     ComPtr<ID3D11BlendState> opaqueBlend_;
     ComPtr<ID3D11BlendState> alphaBlend_;
+    // Кольцо-прицел курсора: инверсия цвета под контуром (INV_DEST_COLOR/INV_SRC_COLOR).
+    ComPtr<ID3D11BlendState> ringInvertBlend_;
     ComPtr<ID3D11BlendState> eraseBlend_;
 
     ComPtr<ID3D11Texture2D> canvasA_;

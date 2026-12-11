@@ -736,7 +736,8 @@ fun main(args: Array<String>) {
         // выглядело зависшим.
         val pieRotationMilli = remember { java.util.concurrent.atomic.AtomicInteger(0) }
         val pieRotateTimer = remember(preview) {
-            javax.swing.Timer(33) { _ ->
+            // 16 мс: вращение выглядело «20 fps» при интервале 33 мс и перекраске UI на тик.
+            javax.swing.Timer(16) { _ ->
                 val milli = pieRotationMilli.getAndSet(0)
                 if (milli != 0) preview?.rotateCameraBy(milli / 1000f)
             }.apply { isRepeats = true }
