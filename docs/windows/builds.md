@@ -9,23 +9,19 @@ Actions живут 90 дней) и качается одной ссылкой.
 
 ## Как публикуется
 
-Отдельного workflow нет: публикация живёт в уже зарегистрированном
-`.github/workflows/sprint1-native.yml` («Sprint 1 Windows build»), потому что GitHub
-регистрирует `workflow_dispatch` только у файлов с ветки по умолчанию. Заполненный вход
-`publish_run_id` выключает обычную сборку и запускает только job `publish`:
+Workflow `.github/workflows/publish-build.yml` («Publish build to repository»):
 
-1. берёт артефакт `vibetoon-experimental-windows-x64-portable` у указанного прогона;
+1. берёт артефакт `vibetoon-experimental-windows-x64-portable` у прогона «Sprint 1 Windows build»
+   (по умолчанию — последний успешный);
 2. создаёт релиз `build-<run_id>` (или дополняет существующий) и прикладывает zip.
 
 По просьбе («загрузи последний билд в репозиторий») запуск:
 
 ```bash
-# опубликовать конкретный прогон (он же — последний успешный на момент раунда 8)
-gh workflow run sprint1-native.yml --ref arena/58f256bc-vibetoonpcport -f publish_run_id=48757265202
-# свой тег и заметка:
-gh workflow run sprint1-native.yml --ref arena/58f256bc-vibetoonpcport \
-  -f publish_run_id=48757265202 -f publish_tag=build-48757265202 \
-  -f publish_notes="раунд 8: колесо, хоткеи, плавный ресайз"
+gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport
+# конкретный прогон / свой тег / заметка:
+gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
+  -f run_id=48757265202 -f tag=build-48757265202 -f notes="раунд 8: колесо, хоткеи, плавный ресайз"
 ```
 
 Список: `gh release list`, скачивание: `gh release download build-<run_id>`.
