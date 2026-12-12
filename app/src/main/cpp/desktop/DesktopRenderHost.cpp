@@ -633,6 +633,11 @@ bool DesktopRenderHost::attachPresentSurface(void* hwnd, std::string& error) {
 
 void DesktopRenderHost::detachPresentSurface() {
     if (renderer_) renderer_->detachSwapChain();
+    // Возврат на CPU-кадр: пока кадр жил в окне, пиксели в CPU не обновлялись. Без сброса
+    // frameValid_ следующий кадр считался бы «не изменившимся» и не перезаписывал буферы —
+    // на экран попадал старый (возможно, другого размера) кадр: «мусор вместо холста».
+    frameValid_ = false;
+    for (auto& buffer : frameBuffers_) std::fill(buffer.begin(), buffer.end(), 0u);
 }
 
 bool DesktopRenderHost::presentsToWindow() const {

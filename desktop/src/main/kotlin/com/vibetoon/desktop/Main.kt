@@ -1011,8 +1011,16 @@ fun main(args: Array<String>) {
         fun runAction(action: ActionId): Boolean {
             val p = preview
             when (action) {
-                ActionId.UNDO -> { p?.undoSmart(false) ?: return false }
-                ActionId.REDO -> { p?.undoSmart(true) ?: return false }
+                ActionId.UNDO -> {
+                    // Молчаливый отказ здесь раньше выглядел как «Ctrl+Z не работает»:
+                    // клавиша разобрана, а действие даже не дошло до превью.
+                    if (p == null) { VtLog.w("keys", "undo: превью ещё не создано"); return false }
+                    p.undoSmart(false)
+                }
+                ActionId.REDO -> {
+                    if (p == null) { VtLog.w("keys", "redo: превью ещё не создано"); return false }
+                    p.undoSmart(true)
+                }
                 ActionId.SAVE -> saveProjectQuick()
                 ActionId.SAVE_AS -> saveProjectAs()
                 ActionId.NEW_PROJECT -> newProjectOpen = true

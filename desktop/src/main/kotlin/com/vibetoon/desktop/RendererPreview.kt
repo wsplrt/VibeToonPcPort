@@ -227,7 +227,7 @@ class RendererPreview(
         /** Сколько кадров подряд можно «лечить» повтором, прежде чем честно остановить превью. */
         const val MAX_FRAME_SOFT_RETRIES = 3
         /** Сколько раз пытаемся вернуть прямой вывод на окно, прежде чем остаться на CPU-кадре. */
-        const val MAX_PRESENT_RETRY_ATTEMPTS = 4
+        const val MAX_PRESENT_RETRY_ATTEMPTS = 8
     }
     private var workerStrokeFailed = false // worker only
     @Volatile private var workerTerminalFailure = false // worker mostly; сбрасывается кнопкой «перезапустить превью»
@@ -814,6 +814,12 @@ class RendererPreview(
     /** Сколько автоматических попыток вернуть прямой вывод уже сделано. */
     @Volatile private var presentRetryAttempts = 0
 
+    /** Один раз и только в лог: автоповторы кончились, прямой вывод не вернулся. */
+    @Volatile private var presentRetryExhaustedLogged = false
+
+    /** Нажатия Ctrl+Z/Ctrl+Y, пришедшие, пока применялось предыдущее (только EDT). */
+    private val pendingHistoryPresses = ArrayDeque<Boolean>()
+
     /**
      * Worker: пересоздаёт нативный хост, не теряя документ.
      *
@@ -860,11 +866,29 @@ class RendererPreview(
      */
     private fun schedulePresentRetry() {
         if (closed || failed || !presentSwapsEnabled || presentHwnd == 0L) return
+        // Окно тянут: пока размер не устоялся, привязка окна обречена, а каждая
+        // неудача удваивала паузу — на ресайзе это съедало все попытки за пару
+        // секунд, и приложение оставалось на CPU-кадре (0,5 кадра/с) до перезапуска.
+        // Такие повторы не считаем попытками.
+        val settling = System.nanoTime() - lastSizeChangeNanos < ResizeSmoothing.SETTLE_MILLIS * 1_000_000L
+        if (settling) {
+            javax.swing.Timer(ResizeSmoothing.SETTLE_MILLIS.toInt() + 40) {
+                if (!closed && !failed && !presentMode) invalidateFrame()
+            }.apply { isRepeats = false; start() }
+            return
+        }
         // Без предела неудачная привязка окна заставляла бы считать кадры вечно (холст
         // «дышит», приложение ест CPU, а тест «idle не рендерит» падает).
-        if (presentRetryAttempts >= MAX_PRESENT_RETRY_ATTEMPTS) return
+        if (presentRetryAttempts >= MAX_PRESENT_RETRY_ATTEMPTS) {
+            if (!presentRetryExhaustedLogged) {
+                presentRetryExhaustedLogged = true
+                VtLog.w("render", "прямой вывод не вернулся за $MAX_PRESENT_RETRY_ATTEMPTS попыток: " +
+                    "остаёмся на CPU-кадре (кнопка «Перезапустить превью» вернёт прямой вывод)")
+            }
+            return
+        }
         presentRetryAttempts++
-        val delay = ((presentRetryAt - System.nanoTime()) / 1_000_000L).coerceIn(60L, 5_000L).toInt()
+        val delay = ((presentRetryAt - System.nanoTime()) / 1_000_000L).coerceIn(60L, 4_000L).toInt()
         javax.swing.Timer(delay) {
             if (!closed && !failed && !presentMode) invalidateFrame()
         }.apply { isRepeats = false; start() }
@@ -876,6 +900,9 @@ class RendererPreview(
                 "${presentRetryDelayMs} мс")
         }
         presentMode = false
+        // Прицел рисуется прямо в буфер окна: после отцепления его некому перерисовать,
+        // и на CPU-кадре он остался бы «призраком» прошлого кадра.
+        if (handle != 0L) runCatching { NativeSmoke.setCursorRing(handle, false, 0f, 0f, 0f, 0f) }
         runCatching { if (handle != 0L) NativeSmoke.detachPresentSurface(handle) }
         // После отцепления нативный рендерер обязан вернуться к CPU-кадру: иначе
         // renderHostDirect отдаёт пиксели, которых никто не заполняет (на экране — мусор).
@@ -1673,6 +1700,15 @@ class RendererPreview(
      */
     internal fun undoSmart(redo: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
+        if (historyBusy && !closed && !failed && !recovering && !mouseDown && !finishingStroke) {
+            // Раньше нажатие во время уже идущей операции истории просто отбрасывалось:
+            // при медленном кадре (большой холст) серия Ctrl+Z ничего не отменяла —
+            // «Ctrl+Z опять не работает». Теперь нажатия копятся и применяются по очереди.
+            if (pendingHistoryPresses.size < 32) pendingHistoryPresses.addLast(redo)
+            VtLog.i("history", "${if (redo) "redo" else "undo"}: отложен (идёт предыдущая операция, " +
+                "в очереди ${pendingHistoryPresses.size})")
+            return
+        }
         if (closed || failed || recovering || historyBusy || mouseDown || finishingStroke) {
             // Причины те же, что у штриховой истории: сообщаем их в лог, а не молчим.
             VtLog.w("history", "undo/redo отклонён (redo=$redo): closed=$closed failed=$failed " +
@@ -1787,6 +1823,11 @@ class RendererPreview(
                 if (!closed && !failed) {
                     if (failure != null) { latestLayerPanel = latestLayerPanel.copy(error = failure); onLayersChanged?.invoke(latestLayerPanel) }
                     invalidateFrame()
+                    // Отложенные нажатия Ctrl+Z/Y: применяем по одному, пока очередь не опустеет.
+                    val next = pendingHistoryPresses.removeFirstOrNull()
+                    if (next != null) undoSmart(next)
+                } else {
+                    pendingHistoryPresses.clear()
                 }
             }
         }
@@ -2774,13 +2815,14 @@ class RendererPreview(
                 // Повторная привязка окна после сбоя present-пути. Без неё приложение до
                 // перезапуска оставалось на медленном CPU-кадре — это и есть «рисование 2 fps».
                 if (!triangle && !presentMode && presentSwapsEnabled && presentHwnd != 0L && host != 0L &&
-                    sizeSettled && System.nanoTime() >= presentRetryAt
+                    sizeSettled && System.nanoTime() >= presentRetryAt && (frame != null || framesCompleted > 0)
                 ) {
                     presentMode = runCatching { NativeSmoke.attachPresentSurface(host, presentHwnd) }
                         .getOrDefault(false)
                     if (presentMode) {
                         presentRetryDelayMs = 2_000L
                         presentRetryAttempts = 0
+                        presentRetryExhaustedLogged = false
                         hostWidth = pixelWidth
                         hostHeight = pixelHeight
                         VtLog.i("render", "present-путь восстановлен: кадр снова уходит в окно напрямую")
@@ -2866,13 +2908,6 @@ class RendererPreview(
                     onionBuiltRevision = -1 // Rebuild when playback ends or the project tab returns.
                     NativeSmoke.clearOnionFrames(host)
                 }
-                // В режиме окна пиксели в JVM не нужны, но «нет кадра» (например, сразу после
-                // ресайза) нельзя закрывать прямым чтением буфера: нативный CPU-буфер в этот
-                // момент пуст, и это давало IllegalStateException на кадре. Возвращаемся на
-                // AWT-кадр, а present-путь переподключится сам по таймеру повтора.
-                if (presentMode && frame == null && framesCompleted > 0) {
-                    dropPresentMode(host, "нет CPU-кадра в режиме окна", penalize = false)
-                }
                 // Кадр приходит прямым буфером: копии пикселей в int[] больше нет.
                 if (presentMode) {
                     frameStep = "present"
@@ -2895,7 +2930,7 @@ class RendererPreview(
                     }
                 }
                 var needsMore = false
-                val image = if (triangle) {
+                val image: BufferedImage? = if (triangle) {
                     val data = NativeSmoke.renderTriangleHost(host, angle)
                     check(data.size == pixelWidth * pixelHeight + 1) { "Invalid JNI frame length" }
                     needsMore = data.last() != 0
@@ -2903,13 +2938,19 @@ class RendererPreview(
                 } else if (presentMode) {
                     // В режиме окна пиксели нужны только для размеров кадра (координаты
                     // мыши, рамка, преобразования): берём их один раз, дальше не читаем.
-                    frame ?: frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
+                    // Сразу после ресайза нативный CPU-буфер может быть ещё пуст — это
+                    // не повод уходить с прямого вывода (именно из-за этого приложение
+                    // после каждого ресайза падало на CPU-кадр 0,5 кадра/с). Экран и так
+                    // показывает кадр из GPU, а размеры придут со следующим кадром.
+                    frame ?: runCatching {
+                        frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
+                    }.getOrNull()
                 } else {
                     frameStep = "кадр через CPU"
                     frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
                 }
                 val signature = if (presentMode) 0L else NativeSmoke.frameHash(host)
-                if (cacheActive) {
+                if (cacheActive && image != null) {
                     playFrameCache.put(cacheKeyFrame, contentRevision, pixelWidth, pixelHeight, image)
                 }
                 // Калька рисуется видеокартой под слоями: AWT-оверлей больше не нужен.
@@ -2924,6 +2965,7 @@ class RendererPreview(
                         presentMode = true
                         presentRetryDelayMs = 2_000L
                         presentRetryAttempts = 0
+                        presentRetryExhaustedLogged = false
                         hostWidth = pixelWidth
                         hostHeight = pixelHeight
                         VtLog.i("render", "прямой вывод подключён после первого кадра")
@@ -2955,7 +2997,7 @@ class RendererPreview(
                         noteFrameForFpsLog()
                         if (framesCompleted == 1) {
                             VtLog.i("render", "первый кадр готов за ${(System.nanoTime() - started) / 1_000_000} ms " +
-                                "(${image.width}x${image.height}, present=$presentMode)")
+                                "(${image?.width ?: pixelWidth}x${image?.height ?: pixelHeight}, present=$presentMode)")
                         }
                         message = if (triangle) {
                             samples.addLast(elapsed)
