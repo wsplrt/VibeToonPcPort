@@ -232,10 +232,10 @@ QVector<KeyChord> ShortcutMap::chords(const QString& id) const {
 
 bool ShortcutMap::isCustomized(const QString& id) const { return m_overrides.contains(id); }
 
-bool ShortcutMap::assign(const QString& id, const QVector<KeyChord>& chords) {
+bool ShortcutMap::assign(const QString& id, const QVector<KeyChord>& bindings) {
     if (!action(id)) return false;
     QVector<KeyChord> unique;
-    for (const auto& c : chords) {
+    for (const auto& c : bindings) {
         if (!unique.contains(c)) unique << c;
     }
     m_overrides[id] = unique;

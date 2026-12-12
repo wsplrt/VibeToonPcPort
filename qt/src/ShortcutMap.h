@@ -73,8 +73,13 @@ public:
     QVector<KeyChord> chords(const QString& id) const;
     bool isCustomized(const QString& id) const;
 
-    /** Назначает комбинации действию. true — у кого-то комбинация отобрана. */
-    bool assign(const QString& id, const QVector<KeyChord>& chords);
+    /**
+     * Назначает комбинации действию. true — у кого-то комбинация отобрана.
+     *
+     * Параметр называется `bindings`, а не `chords`: имя `chords` скрывает одноимённый метод,
+     * и `chords(id)` внутри перестаёт быть вызовом (MSVC C2064).
+     */
+    bool assign(const QString& id, const QVector<KeyChord>& bindings);
     void reset(const QString& id);
     void resetAll();
 
