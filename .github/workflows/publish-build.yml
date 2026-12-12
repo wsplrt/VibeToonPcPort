@@ -1,0 +1,119 @@
+name: Publish build to repository
+
+# Публикация готовой портативной сборки в сам репозиторий (Releases).
+#
+# Зачем: артефакты прогонов Actions живут 90 дней и не видны в репозитории. Здесь архив
+# прикладывается к релизу `build-<run_id>` — он постоянный, лежит в разделе Releases этого
+# репозитория и качается одной ссылкой (см. docs/windows/builds.md).
+#
+# Как запускается:
+#  1) push в файл `.github/publish-build.json` — основной путь (работает с любой ветки,
+#     потому что push-триггеры читают workflow из самого коммита);
+#  2) вручную `gh workflow run publish-build.yml --ref <ветка>` — когда файл уже в ветке
+#     по умолчанию (workflow_dispatch GitHub регистрирует только оттуда).
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'ID прогона Sprint 1 Windows build (пусто — последний успешный)'
+        required: false
+        default: ''
+      tag:
+        description: 'Тег релиза (пусто — build-<run_id>)'
+        required: false
+        default: ''
+      notes:
+        description: 'Короткая заметка к релизу'
+        required: false
+        default: ''
+  push:
+    paths:
+      - '.github/publish-build.json'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve build to publish
+        id: resolve
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $runId = "${{ inputs.run_id }}".Trim()
+          $tag = "${{ inputs.tag }}".Trim()
+          $notes = "${{ inputs.notes }}".Trim()
+          if (-not $runId) {
+            $cfg = Get-Content .github/publish-build.json -Raw | ConvertFrom-Json
+            $runId = "$($cfg.run_id)".Trim()
+            if (-not $tag) { $tag = "$($cfg.tag)".Trim() }
+            if (-not $notes) { $notes = "$($cfg.notes)".Trim() }
+          }
+          if (-not $runId -or $runId -eq 'latest') {
+            $runId = gh run list --repo $env:GITHUB_REPOSITORY --workflow "Sprint 1 Windows build" `
+                      --status success --limit 1 --json databaseId -q '.[0].databaseId'
+          }
+          if (-not $runId) { Write-Error "Не найден прогон сборки для публикации"; exit 1 }
+          if (-not $tag) { $tag = "build-$runId" }
+
+          $json = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$runId/artifacts" | ConvertFrom-Json
+          $artifact = $json.artifacts | Where-Object { $_.name -eq 'vibetoon-experimental-windows-x64-portable' } | Select-Object -First 1
+          if (-not $artifact) { Write-Error "У прогона $runId нет портативного артефакта"; exit 1 }
+          if ($artifact.expired) { Write-Error "Артефакт прогона $runId истёк (артефакты живут 90 дней)"; exit 1 }
+
+          Write-Host ("Публикуем прогон {0} -> релиз {1} ({2:N1} МиБ)" -f $runId, $tag, ($artifact.size_in_bytes / 1MB))
+          "run_id=$runId" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          # Заметки бывают многострочными (в publish-build.json это обычный текст с абзацами).
+          # Формат "key=value" для них не годится: GitHub отвечает "Invalid format", поэтому
+          # пишем через разделитель (heredoc) — так требует документация GITHUB_OUTPUT.
+          $delimiter = "EOF_NOTES_" + [guid]::NewGuid().ToString("N")
+          "notes<<$delimiter" >> $env:GITHUB_OUTPUT
+          $notes >> $env:GITHUB_OUTPUT
+          "$delimiter" >> $env:GITHUB_OUTPUT
+
+      - name: Download the portable build
+        uses: actions/download-artifact@v4
+        with:
+          name: vibetoon-experimental-windows-x64-portable
+          run-id: ${{ steps.resolve.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: dist
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $runId = "${{ steps.resolve.outputs.run_id }}"
+          $tag = "${{ steps.resolve.outputs.tag }}"
+          $files = @(Get-ChildItem -Path dist -File -Recurse | Where-Object { $_.Length -gt 0 })
+          if ($files.Count -eq 0) { Write-Error "В артефакте нет файлов"; exit 1 }
+          foreach ($f in $files) { Write-Host ("Файл: {0} ({1:N1} МиБ)" -f $f.Name, ($f.Length / 1MB)) }
+
+          $notes = @(
+            "Портативная сборка VibeToon (Windows x64).",
+            "",
+            "Прогон сборки: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$runId",
+            "Опубликовано коммитом: $env:GITHUB_SHA"
+          )
+          $extra = "${{ steps.resolve.outputs.notes }}".Trim()
+          if ($extra) { $notes += @("", $extra) }
+
+          $paths = @($files | ForEach-Object { $_.FullName })
+          # Сначала пробуем дополнить существующий релиз (повторная публикация того же прогона).
+          gh release upload $tag @paths --clobber --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag @paths --title "VibeToon build $runId" --notes ($notes -join "`n") --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE -ne 0) { Write-Error "Не удалось создать релиз $tag"; exit 1 }
+          }
+          # jq-выражение (не PowerShell): печатаем ссылку на релиз и список файлов.
+          gh release view $tag --repo $env:GITHUB_REPOSITORY --json url,assets -q '.url + " :: " + ([.assets[].name] | join(", "))'

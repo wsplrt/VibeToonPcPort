@@ -1,0 +1,135 @@
+# VibeToon — каркас Qt-порта (Блоки 1–6)
+
+Отдельный проект, **не входящий** в текущую сборку (Gradle + CMake в `app/src/main/cpp`)
+и в текущий portable-релиз. Существующий Kotlin-редактор продолжает работать как раньше;
+перевод идёт блоками, по одному за итерацию.
+
+## Прямой перенос Krita (с раунда 24)
+
+В `qt/krita/` лежат **исходники Krita, скопированные из официального репозитория**
+(<https://github.com/KDE/krita>, `master` @ `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`).
+Они собираются только в `vibetoon-qt.exe`, поэтому этот бинарник распространяется под
+**GPL-3.0-or-later**; остальной проект (`desktop/`, `app/src/main/cpp/`) кода Krita не
+содержит и остаётся под VibeToon Joint License 1.0.
+
+Блок 1: `KisSpacingInformation` (шаг оттисков), `KisTimingInformation` (интервальный
+спейсинг), `KisStrokeSpeedMeasurer` (скорость штриха, показывается внизу холста),
+плюс `kis_global.h`/`kis_assert.h` как их зависимости.
+
+Блок 2: `KisDistanceInformation` + `KisPaintInformation` + шаблон
+`KisPaintOpUtils::paintLine()` — **сам движок шага оттисков**. `vt::StrokeStepper`
+(`src/StrokeStepper.*`) упаковывает события Qt в `KisPaintInformation` и отдаёт их родному
+`paintLine()`; оттиски рисуются на холсте, их число видно в строке состояния. Блоку нужны
+boost (utility/optional/random/accumulators) и Eigen3 — в CI они ставятся через vcpkg,
+локально достаточно любых заголовков, которые найдёт CMake.
+
+Блок 3: `kis_paintop_utils.cpp` (`effectiveSpacing()`/`effectiveTiming()`) — шаг оттисков и
+аэрозольный интервал считаются **из настроек кисти** родной математикой Krita. Наш слой —
+`src/BrushPreset.*` (размер, шаг %, изотропность, авто-спейсинг, аэрозоль, давление, XML-пресет)
+и панель `src/BrushSettingsPanel.*` над холстом. Настройки применяются на лету, в том числе
+посреди штриха (`StrokeStepper::applyPreset()`); аэрозольный тайминг при регистрации оттисков
+не затирается.
+
+Блок 4: типы штриха Krita — `KisStroke` (очередь джобов штриха, завершение и отмена),
+`KisStrokeJob`/`KisStrokeJobData` (последовательность и эксклюзивность),
+`KisStrokeStrategy` (фабрики init/dab/finish/cancel), `KUndo2MagicString` (имя штриха для
+будущей истории правок). Сама `KisStrokesQueue` не копировалась: её замыкание — 92 файла с
+pigment и `KisUpdaterContext` (Блок 6). Вместо неё `src/StrokeQueue.*` — наша очередь с тем же
+смыслом API, а `src/PaintStrokeStrategy.*` превращает жест пера в штрих: init-джоб ставит
+оттиск в точке касания, dab-джобы двигают `StrokeStepper`, finish закрывает штрих, cancel
+снимает оттиски именно этого штриха. Esc (или «Правка → Отменить текущий штрих») отменяет
+открытый штрих без зависших состояний.
+
+Блок 5: матчер ввода Krita — `KisShortcutMatcher` со всеми привязками
+(`KisSingleActionShortcut`, `KisStrokeShortcut`, тач/native-жесты,
+`KisShortcutConfiguration`) и `KisAbstractInputAction`. Он заменил наш прежний
+`src/ShortcutMatcher.*`: состояние Idle → Ready → Running, модификаторы из событий,
+автоповтор без повтора действия, потеря фокуса, текстовые поля и попапы. Мост — наш
+`src/InputRouter.*` (роль `KisInputManager` без UI-зависимостей) и `src/CommandAction.*`
+(действие с колбэком). Рисование стало долгим жестом матчера: `src/CanvasHostWidget.*`
+получает `beginStrokeAt()`/`extendStrokeTo()`/`finishStrokeAt()` от матчера, а очередь
+штрихов — та же, что в Блоке 4; Esc — команда профиля `CANCEL_TOOL`, которая отменяет
+открытый штрих. Не копировались `kis_input_manager.*` и `kis_extended_modifiers_mapper.*`
+(60+ файлов `kritaui`/pigment) — подробности в `docs/qt/krita-blocks.md` §5.
+
+Блок 6: тайлы и цвет/пигмент Krita. Холст получил настоящий пиксельный слой:
+`KisTiledDataManager` (тайлы 64×64, copy-on-write, extent, своп на диск) и цветовое
+пространство pigment `KoRgbU8ColorSpace` с композитной операцией `KoCompositeOpOver`.
+Каждый оттиск штриха режется на патчи размером с тайл и композитится OVER'ом — мост наш
+(`src/TileSurface.*`), тайлы и композит — Krita. `src/CanvasHostWidget.*` переносит оттиски
+в тайлы после каждого шага очереди и перерисовывает слой при отмене штриха. Не копировались
+(Блок 7): `KoColor`, реестр цветовых пространств, конверсии и icc-движок lcms2,
+`KisPaintDevice`/`KisPainter` — подробности в `docs/qt/krita-blocks.md` §6.
+
+Состав блоков, отклонения от upstream и план блоков 7–8 — `docs/qt/krita-blocks.md`;
+лицензионные правила — `docs/qt/license-and-qt.md` §7, перечень файлов —
+`THIRD_PARTY_NOTICES.txt` пункты 13–18.
+
+## Лицензия
+
+Qt используется только модулями под **LGPLv3** (Core, Gui, Widgets, Xml) и только в
+**динамической** компоновке. Скопированный код Krita (см. выше) делает сам `vibetoon-qt.exe`
+GPL-3.0-or-later — это отдельный бинарник, а не приложение в целом. Подробный разбор совместимости с VibeToon Joint License 1.0,
+список обязательств и запретов — `docs/qt/license-and-qt.md`. Статическая сборка Qt
+(«один exe») в этом проекте запрещена: это GPLv3-сценарий.
+
+## Сборка
+
+```powershell
+# Qt 6.5+ (MSVC 2019/2022 x64), например через онлайн-установщик Qt
+cmake -S qt -B build-qt -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:\Qt\6.7.2\msvc2019_64
+cmake --build build-qt --config Release
+.\build-qt\Release\vibetoon-qt.exe
+```
+
+Для запуска вне Qt Creator нужны рядом с exe: `Qt6Core.dll`, `Qt6Gui.dll`,
+`Qt6Widgets.dll` и `platforms\qwindows.dll` (обычно `windeployqt vibetoon-qt.exe`).
+
+## Что уже есть в Блоке 1
+
+* `MainWindow` — окно, меню «Правка/Вид», статус-строка;
+* `CanvasHostWidget` — нативная дочерняя поверхность (будущий HWND для DXGI swap chain),
+  политика жеста и дебаунс ресайза 120 мс;
+* `WindowSessionFilter` — `WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE` / `WM_SIZE` из Win32
+  (паттерн GLFW `win32_window.c` и Dear ImGui #3672): во время перетаскивания/ресайза
+  окно показывает последний готовый кадр, тяжёлая работа откладывается;
+* `CommandBus` — именованные команды с очередью «адресат ещё не готов»: `Ctrl+Z`,
+  нажатый до создания документа, откладывается, а не выдаёт «превью ещё не создано»;
+* `ShortcutMap` (Блок 4) — реестр горячих клавиш: 23 действия, контексты
+  `Global/Canvas/Timeline`, общий с Compose-версией профиль `~/.vibetoon/shortcuts.json`,
+  атомарное сохранение, отбор комбинации у прежнего владельца и её возврат при сбросе.
+  Подробности — `docs/windows/shortcut-system.md`;
+* `InputRouter` + `CommandAction` поверх **настоящего** `KisShortcutMatcher` из Krita
+  (Блок 5): зажатые клавиши, автоповтор, Ready/Running для жестов (ЛКМ = штрих,
+  Space+ЛКМ = панорама), закрытие действий при потере фокуса, починка рассинхрона
+  модификаторов, текстовые поля (`worksInText`) и попапы;
+* `StrokeSampler` (образец — `KisPaintOpUtils` из Krita): эффективный шаг оттисков,
+  равномерные оттиски между событиями, грязные прямоугольники патчами 128…512 px.
+  Что именно взято и как адаптировано — `docs/qt/krita-patterns.md`.
+
+## Проверка
+
+```powershell
+cmake -S qt -B build-qt -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:\Qt\6.7.2\msvc2019_64
+cmake --build build-qt --config Release
+ctest --test-dir build-qt -C Release --output-on-failure
+```
+
+`vibetoon-qt-tests` — тесты реестра горячих клавиш (паритет с `ShortcutSystemTest`).
+Тесты Krita-блоков: `ctest -R Krita` — `KritaLayer`, `KritaStrokeEngine`, `KritaBrushSpacing`,
+`KritaStrokesQueue` (очередь штрихов: порядок джобов, завершение, отмена, граничные случаи),
+`KritaShortcutMatcher` (матчер ввода: комбинации, автоповтор, жесты Idle/Ready/Running,
+потеря фокуса, текстовое поле, попап, `KisShortcutConfiguration`),
+`KritaTilesAndPigment` (тайлы 64×64 и copy-on-write `KisTiledDataManager`, RGBA8-пространство
+pigment, OVER с маской и непрозрачностью, оттиск кисти и его нарезка на патчи по тайлам).
+В CI это job `Qt skeleton build` (`.github/workflows/qt-build.yml`).
+
+## Что дальше по блокам
+
+| Блок | Содержимое |
+| --- | --- |
+| 2 | Модель документа, слои PSD 4800×7000 / 79 слоёв, жизненный цикл Undo/Redo |
+| 3 | Холст и рендер: D3D11/DXGI (или QRhi), композит, зум/панорама, большой холст |
+| 4 | Горячие клавиши (профили, контексты, текстовые поля/попапы), инструменты, панели — **реестр, разбор нажатий и матчер Krita готовы** (`ShortcutMap`, `InputRouter`), панели — дальше |
+| 5 | Кисти `.vtbrush`, конструктор с предпросмотром, QR, стабилизатор/интерполяция/taper |
+| 6 | Стабилизация, тесты, сборка/CI, готовность к переходу — `docs/qt/readiness.md` (переход пока **не** готов: в Qt нет документа, холста, кистей и экспорта) |

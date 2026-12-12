@@ -31,8 +31,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberWindowState
 import com.vibetoon.desktop.export.ExportFormat
 import com.vibetoon.desktop.export.ExportResult
@@ -55,7 +57,42 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.system.exitProcess
 
+/**
+ * Сторож UI-потока: если EDT занят дольше 1.5 с, в лог уходит стек его текущей работы.
+ * Без этого «приложение зависло при старте» невозможно отличить от ожидания D3D.
+ */
+private fun installEdtWatchdog() {
+    val watchdog = Thread({
+        while (true) {
+            try {
+                Thread.sleep(500)
+            } catch (interrupted: InterruptedException) {
+                return@Thread
+            }
+            val latch = java.util.concurrent.CountDownLatch(1)
+            try {
+                SwingUtilities.invokeLater { latch.countDown() }
+            } catch (error: Throwable) {
+                VtLog.w("startup", "EDT недоступен: ${error.message}")
+                continue
+            }
+            if (!latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                val edt = Thread.getAllStackTraces().entries.firstOrNull {
+                    it.key.name.startsWith("AWT-EventQueue")
+                }?.value
+                val frames = edt?.take(16)?.joinToString(" <- ") {
+                    "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}"
+                } ?: "стек недоступен"
+                VtLog.w("startup", "EDT занят >1.5 c: $frames")
+            }
+        }
+    }, "vibetoon-edt-watchdog").apply { isDaemon = true }
+    watchdog.start()
+}
+
 fun main(args: Array<String>) {
+    // Логи ставим до всего остального: если падает загрузка JNI/Compose, причина уже в файле.
+    VtLog.install()
     // Меню/попапы/тултипы — отдельные окна (compose.layers.type=WINDOW). Иначе они рисуются
     // внутри Compose-сцены, а нативный D3D11-холст живёт в heavyweight SwingPanel и всегда
     // оказывается сверху: меню уходят под холст. Свойство читается только при старте Compose,
@@ -77,6 +114,7 @@ fun main(args: Array<String>) {
         flatPsdPreview(flatRequest.path, flatRequest.smoke)
         return
     }
+    installEdtWatchdog()
     application {
         val triangleSmoke = args.contains("--triangle-smoke")
         val psdSmoke = args.contains("--psd-smoke")
@@ -90,13 +128,63 @@ fun main(args: Array<String>) {
         var startup by remember { mutableStateOf<Result<Unit>?>(null) }
         LaunchedEffect(Unit) {
             startup = withContext(Dispatchers.IO) {
+                val started = System.nanoTime()
                 runCatching { NativeSmoke.load(); check(NativeSmoke.ping() == 2026) { "JNI ping failed" } }
+                    .onSuccess {
+                        VtLog.i("app", "JNI загружена, ping ok за ${(System.nanoTime() - started) / 1_000_000} ms")
+                    }
+                    .onFailure { VtLog.e("app", "не удалось загрузить JNI", it) }
             }
         }
         val enableStarter = !triangle && initialPsdPath == null
         val preview = remember(startup) {
             if (startup?.isSuccess == true) RendererPreview(triangle, initialPsdPath, layerIndex, enableStarterCanvas = enableStarter)
             else null
+        }
+        // Единый диспетчер отмены/повтора: «выполнить сейчас или как только будет можно».
+        // Команды, нажатые до готовности превью (грузится JNI/окно/документ), не теряются:
+        // раньше они оседали в очереди, которую после старта уже никто не разбирал, — и
+        // `Ctrl+Z`/`Ctrl+Y` не работали вообще, хотя в логе было «команда отложена».
+        val historyDispatch = remember { DeferredHistoryDispatch() }
+        // Единый источник «текущего превью» для всех долгоживущих обработчиков.
+        //
+        // `DisposableEffect(awtWindow)` (потеря фокуса), `remember { PieMenuController(...) }`
+        // и прочие объекты, созданные до готовности рендерера, захватывают ЗНАЧЕНИЕ `preview`
+        // на момент первого состава — то есть `null`. Из-за этого пирог-меню и завершение
+        // штриха при потере фокуса молча ничего не делали, а Ctrl+Z в этом окне писал
+        // «превью ещё создаётся» уже при живом холсте. Теперь все читают [previewRef],
+        // который обновляется на каждом составе (паттерн «current value» из Krita
+        // `KisInputManager`: один актуальный указатель вместо копий в замыканиях).
+        val previewRef = remember { java.util.concurrent.atomic.AtomicReference<RendererPreview?>(null) }
+        SideEffect { previewRef.set(preview) }
+        // Ключ разбора очереди: сколько команд ждёт. Разбор «по появлению превью» не
+        // покрывал команду, отложенную позже, — теперь каждая постановка перезапускает эффект.
+        var deferredCount by remember { mutableIntStateOf(0) }
+        /** Выполнить отмену/повтор на конкретном превью, если оно к этому готово. */
+        fun runHistoryCommand(action: ActionId): Boolean {
+            val target = previewRef.get() ?: return false
+            // Документ ещё грузится/идёт штрих: `undoSmart` на пустой сессии команду теряет.
+            if (!target.historyReady()) return false
+            if (action == ActionId.REDO) target.undoSmart(true) else target.undoSmart(false)
+            return true
+        }
+        LaunchedEffect(preview, deferredCount) {
+            val ready = preview ?: return@LaunchedEffect
+            if (historyDispatch.isEmpty) return@LaunchedEffect
+            // Ждём готовности истории (документ открывается секундами), но не бесконечно.
+            var waitedMs = 0
+            while (!ready.historyReady() && waitedMs < DEFERRED_HISTORY_TIMEOUT_MS) {
+                delay(50)
+                waitedMs += 50
+            }
+            val applied = historyDispatch.drain(::runHistoryCommand)
+            deferredCount = historyDispatch.pending
+            if (applied > 0) {
+                VtLog.i("keys", "отложенных команд выполнено: $applied (ждали $waitedMs мс)")
+            } else if (!historyDispatch.isEmpty) {
+                VtLog.w("keys", "отложенные команды не выполнены: история не готова за ${DEFERRED_HISTORY_TIMEOUT_MS} мс " +
+                    "(в очереди ${historyDispatch.pending})")
+            }
         }
         // Studio default is 1280x820; clamp it to the desktop work area so small or virtual
         // screens (CI runners run at 1024x768) still show the whole frameless window.
@@ -116,7 +204,7 @@ fun main(args: Array<String>) {
         var timelinePlaying by remember { mutableStateOf(false) }
         fun setTimelinePlayback(active: Boolean) {
             timelinePlaying = active
-            val apply: () -> Unit = { preview?.setTimelinePlaybackActive(active); Unit }
+            val apply: () -> Unit = { previewRef.get()?.setTimelinePlaybackActive(active); Unit }
             if (SwingUtilities.isEventDispatchThread()) apply() else SwingUtilities.invokeLater(apply)
         }
         var exportFps by remember { mutableIntStateOf(10) }
@@ -152,6 +240,18 @@ fun main(args: Array<String>) {
                         while ((preview.frameSignature == blankSig || preview.strokePending()) && attempts++ < 100) delay(100)
                         check(!preview.strokePending() && preview.frameSignature != blankSig) { "Starter canvas mouse drag did not draw" }
                         val afterLayer1Sig = preview.frameSignature
+                        // Отмена/повтор через тот же путь, что и хоткеи (`undoSmart`): команда,
+                        // поданная при готовом документе, выполняется сразу, а не встаёт в
+                        // очередь — в логе раунда 23 она оставалась «отложенной» навсегда.
+                        check(preview.historyReady()) { "historyReady() ложно при готовом документе" }
+                        SwingUtilities.invokeLater { preview.undoSmart(false) }
+                        attempts = 0
+                        while (preview.frameSignature != blankSig && attempts++ < 100) delay(100)
+                        check(preview.frameSignature == blankSig) { "undoSmart не отменил штрих (${preview.latestLayerPanel.error})" }
+                        SwingUtilities.invokeLater { preview.undoSmart(true) }
+                        attempts = 0
+                        while (preview.frameSignature != afterLayer1Sig && attempts++ < 100) delay(100)
+                        check(preview.frameSignature == afterLayer1Sig) { "undoSmart(true) не вернул штрих (${preview.latestLayerPanel.error})" }
                         // Switch to Layer 2 and verify Layer 1 stroke remains visible!
                         val beforeSwitch = preview.framesCompleted
                         SwingUtilities.invokeLater { preview.selectLayer(1) }
@@ -587,6 +687,16 @@ fun main(args: Array<String>) {
         var brushHardness by remember { mutableStateOf(0.6f) }
         // Конструктор кистей: пресет с историей правок, библиотека на диске и QR-обмен.
         var brushLabOpen by remember { mutableStateOf(false) }
+        // Настройки (отдельное окно): сейчас раздел «Нажим пера».
+        var showSettings by remember { mutableStateOf(false) }
+        var pressureSettings by remember { mutableStateOf(PressureSettings.load()) }
+        LaunchedEffect(pressureSettings) { preview?.setPressureResponse(pressureSettings) }
+        // Ширины доков и высота таймлайна: пользователь двигает их за перетаскиваемые границы.
+        var leftDockWidth by remember { mutableStateOf(252.dp) }
+        var rightDockWidth by remember { mutableStateOf(268.dp) }
+        var timelineTracksHeight by remember { mutableStateOf(TIMELINE_TRACKS_HEIGHT.dp) }
+        // «Чистое рисование»: таймлайна нет совсем (выбор режима — в New Project).
+        var drawingOnly by remember { mutableStateOf(false) }
         var labRevision by remember { mutableStateOf(0) }
         var labPresets by remember { mutableStateOf(listOf<BrushPreset>()) }
         var labStatus by remember { mutableStateOf<String?>(null) }
@@ -618,6 +728,11 @@ fun main(args: Array<String>) {
             taperSpec = preset.taper
             if (preset.tool.isPainting) studioTool = preset.tool
         }
+        // Библиотеку пресетов читаем один раз при старте: без этого меню кистей в верхней
+        // строке было пустым до первого открытия конструктора.
+        LaunchedEffect(brushStore) {
+            labPresets = runCatching { brushStore.list() }.getOrDefault(emptyList())
+        }
         var camera by remember { mutableStateOf(CameraState(1f, 0f, 0f, 0f, false, false)) }
         var onionSkin by remember { mutableStateOf(true) }
         // Расширенная калька: кадры до/после, непрозрачность, затухание и тинты (превью-оверлей).
@@ -629,16 +744,57 @@ fun main(args: Array<String>) {
         var showStart by remember { mutableStateOf(!smoke && !triangle && initialPsdPath == null) }
         var newProjectOpen by remember { mutableStateOf(false) }
         var showShortcuts by remember { mutableStateOf(false) }
-        var textEditing by remember { mutableStateOf(false) }
+        // Единый реестр горячих клавиш: действия, контексты, переназначение и JSON-профиль.
+        val shortcuts = remember {
+            ShortcutRegistry().also { reg ->
+                val applied = reg.load()
+                VtLog.i("keys", "профиль горячих клавиш: применено привязок $applied")
+                // Полная сводка профиля в логе: видно, сколько действий перенастроено и какие
+                // комбинации перекрыты. Без этого «хоткей не работает» не отличить от
+                // «комбинацию забрало другое действие».
+                VtLog.i("keys", reg.profileSummary())
+            }
+        }
+        var hotkeyRevision by remember { mutableStateOf(0) }
+        var hotkeyCapture by remember { mutableStateOf<ActionId?>(null) }
+        var showAbout by remember { mutableStateOf(false) }
+        // Ввод текста учитывается по идентификаторам полей, а не одним флагом: порядок событий
+        // фокуса не гарантирован, и «потеря фокуса» одним полем гасила ввод в другом
+        // (буквенные хоткеи срабатывали вместо набора имени проекта).
+        val textFocus = remember { TextFieldFocusTracker() }
+        val onInputFocus: (String, Boolean) -> Unit = { id, focused ->
+            if (textFocus.set(id, focused)) {
+                VtLog.i(
+                    "keys",
+                    "ввод ${if (textFocus.editing) "начат" else "закончен"}: полей ${textFocus.focusedCount} ($id=$focused)",
+                )
+            }
+        }
+        // Закрытие окна нового проекта не всегда присылает потерю фокуса: «залипшее» поле
+        // глушило бы буквенные хоткеи до конца сессии. Сбрасываем его поля по префиксу.
+        androidx.compose.runtime.LaunchedEffect(newProjectOpen) {
+            if (!newProjectOpen && textFocus.clearPrefix("np.")) {
+                VtLog.i("keys", "ввод сброшен: окно нового проекта закрыто")
+            }
+        }
         var projectName by remember { mutableStateOf("Без названия") }
         var projectConfig by remember { mutableStateOf(NewProjectConfig()) }
         var recentProjects by remember {
-            mutableStateOf(runCatching { RecentProjectsStore.load() }.getOrDefault(emptyList<RecentProjectEntry>()))
+            mutableStateOf(
+                runCatching { RecentProjectsStore.load() }
+                    .getOrDefault(emptyList<RecentProjectEntry>())
+                    // Файл могли удалить или перенести: такая карточка всё равно не откроется.
+                    .filter { runCatching { java.nio.file.Files.isRegularFile(Path.of(it.path)) }.getOrDefault(true) }
+            )
         }
         var pendingProject by remember { mutableStateOf<NewProjectConfig?>(null) }
         var pendingPsdOpen by remember { mutableStateOf<String?>(null) }
+        var pendingProjectFile by remember { mutableStateOf<String?>(null) }
         var documentLoading by remember { mutableStateOf(false) }
         var waitingForFirstFrame by remember { mutableStateOf(false) }
+        // Стартовая заставка: показываем лого, пока не готовы устройство, шейдеры и первый кадр.
+        var startupReady by remember { mutableStateOf(false) }
+        var warmupStage by remember { mutableStateOf("Инициализация библиотек…") }
         var pendingRecentPath by remember { mutableStateOf<String?>(null) }
         var pendingRecentTitle by remember { mutableStateOf<String?>(null) }
 
@@ -649,8 +805,46 @@ fun main(args: Array<String>) {
 
         fun selectTool(chosen: StudioTool) {
             studioTool = chosen
-            preview?.setStudioTool(chosen)
-            chosen.strokeTool?.let { preview?.setTool(it); tool = it }
+            val p = previewRef.get()
+            p?.setStudioTool(chosen)
+            chosen.strokeTool?.let { p?.setTool(it); tool = it }
+        }
+
+        var pieOpen by remember { mutableStateOf(false) }
+        // Вращение холста от колеса применяется не чаще ~30 раз в секунду. Раньше каждый
+        // пиксель движения курсора запускал полный пересчёт кадра на большом PSD, и окно
+        // выглядело зависшим.
+        val pieRotationMilli = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+        val pieRotateTimer = remember(preview) {
+            // 16 мс: вращение выглядело «20 fps» при интервале 33 мс и перекраске UI на тик.
+            javax.swing.Timer(16) { _ ->
+                val milli = pieRotationMilli.getAndSet(0)
+                if (milli != 0) previewRef.get()?.rotateCameraBy(milli / 1000f)
+            }.apply { isRepeats = true }
+        }
+        val pieMenu = remember {
+            PieMenuController(
+                // Пирог-меню создаётся один раз (`remember` без ключей), поэтому все
+                // обращения идут через previewRef: иначе после старта в замыкании
+                // навсегда остаётся `null` и Undo/Redo из меню «не работают».
+                onPick = { action ->
+                    val p = previewRef.get()
+                    when (action) {
+                        PieAction.BRUSH -> selectTool(StudioTool.BRUSH)
+                        PieAction.MARKER -> selectTool(StudioTool.MARKER)
+                        PieAction.ERASER -> selectTool(StudioTool.ERASER)
+                        PieAction.EYEDROPPER -> selectTool(StudioTool.EYEDROPPER)
+                        PieAction.UNDO -> p?.undoSmart(false)
+                        PieAction.REDO -> p?.undoSmart(true)
+                        PieAction.ROTATE_LEFT -> p?.rotateCameraBy(-15f)
+                        PieAction.ROTATE_RIGHT -> p?.rotateCameraBy(15f)
+                        PieAction.RESET -> p?.resetCamera()
+                    }
+                },
+                // Свободное вращение: холст поворачивается на угол, который курсор обвёл
+                // вокруг центра. Угол копится и применяется таймером, а не на каждое событие.
+                onRotate = { delta -> pieRotationMilli.addAndGet((delta * 1000f).toInt()) },
+            )
         }
 
         fun stepFrame(delta: Int) {
@@ -674,15 +868,23 @@ fun main(args: Array<String>) {
             exportFps = validated.fps
             projectConfig = validated
             projectName = validated.name
+            drawingOnly = validated.isDrawingOnly
             newProjectOpen = false
             showStart = false
             pendingProject = validated
             pendingPsdOpen = null
+            pendingProjectFile = null
         }
 
         fun choosePsd() {
             val p = preview ?: return
-            if (metadataBusy || p.strokePending()) return
+            if (metadataBusy || p.strokePending()) {
+                // Раньше здесь был тихий return: нажатие «Open» ничего не делало и выглядело
+                // как «PSD не открывается».
+                metadataMessage = "Открытие отложено: идёт другая операция с документом"
+                VtLog.w("open", "choosePsd отложен: metadataBusy=$metadataBusy stroke=${p.strokePending()}")
+                return
+            }
             setTimelinePlayback(false)
             val chooser = JFileChooser().apply {
                 dialogTitle = "Open PSD document"
@@ -690,6 +892,7 @@ fun main(args: Array<String>) {
             }
             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                 pendingPsdOpen = chooser.selectedFile.absolutePath
+                pendingProjectFile = null
                 pendingRecentPath = chooser.selectedFile.absolutePath
                 pendingRecentTitle = chooser.selectedFile.name
                 showStart = false
@@ -697,9 +900,87 @@ fun main(args: Array<String>) {
         }
 
         fun openRecent(entry: RecentProjectEntry) {
-            pendingPsdOpen = entry.path
             pendingRecentPath = entry.path
             pendingRecentTitle = entry.title
+            showStart = false
+            // Одна и та же карточка открывает и PSD, и проект .vtproj — по расширению.
+            if (entry.path.endsWith(".vtproj", ignoreCase = true)) {
+                pendingProjectFile = entry.path
+                pendingPsdOpen = null
+            } else {
+                pendingPsdOpen = entry.path
+                pendingProjectFile = null
+            }
+        }
+
+        /** Можно ли сейчас писать проект: интерактивная сессия, нет штриха и занятости. */
+        fun projectSaveReady(): Boolean {
+            val p = preview ?: return false
+            return p.isInteractiveSession && !metadataBusy && !p.strokePending()
+        }
+
+        /** Диалог «Сохранить проект как…»: файл .vtproj, имя по умолчанию из названия проекта. */
+        fun chooseProjectSave(): Path? {
+            val chooser = JFileChooser().apply {
+                dialogTitle = "Save VibeToon project"
+                fileFilter = FileNameExtensionFilter("VibeToon project (*.vtproj)", EditableSessionModel.PROJECT_EXTENSION)
+                val base = projectName.ifBlank { "Untitled" }.replace(Regex("[\\\\/:*?\"<>|]"), "-")
+                selectedFile = java.io.File("$base.${EditableSessionModel.PROJECT_EXTENSION}")
+            }
+            if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return null
+            val chosen = chooser.selectedFile.toPath()
+            return if (chosen.fileName.toString().endsWith(".vtproj", ignoreCase = true)) chosen
+            else chosen.resolveSibling(chosen.fileName.toString() + ".vtproj")
+        }
+
+        /** Сохраняет проект; после успеха путь запоминается и попадает в «недавние». */
+        fun saveProjectTo(path: Path) {
+            val p = preview ?: return
+            metadataMessage = "Saving project…"
+            p.saveProject(path.toAbsolutePath().toString()) { failure ->
+                if (failure != null) {
+                    metadataMessage = "Save failed: $failure"
+                } else {
+                    projectName = path.fileName.toString().removeSuffix(".vtproj")
+                    metadataMessage = "Project saved: ${path.fileName}"
+                    val title = path.fileName.toString().removeSuffix(".vtproj")
+                    val size = p.canvasSize()
+                    p.captureThumbnail { thumb ->
+                        if (size != null) {
+                            recentProjects = runCatching {
+                                RecentProjectsStore.record(
+                                    path.toAbsolutePath().toString(), title, size.first, size.second, thumb,
+                                )
+                            }.getOrDefault(recentProjects)
+                        }
+                    }
+                }
+            }
+        }
+
+        fun saveProjectAs() {
+            if (!projectSaveReady()) return
+            chooseProjectSave()?.let { saveProjectTo(it) }
+        }
+
+        /** Ctrl+S: пишем в уже известный путь, иначе спрашиваем. */
+        fun saveProjectQuick() {
+            if (!projectSaveReady()) return
+            val existing = preview?.activeProjectPath
+            if (existing != null) saveProjectTo(Path.of(existing)) else saveProjectAs()
+        }
+
+        fun chooseProjectOpen() {
+            val chooser = JFileChooser().apply {
+                dialogTitle = "Open VibeToon project"
+                fileFilter = FileNameExtensionFilter("VibeToon project (*.vtproj)", EditableSessionModel.PROJECT_EXTENSION)
+            }
+            if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+            val file = chooser.selectedFile
+            pendingProjectFile = file.absolutePath
+            pendingPsdOpen = null
+            pendingRecentPath = file.absolutePath
+            pendingRecentTitle = file.name.removeSuffix(".vtproj")
             showStart = false
         }
 
@@ -806,54 +1087,192 @@ fun main(args: Array<String>) {
             }
         }
 
+        /**
+         * Отмена/повтор из любого входа (хоткей, пирог-меню, кнопка).
+         *
+         * Одно место для всех входов: раньше Compose-клавиши, AWT-диспетчер, пост-процессор
+         * и глобальный слушатель могли выполнить одно нажатие по-разному.
+         *
+         * Читает актуальный указатель ([previewRef]), а не захваченное значение `preview`:
+         * этот метод вызывают и обработчики, созданные до готовности рендерера. Раньше
+         * такой обработчик видел `null` и просил «подождать превью», хотя холст уже работал.
+         */
+        fun dispatchHistoryAction(action: ActionId): Boolean {
+            when (historyDispatch.submit(action, ::runHistoryCommand)) {
+                DeferredHistoryDispatch.Outcome.EXECUTED -> Unit
+                DeferredHistoryDispatch.Outcome.DEFERRED -> {
+                    deferredCount = historyDispatch.pending
+                    VtLog.i("keys", "${action.name}: история ещё не готова — команда отложена " +
+                        "(в очереди ${historyDispatch.pending}, выполнится сама)")
+                }
+                DeferredHistoryDispatch.Outcome.DROPPED -> VtLog.w(
+                    "keys",
+                    "${action.name}: очередь отложенных команд переполнена — нажатие не сохранено",
+                )
+            }
+            return true
+        }
+
+        fun runAction(action: ActionId): Boolean {
+            val p = previewRef.get()
+            when (action) {
+                ActionId.UNDO -> dispatchHistoryAction(ActionId.UNDO)
+                ActionId.REDO -> dispatchHistoryAction(ActionId.REDO)
+                ActionId.SAVE -> saveProjectQuick()
+                ActionId.SAVE_AS -> saveProjectAs()
+                ActionId.NEW_PROJECT -> newProjectOpen = true
+                ActionId.OPEN_PSD -> choosePsd()
+                ActionId.SETTINGS -> showSettings = true
+                ActionId.RESET_VIEW -> { p?.resetCamera() ?: return false }
+                ActionId.HELP -> showShortcuts = true
+                ActionId.TOOL_BRUSH -> selectTool(StudioTool.BRUSH)
+                ActionId.TOOL_MARKER -> selectTool(StudioTool.MARKER)
+                ActionId.TOOL_ERASER -> selectTool(StudioTool.ERASER)
+                ActionId.TOOL_EYEDROPPER -> selectTool(StudioTool.EYEDROPPER)
+                ActionId.TOOL_HAND -> selectTool(StudioTool.HAND)
+                ActionId.TOOL_ZOOM -> selectTool(StudioTool.ZOOM)
+                ActionId.CANCEL_TOOL -> selectTool(StudioTool.BRUSH)
+                ActionId.BRUSH_SMALLER -> brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER)
+                ActionId.BRUSH_LARGER -> brushDiameter = (brushDiameter * 1.15f).coerceAtMost(MAX_BRUSH_DIAMETER)
+                ActionId.ZOOM_IN -> { p?.zoomBy(1.25f) ?: return false }
+                ActionId.ZOOM_OUT -> { p?.zoomBy(1f / 1.25f) ?: return false }
+                ActionId.PLAY_TOGGLE -> toggleTimelinePlay()
+                ActionId.FRAME_PREV -> stepFrame(-1)
+                ActionId.FRAME_NEXT -> stepFrame(1)
+            }
+            VtLog.i("keys", "действие ${action.name} (${action.title})")
+            return true
+        }
+
         fun handleKey(event: KeyEvent): Boolean {
             if (event.type != KeyEventType.KeyDown) return false
-            val p = preview
+            // Здесь остаётся только Escape для наших Compose-оверлеев. Все остальные клавиши
+            // разбирает ровно один маршрут — AWT-диспетчер (handleAwtKey): две маршрутизации
+            // на одно нажатие давали двойной undo и «два разных» поведения одного хоткея.
             if (newProjectOpen || showShortcuts) {
                 if (event.key == Key.Escape) {
                     newProjectOpen = false
                     showShortcuts = false
                     return true
                 }
+            }
+            return false
+        }
+
+        // Тяжёлый AWT-компонент (холст) забирает клавиатуру мимо Compose, поэтому горячие клавиши
+        // обрабатываются ещё и по «сырому» java.awt.event.KeyEvent. Класс Compose KeyEvent из него
+        // строить нельзя: конструктор KeyEvent(awt) даёт объект, который падает в getType
+        // (ClassCastException в InternalKeyEvent). Поэтому здесь отдельная таблица по AWT-кодам.
+        fun handleAwtKey(event: java.awt.event.KeyEvent): Boolean {
+            if (event.id != java.awt.event.KeyEvent.KEY_PRESSED) return false
+            // Код берём раскладко-независимый: при русской раскладке Windows отдаёт для
+            // буквенных клавиш коды вне VK, и Ctrl+Z/Y/S/N/O молча не находили действие.
+            val code = layoutKeyCode(event)
+            if (code == 0) return false
+            // Модификаторы сами по себе — не комбинация: иначе Ctrl-Ctrl что-нибудь запускал.
+            if (code == java.awt.event.KeyEvent.VK_CONTROL || code == java.awt.event.KeyEvent.VK_SHIFT ||
+                code == java.awt.event.KeyEvent.VK_ALT || code == java.awt.event.KeyEvent.VK_META ||
+                code == java.awt.event.KeyEvent.VK_WINDOWS) {
                 return false
             }
-            if (textEditing) return false
-            val ctrl = event.isCtrlPressed
-            val shift = event.isShiftPressed
+            val chord = KeyChord(code, ctrl = event.isControlDown, shift = event.isShiftDown, alt = event.isAltDown)
+            if (hotkeyCapture != null) {
+                val target = hotkeyCapture ?: return false
+                hotkeyCapture = null
+                if (code != java.awt.event.KeyEvent.VK_ESCAPE) {
+                    shortcuts.assign(target, listOf(chord))
+                    shortcuts.save()
+                    metadataMessage = "${target.title}: ${chord.display()}"
+                    VtLog.i("keys", "переназначено ${target.name} -> ${chord.token()}")
+                }
+                hotkeyRevision++
+                return true
+            }
+            // Единая маршрутизация через реестр действий. Ниже остаётся резервный разбор для
+            // клавиш, которых в реестре нет (и он же работает, если профиль сломан).
+            val resolved = shortcuts.resolve(chord, inTextField = textFocus.editing, popupOpen = pieOpen)
+            if (resolved != null) {
+                VtLog.i("keys", "${chord.token()} → ${resolved.name} (${chord.display()})")
+                if (runAction(resolved)) return true
+                // Действие найдено, но не выполнено (нет превью/документа/контекста).
+                // Раньше нажатие просто уходило в резервную таблицу и там иногда срабатывало
+                // вторым путём — теперь отказ виден в логе и не размывается.
+                VtLog.w("keys", "${resolved.name} нажат, но не выполнен (нет контекста/документа)")
+            } else if (event.isControlDown || event.isAltDown) {
+                // Видимая причина «ctrl+клавиша не работает»: клавиша дошла, но привязки нет.
+                VtLog.w("keys", "нет действия для ${chord.token()} (${chord.display()}), текст=${textFocus.editing}")
+            }
+            val p = preview
+            if (newProjectOpen || showShortcuts) {
+                if (event.keyCode == java.awt.event.KeyEvent.VK_ESCAPE) {
+                    newProjectOpen = false
+                    showShortcuts = false
+                    return true
+                }
+                return false
+            }
+            val ctrl = event.isControlDown
+            val shift = event.isShiftDown
+            // Ctrl-комбинации работают всегда, даже если фокус в текстовом поле: раньше
+            // «залипший» флаг textEditing убивал Ctrl+Z/Y/S/N/O целиком, и это выглядело
+            // как «снова не работает undo/redo».
             if (ctrl) {
-                return when (event.key) {
-                    Key.N -> { newProjectOpen = true; true }
-                    Key.O -> { choosePsd(); true }
-                    Key.S -> { saveMetadata(); true }
-                    Key.Z -> { p?.moveStrokeHistory(shift); true }
-                    Key.Y -> { p?.moveStrokeHistory(true); true }
-                    Key.Zero -> { p?.resetCamera(); true }
+                return when (code) {
+                    java.awt.event.KeyEvent.VK_N -> { newProjectOpen = true; true }
+                    java.awt.event.KeyEvent.VK_O -> { choosePsd(); true }
+                    java.awt.event.KeyEvent.VK_S -> { if (shift) saveProjectAs() else saveProjectQuick(); true }
+                    java.awt.event.KeyEvent.VK_COMMA -> { showSettings = true; true }
+                    // Тот же путь, что и у реестра горячих клавиш: команда не теряется,
+                    // если превью ещё создаётся.
+                    java.awt.event.KeyEvent.VK_Z -> {
+                        dispatchHistoryAction(if (shift) ActionId.REDO else ActionId.UNDO); true
+                    }
+                    java.awt.event.KeyEvent.VK_Y -> { dispatchHistoryAction(ActionId.REDO); true }
+                    java.awt.event.KeyEvent.VK_0 -> { p?.resetCamera(); true }
                     else -> false
                 }
             }
-            return when (event.key) {
-                Key.LeftBracket -> { brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true }
-                Key.RightBracket -> { brushDiameter = (brushDiameter * 1.15f).coerceAtMost(MAX_BRUSH_DIAMETER); true }
-                Key.DirectionLeft -> { stepFrame(-1); true }
-                Key.DirectionRight -> { stepFrame(1); true }
-                Key.Spacebar -> { toggleTimelinePlay(); true }
-                Key.Equals, Key.Plus -> { p?.zoomBy(1.25f); true }
-                Key.Minus -> { p?.zoomBy(1f / 1.25f); true }
-                Key.Zero -> { p?.setCameraZoom(1f); true }
-                Key.F1 -> { showShortcuts = true; true }
-                Key.Escape -> { selectTool(StudioTool.BRUSH); true }
-                Key.B -> { selectTool(StudioTool.BRUSH); true }
-                Key.M -> { selectTool(StudioTool.MARKER); true }
-                Key.E -> { selectTool(StudioTool.ERASER); true }
-                Key.I -> { selectTool(StudioTool.EYEDROPPER); true }
-                Key.H -> { selectTool(StudioTool.HAND); true }
-                Key.Z -> { selectTool(StudioTool.ZOOM); true }
+            if (textFocus.editing) return false
+            return when (code) {
+                java.awt.event.KeyEvent.VK_OPEN_BRACKET -> {
+                    brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true
+                }
+                java.awt.event.KeyEvent.VK_CLOSE_BRACKET -> {
+                    brushDiameter = (brushDiameter * 1.15f).coerceAtMost(MAX_BRUSH_DIAMETER); true
+                }
+                java.awt.event.KeyEvent.VK_LEFT -> { stepFrame(-1); true }
+                java.awt.event.KeyEvent.VK_RIGHT -> { stepFrame(1); true }
+                java.awt.event.KeyEvent.VK_SPACE -> { toggleTimelinePlay(); true }
+                java.awt.event.KeyEvent.VK_EQUALS, java.awt.event.KeyEvent.VK_PLUS,
+                java.awt.event.KeyEvent.VK_ADD -> { p?.zoomBy(1.25f); true }
+                java.awt.event.KeyEvent.VK_MINUS, java.awt.event.KeyEvent.VK_SUBTRACT -> {
+                    p?.zoomBy(1f / 1.25f); true
+                }
+                java.awt.event.KeyEvent.VK_0, java.awt.event.KeyEvent.VK_NUMPAD0 -> {
+                    p?.setCameraZoom(1f); true
+                }
+                java.awt.event.KeyEvent.VK_F1 -> { showShortcuts = true; true }
+                java.awt.event.KeyEvent.VK_ESCAPE -> { selectTool(StudioTool.BRUSH); true }
+                java.awt.event.KeyEvent.VK_B -> { selectTool(StudioTool.BRUSH); true }
+                java.awt.event.KeyEvent.VK_M -> { selectTool(StudioTool.MARKER); true }
+                java.awt.event.KeyEvent.VK_E -> { selectTool(StudioTool.ERASER); true }
+                java.awt.event.KeyEvent.VK_I -> { selectTool(StudioTool.EYEDROPPER); true }
+                java.awt.event.KeyEvent.VK_H -> { selectTool(StudioTool.HAND); true }
+                java.awt.event.KeyEvent.VK_Z -> { selectTool(StudioTool.ZOOM); true }
                 else -> false
             }
         }
 
+        // Окно нужно и в onCloseRequest (Alt+F4), где Compose-scope ещё не доступен.
+        val windowHolder = remember { java.util.concurrent.atomic.AtomicReference<java.awt.Window?>(null) }
+        fun closeImmediately() {
+            // Кнопка закрытия должна срабатывать сразу: прячем окно, потом разбираем
+            // ресурсы (освобождение D3D-хоста не мгновенное).
+            runCatching { windowHolder.get()?.isVisible = false }
+            exitApplication()
+        }
         Window(
-            onCloseRequest = ::exitApplication,
+            onCloseRequest = { closeImmediately() },
             title = if (triangle) "D3D11 triangle preview" else "VibeToon Windows renderer preview",
             state = state,
             undecorated = !triangle,
@@ -861,21 +1280,161 @@ fun main(args: Array<String>) {
             onPreviewKeyEvent = { event -> handleKey(event) },
         ) {
             val awtWindow = window
-            val latestKeyHandler by rememberUpdatedState<(KeyEvent) -> Boolean>(::handleKey)
+            windowHolder.set(awtWindow)
+            // Колесо живёт в постоянном лёгком AWT-окне: создавать прозрачное окно прямо
+            // в обработчике правой кнопки — это и был «зависший» редактор.
+            var pieOverlay by remember { mutableStateOf<PieMenuOverlay?>(null) }
+            DisposableEffect(awtWindow, pieMenu) {
+                val overlay = PieMenuOverlay(pieMenu, awtWindow)
+                pieMenu.onChanged = { overlay.refresh() }
+                pieOverlay = overlay
+                onDispose {
+                    if (pieMenu.onChanged != null) pieMenu.onChanged = null
+                    overlay.dispose()
+                    pieOverlay = null
+                    pieRotateTimer.stop()
+                }
+            }
+            // Минимальный размер окна: интерфейс ломается (обрезанный текст, слипшиеся кнопки),
+            // если тянуть окно до нуля.
+            DisposableEffect(awtWindow) {
+                // В smoke-прогонах окно специально маленькое: минимум мешал бы проверкам ресайза.
+                if (!smoke) awtWindow.minimumSize = java.awt.Dimension(1180, 720)
+                onDispose { }
+            }
+            // Потеря фокуса окна: закрываем все меню-попапы. Иначе они остаются висеть
+            // поверх других приложений (попапы живут отдельными окнами слоя WINDOW).
+            DisposableEffect(awtWindow) {
+                val listener = object : java.awt.event.WindowAdapter() {
+                    override fun windowDeactivated(e: java.awt.event.WindowEvent) {
+                        StudioPopups.dismissAll()
+                        showShortcuts = false
+                        hotkeyCapture = null
+                        newProjectOpen = false
+                        showAbout = false
+                        if (textFocus.clear()) VtLog.i("keys", "ввод сброшен: окно потеряло фокус")
+                        // Зажатое перо при переключении окна: отпускание не придёт, поэтому
+                        // штрих завершается самим (паттерн Krita lostFocusEvent).
+                        previewRef.get()?.finishActiveStrokeOnFocusLoss()
+                        pieMenu.hide()
+                        pieOverlay?.hide()
+                        pieRotateTimer.stop()
+                        pieOpen = false
+                    }
+                }
+                awtWindow.addWindowFocusListener(listener)
+                onDispose { awtWindow.removeWindowFocusListener(listener) }
+            }
+            val latestAwtKeyHandler by rememberUpdatedState<(java.awt.event.KeyEvent) -> Boolean>(::handleAwtKey)
+            // Одно нажатие может прийти по нескольким путям (диспетчер, пост-процессор,
+            // глобальный слушатель). Дедуп по метке времени события: одно нажатие = одно действие.
+            val lastKeyStamp = remember { java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE) }
+            val handleShortcutOnce: (java.awt.event.KeyEvent) -> Boolean = { event ->
+                val stamp = event.`when` * 4096L + (event.keyCode and 0xFFF)
+                if (event.`when` != 0L && lastKeyStamp.getAndSet(stamp) == stamp) {
+                    true
+                } else {
+                    latestAwtKeyHandler(event)
+                }
+            }
             DisposableEffect(awtWindow, preview) {
                 val focusManager = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager()
-                val dispatcher = java.awt.KeyEventDispatcher { event ->
-                    // A heavyweight AWT canvas receives keys outside Compose's preview route.
-                    val source = event.component
-                    event.id == java.awt.event.KeyEvent.KEY_PRESSED &&
-                        preview != null && source != null && SwingUtilities.isDescendingFrom(source, preview) &&
-                        SwingUtilities.getWindowAncestor(source) === awtWindow && latestKeyHandler(KeyEvent(event))
+                // Наше окно — это само Compose-окно ИЛИ любое окно, которое им порождено
+                // (compose.layers.type=WINDOW рисует попапы/слои отдельными JWindow; раньше
+                // такие окна считались «чужими» и все AWT-горячие клавиши молча пропадали).
+                fun isOwnWindow(window: java.awt.Window?): Boolean {
+                    var w: java.awt.Window? = window
+                    while (w != null) {
+                        if (w === awtWindow) return true
+                        w = (w as? java.awt.Dialog)?.owner ?: (w as? java.awt.Window)?.owner
+                    }
+                    if (window == null) return true
+                    // Попапы/слои Compose (compose.layers.type=WINDOW) бывают без владельца.
+                    // Это всё равно наши окна, и они не должны глотать глобальные горячие
+                    // клавиши — именно из-за них Ctrl+Z «пропадал» после работы с меню.
+                    return window !is java.awt.Dialog && window !is java.awt.Frame
                 }
+                val dispatcher = java.awt.KeyEventDispatcher { event ->
+                    if (event.id != java.awt.event.KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
+                    val source = event.component
+                    val owner = if (source != null) SwingUtilities.getWindowAncestor(source) else awtWindow
+                    // Диалоги (JFileChooser и т.п.) — чужие окна: их клавиши не трогаем.
+                    if (!isOwnWindow(owner)) {
+                        if (event.isControlDown && (event.keyCode == java.awt.event.KeyEvent.VK_Z ||
+                                event.keyCode == java.awt.event.KeyEvent.VK_Y)) {
+                            VtLog.w("keys", "Ctrl+Z/Y не обработан: окно ${owner?.javaClass?.name ?: "null"} не наше")
+                        }
+                        return@KeyEventDispatcher false
+                    }
+                    handleShortcutOnce(event)
+                }
+                // Второй путь на случай, если событие уже кем-то израсходовано
+                // (Skiko/Compose забирает клавиши себе, и диспетчер до них не доходит).
+                val postProcessor = java.awt.KeyEventPostProcessor { event ->
+                    if (event.id != java.awt.event.KeyEvent.KEY_PRESSED || !event.isControlDown) return@KeyEventPostProcessor false
+                    val owner = event.component?.let { SwingUtilities.getWindowAncestor(it) }
+                    if (owner != null && !isOwnWindow(owner)) return@KeyEventPostProcessor false
+                    handleShortcutOnce(event)
+                }
+                // Третий путь: глобальный слушатель AWT видит нажатие даже если фокус уехал
+                // в чужое окно (после меню/дропдауна это и убивало Ctrl+Z).
+                val toolkit = java.awt.Toolkit.getDefaultToolkit()
+                val globalKey = java.awt.event.AWTEventListener { raw ->
+                    val key = raw as? java.awt.event.KeyEvent ?: return@AWTEventListener
+                    if (key.id != java.awt.event.KeyEvent.KEY_PRESSED || !key.isControlDown) return@AWTEventListener
+                    val keyOwner = key.component?.let { SwingUtilities.getWindowAncestor(it) }
+                    if (keyOwner != null && !isOwnWindow(keyOwner)) return@AWTEventListener
+                    handleShortcutOnce(key)
+                }
+                runCatching { toolkit.addAWTEventListener(globalKey, java.awt.AWTEvent.KEY_EVENT_MASK) }
+                    .onFailure { VtLog.w("keys", "глобальный слушатель клавиш недоступен: ${it.message}") }
                 focusManager.addKeyEventDispatcher(dispatcher)
-                onDispose { focusManager.removeKeyEventDispatcher(dispatcher) }
+                focusManager.addKeyEventPostProcessor(postProcessor)
+                onDispose {
+                    focusManager.removeKeyEventDispatcher(dispatcher)
+                    focusManager.removeKeyEventPostProcessor(postProcessor)
+                    runCatching { toolkit.removeAWTEventListener(globalKey) }
+                }
             }
             DisposableEffect(preview) {
                 preview?.onStrokeHistoryChanged = { undo, redo -> strokeUndo = undo; strokeRedo = redo }
+                preview?.onActionRejected = { reason -> metadataMessage = reason }
+                // Пирог-меню по правой кнопке: окно живёт в AWT, холст только сообщает позицию.
+                val pie = pieMenu
+                preview?.pieMenuHost = object : RendererPreview.PieMenuHost {
+                    override fun pieShow(screenX: Int, screenY: Int) {
+                        pie.showAt(screenX, screenY)
+                        pieOverlay?.show(screenX, screenY)
+                        if (!pieRotateTimer.isRunning) pieRotateTimer.start()
+                        pieOpen = true
+                    }
+                    override fun pieMove(screenX: Int, screenY: Int) {
+                        // Перерисовку окна делает onChanged контроллера (Swing сам склеивает
+                        // несколько repaint в один), камера — таймер вращения.
+                        pie.pointerMoved(screenX, screenY)
+                    }
+                    override fun pieCommit(screenX: Int, screenY: Int) {
+                        pie.commit(screenX, screenY)
+                        pieOverlay?.hide()
+                        val milli = pieRotationMilli.getAndSet(0)
+                        if (milli != 0) previewRef.get()?.rotateCameraBy(milli / 1000f)
+                        pieRotateTimer.stop()
+                        pieOpen = false
+                    }
+                    override fun pieCancel() {
+                        pie.hide()
+                        pieOverlay?.hide()
+                        pieRotateTimer.stop()
+                        pieOpen = false
+                    }
+                }
+                onDispose {
+                    preview?.pieMenuHost = null
+                    pie.hide()
+                    pieOverlay?.hide()
+                    pieRotateTimer.stop()
+                    pieOpen = false
+                }
                 preview?.onTimelineChanged = { snap -> timelineSnap = snap }
                 preview?.onLayersChanged = {
                     layerPanel = it
@@ -934,6 +1493,40 @@ fun main(args: Array<String>) {
                 preview?.setStrokeInterpolation(strokeInterpolation)
                 preview?.setStrokeTaper(taperSpec)
             }
+            LaunchedEffect(preview, smoke) {
+                if (smoke || triangle) {
+                    startupReady = true
+                    return@LaunchedEffect
+                }
+                var waited = 0
+                while (true) {
+                    val p = preview
+                    warmupStage = when {
+                        startup == null -> "Инициализация библиотек…"
+                        p == null -> "Создание устройства D3D11…"
+                        p.lastError != null -> "Инициализация рендерера: ${p.lastError?.take(80)}"
+                        p.framesCompleted == 0 -> "Компиляция шейдеров и первый кадр…"
+                        else -> "Готово"
+                    }
+                    if (p != null && p.framesCompleted > 0) break
+                    if (p != null && p.lastError != null) {
+                        delay(800)
+                        break
+                    }
+                    waited += 60
+                    if (waited == 2_000) {
+                        VtLog.w("startup", "2 c без первого кадра (сцена: $warmupStage)")
+                    }
+                    if (waited > 4_000) {
+                        // Держать человека на заставке нельзя: интерфейс показываем, а первый
+                        // кадр догревается в фоне (в шапке виден статус «Starting renderer…»).
+                        VtLog.w("startup", "4 c без первого кадра (сцена: $warmupStage) — показываем интерфейс")
+                        break
+                    }
+                    delay(60)
+                }
+                startupReady = true
+            }
             LaunchedEffect(preview, showStart) {
                 val p = preview
                 waitingForFirstFrame = p != null && !showStart && p.framesCompleted == 0 && p.lastError == null
@@ -943,24 +1536,62 @@ fun main(args: Array<String>) {
                 }
             }
             // A project requested from the Start Screen needs a live renderer host first.
-            LaunchedEffect(preview, pendingProject, pendingPsdOpen) {
+            LaunchedEffect(preview, pendingProject, pendingPsdOpen, pendingProjectFile) {
                 val p = preview ?: return@LaunchedEffect
                 val project = pendingProject
                 val psd = pendingPsdOpen
-                if (project == null && psd == null) return@LaunchedEffect
+                val projectFile = pendingProjectFile
+                if (project == null && psd == null && projectFile == null) return@LaunchedEffect
+                // Ждём именно готовности нативного хоста, а не первого кадра: если кадр по
+                // какой-то причине не пришёл, документ всё равно должен открыться (раньше
+                // «PSD не грузится» означало ровно это ожидание).
                 var attempts = 0
-                while (attempts < 600 && p.framesCompleted == 0 && p.lastError == null) {
+                while (attempts < 600 && !p.hostReady && p.lastError == null) {
                     delay(50)
                     attempts++
                 }
-                if (p.framesCompleted > 0 && p.lastError == null) {
+                VtLog.i("open", "открытие документа: hostReady=${p.hostReady} frames=${p.framesCompleted} " +
+                    "error=${p.lastError} project=${project != null} psd=$psd ожидание=${attempts * 50} ms")
+                if (p.hostReady && p.lastError == null) {
                     documentLoading = true
-                    if (project != null) p.newStarterDocument(project.width, project.height)
-                    else if (psd != null) p.openPsdDocument(psd)
+                    if (project != null) {
+                        if (!p.newStarterDocument(project.width, project.height)) {
+                            documentLoading = false
+                            metadataMessage = "New project could not start: renderer is busy"
+                        }
+                    } else if (projectFile != null) {
+                        if (!p.openProjectDocument(projectFile)) {
+                            documentLoading = false
+                            metadataMessage = "Проект не открыт: ${p.openDocumentRejection ?: "неизвестная причина"}"
+                        }
+                    } else if (psd != null) {
+                        if (!p.openPsdDocument(psd)) {
+                            documentLoading = false
+                            metadataMessage = "PSD не открыт: ${p.openDocumentRejection ?: "неизвестная причина"}"
+                            VtLog.w("open", "PSD отклонён: ${p.openDocumentRejection}")
+                        } else {
+                            VtLog.i("open", "PSD отправлен в рабочий поток: $psd")
+                        }
+                    }
                     if (!p.latestLayerPanel.selecting) documentLoading = false
-                } else metadataMessage = p.lastError ?: "Renderer did not become ready"
+                } else {
+                    metadataMessage = p.lastError ?: "Renderer did not become ready"
+                    VtLog.e("open", "рендерер не готов: hostReady=${p.hostReady} error=${p.lastError}")
+                }
                 pendingProject = null
                 pendingPsdOpen = null
+                pendingProjectFile = null
+            }
+            // Страховка: если загрузка документа не завершилась за 30 с, баннер «Loading project…»
+            // не должен висеть вечно — показываем причину и снимаем блокировку.
+            LaunchedEffect(documentLoading) {
+                if (!documentLoading) return@LaunchedEffect
+                delay(30_000)
+                if (documentLoading) {
+                    documentLoading = false
+                    metadataMessage = "Документ не открылся за 30 с: " +
+                        (preview?.lastError ?: "нет ответа рендерера")
+                }
             }
             // Record the document geometry in the recent list once the session is actually loaded.
             LaunchedEffect(layerPanel, pendingRecentPath) {
@@ -968,9 +1599,16 @@ fun main(args: Array<String>) {
                 if (!layerPanel.loaded) return@LaunchedEffect
                 val size = preview?.canvasSize() ?: return@LaunchedEffect
                 val title = pendingRecentTitle ?: Path.of(path).fileName.toString()
-                recentProjects = runCatching {
-                    RecentProjectsStore.record(path, title, size.first, size.second)
-                }.getOrDefault(recentProjects)
+                // Эскиз считаем по модели на рабочем потоке: карточка в списке недавних
+                // должна показывать сам кадр, а не прочерк.
+                // Сводка открытия: сколько слоёв реально декодировано (часть может не влезть
+                // в бюджет памяти — это видно в статус-строке, а не «пустой холст без причин»).
+                metadataMessage = preview?.lastOpenSummary ?: metadataMessage
+                preview?.captureThumbnail { thumb ->
+                    recentProjects = runCatching {
+                        RecentProjectsStore.record(path, title, size.first, size.second, thumb)
+                    }.getOrDefault(recentProjects)
+                }
                 pendingRecentPath = null
                 pendingRecentTitle = null
             }
@@ -990,9 +1628,12 @@ fun main(args: Array<String>) {
                             "File",
                             listOf(
                                 StudioMenuEntry("New Project…", "Ctrl+N") { newProjectOpen = true },
-                                StudioMenuEntry("Open File…", "Ctrl+O", preview != null) { choosePsd() },
-                                StudioMenuEntry("Save Session Metadata…", "Ctrl+S", interactiveReady) { saveMetadata() },
-                                StudioMenuEntry("Load Session Metadata…", "", interactiveReady) { loadMetadata() },
+                                StudioMenuEntry("Open Project…", "", interactiveReady) { chooseProjectOpen() },
+                                StudioMenuEntry("Open PSD…", "Ctrl+O", preview != null) { choosePsd() },
+                                StudioMenuEntry("Save Project", "Ctrl+S", interactiveReady) { saveProjectQuick() },
+                                StudioMenuEntry("Save Project As…", "Ctrl+Shift+S", interactiveReady) { saveProjectAs() },
+                                StudioMenuEntry("Save Tool Metadata…", "", interactiveReady) { saveMetadata() },
+                                StudioMenuEntry("Load Tool Metadata…", "", interactiveReady) { loadMetadata() },
                                 null,
                                 StudioMenuEntry("Export PNG…", "", interactiveReady) { exportSession(ExportFormat.PNG) },
                                 StudioMenuEntry("Export ZIP…", "", interactiveReady) { exportSession(ExportFormat.ZIP) },
@@ -1109,8 +1750,9 @@ fun main(args: Array<String>) {
                         StudioMenu(
                             "Help",
                             listOf(
+                                StudioMenuEntry("Settings…", "Ctrl+,") { showSettings = true },
                                 StudioMenuEntry("Keyboard Shortcuts", "F1") { showShortcuts = true },
-                                StudioMenuEntry("About VibeToon", "") { metadataMessage = "VibeToon desktop preview · Direct3D 11 renderer" },
+                                StudioMenuEntry("About VibeToon", "") { showAbout = true },
                             ),
                         ),
                     )
@@ -1119,7 +1761,7 @@ fun main(args: Array<String>) {
                             window = awtWindow,
                             documentLabel = documentLabel,
                             subtitle = if (showStart) "" else geometryText,
-                            onClose = { exitApplication() },
+                            onClose = { closeImmediately() },
                         )
                         StudioMenuBar(menus)
                         StudioHairline()
@@ -1149,6 +1791,7 @@ fun main(args: Array<String>) {
                                 enabled = preview != null,
                                 onNewProject = { newProjectOpen = true },
                                 onOpenImage = { choosePsd() },
+                                onOpenProject = { chooseProjectOpen() },
                                 onOpenRecent = { openRecent(it) },
                                 onClearRecent = {
                                     recentProjects = runCatching { RecentProjectsStore.clear() }
@@ -1158,29 +1801,46 @@ fun main(args: Array<String>) {
                         } else {
                             Row(
                                 Modifier.fillMaxWidth().height(StudioOptionsHeight).background(StudioPalette.Panel)
-                                    .padding(horizontal = 8.dp),
+                                    .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                StudioChip("New Project", false, preview != null) { newProjectOpen = true }
-                                StudioChip("Open File", false, preview != null) { choosePsd() }
-                                StudioChip("Save", false, interactiveReady) { saveMetadata() }
-                                Spacer(Modifier.width(6.dp))
-                                StudioChip("Undo", false, interactiveReady && strokeUndo) { preview?.moveStrokeHistory(false) }
-                                StudioChip("Redo", false, interactiveReady && strokeRedo) { preview?.moveStrokeHistory(true) }
-                                Spacer(Modifier.width(6.dp))
-                                Text(studioTool.label, fontSize = 11.sp, color = StudioPalette.TextOnAccent,
-                                    modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(StudioPalette.Accent)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp))
-                                StudioChip("Eraser", false, interactiveReady) { selectTool(StudioTool.ERASER) }
-                                StudioChip("Pick", false, interactiveReady) { selectTool(StudioTool.EYEDROPPER) }
-                                Spacer(Modifier.width(8.dp))
+                                // Верхняя строка — только быстрые настройки кисти и отмена.
+                                // New/Open/Save живут в меню File, инструменты — в левом доке:
+                                // дублирующих кнопок быть не должно.
+                                // Undo/Redo — заметно крупнее остальных: это самые частые кнопки.
+                                StudioChip("\u21B6 Undo", false, interactiveReady && strokeUndo, emphasis = true) {
+                                    preview?.moveStrokeHistory(false)
+                                }
+                                StudioChip("Redo \u21B7", false, interactiveReady && strokeRedo, emphasis = true) {
+                                    preview?.moveStrokeHistory(true)
+                                }
+                                StudioChip("Save", false, interactiveReady) { saveProjectQuick() }
+                                Spacer(Modifier.width(10.dp))
+                                StudioBrushMenu(
+                                    currentName = labPresets.firstOrNull { it.name == brushLab.current.name }?.name
+                                        ?: brushLab.current.name,
+                                    presets = labPresets,
+                                    current = brushLab.current,
+                                    enabled = interactiveReady,
+                                    onPick = { preset ->
+                                        brushLab.replace(preset)
+                                        labRevision++
+                                        applyPreset(preset)
+                                        labStatus = "Пресет: ${preset.name}"
+                                    },
+                                    onOpenLab = { brushLabOpen = true },
+                                )
                                 StudioSliderBar(
                                     "Opacity",
                                     "${(strokeOpacity * 100f).toInt()}%",
                                     strokeOpacity,
                                     interactiveReady,
                                     { strokeOpacity = it.coerceIn(0.01f, 1f) },
+                                    modifier = Modifier.width(188.dp),
+                                    number = StudioSliderNumber(0f..100f, strokeOpacity * 100f, "%", 0) {
+                                        strokeOpacity = (it / 100f).coerceIn(0.01f, 1f)
+                                    },
                                 )
                                 StudioSliderBar(
                                     "Size",
@@ -1191,17 +1851,17 @@ fun main(args: Array<String>) {
                                         brushDiameter = (MIN_BRUSH_DIAMETER + it * (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER))
                                             .coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
                                     },
+                                    modifier = Modifier.width(188.dp),
+                                    number = StudioSliderNumber(MIN_BRUSH_DIAMETER..MAX_BRUSH_DIAMETER, brushDiameter, " px", 0) {
+                                        brushDiameter = it.coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
+                                    },
                                 )
                                 Spacer(Modifier.weight(1f))
-                                Text(
-                                    layerPanel.layers.getOrNull(selectedLayerRecord(layerPanel)?.index ?: -1)?.blendMode
-                                        ?.takeIf { it.isNotBlank() } ?: "Normal",
-                                    fontSize = 11.sp,
-                                    color = StudioPalette.TextDim,
-                                )
                             }
+                            StudioHairline()
                             Row(Modifier.weight(1f).fillMaxWidth()) {
                                 StudioToolBox(
+                                    modifier = Modifier.width(leftDockWidth.coerceIn(220.dp, 420.dp)),
                                     tool = studioTool,
                                     enabled = interactiveReady,
                                     color = color,
@@ -1218,10 +1878,10 @@ fun main(args: Array<String>) {
                                     onAlphaLock = { alphaLock = it },
                                     onStabilizer = { stabilizerEnabled = it },
                                     onSmoothing = { smoothingAmount = it },
-                                    onTextFocus = { textEditing = it },
+                                    onTextFocus = { onInputFocus("tools", it) },
                                     onOpenBrushLab = { brushLabOpen = !brushLabOpen },
                                 )
-                                StudioVHairline()
+                                StudioSplitterVertical { dx -> leftDockWidth = (leftDockWidth + dx.dp).coerceIn(220.dp, 420.dp) }
                                 if (brushLabOpen) {
                                     BrushLabPanel(
                                         preset = remember(labRevision) { brushLab.current },
@@ -1375,18 +2035,15 @@ fun main(args: Array<String>) {
                                         Spacer(Modifier.width(4.dp))
                                         val selected = selectedLayerRecord(layerPanel)?.layer
                                         StudioChip(
-                                            if (selected == null) "Isolated Layer" else "Layer: ${selected.name.take(16)}",
+                                            // Полное имя слоя: обрезка «Layer: ИмяСло…» не давала
+                                            // понять, что за слой открыт в изоляции.
+                                            if (selected == null) "Isolated Layer" else "Layer: ${selected.name}",
                                             isolatedLayerTab,
                                             interactiveReady && selected != null,
                                         ) {
                                             if (!isolatedLayerTab && preview?.showSelectedLayerInIsolation(true) == true) {
                                                 isolatedLayerTab = true
                                             }
-                                        }
-                                        Spacer(Modifier.width(6.dp))
-                                        StudioChip("×", false, interactiveReady) {
-                                            setTimelinePlayback(false)
-                                            showStart = true
                                         }
                                         Spacer(Modifier.weight(1f))
                                         val notice = metadataMessage
@@ -1412,10 +2069,22 @@ fun main(args: Array<String>) {
                                         zoomText = zoomLabel(camera.zoom),
                                         message = metadataMessage,
                                         samplesText = if (metadataBusy) "Working…" else "",
+                                        trailing = {
+                                            // Выход из «холст замер, управление пропало»: пересоздать
+                                            // превью с тем же документом, не открывая новый проект.
+                                            if (layerPanel.error != null) {
+                                                StudioChip("Перезапустить превью", false, !metadataBusy) {
+                                                    preview?.retryAfterFailure()
+                                                }
+                                                androidx.compose.foundation.layout.Spacer(
+                                                    androidx.compose.ui.Modifier.width(8.dp),
+                                                )
+                                            }
+                                        },
                                     )
                                 }
-                                StudioVHairline()
-                                Column(Modifier.width(268.dp).fillMaxHeight()) {
+                                StudioSplitterVertical { dx -> rightDockWidth = (rightDockWidth - dx.dp).coerceIn(220.dp, 460.dp) }
+                                Column(Modifier.width(rightDockWidth.coerceIn(220.dp, 460.dp)).fillMaxHeight()) {
                                     StudioLayersDock(
                                         panel = layerPanel,
                                         hasSession = hasSession,
@@ -1437,60 +2106,18 @@ fun main(args: Array<String>) {
                                         onAddGroup = { preview?.addGroup() },
                                         onGroupSelection = { ids -> preview?.groupLayers(ids) },
                                         onDeleteLayer = { index -> preview?.deleteLayer(index) },
+                                        onRename = { id, name -> preview?.renameLayer(id, name) },
                                         modifier = Modifier.weight(1f),
                                     )
-                                    StudioHairline()
-                                    Column(Modifier.fillMaxWidth().height(168.dp).background(StudioPalette.Panel)) {
-                                        StudioDockHeader("Tool Options")
-                                        Column(Modifier.padding(horizontal = 8.dp)) {
-                                            StudioSliderBar(
-                                                "Smoothing",
-                                                "${(smoothingAmount * 100f).toInt()}%",
-                                                smoothingAmount,
-                                                interactiveReady,
-                                                { smoothingAmount = it },
-                                            )
-                                            StudioSliderBar(
-                                                "Taper",
-                                                if (taperSpec.enabled) "${taperSpec.entryLength.toInt()} px" else "off",
-                                                if (taperSpec.enabled) {
-                                                    (taperSpec.entryLength / 64f).coerceIn(0f, 1f)
-                                                } else {
-                                                    0f
-                                                },
-                                                interactiveReady && taperSpec.enabled,
-                                                {
-                                                    val length = (it * 64f).coerceIn(0f, 64f)
-                                                    taperSpec = taperSpec.copy(entryLength = length, exitLength = length)
-                                                },
-                                            )
-                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                // Off / Soft / Strong: достройка дуг между событиями пера.
-                                                for (mode in StrokeInterpolation.entries) {
-                                                    StudioChip(mode.label, strokeInterpolation == mode, interactiveReady) {
-                                                        strokeInterpolation = mode
-                                                    }
-                                                }
-                                            }
-                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                StudioChip("Taper", taperSpec.enabled, interactiveReady) {
-                                                    taperSpec = taperSpec.copy(enabled = !taperSpec.enabled)
-                                                }
-                                                StudioChip("Brush Lab", brushLabOpen, interactiveReady) {
-                                                    brushLabOpen = !brushLabOpen
-                                                }
-                                                StudioChip("Stabilizer", stabilizerEnabled, interactiveReady) {
-                                                    stabilizerEnabled = !stabilizerEnabled
-                                                }
-                                                StudioChip("Alpha lock", alphaLock, interactiveReady) {
-                                                    alphaLock = !alphaLock
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
                             }
-                            StudioTimelineDock(
+                            if (!drawingOnly) {
+                                StudioSplitterHorizontal { dy ->
+                                    timelineTracksHeight = (timelineTracksHeight - dy.dp).coerceIn(88.dp, 420.dp)
+                                }
+                            }
+                            if (!drawingOnly) StudioTimelineDock(
+                                tracksHeight = timelineTracksHeight,
                                 sceneName = sceneName,
                                 timeline = timelineSnap,
                                 panel = layerPanel,
@@ -1548,29 +2175,165 @@ fun main(args: Array<String>) {
                                     val id = selectedLayerRecord(layerPanel)?.layer?.id
                                     if (id != null) preview?.setLayerCurve(id, curve)
                                 },
+                                onResizeCelStart = { layerId, frameIndex, newStart ->
+                                    preview?.resizeCelGroupLeft(layerId, frameIndex, newStart)
+                                },
                                 onResizeCel = { layerId, frameIndex, newLength ->
                                     preview?.resizeCelGroup(layerId, frameIndex, newLength)
                                 },
                                 onStepCelLength = { layerId, frameIndex, delta ->
                                     preview?.stepCelGroupLength(layerId, frameIndex, delta)
                                 },
+                                onShiftCelGroup = { groupId, delta ->
+                                    preview?.shiftCelGroup(groupId, delta)
+                                },
                             )
                         }
                     }
                     if (newProjectOpen) {
-                        NewProjectDialog(
-                            initial = projectConfig,
-                            onCreate = { startNewProject(it) },
-                            onDismiss = { newProjectOpen = false },
-                            onTextFocus = { textEditing = it },
-                        )
+                        // Отдельное окно, а не оверлей: тяжёлый AWT-холст рисуется поверх
+                        // Compose-контента, и модалка внутри главного окна оказывалась под ним.
+                        DialogWindow(
+                            onCloseRequest = { newProjectOpen = false },
+                            title = "New Project",
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(620.dp, 660.dp)),
+                            resizable = false,
+                        ) {
+                            NewProjectDialog(
+                                initial = projectConfig,
+                                onCreate = { startNewProject(it) },
+                                onDismiss = { newProjectOpen = false },
+                                onTextFocus = onInputFocus,
+                                scrim = false,
+                            )
+                        }
+                    }
+                    // Справка — в отдельном окне, не оверлеем: heavyweight D3D-холст рисуется
+                    // поверх Compose-контента, поэтому раздел Hotkeys «уезжал под холст».
+                    if (showAbout) {
+                        DialogWindow(
+                            onCloseRequest = { showAbout = false },
+                            title = "About VibeToon",
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(460.dp, 320.dp)),
+                            resizable = false,
+                        ) {
+                            AboutPanel(onDismiss = { showAbout = false })
+                        }
+                    }
+                    if (showSettings) {
+                        // Отдельное окно по той же причине, что Help/About: D3D-холст
+                        // рисуется поверх Compose-оверлеев главного окна.
+                        DialogWindow(
+                            onCloseRequest = { showSettings = false },
+                            title = "VibeToon · Settings",
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(520.dp, 460.dp)),
+                            resizable = false,
+                        ) {
+                            SettingsPanel(
+                                initial = pressureSettings,
+                                onChange = { next ->
+                                    pressureSettings = next
+                                    PressureSettings.save(next)
+                                },
+                                onDismiss = { showSettings = false },
+                            )
+                        }
                     }
                     if (showShortcuts) {
-                        ShortcutsOverlay(onDismiss = { showShortcuts = false })
+                        DialogWindow(
+                            onCloseRequest = { showShortcuts = false },
+                            title = "VibeToon · Горячие клавиши",
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(700.dp, 620.dp)),
+                            resizable = true,
+                        ) {
+                            ShortcutsOverlay(
+                                registry = shortcuts,
+                                revision = hotkeyRevision,
+                                capture = hotkeyCapture,
+                                onCapture = { hotkeyCapture = it },
+                                onChanged = { hotkeyRevision++ },
+                                onDismiss = { hotkeyCapture = null; showShortcuts = false },
+                            )
+                        }
                     }
                     if (!triangle) StudioWindowResizeHandles(window = awtWindow)
+                    // Заставка поверх всего: пользователь видит лого и этапы прогрева.
+                    if (!startupReady) StartupSplash(warmupStage)
                 }
             }
         }
     }
+}
+
+/**
+ * Раскладко-независимый код клавиши для хоткеев.
+ *
+ * Windows с русской (и любой нелатинской) раскладкой отдаёт для буквенных клавиш либо
+ * `VK_UNDEFINED`, либо коды вне диапазона `VK_A..VK_Z` — и тогда `Ctrl+Z`, `Ctrl+S`,
+ * `Ctrl+O`, `Ctrl+N` молча не находили действие: «ctrl+клавиша не работает». Здесь символ
+ * раскладки переводится в латинский VK по позиции клавиши (ЙЦУКЕН = QWERTY), поэтому
+ * `Ctrl+Я` = `Ctrl+Z`, а `Ctrl+Ы` = `Ctrl+S`.
+ *
+ * Приоритет у управляющих символов: с зажатым Ctrl буква приходит кодом 1..26 вне
+ * зависимости от раскладки — это самый надёжный сигнал.
+ */
+private val CYRILLIC_TO_KEY: Map<Char, Int> = mapOf(
+    'й' to java.awt.event.KeyEvent.VK_Q,
+    'ц' to java.awt.event.KeyEvent.VK_W,
+    'у' to java.awt.event.KeyEvent.VK_E,
+    'к' to java.awt.event.KeyEvent.VK_R,
+    'е' to java.awt.event.KeyEvent.VK_T,
+    'н' to java.awt.event.KeyEvent.VK_Y,
+    'г' to java.awt.event.KeyEvent.VK_U,
+    'ш' to java.awt.event.KeyEvent.VK_I,
+    'щ' to java.awt.event.KeyEvent.VK_O,
+    'з' to java.awt.event.KeyEvent.VK_P,
+    'х' to java.awt.event.KeyEvent.VK_OPEN_BRACKET,
+    'ъ' to java.awt.event.KeyEvent.VK_CLOSE_BRACKET,
+    'ф' to java.awt.event.KeyEvent.VK_A,
+    'ы' to java.awt.event.KeyEvent.VK_S,
+    'в' to java.awt.event.KeyEvent.VK_D,
+    'а' to java.awt.event.KeyEvent.VK_F,
+    'п' to java.awt.event.KeyEvent.VK_G,
+    'р' to java.awt.event.KeyEvent.VK_H,
+    'о' to java.awt.event.KeyEvent.VK_J,
+    'л' to java.awt.event.KeyEvent.VK_K,
+    'д' to java.awt.event.KeyEvent.VK_L,
+    'ж' to java.awt.event.KeyEvent.VK_SEMICOLON,
+    'э' to java.awt.event.KeyEvent.VK_QUOTE,
+    'я' to java.awt.event.KeyEvent.VK_Z,
+    'ч' to java.awt.event.KeyEvent.VK_X,
+    'с' to java.awt.event.KeyEvent.VK_C,
+    'м' to java.awt.event.KeyEvent.VK_V,
+    'и' to java.awt.event.KeyEvent.VK_B,
+    'т' to java.awt.event.KeyEvent.VK_N,
+    'ь' to java.awt.event.KeyEvent.VK_M,
+    'б' to java.awt.event.KeyEvent.VK_COMMA,
+    'ю' to java.awt.event.KeyEvent.VK_PERIOD,
+    'ё' to java.awt.event.KeyEvent.VK_BACK_QUOTE,
+)
+
+internal fun layoutKeyCode(event: java.awt.event.KeyEvent): Int {
+    val typed = event.keyChar
+    if (typed != java.awt.event.KeyEvent.CHAR_UNDEFINED && typed.code != 0) {
+        if (typed.code in 1..26 && (event.isControlDown || event.isAltDown)) {
+            // Ctrl+буква: код символа совпадает с позицией клавиши A..Z и не зависит
+            // от раскладки. Без модификатора такие коды — это Tab/Enter и их не трогаем.
+            return java.awt.event.KeyEvent.VK_A + typed.code - 1
+        }
+        val ch = typed.lowercaseChar()
+        CYRILLIC_TO_KEY[ch]?.let { return it }
+        if (ch in 'a'..'z') return java.awt.event.KeyEvent.VK_A + (ch - 'a')
+        if (ch in '0'..'9') return java.awt.event.KeyEvent.VK_0 + (ch - '0')
+        when (ch) {
+            '-' -> return java.awt.event.KeyEvent.VK_MINUS
+            '=', '+' -> return java.awt.event.KeyEvent.VK_EQUALS
+            '.' -> return java.awt.event.KeyEvent.VK_PERIOD
+            ',' -> return java.awt.event.KeyEvent.VK_COMMA
+            '/' -> return java.awt.event.KeyEvent.VK_SLASH
+            ' ' -> return java.awt.event.KeyEvent.VK_SPACE
+        }
+    }
+    val direct = event.keyCode
+    return if (direct == java.awt.event.KeyEvent.VK_UNDEFINED) 0 else direct
 }

@@ -44,6 +44,9 @@ object NativeSmoke {
     external fun renderHostDirect(host: Long): java.nio.ByteBuffer
     /** Подпись содержимого кадра: сравнение «изменился/не изменился» без копий. */
     external fun frameHash(host: Long): Long
+
+    /** Однострочная статистика последнего кадра (слои, отсечение, регион, калька, readback). */
+    external fun renderStats(host: Long): String
     external fun uploadOnionFrame(host: Long, slot: Int, width: Int, height: Int, pixels: java.nio.ByteBuffer, stride: Int, tintR: Float, tintG: Float, tintB: Float, alpha: Float)
     external fun clearOnionFrames(host: Long)
     external fun penMoveBatch(host: Long, samples: java.nio.ByteBuffer, count: Int)
@@ -58,11 +61,26 @@ object NativeSmoke {
     // ---- презентация в окно (DXGI flip model) ----------------------------
     // Кадр уходит прямо в swap chain окна: на двиге мыши нет Map(READ) и копии вьюпорта.
     external fun hwndOfComponent(component: java.awt.Component): Long
+
+    /** Делает окно «сквозным» для мыши (WS_EX_TRANSPARENT/LAYERED/NOACTIVATE). */
+    external fun setWindowClickThrough(hwnd: Long, enabled: Boolean)
     external fun attachPresentSurface(host: Long, hwnd: Long): Boolean
     external fun detachPresentSurface(host: Long)
     external fun presentsToWindow(host: Long): Boolean
     external fun renderHostPresented(host: Long): Boolean
     external fun setCursorRing(host: Long, visible: Boolean, x: Float, y: Float, radius: Float, width: Float)
+
+    /** Отклик кисти на нажим: кривая gamma + влияние на размер и непрозрачность. */
+    external fun setPressureResponse(host: Long, gamma: Float, sizeInfluence: Float, alphaInfluence: Float)
+
+    /** Пере-презентовать последний кадр с новым кольцом курсора (без пересчёта сцены). */
+    external fun redrawCursorRing(host: Long): Boolean
+
+    /**
+     * Перетаскивание/ресайз окна: пере-презентовать уже готовый кадр без ResizeBuffers и без
+     * пересчёта сцены (DXGI растягивает back buffer на клиентскую область). Дёшево: одна Present.
+     */
+    external fun presentInteractiveFrame(host: Long): Boolean
 
     external fun installPointerAdapter(canvas: java.awt.Canvas, receiver: RendererPreview): Long
     external fun removePointerAdapter(cookie: Long)

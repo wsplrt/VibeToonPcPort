@@ -80,3 +80,384 @@ This inventory is incomplete and is not a release-ready licensing audit.
     servicing and license terms require independent review before release.
     The bundled Check-Runtime.ps1 is a project-written diagnostic that probes
     system libraries only; it does not redistribute, install, or license them.
+
+7. Qt 6 (планируется, Блок 1 каркаса в каталоге qt/) - Qt Core, Qt Gui, Qt Widgets.
+   Copyright The Qt Company Ltd. License: GNU LGPL version 3.
+   Usage: динамическая компоновка, неизменённые библиотеки Qt поставляются рядом с
+   исполняемым файлом; статическая сборка Qt не используется.
+   Source: https://www.qt.io/ , исходники: https://code.qt.io/cgit/qt/
+   License text to be shipped with the Qt build: LICENSE.LGPLv3 (см. docs/qt/license-and-qt.md).
+   Коммерческая сборка Qt (GPLv3-модули) в проекте не применяется.
+
+12. Krita (https://invent.kde.org/graphics/krita, зеркало https://github.com/KDE/krita)
+    Copyright the Krita developers. License of the studied sources: GPL-2.0-or-later
+    (SPDX headers in libs/**); the project as a whole is commonly distributed under
+    GPLv3-or-later.
+    Status: REFERENCE ONLY. No Krita source code, headers, resources or assets are
+    copied into this repository. Studied for architectural patterns and formulas only:
+      * libs/ui/input/kis_shortcut_matcher.{h,cpp} - input state machine
+        (pressed-key set, auto-repeat suppression, Ready/Running long actions,
+        reinitialize/handlePolledKeys, lost-focus handling, keyboard suppression);
+      * libs/ui/input/kis_input_manager.cpp - focus/capture loss handling;
+      * libs/image/brushengine/kis_paintop_utils.{h,cpp} - dab spacing
+        (including the auto-spacing formula coeff * sqrt(size)) and splitting of
+        dab rectangles into update patches;
+      * libs/ui/canvas/kis_canvas2.cpp - idea of partial canvas updates.
+    Our implementations are independent: qt/src/ShortcutMatcher.{h,cpp},
+    qt/src/StrokeSampler.{h,cpp}, desktop/src/main/kotlin/com/vibetoon/desktop/
+    PointerReleasePolicy.kt, and the existing native DirtyTracker. See
+    docs/qt/krita-patterns.md for the per-pattern mapping.
+    GPL-2.0-or-later/GPLv3 code cannot be copied into this project: the VibeToon
+    Joint License 1.0 and the LGPLv3 Qt arrangement are not GPL-compatible. Any future
+    verbatim reuse requires an explicit licensing decision that has not been made.
+
+13. Krita - COPIED SOURCE FILES (Block 1, round 24)
+    Upstream: https://github.com/KDE/krita (official hosting: https://invent.kde.org/graphics/krita)
+    Upstream revision: master @ 3e209ff68cdfbfda7826d52fdd0a02d711d628ce (2026-12-12)
+    Copyright: the Krita developers (SPDX-FileCopyrightText lines are preserved in each file).
+    The files below are copied VERBATIM (only the include-guard-level deviations listed at
+    the end of this item were added). They are compiled only into the separate Qt
+    executable vibetoon-qt.exe; the Kotlin/Compose application and the native D3D11
+    renderer do not include them.
+    Full per-file table, rationale and deviation log: docs/qt/krita-blocks.md;
+    licensing rules: docs/qt/license-and-qt.md section 7.
+
+    a) qt/krita/libs/global/kis_global.h
+       Upstream: libs/global/kis_global.h      License: GPL-2.0-or-later
+    b) qt/krita/libs/global/kis_assert.h
+       Upstream: libs/global/kis_assert.h      License: GPL-2.0-or-later
+    b2) qt/krita/libs/global/kis_pointer_utils.h
+       Upstream: libs/global/kis_pointer_utils.h   License: GPL-2.0-or-later
+       (included from the end of kis_global.h in upstream; no local deviations)
+    c) qt/krita/libs/image/kis_spacing_information.h
+       Upstream: libs/image/kis_spacing_information.h   License: GPL-3.0-or-later
+    d) qt/krita/libs/image/kis_timing_information.h
+       Upstream: libs/image/kis_timing_information.h    License: GPL-3.0-or-later
+    e) qt/krita/libs/image/brushengine/KisStrokeSpeedMeasurer.h
+       Upstream: libs/image/brushengine/KisStrokeSpeedMeasurer.h  License: GPL-2.0-or-later
+    f) qt/krita/libs/image/brushengine/KisStrokeSpeedMeasurer.cpp
+       Upstream: libs/image/brushengine/KisStrokeSpeedMeasurer.cpp  License: GPL-2.0-or-later
+
+    OUR OWN files placed next to the copied ones (NOT Krita code, written for this project):
+       qt/krita/include/kritaglobal_export.h   - stub of the CMake-generated export header
+       qt/krita/include/kritaimage_export.h    - stub of the CMake-generated export header
+       qt/krita/include/KoConfig.h             - minimal replacement of KoConfig.h.cmake
+       qt/krita/glue/kis_assert_stub.cpp       - replacement of libs/global/kis_assert.cpp
+                                                 (upstream version needs QMessageBox,
+                                                 KLocalizedString and KisUsageLogger)
+       qt/src/StrokeSpeed.{h,cpp}              - timer/state wrapper around
+                                                 KisStrokeSpeedMeasurer
+
+    Deviations from upstream (all marked inside the files with
+    "[Блок 1, наше отклонение от upstream]"):
+       * kis_global.h: added #include <QRectF> and <QSize> (Krita gets them via its PCH);
+       * kis_spacing_information.h: added #include <QPointF> and <QVector2D> (PCH);
+       * kis_timing_information.h: added #include <QtGlobal> (qreal) (PCH);
+       * KisStrokeSpeedMeasurer.h: added #include <QVector> (PCH).
+    No logic, naming or behaviour was changed.
+
+    License consequence: vibetoon-qt.exe (the Qt port built from qt/) is distributed
+    under GPL-3.0-or-later because it contains the files above. Its source is this
+    repository, so the GPL source-availability obligation is satisfied. The rest of the
+    project (desktop/, app/src/main/cpp/) contains no Krita code and stays under the
+    VibeToon Joint License 1.0.
+
+    Note: item 12 above describes the earlier (superseded) policy of studying Krita
+    without copying. It remains as a record of the previous decision; this item 13 is
+    the current one.
+
+14) Krita — Блок 2: размер шага оттисков и KisPaintInformation (round 25; supersedes
+    nothing, extends item 13)
+
+    Source: KDE/krita, https://github.com/KDE/krita (official hosting:
+    https://invent.kde.org/graphics/krita), branch master,
+    commit 3e209ff68cdfbfda7826d52fdd0a02d711d628ce.
+
+    Copied files (verbatim, original paths and SPDX headers preserved), all under
+    qt/krita/:
+
+       libs/image/kis_distance_information.h            GPL-2.0-or-later
+       libs/image/kis_distance_information.cpp          GPL-2.0-or-later
+       libs/image/brushengine/kis_paint_information.h   GPL-2.0-or-later
+       libs/image/brushengine/kis_paint_information.cc  GPL-2.0-or-later
+       libs/image/brushengine/kis_paintop_utils.h       GPL-2.0-or-later
+       libs/image/brushengine/kis_paintop.h             GPL-2.0-or-later
+       libs/image/brushengine/KisPerStrokeRandomSource.h   GPL-2.0-or-later
+       libs/image/brushengine/KisPerStrokeRandomSource.cpp GPL-2.0-or-later
+       libs/global/kis_algebra_2d.h                     GPL-2.0-or-later
+       libs/global/kis_algebra_2d.cpp                   GPL-2.0-or-later
+       libs/global/KisBezierUtils.h                     GPL-2.0-or-later
+       libs/global/KisBezierUtils.cpp                   GPL-2.0-or-later
+       libs/global/KisBezierPatch.h                     GPL-2.0-or-later
+       libs/global/KisBezierPatch.cpp                   GPL-2.0-or-later
+       libs/global/kis_dom_utils.h                      GPL-2.0-or-later
+       libs/global/kis_dom_utils.cpp                    GPL-2.0-or-later
+       libs/global/kis_debug.h                          GPL-2.0-or-later
+       libs/global/kis_debug.cpp                        GPL-2.0-or-later
+       libs/global/kis_random_source.h                  GPL-2.0-or-later
+       libs/global/kis_random_source.cpp                GPL-2.0-or-later
+       libs/global/kis_shared.h                         GPL-2.0-or-later
+       libs/global/kis_shared.cpp                       GPL-2.0-or-later
+       libs/global/kis_shared_ptr.h                     GPL-2.0-or-later
+       libs/global/kis_pinned_shared_ptr.h              GPL-2.0-or-later
+       libs/global/kis_lod_transform_base.h             GPL-2.0-or-later
+       libs/global/kis_memory_leak_tracker.h            LGPL-2.1-or-later
+       libs/global/krita_container_utils.h              GPL-2.0-or-later
+       libs/global/KisPortingUtils.h                    GPL-2.0-or-later
+       libs/image/kis_lod_transform.h                   GPL-2.0-or-later
+       libs/image/kis_restricted_shared_ptr.h           GPL-2.0-or-later
+       libs/image/kis_types.h                           GPL-2.0-or-later
+
+    Our files next to them (NOT Krita code, written by this project):
+       qt/krita/include/config-debug.h                    (HAVE_BACKTRACE 0)
+       qt/krita/include/config-gsl.h                      (GSL disabled)
+       qt/krita/include/config-memory-leak-tracker.h      (leak tracker disabled)
+       qt/krita/include/klocalizedstring.h                (i18n/i18nc shim, no KDE translations)
+       qt/src/StrokeStepper.{h,cpp}                       (event -> paintLine() adapter)
+
+    Deviations from upstream: none in logic, naming or behaviour. No copied file was
+    edited in this round (environment differences live in the four shim headers above).
+
+    Build dependencies of this block, installed by the build environment (not vendored
+    into this repository):
+       * Boost (Boost Software License 1.0) — vcpkg ports boost-utility
+         (boost/operators.hpp, boost::equality_comparable), boost-optional,
+         boost-random, boost-accumulators;
+       * Eigen (Mozilla Public License 2.0) — vcpkg port eigen3, used by
+         kis_algebra_2d.cpp / KisBezierUtils.cpp.
+
+    License consequence: unchanged from item 13 — vibetoon-qt.exe contains GPL code and is
+    distributed under GPL-3.0-or-later, sources are in this repository.
+
+15) Krita — Блок 3: спейсинг и аэрозоль из настроек кисти (round 26)
+
+    Source: KDE/krita, https://github.com/KDE/krita (official hosting:
+    https://invent.kde.org/graphics/krita), branch master,
+    commit 3e209ff68cdfbfda7826d52fdd0a02d711d628ce.
+
+    Copied file (original path and SPDX header preserved), under qt/krita/:
+
+       libs/image/brushengine/kis_paintop_utils.cpp     GPL-2.0-or-later
+           effectiveSpacing() — KisSpacingInformation from dab size and spacing
+           fraction (isotropic/anisotropic, auto spacing, rotation, flipped axes,
+           extra scale); effectiveTiming() — KisTimingInformation for airbrush.
+
+    Deviation from upstream (marked inside the file with
+    "[Блок 3, наше отклонение от upstream]"):
+       * splitAndFilterDabRect() and splitDabsIntoRects() were removed together with
+         the includes of "krita_utils.h" and <KisRenderedDab.h>. They split dab
+         rectangles into patches for the tiled renderer and need pigment/tiles
+         (Block 6). They will return unchanged with the tiles.
+       * effectiveSpacing() and effectiveTiming() are copied verbatim.
+
+    Our files next to it (NOT Krita code, written by this project):
+       qt/src/BrushPreset.{h,cpp}          brush settings in Krita terms
+                                           (Spacing/Value, Spacing/Isotropic,
+                                           PaintOpSettings/updateSpacingBetweenDabs,
+                                           auto spacing, airbrush, pressure->size)
+                                           + XML preset (.vtbrush)
+       qt/src/BrushSettingsPanel.{h,cpp}   settings panel above the canvas
+       qt/src/StrokeStepper.{h,cpp}        updated: spacing/timing come from the preset
+
+    Not copied on purpose: KisSpacingOption, KisSpacingOptionData, KisCurveOption,
+    KisPaintOpOption. Their include closure (76-80 files) already needs pigment and
+    kritaui, i.e. Blocks 6-7 of this project. Their semantics and property names were
+    reproduced in vt::BrushPreset; the spacing math itself is the Krita code above.
+    See docs/qt/krita-blocks.md §3.
+
+    License consequence: unchanged from items 13-14 — vibetoon-qt.exe contains GPL code
+    and is distributed under GPL-3.0-or-later, sources are in this repository.
+
+16) Krita — Блок 4: очередь штрихов (round 27)
+
+    Source: KDE/krita, https://github.com/KDE/krita (official hosting:
+    https://invent.kde.org/graphics/krita), branch master,
+    commit 3e209ff68cdfbfda7826d52fdd0a02d711d628ce.
+
+    Copied files (original paths and SPDX headers preserved), under qt/krita/:
+
+       libs/image/kis_runnable.h                        GPL-2.0-or-later
+       libs/image/kis_runnable_with_debug_name.h        GPL-2.0-or-later
+       libs/image/kis_stroke_job_strategy.h             GPL-2.0-or-later
+       libs/image/kis_stroke_job_strategy.cpp           GPL-2.0-or-later
+       libs/image/kis_stroke_job.h                      GPL-2.0-or-later
+       libs/image/kis_stroke_strategy.h                 GPL-2.0-or-later
+       libs/image/kis_stroke_strategy.cpp               GPL-2.0-or-later
+       libs/image/kis_stroke.h                          GPL-2.0-or-later
+       libs/image/kis_stroke.cpp                        GPL-2.0-or-later
+       libs/image/KisLodPreferences.h                   GPL-2.0-or-later
+                                                        (no SPDX line upstream;
+                                                        see deviation below)
+       libs/image/KisStrokesQueueMutatedJobInterface.h  GPL-2.0-or-later
+       libs/image/KisStrokesQueueMutatedJobInterface.cpp GPL-2.0-or-later
+       libs/image/kis_strokes_queue_undo_result.h       GPL-2.0-or-later
+       libs/command/kundo2magicstring.h                 LGPL-2.0-or-later
+       libs/command/kundo2magicstring.cpp               LGPL-2.0-or-later
+
+    What they are: the stroke types of Krita — KisStroke (per-stroke job queue,
+    endStroke/cancelStroke/canCancel), KisStrokeJob (owns the job data, run()),
+    KisStrokeJobData (Sequentiality/Exclusivity/isCancellable), KisStrokeStrategy
+    (init/dab/finish/cancel factories, flags, addMutatedJob interface),
+    KisStrokesQueueMutatedJobInterface, KisLodPreferences, UndoResult and
+    KUndo2MagicString (undo-history name).
+
+    Deviations from upstream (marked inside the files with
+    "[Блок 4, наше отклонение от upstream]"):
+       * kis_stroke_strategy.cpp: the unused include <KoCompositeOpRegistry.h> was
+         removed — it pulls pigment (Block 6) and no symbol from it is used here.
+       * KisLodPreferences.h: upstream has no SPDX line in this file. It belongs to
+         libs/image, whose files are GPL-2.0-or-later, and is distributed on the same
+         terms; we recorded that as an SPDX comment. No code changes.
+       * kis_strokes_queue.{h,cpp} were NOT copied: their include closure is 92 files
+         (38 of them libs/pigment, plus paint device, node/layer, PSD, update
+         scheduler and kis_updater_context.h with 78 files). That is Block 6.
+         Instead, qt/src/StrokeQueue.{h,cpp} (our code, not Krita) reproduces the
+         public API semantics of KisStrokesQueue: FIFO strokes, one stroke job at a
+         time, cancelled-stroke cancel job, sizeMetric, exclusive access,
+         tryCancelCurrentStrokeAsync, tryUndoLastStrokeAsync, mutated jobs.
+
+    Our files next to the copied ones (NOT Krita code, written by this project):
+       qt/src/StrokeQueue.{h,cpp}          queue over Krita stroke types
+       qt/src/PaintStrokeStrategy.{h,cpp}  painting stroke: init/dab/finish/cancel
+                                           jobs driving vt::StrokeStepper;
+                                           PaintStrokeJobData, PaintStrokeResult
+       qt/src/CanvasHostWidget.{h,cpp}     press/move/release/Esc now go through the
+                                           stroke queue
+       qt/src/MainWindow.{h,cpp}           Esc and "Отменить текущий штрих" menu item
+       qt/tests/krita_block4_test.cpp      ctest target KritaStrokesQueue
+
+    Localization and export shims (our files, not Krita):
+       qt/krita/include/kritacommand_export.h   empty KRITACOMMAND_EXPORT
+       qt/krita/include/klocalizedstring.h      extended with i18np()/i18ncp()
+                                                (no translations, no .mo catalogs)
+
+    License consequence: unchanged from items 13-15 — vibetoon-qt.exe contains GPL
+    code and is distributed under GPL-3.0-or-later, sources are in this repository.
+    The two LGPL-2.0-or-later files (kundo2magicstring.*) are used inside a GPL
+    binary, which LGPL-2.0-or-later permits; relinking is not restricted by us.
+
+17) Krita — Блок 5: матчер ввода `KisShortcutMatcher` (round 28)
+    Upstream: KDE/krita (https://invent.kde.org/graphics/krita, зеркало
+    https://github.com/KDE/krita), branch master, commit
+    3e209ff68cdfbfda7826d52fdd0a02d711d628ce (2026-12-12).
+    License of every copied file: GPL-2.0-or-later.
+
+    Copied files (paths preserved under qt/krita/):
+       libs/ui/input/kis_shortcut_matcher.{h,cpp}
+       libs/ui/input/kis_abstract_shortcut.{h,cpp}
+       libs/ui/input/kis_single_action_shortcut.{h,cpp}
+       libs/ui/input/kis_stroke_shortcut.{h,cpp}
+       libs/ui/input/kis_shortcut_configuration.{h,cpp}
+       libs/ui/input/KisInputActionGroup.{h,cpp}
+       libs/ui/input/kis_abstract_input_action.{h,cpp}
+       libs/ui/input/kis_touch_shortcut.{h,cpp}
+       libs/ui/input/kis_native_gesture_shortcut.{h,cpp}
+       libs/ui/input/KisTouchpadScrollShortcut.{h,cpp}
+       libs/ui/input/KisTouchHoldEventsPostponer.{h,cpp}
+
+    What it is: the input matcher that turns key/button/touch events into commands and
+    long-running gestures (Idle -> Ready -> Running), with modifier tracking, autorepeat
+    handling, lost-focus recovery, polled-key resynchronization, touch/native gestures
+    and the shortcut configuration model (serialize/unserialize).
+
+    NOT copied (deliberately, see docs/qt/krita-blocks.md §5):
+       libs/ui/input/kis_input_manager.{h,cpp}, kis_input_manager_p.cpp — require
+         KActionCollection, KoResourcePaths, KisToolProxy and KisCanvas2 (kritaui);
+       libs/ui/input/kis_extended_modifiers_mapper.{h,cpp} — include closure 61 files
+         (kis_config.h -> pigment, KisApplication.h, qtsingleapplication.h) and used
+         only by KisInputManager.
+
+    Deviations from upstream (marked inside the files with
+    "[Блок 5, наше отклонение от upstream]"):
+       * kis_shortcut_matcher.cpp: removed the unused includes "kis_config.h" and
+         "kis_extended_modifiers_mapper.h" (the first pulls pigment), <KoPointerEvent.h>
+         (used only under QT_VERSION < 6) and the Qt private-header block
+         (<QtGui/private/qeventpoint_p.h>) that was needed solely for QMutableEventPoint.
+       * generateFakeTouchEndEvent(): the Qt6 branch no longer re-states touch points as
+         Released (that needs QMutableEventPoint from Qt private headers); the TouchEnd
+         event now carries the last known points unchanged.
+       * kis_abstract_input_action.cpp: removed <input/kis_input_manager.h> and
+         <kis_canvas2.h>; eventPos()/eventPosF() rewritten from Qt5 API
+         (QMouseEvent::pos(), QTabletEvent::pos()/posF(), QTouchEvent::touchPoints()) to
+         Qt6 API (position(), QEventPoint::position(), points()); the NativeGesture
+         branch uses QNativeGestureEvent::position() instead of mapping global
+         coordinates through KisCanvas2.
+       * kis_touch_shortcut.cpp: removed "kis_config.h"; isAvailable() no longer reads
+         KisConfig::disableTouchOnCanvas() (no settings storage in the port yet).
+       * kis_shortcut_configuration.cpp: <KLocalizedString> replaced by our
+         klocalizedstring.h shim; BOOST_PP_REPEAT_FROM_TO(4, 25, ...) expanded explicitly
+         for ExtraButton4..24, so boost/preprocessor is not needed.
+       * KisTouchHoldEventsPostponer.cpp: removed <KoPointerEvent.h> (Qt6 uses
+         QEvent::clone()).
+       * explicit standard headers (<algorithm>, <iterator>, <optional>, <functional>,
+         <memory>, <cmath>, <limits>, <numeric>) added in four files: upstream relies on
+         Krita's precompiled header, MSVC does not. The same reason applies to explicit Qt
+         includes: <QScopedPointer>, <QtAlgorithms> (qDeleteAll) and "kis_debug.h"
+         (dbgInputMatcher) in kis_shortcut_matcher.cpp, <QtAlgorithms> in
+         KisTouchHoldEventsPostponer.cpp,
+         <QKeySequence> in kis_single_action_shortcut.h, <QString> in
+         kis_abstract_input_action.h.
+
+    Our files next to the copied ones (NOT Krita code, written by this project):
+       qt/src/CommandAction.{h,cpp}        KisAbstractInputAction subclass that forwards
+                                          to shell callbacks; the router marks it as
+                                          "gesture" or "single action", so begin() with a
+                                          null event still starts a stroke
+       qt/src/InputRouter.{h,cpp}         builds KisSingleActionShortcut from
+                                          vt::ShortcutMap, registers KisStrokeShortcut
+                                          gestures, normalizes Qt events, fixes modifier
+                                          desync, ends gestures on focus loss
+       qt/src/MainWindow.{h,cpp}          runs matcher decisions (runAction, PAINT and
+                                          canvas.pan gestures, Esc = CANCEL_TOOL cancels
+                                          the open stroke, ActivationChange ends gestures)
+       qt/src/CanvasHostWidget.{h,cpp}    beginStrokeAt/extendStrokeTo/finishStrokeAt are
+                                          called by the matcher, not by mouse handlers
+       qt/tests/krita_block5_test.cpp     ctest target KritaShortcutMatcher
+
+    Removed in this block (our code): qt/src/ShortcutMatcher.{h,cpp} and
+    qt/tests/shortcut_matcher_test.cpp — replaced by the real Krita matcher; their
+    scenarios moved into the Block 5 test.
+
+    Our shim header (generated by CMake in Krita):
+       qt/krita/include/kritaui_export.h   empty KRITAUI_EXPORT
+
+    License consequence: unchanged — vibetoon-qt.exe contains GPL code and is
+    distributed under GPL-3.0-or-later, sources are in this repository.
+
+18. Krita (тайлы и цвет/пигмент, Qt-порт, Блок 6, раунд 29)
+    Upstream: https://github.com/KDE/krita, master @ 3e209ff68cdfbfda7826d52fdd0a02d711d628ce
+    Files copied into this repository (paths kept as upstream, SPDX headers untouched):
+      qt/krita/libs/image/tiles3/**              64 files, GPL-2.0-or-later
+        (kis_tile*, kis_tiled_data_manager*, KisTiledExtentManager, kis_memento_manager,
+         kis_tile_data_store/pooler, kis_tile_hash_table, kis_hline/vline_iterator,
+         kis_random_accessor*, kis_datamanager.h, kis_paint_device_writer.h,
+         kis_iterator_ng.h, kis_base_accessor.h, swap/** (chunk allocator, memory window,
+         LZF and legacy compressors, swapped data store, tile data swapper),
+         3rdparty/lock_free_map/**)
+      qt/krita/libs/pigment/**                   71 files, LGPL-2.1-or-later
+        (KoColorSpace, KoCompositeOp + KoCompositeOpRegistry, KoColorModelStandardIds,
+         KoColorConversions, Ko*ColorSpaceTraits, colorspaces/KoRgbU8ColorSpace,
+         colorspaces/KoSimpleColorSpace*, compositeops/**, colorprofiles/KoDummyColorProfile,
+         KoLut.h/lut.h and conversion headers kept for Block 7)
+      qt/krita/libs/global/**                    9 files, LGPL-2.1-or-later
+        (KoID.h/.cpp, KoGenericRegistry.h, KisLazyStorage.h, KisMpl.h, KisRegion.h,
+         KisStaticInitializer.h, KisCppQuirks.h, kis_lockless_stack.h)
+    Our own shims (not Krita code):
+      qt/krita/include/kritapigment_export.h        empty KRITAPIGMENT_EXPORT
+      qt/krita/include/config-hash-table-implementation.h
+      qt/krita/include/config-memory-leak-tracker.h
+    Our files next to it (VibeToon code):
+      qt/src/TileSurface.{h,cpp}                 KisTiledDataManager + KoRgbU8ColorSpace +
+                                                 KoCompositeOpOver: dab stamping on tiles
+      qt/src/CanvasHostWidget.{h,cpp}            stroke dabs are moved into the tile layer
+      qt/tests/krita_block6_test.cpp             ctest target KritaTilesAndPigment
+
+    Modified files (each change marked "[Блок 6, наше отклонение от upstream]": 16 stubbed
+    functions in KoColorSpace.cpp (conversions/icc/proofing, Block 7), conversion-registry and
+    icc-engine includes removed, standard composite op set and dither ops removed from
+    KoRgbU8ColorSpace.cpp (OVER is registered by vt::TileSurface), include patches in
+    kis_iterator_ng.h and tiles3/kis_base_iterator.h, kis_image_config.h rewritten as our
+    memory/swap limits adapter.
+
+    License consequence: vibetoon-qt.exe contains GPL code and is distributed under
+    GPL-3.0-or-later; sources are in this repository.

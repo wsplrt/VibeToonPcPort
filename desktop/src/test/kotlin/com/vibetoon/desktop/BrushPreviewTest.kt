@@ -110,4 +110,30 @@ internal class BrushPreviewTest {
             i += StrokeEngine.STRIDE
         }
     }
+
+    // Полупрозрачный мазок не должен распадаться на «бусины»: k перекрывающихся оттисков
+    // с поправкой accumulateAlpha дают ту же непрозрачность, что и заданная кистью.
+    @Test
+    fun overlappingDabsAccumulateToRequestedOpacity() {
+        for (spacing in listOf(0.05f, 0.1f, 0.25f, 0.5f)) {
+            for (opacity in listOf(0.05f, 0.2f, 0.5f, 0.9f)) {
+                val perDab = BrushPreview.accumulateAlpha(opacity, spacing)
+                val overlap = (1f / spacing).coerceIn(1f, 8f)
+                var covered = 1.0
+                repeat(overlap.toInt()) { covered *= (1.0 - perDab.toDouble()) }
+                val accumulated = 1.0 - covered
+                assertEquals(opacity.toDouble(), accumulated, 0.02,
+                    "spacing=$spacing opacity=$opacity дало $accumulated")
+            }
+        }
+    }
+
+    @Test
+    fun accumulateAlphaNeverExceedsOne() {
+        val dense = BrushPreview.accumulateAlpha(1f, 0.01f)
+        assertEquals(1f, dense, 1e-4f)
+        val sparse = BrushPreview.accumulateAlpha(0.4f, 1f)
+        assertEquals(0.4f, sparse, 1e-4f)
+        assertTrue(BrushPreview.accumulateAlpha(0.6f, 0.25f) < 0.6f)
+    }
 }

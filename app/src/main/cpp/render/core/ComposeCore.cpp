@@ -126,16 +126,26 @@ void DirtyTracker::markLayer(int layerId, const Rect& dirty) {
     layerEpoch_[layerId] = ++epoch_;
     frameRegion_ = frameDirty_ && !frameFull_ ? unite(frameRegion_, dirty) : dirty;
     frameDirty_ = true;
+    // Содержимое холста изменилось: готовый композит больше не годится как есть.
+    presentOnly_ = false;
 }
 
 void DirtyTracker::markLayerFull(int layerId, int width, int height) {
     markLayer(layerId, fullCanvas(width, height));
 }
 
+void DirtyTracker::markPresent() {
+    // Поколение не растёт: содержимое холста не менялось, устарел только кадр вьюпорта.
+    presentDirty_ = true;
+    frameDirty_ = true;
+}
+
 void DirtyTracker::markFrame() {
     ++epoch_;
     frameDirty_ = true;
     frameFull_ = true;
+    presentDirty_ = true;
+    presentOnly_ = false;
 }
 
 void DirtyTracker::clear() {
@@ -144,6 +154,8 @@ void DirtyTracker::clear() {
     layerSinceFrame_.clear();
     frameDirty_ = false;
     frameFull_ = true;
+    presentDirty_ = true;
+    presentOnly_ = false;   // «полный пересбор» — не повод считать композит валидным
     frameRegion_ = Rect{};
     ++epoch_;
     frameEpoch_ = epoch_;

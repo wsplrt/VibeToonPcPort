@@ -1,0 +1,933 @@
+# Прямой перенос Krita: блоки 1..N
+
+Документ фиксирует **что именно и откуда скопировано** из официального репозитория Krita,
+чем это подключено в наш Qt-каркас, какие сделаны отклонения и что запланировано дальше.
+Лицензионная часть — `docs/qt/license-and-qt.md` (§7), уведомление — `THIRD_PARTY_NOTICES.txt`
+(пункты 13–17).
+
+## 0. Правила блока
+
+Терминология: ниже «Блок N» — это **Krita-блок** (порция скопированного кода Krita), а не
+«блок порта 1–6» из `docs/qt/readiness.md`.
+Один «блок» = одна итерация работы:
+
+1. **Копируем как есть.** Файлы Krita кладутся в `qt/krita/` с сохранением пути внутри дерева
+   Krita (`libs/...`), SPDX-заголовки и copyright не правятся.
+2. **Подключаем и заставляем работать.** Блок не считается сделанным, пока его код не собран
+   и не покрыт тестом (`ctest` в workflow `Qt skeleton build`) — «лежит, но не используется»
+   запрещено.
+3. **Считаем отклонения.** Любая правка скопированного файла помечается в самом файле
+   комментарием `[Блок N, наше отклонение от upstream]` и попадает в список ниже.
+4. **Фиксируем лицензию.** Перечень файлов + версия upstream + наши заглушки идут в
+   `THIRD_PARTY_NOTICES.txt`, правила — в `docs/qt/license-and-qt.md`.
+5. **Останавливаемся.** После блока — отчёт и ожидание команды «дальше». Никакого
+   переписывания скопированного кода на наш формат внутри того же блока.
+
+Upstream для всех блоков: зеркало <https://github.com/KDE/krita> (официальный хостинг —
+<https://invent.kde.org/graphics/krita>). Копии в Блоке 1 сняты с `master`
+(`3e209ff68cdfbfda7826d52fdd0a02d711d628ce`, 2026-12-12).
+
+## 1. Блок 1 — базовый слой Krita: спейсинг, тайминг, скорость штриха (раунд 24)
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+| Файл в проекте | Upstream | SPDX | Зачем |
+| --- | --- | --- | --- |
+| `qt/krita/libs/global/kis_global.h` | `libs/global/kis_global.h` | GPL-2.0-or-later | базовые типы и хелперы Krita (`kisDistance`, `pow2`, `kisBoundFast`, …) — их использует измеритель скорости |
+| `qt/krita/libs/global/kis_assert.h` | `libs/global/kis_assert.h` | GPL-2.0-or-later | `KIS_ASSERT*`/`KIS_SAFE_ASSERT_RECOVER*`: на них завязаны проверки внутри Krita-кода |
+| `qt/krita/libs/global/kis_pointer_utils.h` | `libs/global/kis_pointer_utils.h` | GPL-2.0-or-later | `kis_global.h` подключает его в конце (`kis_dynamic_cast_2`, `kis_shared_ptr`): без файла слой не собирается |
+| `qt/krita/libs/image/kis_spacing_information.h` | `libs/image/kis_spacing_information.h` | GPL-3.0-or-later | спейсинг оттисков в родном типе Krita (изотропный/анизотропный, поворот, отражение) |
+| `qt/krita/libs/image/kis_timing_information.h` | `libs/image/kis_timing_information.h` | GPL-3.0-or-later | интервальный (airbrush) спейсинг и константа `LONG_TIME` |
+| `qt/krita/libs/image/brushengine/KisStrokeSpeedMeasurer.h` | `libs/image/brushengine/KisStrokeSpeedMeasurer.h` | GPL-2.0-or-later | измерение скорости штриха (px/мс, окно сглаживания) |
+| `qt/krita/libs/image/brushengine/KisStrokeSpeedMeasurer.cpp` | `libs/image/brushengine/KisStrokeSpeedMeasurer.cpp` | GPL-2.0-or-later | реализация измерителя |
+
+### Наши файлы рядом (НЕ код Krita)
+
+| Файл | Что это |
+| --- | --- |
+| `qt/krita/include/kritaglobal_export.h` | в Krita генерируется CMake; у нас пустой макрос экспорта |
+| `qt/krita/include/kritaimage_export.h` | то же для `kritaimage` |
+| `qt/krita/include/KoConfig.h` | минимальная замена сгенерированного `KoConfig.h.cmake` (`ENV64BIT`/`ENV32BIT`) |
+| `qt/krita/glue/kis_assert_stub.cpp` | замена `libs/global/kis_assert.cpp`: там `QMessageBox` + `KLocalizedString` + `KisUsageLogger`, в Блоке 1 их нет |
+| `qt/src/StrokeSpeed.{h,cpp}` | обёртка над `KisStrokeSpeedMeasurer`: часы (`QElapsedTimer`), признак «событие было», `begin/reset` |
+
+### Отклонения от upstream (по файлам)
+
+1. `kis_global.h` — добавлены `#include <QRectF>` и `#include <QSize>`: в Krita их даёт PCH
+   `kritaglobal`, у нас PCH нет.
+2. `kis_spacing_information.h` — добавлены `#include <QPointF>` и `#include <QVector2D>`
+   (по той же причине — PCH `kritaimage`).
+3. `kis_timing_information.h` — добавлен `#include <QtGlobal>` (тип `qreal`).
+4. `KisStrokeSpeedMeasurer.h` — добавлен `#include <QVector>` (объявление `addSamples`).
+
+Иных изменений нет: логика, порядок проверок, имена и семантика — как в Krita.
+
+### Что теперь работает на коде Krita
+
+* **Шаг оттисков.** `vt::dabSpacingForRadius()` (qt/src/StrokeSampler.cpp) больше не считает
+  «свою» величину: он строит `KisSpacingInformation` и берёт шаг из него
+  (`isIsotropic()`/`distanceSpacing()`/`scalarApprox()`). Наши правила (доля диаметра
+  0.02..0.5, минимум 0.5 px, «шаг ≤ радиуса») остались как оболочка — но носитель значения
+  теперь родной тип Krita, поэтому Блоки 2–3 смогут включить анизотропию и поворот без
+  переделки интерфейса.
+* **Скорость штриха.** `vt::StrokeSpeed` считает `current/average/max` **родным**
+  `KisStrokeSpeedMeasurer` (окно 40 мс — как в Krita для кистей). Холст Qt
+  (`CanvasHostWidget`) меряет скорость на каждом событии мыши и показывает её внизу:
+  «Скорость штриха (Krita): 1.20 px/мс, средняя 0.90, максимум 3.40». Это реальный
+  пользовательский результат блока, а не тестовая заглушка.
+* **Тайминг.** `KisTimingInformation` подключён и проверен тестом; используется в Блоке 2
+  (аэрограф/интервальный шаг), где появится `KisDistanceInformation`.
+
+### Тесты
+
+`qt/tests/krita_block1_test.cpp` → ctest `KritaLayer` (собирается вместе с остальными
+Qt-тестами в workflow `Qt skeleton build`):
+
+* `KisSpacingInformation`: изотропный/анизотропный шаг, `scalarApprox` = длина вектора,
+  поворот, отражение координат, выключенный спейсинг;
+* `KisTimingInformation`: `LONG_TIME` конечна и «больше любого штриха», интервал 250 мс;
+* `KisStrokeSpeedMeasurer`: серия 0/10/20/40 мс → 1.0 / 1.5 / 2.0 px/мс, окно 40 мс,
+  фиксация максимума, `addSamples`, `reset`, обратный ход времени;
+* наша обёртка `StrokeSpeed` и неизменность чисел `dabSpacingForRadius`
+  (0.01→0.5, 1→0.5, 5→1.0, 20→4.0, 60→12, 240→48) + инвариант «шаг ≤ радиуса».
+
+## 2. Блок 2 — движок шага оттисков: `KisDistanceInformation` + `paintLine` (раунд 25)
+
+Это первый блок, который **не просто подключает типы**, а заставляет работать самую суть
+рисования в Krita: «где поставить следующий оттиск». Движок получает точки, время и давление,
+сам решает, когда ставить оттиск (изотропный и анизотропный спейсинг, накопленное расстояние,
+интервальный тайминг), и возвращает готовые позиции.
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+Upstream: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce` (тот же, что в Блоке 1).
+
+| Файл в проекте | Upstream | SPDX | Зачем |
+| --- | --- | --- | --- |
+| `qt/krita/libs/image/kis_distance_information.h` | `libs/image/kis_distance_information.h` | GPL-2.0-or-later | состояние шага оттисков: последний оттиск, накопленное расстояние, скорость, `registerDab`/`nextDab` |
+| `qt/krita/libs/image/kis_distance_information.cpp` | `libs/image/kis_distance_information.cpp` | GPL-2.0-or-later | расчёт следующей точки: изотропный/анизотропный спейсинг, `getNextPointPosition`, `calculateTiming` |
+| `qt/krita/libs/image/brushengine/kis_paint_information.h` | `libs/image/brushengine/kis_paint_information.h` | GPL-2.0-or-later | `KisPaintInformation`: позиция + давление + время + наклон + поворот + скорость + направление рисования |
+| `qt/krita/libs/image/brushengine/kis_paint_information.cc` | `libs/image/brushengine/kis_paint_information.cc` | GPL-2.0-or-later | реализация, включая `mix()` — интерполяцию между двумя точками штриха |
+| `qt/krita/libs/image/brushengine/kis_paintop_utils.h` | `libs/image/brushengine/kis_paintop_utils.h` | GPL-2.0-or-later | шаблон `KisPaintOpUtils::paintLine()` — родной цикл «чертить отрезок оттисками» |
+| `qt/krita/libs/image/brushengine/kis_paintop.h` | `libs/image/brushengine/kis_paintop.h` | GPL-2.0-or-later | объявление `KisPaintOp`, который ждёт `paintLine()` (копия вхолостую — см. отклонения) |
+| `qt/krita/libs/image/brushengine/KisPerStrokeRandomSource.h` | `libs/image/brushengine/KisPerStrokeRandomSource.h` | GPL-2.0-or-later | генератор «случайности кисти» на штрих: от него зависит `KisDistanceInformation` (jitter) |
+| `qt/krita/libs/image/brushengine/KisPerStrokeRandomSource.cpp` | `libs/image/brushengine/KisPerStrokeRandomSource.cpp` | GPL-2.0-or-later | реализация на `boost::random` |
+| `qt/krita/libs/global/kis_algebra_2d.h` | `libs/global/kis_algebra_2d.h` | GPL-2.0-or-later | геометрия, которой считает движок (углы, пересечения, нормализация) |
+| `qt/krita/libs/global/kis_algebra_2d.cpp` | `libs/global/kis_algebra_2d.cpp` | GPL-2.0-or-later | реализация + подгонка кривых (Eigen, `boost::accumulators`) |
+| `qt/krita/libs/global/KisBezierUtils.h` | `libs/global/KisBezierUtils.h` | GPL-2.0-or-later | работа с кривыми Безье (сглаживание штриха) |
+| `qt/krita/libs/global/KisBezierUtils.cpp` | `libs/global/KisBezierUtils.cpp` | GPL-2.0-or-later | реализация на Eigen |
+| `qt/krita/libs/global/KisBezierPatch.h` | `libs/global/KisBezierPatch.h` | GPL-2.0-or-later | заплатка Безье (нужна `KisBezierUtils.cpp`) |
+| `qt/krita/libs/global/KisBezierPatch.cpp` | `libs/global/KisBezierPatch.cpp` | GPL-2.0-or-later | реализация |
+| `qt/krita/libs/global/kis_dom_utils.h` | `libs/global/kis_dom_utils.h` | GPL-2.0-or-later | чтение/запись геометрии в XML (сериализация состояния штриха) |
+| `qt/krita/libs/global/kis_dom_utils.cpp` | `libs/global/kis_dom_utils.cpp` | GPL-2.0-or-later | реализация (QtXml) |
+| `qt/krita/libs/global/kis_debug.h` | `libs/global/kis_debug.h` | GPL-2.0-or-later | категории логирования `KIS_*_LOG` внутри скопированного кода |
+| `qt/krita/libs/global/kis_debug.cpp` | `libs/global/kis_debug.cpp` | GPL-2.0-or-later | реализация категорий |
+| `qt/krita/libs/global/kis_random_source.h` | `libs/global/kis_random_source.h` | GPL-2.0-or-later | базовый генератор случайных чисел кисти |
+| `qt/krita/libs/global/kis_random_source.cpp` | `libs/global/kis_random_source.cpp` | GPL-2.0-or-later | реализация на `boost::random` |
+| `qt/krita/libs/global/kis_shared.h` | `libs/global/kis_shared.h` | GPL-2.0-or-later | `KisShared`: счётчик ссылок, который используют типы движка |
+| `qt/krita/libs/global/kis_shared.cpp` | `libs/global/kis_shared.cpp` | GPL-2.0-or-later | реализация `KisShared`/`KisWeakSharedPtr` (счётчик слабых ссылок): без неё редактор не линкуется — символы нужны `KisRandomSource` |
+| `qt/krita/libs/global/kis_shared_ptr.h` | `libs/global/kis_shared_ptr.h` | GPL-2.0-or-later | `KisSharedPtr`/`KisWeakSharedPtr` |
+| `qt/krita/libs/global/kis_pinned_shared_ptr.h` | `libs/global/kis_pinned_shared_ptr.h` | GPL-2.0-or-later | `KisPinnedSharedPtr` (подключает `kis_types.h`) |
+| `qt/krita/libs/image/kis_restricted_shared_ptr.h` | `libs/image/kis_restricted_shared_ptr.h` | GPL-2.0-or-later | `KisRestrictedSharedPtr` (тоже из `kis_types.h`) |
+| `qt/krita/libs/image/kis_types.h` | `libs/image/kis_types.h` | GPL-2.0-or-later | прямые объявления типов движка (без `pigment`) |
+| `qt/krita/libs/global/kis_lod_transform_base.h` | `libs/global/kis_lod_transform_base.h` | GPL-2.0-or-later | база LOD-масштаба (используется в `kis_paint_information`) |
+| `qt/krita/libs/image/kis_lod_transform.h` | `libs/image/kis_lod_transform.h` | GPL-2.0-or-later | LOD-масштаб уровня изображения |
+| `qt/krita/libs/global/kis_memory_leak_tracker.h` | `libs/global/kis_memory_leak_tracker.h` | **LGPL-2.1-or-later** | трекер утечек (единственный файл блока под LGPL) |
+| `qt/krita/libs/global/krita_container_utils.h` | `libs/global/krita_container_utils.h` | GPL-2.0-or-later | утилиты контейнеров (`KIS_DECLARE_...`), нужны `KisBezierPatch` |
+| `qt/krita/libs/global/KisPortingUtils.h` | `libs/global/KisPortingUtils.h` | GPL-2.0-or-later | DPI/QScreen-хелперы (подключает `kis_dom_utils.h`) |
+
+Всего 31 файл: 30 под GPL-2.0-or-later и один (`kis_memory_leak_tracker.h`) под
+LGPL-2.1-or-later; плюс два файла Блока 1 под GPL-3.0-or-later (`kis_spacing_information.h`,
+`kis_timing_information.h`), которые блок использует.
+
+### Наши файлы рядом (НЕ код Krita)
+
+| Файл | Что это |
+| --- | --- |
+| `qt/krita/include/config-debug.h` | замена сгенерированного `config-debug.h`: `HAVE_BACKTRACE 0` (нет `execinfo.h`/`cxxabi.h` в MSVC) |
+| `qt/krita/include/config-gsl.h` | замена сгенерированного `config-gsl.h`: GSL выключен (ветка подгонки на Eigen); в Krita этот макрос определяет CMake при найденной GNU Scientific Library |
+| `qt/krita/include/config-memory-leak-tracker.h` | замена сгенерированного заголовка: трекер утечек выключен |
+| `qt/krita/include/klocalizedstring.h` | замена KDE `KLocalizedString`: `i18n`/`i18nc` возвращают формат Krita и подставляют аргументы через `QString::arg` (без переводов KDE) |
+| `qt/src/StrokeStepper.{h,cpp}` | наш слой: `vt::KritaDabSink` (приёмник оттисков) и `vt::StrokeStepper` (обёртка над `KisPaintOpUtils::paintLine()`) |
+
+### Как это работает
+
+```
+мышь (CanvasHostWidget)
+   └─ vt::StrokeStepper::begin/stepTo(pos, timeMs, pressure)
+        └─ KisPaintInformation  ← позиция, давление, время, скорость, угол
+             └─ KisPaintOpUtils::paintLine(sink, prev, next, distanceInfo, false, 0)
+                  └─ KisDistanceInformation::getNextPointPosition()  ← родной шаг Krita
+                       └─ vt::KritaDabSink::paintAt(pi) → оттиск (позиция, давление, время)
+```
+
+`StrokeStepper` не содержит своей математики шага: он только упаковывает события Qt в
+`KisPaintInformation` и передаёт их родному `paintLine()`. Оттиски складываются в
+`QVector<vt::KritaDab>` и рисуются на холсте `CanvasHostWidget`; число оттисков видно в
+строке состояния.
+
+### Отклонения от upstream
+
+1. `kis_paintop.h` скопирован, хотя в нашей сборке не используется напрямую: единственное
+   включение — в `kis_paint_information.cc` (в Krita там объявлен `KisPaintOp`). Оставлен как
+   есть, чтобы не править upstream-файл.
+2. `KisBezierUtils.cpp` — **единственная правка кода**, помечена в файле
+   `[Блок 2, наше отклонение от upstream]`: три шаблона-помощника (`my_f`, `my_fdf`, `my_df`)
+   в upstream не обёрнуты в `#ifdef HAVE_GSL`, хотя используют типы `gsl_vector` из
+   `<gsl/gsl_multimin.h>`, который подключается только под `HAVE_GSL`. Без GSL файл не
+   собирается **и в самом Krita**. Мы закрыли эти шаблоны тем же макросом (вызываются они
+   исключительно из GSL-ветки), тела функций не менялись; без GSL работает ветка на Eigen.
+3. Правок в логике, именах и поведении скопированных файлов больше **нет**. Остальные отличия
+   окружения вынесены в наши заглушки (`config-*.h`, `klocalizedstring.h`) — это ровно те
+   файлы, которые в Krita генерирует CMake или предоставляют KDE Frameworks.
+
+### Тест (`ctest -R KritaStrokeEngine`)
+
+`qt/tests/krita_block2_test.cpp` (в CI: `ctest` — 5/5, четыре прежних теста плюс
+`KritaStrokeEngine`):
+
+* `KisPaintInformation`: позиция/давление/`mix`/XML round-trip;
+* `KisDistanceInformation`: `getSpacingInterval`, `isStarted`, `hasLastPaintInformation`,
+  регистрация оттисков через `getNextPointPosition` (35 px при шаге 10 → 3 шага);
+* `StrokeStepper`: прямая 200 px при шаге 10 → 19–22 оттиска, зазор ≤ шаг + 0.5 px,
+  монотонность по x, y ≈ 0;
+* ломаная 200 px при шаге 8 — оттиски продолжаются между сегментами без разрыва;
+* малый шаг 2 px на 100 px → 49–53 оттиска; шаг 0 не зацикливает цикл (подменяется на 0.5);
+* интервальный тайминг (`KisTimingInformation`, 20 мс) при неподвижном пере.
+
+### Подводные камни движка (найдены при сборке и тестах)
+
+1. **`registerPaintedDab()` перезаписывает спейсинг и тайминг.** Значение, которое paintop вернул
+   из `paintAt()`/`updateTimingImpl()`, движок записывает как текущее. Если приёмник вернёт
+   «выключенный» `KisTimingInformation()`, аэрозольные (по времени) оттиски исчезают после
+   первого же оттиска. Наш `KritaDabSink` поэтому всегда возвращает тот интервал, что задан
+   в конструкторе.
+2. **`getSpacingInterval()` — не шаг оттисков.** Это интервал, через который paintop
+   пересчитывает спейсинг (пришёл из конструктора `KisDistanceInformation`); сам шаг лежит
+   в `currentSpacing().distanceSpacing()`.
+3. **Без GSL `KisBezierUtils.cpp` не собирается и в самом Krita** — см. отклонение 2 выше.
+4. **`paintAt()` не константный** (блокирует угол рисования), поэтому стартовая точка штриха
+   в тестах должна быть неконстантной.
+5. **Линковка требует `kis_shared.cpp`:** конструктор/деструктор `KisShared` объявлены в
+   заголовке, а определены в .cpp — без него MSVC даёт LNK2019 при копировании
+   `KisRandomSource`.
+
+### Внешние зависимости блока
+
+* **boost** (`boost-utility` → `boost/operators.hpp`, `boost-optional`, `boost-random`,
+  `boost-accumulators`) — те же библиотеки, что нужны самому Krita;
+* **Eigen3** — подгонка кривых в `kis_algebra_2d.cpp`/`KisBezierUtils.cpp`.
+
+Ставятся через vcpkg в workflow `Qt skeleton build` (робот сам бутстрапит/использует
+`vcpkg`, ставит пакеты из временного каталога и передаёт `CMAKE_TOOLCHAIN_FILE`). Локально
+достаточно любого способа дать CMake эти заголовки: `find_path` для boost и
+`find_package(Eigen3 CONFIG)` (или каталог `.../eigen3`) для Eigen; при отсутствии —
+понятная ошибка конфигурации.
+
+## 3. Блок 3 — спейсинг и аэрозоль из настроек кисти (раунд 26)
+
+Задача блока: шаг оттисков перестаёт быть константой в коде и становится результатом
+настроек кисти, посчитанным **родной математикой Krita**.
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+Upstream: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`.
+
+| Файл в проекте | Upstream | SPDX | Зачем |
+| --- | --- | --- | --- |
+| `qt/krita/libs/image/brushengine/kis_paintop_utils.cpp` | `libs/image/brushengine/kis_paintop_utils.cpp` | GPL-2.0-or-later | `effectiveSpacing()` (шаг по размеру оттиска и доле шага: изотропно/анизотропно, авто-спейсинг, поворот и отражение осей, `extraScale`) и `effectiveTiming()` (аэрозольный интервал) |
+
+Заголовок `kis_paintop_utils.h` (в нём `calcAutoSpacing()`, `paintFan()`, `paintLine()`) уже
+скопирован в Блоке 2 — здесь он используется как есть.
+
+### Отклонения от upstream
+
+1. **`kis_paintop_utils.cpp`: удалены `splitAndFilterDabRect()` и `splitDabsIntoRects()`**, помечено
+   в файле `[Блок 3, наше отклонение от upstream]`. Эти функции режут оттиски на патчи для
+   тайлового рендера и требуют `KritaUtils` (`krita_utils.cpp` → pigment/`KoColorSpaceRegistry`)
+   и `KisRenderedDab` (тайлы). Это Блок 6 — вместе с ним функции вернутся как есть.
+   Соответственно убраны include `"krita_utils.h"` и `<KisRenderedDab.h>`.
+2. `effectiveSpacing()` и `effectiveTiming()` перенесены **без единой правки**.
+
+### Наши файлы рядом (НЕ код Krita)
+
+| Файл | Что это |
+| --- | --- |
+| `qt/src/BrushPreset.{h,cpp}` | настройки кисти в терминах Krita (`Spacing/Value`, `Spacing/Isotropic`, `PaintOpSettings/updateSpacingBetweenDabs`, авто-спейсинг, аэрозоль, связь размера с давлением) + вызовы родных `effectiveSpacing()`/`effectiveTiming()` + XML-пресет (`.vtbrush`) |
+| `qt/src/BrushSettingsPanel.{h,cpp}` | панель настроек над холстом: размер, шаг в %, изотропность, авто-спейсинг, аэрозоль и его интервал, связь размера с давлением, сохранение/загрузка пресета |
+| `qt/src/StrokeStepper.{h,cpp}` | обновлён: шаг и тайминг берутся из пресета, `applyPreset()` работает посреди штриха |
+
+### Почему `KisSpacingOption` не скопирован целиком
+
+`KisSpacingOption` — наследник `KisCurveOption` (кривые давления/скорости) — в свою очередь
+наследник `KisPaintOpOption` (`libs/ui`, виджеты, `KoResourcePaths`), а `KisSpacingOptionData`
+тянет `KisCurveOptionData` → `KisSensorData`/`KisDynamicSensor` и `KisPaintopSettings`
+(pigment). Проверенное include-замыкание — **76–80 файлов с `KoColorSpaceRegistry`, `KoColor`
+и `kis_paintop_option.h`**, то есть Блоки 6 (`pigment`) и 7 (кривые) по нашему же плану.
+Поэтому в этом блоке взята **семантика** этих классов:
+
+* поля и их смысл — из `KisSpacingOptionData` (`Spacing/Isotropic`, `SPACING_USE_UPDATES` =
+  `PaintOpSettings/updateSpacingBetweenDabs`) и `KisSpacingOption` (`apply()`,
+  `isotropicSpacing()`, `usingSpacingUpdates()`);
+* расчёт шага — родной `KisPaintOpUtils::effectiveSpacing()`, то есть ровно та же арифметика,
+  что у настоящего paintop;
+* изображение давления на шаг повторяет Krita: в `KisPaintOpPluginUtils::effectiveSpacing()`
+  значение кривой спейсинга уходит в `extraScale`, а шаг считается от размера оттиска —
+  у нас размер оттиска меняется давлением (кривая размера появится в Блоке 7).
+
+При переносе `KisSpacingOption`/`KisPaintOpOption` (Блоки 6–7) `vt::BrushPreset` станет тонкой
+обёрткой над ними; поля уже названы так же, чтобы миграция была механической.
+
+### Как это работает
+
+```
+BrushSettingsPanel (размер, шаг %, изотропность, авто, аэрозоль)
+   └─ vt::BrushPreset  ──effectiveSpacing()/effectiveTiming()──►  KisSpacingInformation
+        │                                                         KisTimingInformation
+        └─ vt::StrokeStepper::applyPreset()
+             ├─ KisDistanceInformation::updateSpacing()/updateTiming()
+             └─ KisPaintOpUtils::paintLine()
+                  └─ KritaDabSink::paintAt()      → KisSpacingInformation для оттиска
+                     KritaDabSink::updateTimingImpl() → KisTimingInformation для оттиска
+```
+
+Ключевое отличие от Блока 2: `KritaDabSink` больше не возвращает «выключенный» тайминг, поэтому
+`registerPaintedDab()` не затирает аэрозольный интервал (это была настоящая ошибка Блока 2 — теперь
+на неё есть отдельная проверка в тесте).
+
+### Подводные камни спейсинга (найдены при переносе)
+
+1. **Кривая спейсинга умножает шаг, а не размер оттиска.** В
+   `KisPaintOpPluginUtils::effectiveSpacing()` значение `KisSpacingOption::apply(pi)` уходит
+   в `extraScale`, а размер оттиска берётся из опции размера. У нас роль опции размера играет
+   давление (`pressureControlsSize`), `extraScale` пока 1.0 — когда появятся кривые (Блок 7),
+   сюда встанет настоящий `KisSpacingOption`.
+2. **`distanceSpacingEnabled = false` без аэрозоля оттисков не даёт вообще.** Так ведёт себя
+   `KisDistanceInformation::getNextPointPosition()`: и расстояние, и время возвращают -1.
+   В Krita эта галочка — часть опций аэрографа (`ignoreSpacing`), поэтому выключается только
+   вместе с включённым аэрозолем; в тесте проверена именно эта комбинация.
+3. **Авто-спейсинг игнорирует `Spacing/Value`.** `calcAutoSpacing()` берёт `sqrt(размер)`
+   (для размера ≥ 1) с коэффициентом; доля шага из пресета при этом не применяется.
+4. **Изотропность сбрасывает поворот эллипса** (`rotation = 0`, `axesFlipped = false`) и
+   опирается на большую ось оттиска — это делает сам `effectiveSpacing()`.
+
+### Тест (`ctest -R KritaBrushSpacing`)
+
+`qt/tests/krita_block3_test.cpp`:
+
+* родной `effectiveSpacing()`: изотропно (20 px × 10 % = 2 px, большая ось для 40×10),
+  анизотропно (20×10 × 20 % → 4×2, поворот и отражение сохраняются), `extraScale`,
+  выключенный distance-spacing, авто-спейсинг (`sqrt(36) = 6`, коэффициент, игнор `Spacing/Value`);
+* родной `effectiveTiming()`: выключен → `LONG_TIME`, интервал из настроек, `rateExtraScale`,
+  нулевой `rateExtraScale` → оттиски по времени не идут;
+* `vt::BrushPreset`: размер → шаг (20 px → 2 px, 40 px → 4 px), доля шага, анизотропия,
+  давление (100 px при 0 давления → 30 px и шаг 3 px), давление не влияет при выключенной связи,
+  аэрозоль из настроек, авто-спейсинг, XML round-trip и отказ от чужого/битого XML;
+* движок: 100 px при шаге 2 px → ~50 оттисков, при шаге 8 px → ~13; зазор не больше шага;
+  смена пресета посреди штриха; живучесть `KisTimingInformation` после серии оттисков
+  (регрессия Блока 2); `ignoreSpacing` аэрографа (шаг по расстоянию выключен — ~6 оттисков
+  по времени вместо 50 по расстоянию); анизотропный штрих (по X реже, чем по Y).
+
+### Что осталось за блоком
+
+* `KisSpacingOption`/`KisSpacingOptionData`/`KisPaintOpOption`, кривые (давление, скорость,
+  наклон) — Блоки 6–7;
+* `KisAirbrushOptionData`/`KisRateOption` (аэрозоль как объект настроек) — там же;
+* полная совместимость с `.kpp`-пресетами Krita: сейчас читается наш `.vtbrush` (имена полей
+  совпадают по смыслу с Krita), сам `.kpp` приходит вместе с `KisPaintOpPreset` в Блоках 4–6.
+
+## 4. Блок 4 — очередь штрихов: типы штриха Krita + наш `vt::StrokeQueue` (раунд 27)
+
+### Замыкание: что измерено и что из него взято
+
+Сначала — измерение, а не копирование. Обход `#include` по дереву `KDE/krita` (`master`,
+`3e209ff68cdfbfda7826d52fdd0a02d711d628ce`) показал:
+
+* `libs/image/kis_strokes_queue.{h,cpp}` — **92 файла** замыкания, из них **38** в
+  `libs/pigment/**`, плюс `kis_paint_device.h`, `kis_node.h`, `kis_layer.h`, `psd.h`,
+  `kis_update_scheduler.h`, `kis_abstract_projection_plane.h` и — главное — `kis_updater_context.h`
+  (уже сам по себе 78 файлов: пул потоков обновления, `processQueue()`/`addStrokeJob()`).
+* Слой самого штриха (`KisStroke`, `KisStrokeJob`, `KisStrokeJobData`, `KisStrokeStrategy`,
+  `KisLodPreferences`, `KisStrokesQueueMutatedJobInterface`, `UndoResult`) — **лёгкий**: только Qt,
+  `kis_assert.h`/`kis_debug.h`/`kis_types.h` и `KUndo2MagicString`.
+
+Поэтому Блок 4 — это «типы штриха как есть + наша очередь с той же семантикой API», а
+`KisStrokesQueue` и `KisUpdaterContext` целиком остаются Блоку 6 (вместе с тайлами).
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+| файл Krita | SPDX | внутренних файлов в замыкании | зачем |
+| --- | --- | --- | --- |
+| `libs/image/kis_runnable.h` | GPL-2.0-or-later | 0 | `KisRunnable` — база джоба |
+| `libs/image/kis_runnable_with_debug_name.h` | GPL-2.0-or-later | 1 | имя джоба для отладки |
+| `libs/image/kis_stroke_job_strategy.h` | GPL-2.0-or-later | 0 | `KisStrokeJobData` (`Sequentiality`, `Exclusivity`, `isCancellable`), `KisStrokeJobStrategy` |
+| `libs/image/kis_stroke_job_strategy.cpp` | GPL-2.0-or-later | — | реализация `KisStrokeJobData` |
+| `libs/image/kis_stroke_job.h` | GPL-2.0-or-later | 3 | `KisStrokeJob` — владеет данными джоба, `run()` |
+| `libs/image/kis_stroke_strategy.h` | GPL-2.0-or-later | 9 | `KisStrokeStrategy`: фабрики init/dab/finish/cancel, флаги, `addMutatedJob()` |
+| `libs/image/kis_stroke_strategy.cpp` | GPL-2.0-or-later | — | флаги по умолчанию, интерфейс подзадач |
+| `libs/image/kis_stroke.h` | GPL-2.0-or-later | 11 | `KisStroke`: очередь джобов, `popOneJob()`, `endStroke()`, `cancelStroke()`, `canCancel()` |
+| `libs/image/kis_stroke.cpp` | GPL-2.0-or-later | — | логика отмены (4 состояния штриха) — скопирована без правок |
+| `libs/image/KisLodPreferences.h` | **нет строки SPDX** (см. отклонения) | 1 | предпочтения LOD для API очереди |
+| `libs/image/KisStrokesQueueMutatedJobInterface.h` | GPL-2.0-or-later | 8 | интерфейс подзадач (`addMutatedJobs`, `lodPreferences`) |
+| `libs/image/KisStrokesQueueMutatedJobInterface.cpp` | GPL-2.0-or-later | — | виртуальный деструктор |
+| `libs/image/kis_strokes_queue_undo_result.h` | GPL-2.0-or-later | 0 | `UndoResult{UNDO_FAIL, UNDO_OK, UNDO_WAIT}` |
+| `libs/command/kundo2magicstring.h` | **LGPL-2.0-or-later** | 0 (+ `klocalizedstring.h`, `boost/operators.hpp`) | имя штриха/команды для будущей истории правок |
+| `libs/command/kundo2magicstring.cpp` | LGPL-2.0-or-later | — | реализация |
+
+Наши заголовки-заглушки, которых в Krita нет (генерируются CMake):
+
+* `qt/krita/include/kritacommand_export.h` — пустой `KRITACOMMAND_EXPORT` (нет DLL-границ);
+  нужен `kundo2magicstring.h`.
+* `qt/krita/include/klocalizedstring.h` — расширен: добавлены `i18np()`/`i18ncp()` (их использует
+  `kundo2magicstring.h` для текстов с числом). Переводов по-прежнему нет: форма выбирается по
+  первому аргументу (1 → единственное число), каталогов `.mo` в проекте нет.
+
+### Наши файлы рядом (НЕ код Krita)
+
+| файл | что делает |
+| --- | --- |
+| `qt/src/StrokeQueue.{h,cpp}` | `vt::StrokeQueue` — повторяет **семантику** `KisStrokesQueue`: `startStroke`/`addJob`/`endStroke`/`cancelStroke`/`tryCancelCurrentStrokeAsync`/`tryUndoLastStrokeAsync`/`processQueue`/`isEmpty`/`isIdle`/`sizeMetric`/`currentStrokeName`/`needsExclusiveAccess`/`addMutatedJobs` |
+| `qt/src/PaintStrokeStrategy.{h,cpp}` | `vt::PaintStrokeStrategy` — рисующий штрих: init/dab/finish/cancel-джобы, которые двигают `vt::StrokeStepper`; `PaintStrokeJobData` (наши данные джоба) и `PaintStrokeResult` (итог штриха) |
+| `qt/src/CanvasHostWidget.{h,cpp}` | жест пера теперь идёт через очередь: press → `startStroke()`, move → `addJob()`, release → `endStroke()`, Esc → `cancelStroke()` |
+| `qt/src/MainWindow.{h,cpp}` | Esc и пункт «Отменить текущий штрих» в меню «Правка» (страховка, когда фокус не на холсте) |
+| `qt/tests/krita_block4_test.cpp` | тест `ctest -R KritaStrokesQueue` (13 групп проверок) |
+
+### Отклонения от upstream (по файлам)
+
+1. **`kis_stroke_strategy.cpp`** — убран `#include <KoCompositeOpRegistry.h>`: он тянет `pigment`
+   (Блок 6), а символов из него в файле нет. Помечено в файле как
+   `[Блок 4, наше отклонение от upstream]`.
+2. **`KisLodPreferences.h`** — в upstream у файла **нет строки SPDX**. Файл входит в `libs/image`,
+   который распространяется под GPL-2.0-or-later (в подавляющем большинстве файлов каталога
+   заголовок именно такой). Добавлен комментарий с этой констатацией; сам код не менялся.
+3. **`kis_strokes_queue.{h,cpp}` не копировались.** Причина — замыкание 92 файла (см. выше).
+   Вместо них `vt::StrokeQueue` с теми же именами и смыслом методов. Отдельно оговорено ниже,
+   что именно из поведения `KisStrokesQueue` воспроизведено, а что нет.
+4. **`kundo2magicstring` требует `klocalizedstring.h`** (ki18n) — у нас заглушка, расширенная
+   `i18np()`/`i18ncp()`; `boost/operators.hpp` берётся из vcpkg-порта `boost-utility`.
+5. **Владение стратегией.** `KisStroke` владеет стратегией (`QScopedPointer<KisStrokeStrategy>` в
+   `kis_stroke.h`) и удаляет её вместе с собой — ровно как в Krita, ничего не меняли. Следствие
+   для нашего кода: `vt::PaintStrokeStrategy` создаётся через `new` и после ухода штриха из
+   очереди уже не существует, поэтому итог штриха пишется в отдельный `vt::PaintStrokeResult`,
+   которым владеет холст/тест.
+6. **`endStroke()`/`cancelStroke()`/`addJob()` по неизвестным и уже закрытым штрихам** в нашей
+   очереди не считают штрихи повторно и не текут данными: `KisStrokesQueue::addJob()` на
+   несуществующем штрихе просто выходит, а переданные данные остаются висеть. Это осознанное
+   отличие ради «нет зависших состояний» (подробнее — в `qt/src/StrokeQueue.h`).
+
+### Что именно из `KisStrokesQueue` воспроизведено, а что нет
+
+Воспроизведено (и проверено тестом):
+
+* FIFO штрихов; джобы головного штриха выполняются строго по одному, `SEQUENTIAL`/`BARRIER`
+  соблюдаются по построению (обработчик один);
+* открытый штрих **держит** очередь: джобы следующих штрихов не выполняются, пока он не закрыт;
+* закрытый штрих уходит из очереди после последнего джоба (аналог `checkStrokeState()`);
+* `needsExclusiveAccess()` выставляется головным штрихом и снимается при его уходе;
+* `sizeMetric()` — та же формула `max(1, джобов у головного) × число штрихов`;
+* `tryCancelCurrentStrokeAsync()` отменяет только **закрытые** штрихи, непрерываемый хвост —
+  стена (как в Krita);
+* `tryUndoLastStrokeAsync()` → `UNDO_FAIL`/`UNDO_OK`/`UNDO_WAIT`;
+* порядок этапов штриха: init → dab… → finish, отмена ставит cancel-джоб в конец, а
+  незавершённая работа отбрасывается (`clearQueueOnCancel()` в `KisStroke`);
+* подзадачи (`addMutatedJob()`) встают перед следующим «своим» джобом — в том числе когда
+  штрих уже закрыт (`endStroke()`), но его джобы ещё не выполнены. Это нашёл тест: сначала
+  `addMutatedJobs()` отбрасывал такие подзадачи, и подзадача из последнего джоба терялась.
+  Теперь очередь ведёт себя как `KisStrokesQueue`; отличие от `addJob()` (который закрытый
+  штрих новых джобов не принимает) описано в `qt/src/StrokeQueue.h`.
+
+Не воспроизведено (осознанно, до Блока 6):
+
+* пул потоков `KisUpdaterContext`, `processQueue(KisUpdaterContext&, bool)`, merge/external-джобы —
+  у нас нет update-джобов и тайлов;
+* LOD-штрихи и пары `buddy` (`KisStroke::LOD0`/`LODN`): все штрихи `LEGACY`;
+* `KisSuspendResumePair` и «невидимые» штрихи остановки обновлений;
+* `QMutex` в очереди: джобы выполняются в GUI-потоке, гонок нет;
+* `tryUndoLastStrokeAsync()` в Krita ищет **только** `LOD0`-штрихи, а `LEGACY` считает стеной:
+  у нас штрихи только `LEGACY`, поэтому последним кандидатом считается последний завершённый
+  штрих. Настоящая отмена законченного штриха — дело стека undo (`KUndo2Command`, Блоки 5–7).
+
+### Как очередь встроена в `qt/`
+
+```
+QMouseEvent (press) ──► StrokeQueue::startStroke(new PaintStrokeStrategy(...))
+                          │  KisStroke: init-джоб
+                          ▼
+                        StrokeQueue::processQueue()
+                          │  init → StrokeStepper::begin()  → оттиск в точке касания
+QMouseEvent (move)  ──► StrokeQueue::addJob(id, PaintStrokeJobData{DabJob, pos, t})
+                          │  dab → StrokeStepper::stepTo() → оттиски по спейсингу пресета
+QMouseEvent (release) ► StrokeQueue::endStroke(id) → finish-джоб → штрих уходит из очереди
+Esc / меню            ► StrokeQueue::cancelStroke(id) → cancel-джоб → откат оттисков штриха
+```
+
+Строка состояния холста показывает число выполненных джобов, открытых штрихов, штрихов в
+очереди, метрику нагрузки и — после отмены — сколько оттисков снято.
+
+### Тест (`ctest -R KritaStrokesQueue`)
+
+`qt/tests/krita_block4_test.cpp` — 13 групп проверок:
+
+1. порядок джобов внутри штриха (init → dab₁…dab₃ → finish) и корректное завершение;
+2. FIFO штрихов, даже если второй закрыт раньше первого; метрика нагрузки;
+3. открытый штрих без джобов держит очередь (barrier), следующий штрих не выполняется;
+4. отмена до старта: ни один джоб не выполняется, очередь пуста;
+5. отмена идущего штриха: выполняется cancel, работа следующего штриха не теряется;
+6. пустой/неизвестный id, `addJob()`/`endStroke()` для него, поздний `addJob()`;
+7. двойной `endStroke()` (счётчик не уходит в минус) и `addJob()` после закрытия (данные
+   удаляются, а не текут);
+8. `tryCancelCurrentStrokeAsync()`: пустая очередь, открытый штрих, закрытый штрих, повтор;
+9. `tryUndoLastStrokeAsync()`: `UNDO_FAIL`/`UNDO_OK` и отказ трогать открытый штрих;
+10. подзадачи `addMutatedJob()` встают перед следующим «своим» джобом;
+11. `needsExclusiveAccess()` для эксклюзивного штриха;
+12. интеграция с настоящим движком: `PaintStrokeStrategy` + `StrokeStepper` ставят оттиски через
+    очередь, отмена снимает оттиски только этого штриха (первый штрих не тронут);
+13. уничтожение очереди с открытым штрихом не оставляет зависших состояний (деструктор
+    закрывает и опорожняет штрихи — иначе `Q_ASSERT` в `KisStroke`).
+
+### Что осталось за блоком
+
+* `KisUpdaterContext` (пул потоков, `processQueue()` с потоками), многопоточные джобы,
+  merge/external-джобы — Блок 6 вместе с тайлами и `pigment`;
+* LOD-штрихи, `KisStroke::LOD0/LODN`, `lodBuddy`, `KisStrokesQueue::startLod0ToNStroke()` — там же;
+* настоящая история правок (`KUndo2Command`, `KUndo2MagicString` в стеке, `kis_undo_store.h`) —
+  Блоки 5–7; сейчас имя штриха считается, но никуда не складывается;
+* слияние штрихов по приоритетам и `KisStrokeStrategy::requestsOtherStrokesToEnd()` — там же,
+  где появится второй поток.
+
+## 5. Блок 5 — ввод и сочетания клавиш: `KisShortcutMatcher` (раунд 28)
+
+### Замыкание: что измерено и что из него взято
+
+Как и в Блоках 3–4, сначала измерение. Обход `#include` по дереву `KDE/krita` (`master`,
+`3e209ff68cdfbfda7826d52fdd0a02d711d628ce`), только `libs/ui/input/`:
+
+| файл-кандидат | файлов в замыкании (`.h` / `.cpp`) | из них pigment | вердикт |
+| --- | --- | --- | --- |
+| `kis_shortcut_matcher.h` | 4 / — | 0 | **берём** |
+| `kis_shortcut_matcher.cpp` | — / **60** | 27 (через `kis_config.h`) | **берём с правками** (см. отклонения 1–2) |
+| `kis_abstract_shortcut.{h,cpp}` | 1 / 3 | 0 | берём |
+| `kis_single_action_shortcut.{h,cpp}` | 2 / 5 | 0 | берём |
+| `kis_stroke_shortcut.{h,cpp}` | 2 / 4 | 0 | берём |
+| `kis_shortcut_configuration.{h,cpp}` | 0 / 1 | 0 | берём (правка boost, отклонение 5) |
+| `KisInputActionGroup.{h,cpp}` | 0 / 1 | 0 | берём |
+| `kis_abstract_input_action.{h,cpp}` | 1 / 5 | 0 | берём с правками (отклонение 3) |
+| `kis_touch_shortcut.{h,cpp}` | 3 / **53** | 27 (через `kis_config.h`) | берём с правкой (отклонение 4) |
+| `kis_native_gesture_shortcut.{h,cpp}` | 2 / 3 | 0 | берём |
+| `KisTouchpadScrollShortcut.{h,cpp}` | 2 / 3 | 0 | берём |
+| `KisTouchHoldEventsPostponer.{h,cpp}` | 0 / 7 | 0 | берём (правка include, отклонение 6) |
+| `kis_extended_modifiers_mapper.{h,cpp}` | 0 / **61** | 27 (`kis_config.h`, `KisApplication.h`, `qtsingleapplication.h`) | **не берём** |
+| `kis_input_manager.{h,cpp}` + `_p` | — | — | **не берём** |
+
+Почему отброшены два последних:
+
+* `kis_extended_modifiers_mapper.*` нужен **только** `KisInputManager` (проверено: `kis_input_manager.cpp`
+  строки 78, 85, 410, 421, 425, 456 и `kis_input_manager_p.cpp` 528, 534; в матчере — ни одного
+  упоминания). Матчер получает модификаторы из события, поэтому опрос настоящей клавиатуры
+  (вместе с `qtsingleapplication.h` и `KisApplication.h`) в блоке не нужен.
+* `kis_input_manager.*` — это `KActionCollection`, `KoResourcePaths`, `KisToolProxy`, `KisCanvas2`
+  и весь `kritaui`. Его роль у нас играет `vt::InputRouter` (см. ниже), а не копия класса.
+
+Что ещё отброшено по ходу разбора:
+
+* `<KoPointerEvent.h>` (flake-заголовок Krita) — в матчере все его вызовы
+  (`KoPointerEvent::copyQtPointerEvent`) стоят под `QT_VERSION < 6`; в Qt6 используется
+  `event->clone()`, который есть у `QEvent` публично;
+* `QMutableEventPoint` / `<QtGui/private/qeventpoint_p.h>` — приватные заголовки Qt. В upstream
+  они нужны, чтобы в `generateFakeTouchEndEvent()` пометить точки события как `Released`;
+  приватные заголовки не входят в публичный контракт Qt, поэтому точки переносятся как есть
+  (потребителю — `end()` действия — нужны только координаты);
+* `boost/preprocessor` — в `kis_shortcut_configuration.cpp` он перебирает кнопки `ExtraButton4..24`;
+  тот же список раскрыт явно, новая внешняя зависимость не появилась (boost в проекте уже есть
+  из Блока 2, но расширять его ради одного списка незачем).
+
+Итог: **22 файла** (11 пар `.h`+`.cpp`), все — GPL-2.0-or-later.
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+| файл Krita | SPDX | зачем |
+| --- | --- | --- |
+| `libs/ui/input/kis_shortcut_matcher.h` | GPL-2.0-or-later | `KisShortcutMatcher`: состояния Idle → Ready → Running, клавиши/кнопки/жесты, `lostFocusEvent`, `handlePolledKeys`, `sanityCheckModifiersCorrectness` |
+| `libs/ui/input/kis_shortcut_matcher.cpp` | GPL-2.0-or-later | реализация (~1600 строк): одиночные действия, долгие жесты, колесо, тач, native gesture, тачпад |
+| `libs/ui/input/kis_abstract_shortcut.{h,cpp}` | GPL-2.0-or-later | база привязки: действие + индекс, `compareKeys()`, `isAvailable(mask)` |
+| `libs/ui/input/kis_single_action_shortcut.{h,cpp}` | GPL-2.0-or-later | «атомарное» действие: клавиша/колесо + модификаторы, `match()`, `conflictsWith(QKeySequence)`, приоритет |
+| `libs/ui/input/kis_stroke_shortcut.{h,cpp}` | GPL-2.0-or-later | долгий жест: клавиши + кнопка, `matchReady()`/`matchBegin()`, `fakeEndEvent()` для потери фокуса |
+| `libs/ui/input/kis_shortcut_configuration.{h,cpp}` | GPL-2.0-or-later | модель привязки профиля ввода: тип, режим, клавиши, кнопки, колесо, жесты, `serialize()`/`unserialize()`, тексты для UI |
+| `libs/ui/input/KisInputActionGroup.{h,cpp}` | GPL-2.0-or-later | группы действий (`ViewTransform`/`Modifying`/`ToolInvocation`) и маска доступных групп |
+| `libs/ui/input/kis_abstract_input_action.{h,cpp}` | GPL-2.0-or-later | базовое действие матчера: `activate/begin/inputEvent/end`, приоритет, группа, `eventPos()`/`eventPosF()` |
+| `libs/ui/input/kis_touch_shortcut.{h,cpp}` | GPL-2.0-or-later | тач-жесты (tap/drag/hold) — часть замыкания `.cpp` матчера |
+| `libs/ui/input/kis_native_gesture_shortcut.{h,cpp}` | GPL-2.0-or-later | жесты трекпада (`PinchGesture`, `SmartZoomGesture`) |
+| `libs/ui/input/KisTouchpadScrollShortcut.{h,cpp}` | GPL-2.0-or-later | двумерная прокрутка трекпада |
+| `libs/ui/input/KisTouchHoldEventsPostponer.{h,cpp}` | GPL-2.0-or-later | задержка событий тача до срабатывания «удержания» |
+
+Наш заголовок-заглушка (в Krita генерируется CMake):
+
+* `qt/krita/include/kritaui_export.h` — пустой `KRITAUI_EXPORT`. Нужен всем файлам блока
+  (`kis_abstract_shortcut.h`, `kis_shortcut_configuration.h`, `kis_abstract_input_action.h`,
+  `kis_shortcut_matcher.h`, `KisTouchHoldEventsPostponer.h`).
+
+### Наши файлы рядом (НЕ код Krita)
+
+| файл | что делает |
+| --- | --- |
+| `qt/src/CommandAction.{h,cpp}` | `vt::CommandAction` — наследник `KisAbstractInputAction`, который вместо логики зовёт колбэки оболочки. Одно действие на команду реестра, индексы — привязки этой команды. Тип срабатывания задаёт мост: клавиатурная привязка помечает действие как одиночное, жест (`KisStrokeShortcut`) — как долгое. Внутри это ровно документированное поведение `KisAbstractInputAction`: `begin(nullptr)` + `end()` — одиночное действие, `begin(event)`…`inputEvent`…`end` — долгий жест. Признак хранится явно (а не выводится из `event == nullptr`), иначе нулевое событие из теста/диагностики превращало бы начало штриха в одиночную команду |
+| `qt/src/InputRouter.{h,cpp}` | `vt::InputRouter` — мост «наш реестр ↔ матчер Krita» (роль `KisInputManager`, но без UI-зависимостей): строит `KisSingleActionShortcut` из `ShortcutMap`, регистрирует `KisStrokeShortcut` для жестов, нормализует события Qt, чинит рассинхрон модификаторов, завершает жест при потере фокуса |
+| `qt/src/MainWindow.{h,cpp}` | исполняет решения матчера: `onAction` → `runAction()` (включая `CANCEL_TOOL` = Esc → отмена штриха через очередь Блока 4), жесты `PAINT`/`canvas.pan` → холст; фильтр событий холста отдаёт мышь/клавиши матчеру **до** обработчиков виджета; `changeEvent(ActivationChange)` завершает жест при Alt+Tab |
+| `qt/src/CanvasHostWidget.{h,cpp}` | штрих больше не начинается в `mousePressEvent`: матчер решает, что это жест, и зовёт `beginStrokeAt()`/`extendStrokeTo()`/`finishStrokeAt()`; старые обработчики мыши удалены (событие до виджета просто не доходит) |
+| `qt/tests/krita_block5_test.cpp` | тест `ctest -R KritaShortcutMatcher` — 11 групп проверок (см. ниже) |
+
+Удалено в этом блоке:
+
+* `qt/src/ShortcutMatcher.{h,cpp}` — наша прежняя (Блок 2) реализация тех же идей; её заменил
+  настоящий матчер Krita;
+* `qt/tests/shortcut_matcher_test.cpp` и цель `vibetoon-qt-input-tests` — её сценарии
+  (модификаторы, автоповтор, потеря фокуса, текстовое поле) перенесены в
+  `krita_block5_test.cpp` и проверяются уже на коде Krita. Число тестов не изменилось: 7.
+
+### Отклонения от upstream (по файлам)
+
+1. **`kis_shortcut_matcher.cpp` — убраны include.** `"kis_config.h"` и
+   `"kis_extended_modifiers_mapper.h"` в этом файле не используются ни разу (проверено grep), а
+   первый тянет pigment; `<KoPointerEvent.h>` нужен только под `QT_VERSION < 6`; блок
+   `<QtGui/private/qeventpoint_p.h>` + `<QWindow>` убран вместе с `QMutableEventPoint` (пункт 2).
+2. **`generateFakeTouchEndEvent()` (там же).** В Qt6-ветке upstream удаляет отпущенные точки и
+   помечает остальные как `Released` через `QMutableEventPoint`. Мы отдаём `QTouchEvent::TouchEnd`
+   с последними известными точками без правки их состояния: приватные заголовки Qt в сборку не
+   входят. Для `end()` действия разницы нет — используются только координаты.
+3. **`kis_abstract_input_action.cpp` — Qt6-позиции и никакого `KisCanvas2`.**
+   `eventPos()`/`eventPosF()` upstream всё ещё на Qt5-API (`QMouseEvent::pos()`,
+   `QTabletEvent::pos()/posF()`, `QTouchEvent::touchPoints().at(0).pos()`), что в Qt6 не
+   компилируется. Переписано на `position()`, `QEventPoint::position()`, `points()`. Ветка
+   `NativeGesture` больше не ходит в `canvas()->canvasWidget()->mapFromGlobal()` (это обход бага
+   Qt на macOS и требует `KisCanvas2`, то есть весь `kritaui`) — берётся `position()` события;
+   поэтому убраны `<input/kis_input_manager.h>` и `<kis_canvas2.h>`.
+4. **`kis_touch_shortcut.cpp` — без `kis_config.h`.** `isAvailable()` больше не спрашивает
+   `KisConfig(true).disableTouchOnCanvas()` (настройки и её хранилища в порте ещё нет):
+   сенсорный ввод разрешён, как в настройках Krita по умолчанию.
+5. **`kis_shortcut_configuration.cpp` — без KDE Frameworks и boost.** `<KLocalizedString>` заменён
+   на наш `klocalizedstring.h` (sig-compatible shim, см. Блок 4), а
+   `BOOST_PP_REPEAT_FROM_TO(4, 25, EXTRA_BUTTON, _)` раскрыт явными вызовами
+   `EXTRA_BUTTON(4)…EXTRA_BUTTON(24)` — ни boost-preprocessor, ни его заголовки не нужны.
+6. **`KisTouchHoldEventsPostponer.cpp` — без `<KoPointerEvent.h>`.** Единственный вызов
+   `KoPointerEvent::copyQtPointerEvent()` лежит под `QT_VERSION < 6`, в Qt6 работает
+   `event->clone()`.
+7. **Явные стандартные заголовки** (`<algorithm>`, `<iterator>`, `<optional>`, `<functional>`,
+   `<memory>`, `<cmath>`, `<limits>`, `<numeric>`) добавлены в `kis_shortcut_matcher.cpp`,
+   `kis_single_action_shortcut.cpp`, `kis_touch_shortcut.cpp`, `KisTouchHoldEventsPostponer.cpp`:
+   upstream полагается на транзитивные include из PCH Krita, а MSVC на отдельном файле этого не
+   прощает. По той же причине добавлены явные Qt-заголовки: `<QScopedPointer>`,
+   `<QtAlgorithms>` (там `qDeleteAll()`) и `kis_debug.h` (`dbgInputMatcher`) в
+   `kis_shortcut_matcher.cpp`, `<QtAlgorithms>` в
+   `KisTouchHoldEventsPostponer.cpp`, `<QKeySequence>` в `kis_single_action_shortcut.h` (заголовок
+   объявляет `conflictsWith(const QKeySequence&)`), `<QString>` в `kis_abstract_input_action.h`
+   (`QHash<QString, int>` в возвращаемых типах).
+8. **Потеря фокуса (`vt::InputRouter::lostFocus`).** Кроме `lostFocusEvent()` вызывается
+   `reinitialize()`: Krita ограничивается завершением жеста и полагается на опрос модификаторов,
+   а у нас рисование — жест «ЛКМ при пустом наборе клавиш», поэтому отпущенный без фокуса `Space`
+   навсегда заблокировал бы кисть.
+9. **Автоповтор.** `autoRepeatedKeyPressed()` вызывается (состояние клавиш обновляется корректно —
+   без двойного попадания клавиши в набор), но с временно подавленными клавиатурными действиями:
+   удержание `B` не перебирает инструменты, удержание `Ctrl+Z` не отменяет всё подряд. В Krita
+   автоповтор действие повторяет; поведение Блока 2 сохранено осознанно.
+10. **Текстовое поле.** В Krita `suppressAllKeyboardActions(true)` глушит все клавиши; у нас
+    привязки пересобираются по правилам реестра, поэтому исключения профиля (`worksInText`:
+    отмена, повтор, сохранение) продолжают работать, а буквенные команды холста — нет.
+11. **Рассинхрон модификаторов.** Krita опрашивает настоящую клавиатуру
+    (`KisExtendedModifiersMapper::queryExtendedModifiers()`); мы сверяем состояние с модификаторами
+    из самого события и при расхождении зовём `handlePolledKeys()` — те же
+    `sanityCheckModifiersCorrectness()` + `fixShortcutMatcherModifiersState()`, но без UI-зависимостей.
+12. **Рисование — тоже долгий жест, но без `KisToolInvocationAction`.** В Krita кисть вызывается
+    действием инструмента из `KisToolProxy` (это `kritaui`, Блоки 6–8). У нас ту же роль играет
+    `KisStrokeShortcut` без модификаторов + `vt::CommandAction`, который зовёт
+    `CanvasHostWidget::beginStrokeAt()`; очередь штрихов при этом та же, что в Блоке 4.
+13. **`KisAbstractInputAction::inputManager()` всегда `nullptr`.** Копия `kis_input_manager.h` не
+    входит в блок, поэтому `setInputManager()` никто не вызывает. Ни один скопированный файл этим
+    указателем больше не пользуется (см. отклонение 3).
+14. **`ShortcutMap::vkToQtKey` — добавлен код 107** (`VK_ADD`, цифровой `+`). Матчер Krita работает
+    с `Qt::Key`, а не с кодами AWT, поэтому без перевода привязка «Приблизить» на цифровом плюсе
+    молча выпадала бы (в Блоке 2 она работала: там сравнивались сами VK-коды).
+
+### Как матчер встроен в `qt/`
+
+Поток одного события (фильтр стоит на холсте, поэтому событие приходит **до** обработчиков виджета):
+
+```
+QKeyEvent/QMouseEvent на холсте
+        │  MainWindow::eventFilter()
+        ▼
+vt::InputRouter  ── клавиши/кнопки/движение ──►  KisShortcutMatcher (Krita)
+        │                                               │
+        │  одиночное действие: begin(nullptr)+end()     │  жест: activate → begin →
+        │                                               │        inputEvent* → end
+        ▼                                               ▼
+vt::CommandAction (наследник KisAbstractInputAction) — колбэки
+        ▼
+MainWindow::runAction(id)               MainWindow::gestureStarted/Updated/Finished
+        ▼                                               ▼
+CommandBus (undo/redo/…)                 CanvasHostWidget → vt::StrokeQueue (Блок 4)
+```
+
+* Состояния жеста — ровно как в Krita: **Idle → Ready → Running**. `Ready` — модификаторы нажаты,
+  кнопка нет (для панорамы курсор становится «открытой рукой»); `Running` — кнопка нажата, события
+  движения идут в `inputEvent()`, отпускание — в `end()`.
+* Пока курсор не зашёл на холст, долгие жесты не взводятся (`actionsSuppressed()` в матчере —
+  это `!cursorEntered`), поэтому фильтр зовёт `enterEvent()`/`leaveEvent()` на `QEvent::Enter`/`Leave`.
+* Приоритет решает конфликт «Space + ЛКМ» и «ЛКМ»: у панорамы `KisStrokeShortcut::priority()` выше
+  (один модификатор = `0xFFFF`), поэтому при зажатом Space кнопка начинает панораму, а не штрих.
+* Esc — это команда профиля `CANCEL_TOOL` (контекст «холст»): она приходит от матчера и через
+  `runAction()` отменяет открытый штрих в очереди Блока 4. `CanvasHostWidget::keyPressEvent` держит
+  Esc только как страховку на случай подавленных действий.
+* Контексты реестра (`Global`/`Canvas`/`Timeline`), попап и текстовое поле **не** дублируются в
+  мосте: `rebuild()` спрашивает у `ShortcutMap::actionFor()`, кому сейчас принадлежит каждая
+  комбинация, и отдаёт матчеру только то, что реестр действительно отдал этому действию.
+* Пересборка привязок (`clearShortcuts()` + заново) происходит только при смене состояния
+  интерфейса (профиль, текстовое поле, попап, контекст) — не на каждое событие.
+
+### Тест (`ctest -R KritaShortcutMatcher`)
+
+`qt/tests/krita_block5_test.cpp`, GUI не нужен (матчер работает с `Qt::Key`/`Qt::MouseButton`;
+в тесте события `nullptr`, а тип действия знает `CommandAction`, поэтому штрих не превращается
+в одиночную команду). 11 групп:
+
+1. `KisSingleActionShortcut` (upstream-тип): точный набор модификаторов, `conflictsWith(QKeySequence)`,
+   формула приоритета;
+2. привязки строятся из реестра: `Ctrl+Z` → `UNDO`, `B` → `TOOL_BRUSH`, `Z` → `TOOL_ZOOM`,
+   `Esc` → `CANCEL_TOOL`;
+3. модификаторы входят в комбинацию: `Ctrl+Shift+Z` → `REDO`, `Ctrl+B` не «кисть»;
+4. автоповтор поглощается и **не** повторяет действие;
+5. рассинхрон модификаторов (потерянное отпускание `Ctrl`) чинится по следующему событию;
+6. долгие жесты Idle → Ready → Running: `Space` даёт Ready, `ЛКМ` начинает панораму, отпускание
+   завершает; `Space` остаётся зажатым — жест снова готов (`keepReadyShortcut`);
+7. `ЛКМ` без модификаторов — штрих (`PAINT`);
+8. потеря фокуса принудительно завершает идущий жест и очищает клавиши;
+9. текстовое поле: буквенные команды холста молчат, `worksInText`-исключения (`Ctrl+S`, `Ctrl+Z`)
+   работают;
+10. попап: остаются только глобальные действия; подавление действий (`suppressAllActions`) глушит всё;
+11. `KisShortcutConfiguration`: `serialize()` → `unserialize()` → `operator==`, `keysToText`,
+    `buttonsToText`, `wheelToText`.
+
+### Что осталось за блоком
+
+* `KisInputManager` и `KisInputProfile` (профиль ввода Krita как источник привязок) — не нужны, пока
+  профиль один и он наш (`~/.vibetoon/shortcuts.json`);
+* привязки к колёсику (`WheelUp/Down/Left/Right`) — появятся вместе с масштабом холста (Блок 8);
+  матчер их уже умеет, в профиле пока нет ни одной;
+* тач-жесты и native gesture: типы скопированы и собираются, но события `QTouchEvent` /
+  `QNativeGestureEvent` холст пока не отдаёт в матчер (в Krita это делает `KisInputManager`);
+* `KoPointerEvent`, `KisExtendedModifiersMapper`, «Shift+Alt+Meta hell» — не нужны без `kritaui`;
+* `KisToolInvocationAction`/`KisToolProxy` (действие «текущий инструмент» из Krita) — Блоки 6–8,
+  когда появится `KisCanvas2`.
+
+## 6. Блок 6 — тайлы и цвет/пигмент: `KisTiledDataManager` + `KoColorSpace` (раунд 29)
+
+### Замыкание: что измерено и что из него взято
+
+Замер по снимку `KDE/krita@3e209ff68cdfbfda7826d52fdd0a02d711d628ce` (`/tmp/closure.py`, тот же
+скрипт, что в Блоках 4–5): тайлы-ядро (`kis_tiled_data_manager.h` + `kis_tile*` + `tiles3/*`) —
+**31** файл, вместе со свопом (`tiles3/swap/*`) — **80**, со всеми cpp-корнями `libs/image` — **108**;
+ядро pigment (`KoColorSpace` + `KoCompositeOp` + реестр + `KoColorSpaceMaths`) — **36**;
+`KoColorSpace.h` отдельно — **7**; `KoColor` — **33**; `KoRgbU8ColorSpace` — **69** (вместе с
+`KoColor`, реестром пространств и конверсиями).
+
+Решения по замыканию:
+
+* **Взято**: тайлы + своп целиком (80 файлов) — это и есть «родной движок холста»; из pigment —
+  ядро `KoColorSpace`/`KoCompositeOp`/реестр операций/базовые модели/`KoColorConversions` и
+  RGBA8-пространство `KoRgbU8ColorSpace`; из `libs/global` — `KoID`, `KoGenericRegistry`,
+  `KisLazyStorage`, `KisMpl`, `KisRegion`, `KisStaticInitializer`, `KisCppQuirks`,
+  `kis_lockless_stack.h` (нужны тайлам и pigment).
+* **Отсечено** (Блок 7): `KoColor` (33 файла: цвет как объект с профилем), реестр цветовых
+  пространств и системы конверсий (`KoColorSpaceRegistry`, `KoColorConversionSystem`,
+  `KoColorConversionCache`, `KoFallBackColorTransformation`,
+  `KoCopyColorConversionTransformation`, `KoColorProofingConversionTransformation`), icc-движок
+  lcms2 (`KoColorSpaceEngine`), фабрики цветовых трансформаций, `KoLut`-конвейеры по глубинам,
+  оптимизированные композитные операции (`KoOptimizedCompositeOpFactory`, SIMD) и дайзеринг
+  (`KisDitherOp`). Заголовки этих классов лежат в `qt/krita/libs/pigment/` (их подключает
+  `KoColorSpace.h`), но их `.cpp` не собираются, а все функции `KoColorSpace.cpp`, которые на
+  них опирались, заглушены.
+* `KisHalfTraits.h`/`half.h` не нужны: в traits и `KoColorSpaceMaths.h` они под `#ifdef
+  HAVE_OPENEXR`, а `HAVE_OPENEXR` в нашем `KoConfig.h` не определён — значит, half-пикселей нет.
+* PCH Krita (`pch/kis_image_pch.h`, `pch/kis_global_pch.h`, `pch/kis_qt_only_pch.h`) содержат
+  только Qt-заголовки и `kis_types.h`/`kis_debug.h`/`kis_global.h`, поэтому не копируются:
+  в CMake они не нужны, а `kis_types.h` уже есть с Блока 4.
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+Всего **146** файлов; все сохраняют путь upstream относительно `qt/krita/`.
+
+`libs/image/` — тайлы и своп (64 файла):
+
+```
+  3rdparty/lock_free_map/atomic.h       3rdparty/lock_free_map/concurrent_map.h  3rdparty/lock_free_map/leapfrog.h
+  3rdparty/lock_free_map/map_traits.h   3rdparty/lock_free_map/qsbr.h         3rdparty/lock_free_map/simple_job_coordinator.h
+  KisWraparoundAxis.h                   kis_base_accessor.h                   kis_datamanager.h
+  kis_image_config.h                    kis_iterator_complete_listener.h      kis_iterator_ng.h
+  kis_paint_device_writer.h             kis_random_accessor_ng.h              tiles3/KisTiledExtentManager.cpp
+  tiles3/KisTiledExtentManager.h        tiles3/kis_base_iterator.h            tiles3/kis_hline_iterator.cpp
+  tiles3/kis_hline_iterator.h           tiles3/kis_memento.h                  tiles3/kis_memento_item.h
+  tiles3/kis_memento_manager.cc         tiles3/kis_memento_manager.h          tiles3/kis_random_accessor.cc
+  tiles3/kis_random_accessor.h          tiles3/kis_tile.cc                    tiles3/kis_tile.h
+  tiles3/kis_tile_data.cc               tiles3/kis_tile_data.h                tiles3/kis_tile_data_interface.h
+  tiles3/kis_tile_data_pooler.cc        tiles3/kis_tile_data_pooler.h         tiles3/kis_tile_data_store.cc
+  tiles3/kis_tile_data_store.h          tiles3/kis_tile_data_store_iterators.h  tiles3/kis_tile_data_wrapper.h
+  tiles3/kis_tile_hash_table.h          tiles3/kis_tile_hash_table2.h         tiles3/kis_tile_hash_table_p.h
+  tiles3/kis_tiled_data_manager.cc      tiles3/kis_tiled_data_manager.h       tiles3/kis_tiled_data_manager_p.h
+  tiles3/kis_vline_iterator.cpp         tiles3/kis_vline_iterator.h           tiles3/swap/kis_abstract_compression.cpp
+  tiles3/swap/kis_abstract_compression.h  tiles3/swap/kis_abstract_tile_compressor.cpp  tiles3/swap/kis_abstract_tile_compressor.h
+  tiles3/swap/kis_chunk_allocator.cpp   tiles3/swap/kis_chunk_allocator.h     tiles3/swap/kis_legacy_tile_compressor.cpp
+  tiles3/swap/kis_legacy_tile_compressor.h  tiles3/swap/kis_lzf_compression.cpp   tiles3/swap/kis_lzf_compression.h
+  tiles3/swap/kis_memory_window.cpp     tiles3/swap/kis_memory_window.h       tiles3/swap/kis_swapped_data_store.cpp
+  tiles3/swap/kis_swapped_data_store.h  tiles3/swap/kis_tile_compressor_2.cpp  tiles3/swap/kis_tile_compressor_2.h
+  tiles3/swap/kis_tile_compressor_factory.h  tiles3/swap/kis_tile_data_swapper.cpp  tiles3/swap/kis_tile_data_swapper.h
+  tiles3/swap/kis_tile_data_swapper_p.h
+```
+
+`libs/pigment/` — цвет и композитные операции (71 файл):
+
+```
+  DebugPigment.h                        KisDitherOp.h                         KoAlphaMaskApplicatorBase.h
+  KoAlphaMaskApplicatorFactory.h        KoBgrColorSpaceTraits.h               KoChannelInfo.h
+  KoCmykColorSpaceMaths.h               KoCmykColorSpaceTraits.h              KoColorConversionAlphaTransformation.h
+  KoColorConversionCache.h              KoColorConversionSystem.h             KoColorConversionTransformation.cpp
+  KoColorConversionTransformation.h     KoColorConversionTransformationAbstractFactory.h  KoColorConversionTransformationFactory.h
+  KoColorConversions.cpp                KoColorConversions.h                  KoColorModelStandardIds.cpp
+  KoColorModelStandardIds.h             KoColorModelStandardIdsUtils.h        KoColorProfile.h
+  KoColorProfileConstants.h             KoColorProofingConversionTransformation.h  KoColorSpace.cpp
+  KoColorSpace.h                        KoColorSpaceAbstract.h                KoColorSpaceConstants.h
+  KoColorSpaceEngine.h                  KoColorSpaceFactory.h                 KoColorSpaceMaths.h
+  KoColorSpacePreserveLightnessUtils.h  KoColorSpaceRegistry.h                KoColorSpaceTraits.h
+  KoColorSpace_p.h                      KoColorTransformation.h               KoColorTransformationFactory.h
+  KoColorTransformationFactoryRegistry.h  KoColorimetryUtils.h                  KoCompositeOp.cpp
+  KoCompositeOp.h                       KoCompositeOpRegistry.cpp             KoCompositeOpRegistry.h
+  KoConvolutionOp.h                     KoConvolutionOpImpl.h                 KoCopyColorConversionTransformation.h
+  KoDummyColorProfile.h                 KoFallBackColorTransformation.h       KoGrayColorSpaceTraits.h
+  KoIntegerMaths.h                      KoInvertColorTransformation.h         KoLabColorSpaceMaths.h
+  KoLabColorSpaceTraits.h               KoLabDarkenColorTransformation.h      KoLut.h
+  KoMixColorsOp.h                       KoMixColorsOpImpl.h                   KoRgbColorSpaceTraits.h
+  KoXyzColorSpaceTraits.h               KoYcbcrColorSpaceTraits.h             colorprofiles/KoDummyColorProfile.h
+  colorspaces/KoRgbU8ColorSpace.cpp     colorspaces/KoRgbU8ColorSpace.h       colorspaces/KoSimpleColorSpace.h
+  colorspaces/KoSimpleColorSpaceEngine.h  colorspaces/KoSimpleColorSpaceFactory.h  compositeops/KoCompositeOpAlphaBase.h
+  compositeops/KoCompositeOpBase.h      compositeops/KoCompositeOpFunctions.h  compositeops/KoCompositeOpOver.h
+  compositeops/KoCompositeOps.h         lut.h
+```
+
+`libs/global/` — поддержка тайлов и pigment (9 файлов):
+
+```
+  KisCppQuirks.h                        KisLazyStorage.h                      KisMpl.h
+  KisRegion.h                           KisStaticInitializer.h                KoGenericRegistry.h
+  KoID.cpp                              KoID.h                                kis_lockless_stack.h
+```
+
+Заголовки-заглушки, сгенерированные нами (НЕ код Krita):
+
+```
+  config-hash-table-implementation.h    kritapigment_export.h
+```
+
+Лицензии: `libs/image/tiles3/**` (включая `swap/`) и `libs/image/3rdparty/lock_free_map/**` —
+**GPL-2.0-or-later**; `libs/pigment/**` и `libs/global/**` — **LGPL-2.1-or-later**; SPDX-заголовки
+в файлах сохранены.
+
+### Отклонения от upstream (по файлам)
+
+* `qt/krita/libs/pigment/KoColorSpace.cpp` — **16 функций заглушены** (помечены в файле
+  `[Блок 6, наше отклонение от upstream]`): `gamutXYY()`, `estimatedTRCXYY()`,
+  `toLabA16()`/`fromLabA16()`, `toRgbA16()`/`fromRgbA16()`, четыре `*A16Converter()`,
+  `createColorConverter()`, `convertPixelsTo()`, `createProofingTransform()`, `proofPixelsTo()`,
+  `createColorTransformation()`, `convertToQImage()`. Все они — про конверсии/icc/proofing,
+  их замыкание 200+ файлов и lcms2 (Блок 7). Убраны include реестра/кеша конверсий и движка,
+  вычеркнут вызов `KoColorSpaceRegistry::instance()->colorConversionCache()` в деструкторе и
+  инициализация `d->iccEngine`.
+* `qt/krita/libs/pigment/colorspaces/KoRgbU8ColorSpace.cpp` — убраны
+  `addStandardCompositeOps<KoBgrU8Traits>()` и `addStandardDitherOps<KoBgrU8Traits>()`
+  (20+ операций + SIMD + дайзеринг). Пространство регистрирует только OVER — это делает наш
+  `vt::TileSurface` шаблоном Krita `KoCompositeOpOver`.
+* `qt/krita/libs/image/kis_iterator_ng.h` — убран include `kis_sequential_iterator.h`
+  (тот тянет `kis_paint_device.h` и весь `libs/image`).
+* `qt/krita/libs/image/tiles3/kis_base_iterator.h` — убран include `kis_types.h`
+  (он приходит из `kis_tile_data.h`; правка ради единого набора include в порте).
+* `qt/krita/libs/image/kis_image_config.h` — переписан как **наш адаптер** лимитов памяти/свопа
+  (пул 512 МБ, жёсткий лимит 512 МБ, мягкий 256 МБ, максимум свопа 2000 МБ, slab 64 МБ,
+  окно 256 МБ, каталог свопа — `QDir::tempPath()`). Настоящий `kis_image_config.cpp` —
+  KConfig-хранилище настроек Krita, в порте настроек ещё нет.
+
+### Как это подключено
+
+* `qt/src/TileSurface.{h,cpp}` (наш файл) — тайловый слой холста: `KisTiledDataManager`
+  (pixelSize 4, прозрачный default-пиксель), `KoRgbU8ColorSpace` + `KoCompositeOpOver`
+  в том же объекте пространства. `stampDab()` режет оттиск на патчи размером с тайл 64×64,
+  строит маску круга и композитит каждый патч операцией OVER (`readBytes` → `composite` →
+  `writeBytes`).
+* `qt/src/CanvasHostWidget.*` — после каждого шага очереди штрихов (init/dab/finish) новые
+  оттиски переносятся в тайловый слой (`paintNewDabsIntoTiles()`), при отмене штриха слой
+  перерисовывается с нуля (`rebuildTilesFromDabs()`), потому что настоящих memento-транзакций
+  `KisPainter` у нас пока нет.
+* В Krita эту работу делают `KisPaintDevice` + `KisPainter` (n пикселей, memento, update).
+  Их замыкание — весь `libs/image` (слои, маски, ноды), поэтому в Блоке 6 мост наш,
+  а тайлы/цвет/композит — Krita. См. §7.
+
+### Тест (`ctest -R KritaTilesAndPigment`)
+
+`qt/tests/krita_block6_test.cpp`:
+
+1. **Цветовое пространство RGBA8**: `pixelSize()==4`, 4 канала (3 цветовых), `alphaPos()==3`,
+   `colorModelId()=="RGBA"`, `colorDepthId()=="U8"`, не HDR; `fromQColor`/`toQColor` (порядок
+   BGRA в памяти), `opacityU8()`/`setOpacity()`.
+2. **Композитная операция pigment**: `compositeOp("normal")` есть, неизвестной нет; OVER на
+   прозрачном приёмнике с маской 50% даёт половинную альфу, без маски — цвет источника,
+   с непрозрачностью 0.5 поверх непрозрачного — смешение с сохранением альфы.
+3. **Тайлы**: `KisTileData::WIDTH/HEIGHT == 64`; запись/чтение `writeBytes`/`readBytes` в двух
+   разных тайлах; extent покрывает оба; `KisTiledDataManager`-копия правится независимо
+   (copy-on-write); `clear()` освобождает тайлы.
+4. **Наш слой**: маленький оттиск — один патч; оттиск на стыке четырёх тайлов — ≥4 патча,
+   закрашены пиксели по обе стороны стыка, вне оттиска пусто; extent и `summary()`;
+   два оттиска по 50% плотнее одного.
+
+### Что осталось за блоком
+
+* `KoColor` и реестр цветовых пространств, конверсии (`convertPixelsTo`, `*A16`, icc/proofing,
+  `convertToQImage`), `KoColorSpaceEngine` (lcms2), фабрики трансформаций, dither-операции,
+  оптимизированные SIMD-операции — **Блок 7**.
+* `KisPaintDevice`/`KisPainter`/`KisUpdateInfo`, memento-транзакции и `KisUpdaterContext`
+  (многопоточная обработка штрихов, `KisStrokesQueue` целиком) — Блок 7–8, после реестра
+  цветовых пространств: без него `KisPaintDevice` не создать.
+* `splitAndFilterDabRect()`/`splitDabsIntoRects()` из `kis_paintop_utils.cpp` остаются
+  объявленными, но не определёнными: им нужен `KritaUtils::splitRectIntoPatches`
+  (`libs/global/krita_utils.cpp`, замыкание — половина `libs/global`). Нарезку оттиска на патчи
+  Блок 6 делает в `vt::TileSurface` тем же алгоритмом.
+* Показ пикселей тайлов на экране (`paintEvent` рисует оттиски, а не тайлы) — Блок 8 вместе
+  с DXGI-выводом: нужен `QImage` из тайлов, то есть `convertToQImage()` (Блок 7).
+
+## 7. План следующих блоков
+
+Порядок выбран так, чтобы каждый блок был **собираемым и проверяемым** без библиотек
+Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подсистемы, у которых зависимости —
+только Qt и уже скопированный слой.
+
+### Блок 6 — сделан (тайлы и цвет/пигмент)
+
+См. §6: тайлы 64×64 и композит OVER работают на коде Krita, ctest `KritaTilesAndPigment`.
+Отложено на Блок 7: `KoColor`/реестр пространств/конверсии/lcms2, `KisPaintDevice`+`KisPainter`
+(memento-транзакции), `KisStrokesQueue` целиком и `KisUpdaterContext`.
+
+### Блок 7 — стабилизатор и кривые
+
+* `libs/ui/tool/KisStabilizerDelayedPaintHelper.{h,cpp}`, кривые давления/скорости
+  (`KisCurveOption`-семейство) — после Блока 2, где появляется скорость и `KisPaintInformation`.
+
+### Блок 8 — Qt-холст и DXGI-вывод
+
+* Возврат к нашей задаче: `CanvasHostWidget` получает swap chain (как `DesktopRenderHost`)
+  и выводит тайлы Krita через `presentFrame`. Здесь же — `docs/qt/readiness.md`.
+
+## 8. Границы лицензии
+
+* Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
+  исполняемый файл `vibetoon-qt.exe` (Qt-порт). Kotlin/Compose-приложение (`desktop/`) и
+  нативный рендерер (`app/src/main/cpp/`) этих файлов не включают и остаются под
+  VibeToon Joint License 1.0.
+* `vibetoon-qt.exe` распространяется под **GPL-3.0-or-later**; исходники — этот репозиторий,
+  поэтому требование GPL о предоставлении исходников выполнено.
+* При добавлении каждого следующего блока обновляются: этот документ (таблица файлов и
+  отклонений), `THIRD_PARTY_NOTICES.txt` (пункт 17) и `docs/qt/license-and-qt.md` (§7).

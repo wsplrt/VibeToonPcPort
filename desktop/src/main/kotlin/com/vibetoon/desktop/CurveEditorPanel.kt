@@ -97,6 +97,11 @@ internal fun CurveEditorPanel(
                 StudioChip("Clear", false, enabled) { onChange(null) }
             }
         }
+        // Инструкция всегда на виду: раньше вкладка Curves открывалась в пустое место
+        // и было непонятно, что вообще делать.
+        var helpOpen by remember { mutableStateOf(true) }
+        StudioChip(if (helpOpen) "Hide help" else "How it works", helpOpen, true) { helpOpen = !helpOpen }
+        if (helpOpen) CurvesHelpBlock()
         if (draft != null) {
             val active = checkNotNull(draft)
             val density = LocalDensity.current

@@ -129,4 +129,46 @@ internal class BrushPresetTest {
         assertTrue(decoded is BrushPresetResult.Error)
         assertTrue((decoded as BrushPresetResult.Error).message.contains("префикс"))
     }
+
+    /** Блокнот сохраняет UTF-8 с BOM и CRLF: такой файл обязан открываться. */
+    @Test
+    fun presetSavedWithBomAndCrLfIsAccepted() {
+        val body = BrushPresetFormat.encode(sample).replace("\n", "\r\n")
+        val decoded = BrushPresetFormat.decode("\uFEFF" + body)
+        assertTrue(decoded is BrushPresetResult.Ok, "пресет с BOM: $decoded")
+        assertEquals(sample.sanitized(), (decoded as BrushPresetResult.Ok).preset)
+    }
+
+    /** Запись атомарная: временного файла не остаётся, перезапись сохраняет новый пресет. */
+    @Test
+    fun writeIsAtomicAndLeavesNoTempFile() {
+        val dir = Files.createTempDirectory("vtbrush-atomic")
+        try {
+            val file = dir.resolve("pen.vtbrush")
+            assertTrue(BrushPresetFormat.write(file, sample) is BrushPresetResult.Ok)
+            assertTrue(
+                Files.list(dir).use { stream -> stream.noneMatch { it.fileName.toString().endsWith(".tmp") } },
+                "временный файл должен исчезнуть",
+            )
+            assertTrue(BrushPresetFormat.write(file, sample.copy(name = "G-pen 2")) is BrushPresetResult.Ok)
+            val reread = BrushPresetFormat.read(file)
+            assertTrue(reread is BrushPresetResult.Ok)
+            assertEquals("G-pen 2", (reread as BrushPresetResult.Ok).preset.name)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    /** Имена устройств Win32 запрещены даже с расширением: `CON.vtbrush` создать нельзя. */
+    @Test
+    fun fileNameAvoidsWindowsDeviceNames() {
+        assertEquals("CON_.vtbrush", BrushPresetFormat.fileNameFor(BrushPreset(name = "CON")))
+        assertEquals("nul_.vtbrush", BrushPresetFormat.fileNameFor(BrushPreset(name = "nul")))
+        assertEquals("com7_.vtbrush", BrushPresetFormat.fileNameFor(BrushPreset(name = "com7")))
+        assertEquals("brush.vtbrush", BrushPresetFormat.fileNameFor(BrushPreset(name = "   ")))
+        assertEquals("Ink_pen.vtbrush", BrushPresetFormat.fileNameFor(BrushPreset(name = "Ink pen")))
+        assertTrue(BrushPresetFormat.fileNameFor(BrushPreset(name = "y".repeat(80))).length <= 48)
+        assertTrue(BrushPresetFormat.isWindowsDeviceName("LPT1"), "LPT1 — устройство")
+        assertTrue(!BrushPresetFormat.isWindowsDeviceName("COM10"), "COM10 — обычное имя")
+    }
 }

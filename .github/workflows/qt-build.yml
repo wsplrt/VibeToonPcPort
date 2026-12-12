@@ -1,0 +1,101 @@
+name: Qt skeleton build
+# Каркас Qt (qt/**) раньше не собирался нигде: код писался, но не компилировался ни локально,
+# ни в CI. Этот job закрывает главный долг перехода — Qt-часть проверяется компилятором и
+# тестами на каждом изменении.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'qt/**'
+      - '.github/workflows/qt-build.yml'
+permissions:
+  contents: read
+  checks: write
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6.7.2 (MSVC 2019 x64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.2'
+          arch: win64_msvc2019_64
+          cache: true
+
+      # Всё в одном шаге с записью в лог: логи прогонов недоступны через API, единственный
+      # рабочий канал разбора ошибок — check-run с хвостом вывода (как в Sprint 1).
+      - name: Build and test
+        id: build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = Join-Path $env:RUNNER_TEMP 'qt-result.txt'
+          function Note([string] $text) { Write-Host $text; Add-Content -Path $log -Value $text -Encoding utf8 }
+          function Run([string] $label, [scriptblock] $command) {
+            Note "`n=== $label ==="
+            $ErrorActionPreference = 'Continue'
+            & $command 2>&1 | ForEach-Object { "$_" | Tee-Object -FilePath $log -Append }
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            Note "EXIT $label = $code"
+            if ($code -ne 0) { throw "$label failed with exit code $code" }
+          }
+          Set-Content $log 'Qt skeleton build' -Encoding utf8
+          try {
+            Note "Qt root: $env:QT_ROOT_DIR"
+            # Krita-блок 2 требует те же внешние библиотеки, что и сам Krita: boost (utility/operators,
+            # optional, random, accumulators) и Eigen3 (подгонка кривых в kis_algebra_2d).
+            # Ставим их через vcpkg прямо здесь: вывод попадает в лог, который публикуется
+            # check-run'ом, поэтому причину сбоя видно (логи прогонов через API недоступны).
+            $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
+            if (-not $vcpkgRoot) { $vcpkgRoot = Join-Path $env:RUNNER_TEMP 'vcpkg' }
+            if (!(Test-Path (Join-Path $vcpkgRoot 'vcpkg.exe'))) {
+              Note "vcpkg: бутстрап в $vcpkgRoot"
+              if (!(Test-Path $vcpkgRoot)) { Run 'clone vcpkg' { git clone --depth 1 https://github.com/microsoft/vcpkg.git $vcpkgRoot } }
+              Run 'bootstrap vcpkg' { & (Join-Path $vcpkgRoot 'bootstrap-vcpkg.bat') -disableMetrics }
+            }
+            $vcpkgLog = Join-Path $env:RUNNER_TEMP 'vcpkg-install.txt'
+            $vcpkgInstalled = Join-Path $env:RUNNER_TEMP 'vcpkg-installed'
+            Note "vcpkg root: $vcpkgRoot"
+            # ВАЖНО: vcpkg запускается НЕ из корня репозитория. Там лежит vcpkg.json (манифест
+            # нативных зависимостей Sprint 1), и vcpkg переходит в manifest-режим, где
+            # «vcpkg install <пакеты>» запрещён («does not support individual package arguments»).
+            # Из временного каталога работает классический режим с явным списком пакетов.
+            Push-Location $env:RUNNER_TEMP
+            try {
+              Run 'install boost and eigen' { & (Join-Path $vcpkgRoot 'vcpkg.exe') install boost-utility boost-optional boost-random boost-accumulators eigen3 --triplet x64-windows --x-install-root $vcpkgInstalled --clean-after-build *>&1 | Tee-Object -FilePath $vcpkgLog }
+            } finally {
+              Pop-Location
+            }
+            $vcpkgToolchain = Join-Path $vcpkgRoot 'scripts/buildsystems/vcpkg.cmake'
+            if (!(Test-Path -LiteralPath $vcpkgToolchain)) { throw "vcpkg toolchain не найден: $vcpkgToolchain" }
+            Run 'cmake configure' { cmake -S qt -B out/qt -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DCMAKE_TOOLCHAIN_FILE=$vcpkgToolchain" "-DVCPKG_INSTALLED_DIR=$vcpkgInstalled" '-DVCPKG_TARGET_TRIPLET=x64-windows' }
+            Run 'cmake build' { cmake --build out/qt --config Release }
+            $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
+            $exe = Join-Path $env:GITHUB_WORKSPACE 'out/qt/Release/vibetoon-qt-tests.exe'
+            if (!(Test-Path -LiteralPath $exe)) { throw "тестовый исполняемый файл не собран: $exe" }
+            Run 'shortcut map tests' { & $exe }
+            Run 'ctest' { ctest --test-dir out/qt -C Release --output-on-failure --no-tests=error }
+            Note 'RESULT: Qt-каркас собран, тесты реестра горячих клавиш пройдены.'
+            Note 'В релиз Qt-сборка не входит: в ней нет документа, холста, кистей и экспорта, а лицензионный вопрос открыт (docs/qt/readiness.md).'
+          } catch { Note "RESULT: NOT PASSED: $($_.Exception.Message)"; throw }
+
+      - name: Publish detailed result
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'qt-result.txt'
+          $text = if (Test-Path $log) { Get-Content $log -Raw } else { 'No build log was produced.' }
+          if ($text.Length -gt 40000) { $text = "[Earlier output truncated]`n" + $text.Substring($text.Length - 40000) }
+          $conclusion = if ($env:BUILD_OUTCOME -eq 'success') { 'success' } else { 'failure' }
+          $body = @{ name = 'Qt skeleton detailed result'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = $conclusion; output = @{ title = "Qt skeleton build: $conclusion"; summary = "``````text`n$text`n``````" } } | ConvertTo-Json -Depth 6 -Compress
+          $bodyFile = Join-Path $env:RUNNER_TEMP 'qt-check.json'
+          [IO.File]::WriteAllText($bodyFile, $body, [Text.UTF8Encoding]::new($false))
+          gh api --method POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input $bodyFile
+          if ($LASTEXITCODE -ne 0) { throw 'Check-run publication failed' }

@@ -8,6 +8,13 @@ import kotlin.math.roundToInt
 
 /** Working editable session model for multi-layer, multi-frame interactive desktop drawing.
  * Pure CPU/JVM logic; GPU textures are synchronized by the render worker on RendererPreview. */
+/**
+ * Какая из двух историй отменится следующей. Штрихи и правки таймлайна живут в разных
+ * стеках, но `Ctrl+Z` обязан идти по общей хронологии — иначе изменение кадров
+ * «не отменялось».
+ */
+internal enum class HistoryTarget { STROKES, TIMELINE }
+
 internal class EditableSessionModel(
     val documentId: String,
     val canvasWidth: Int,
@@ -16,7 +23,19 @@ internal class EditableSessionModel(
     initialLayers: List<LayerEntry>,
     /** Layer ids the native PSD reader observed as pass-through folders (feature bit 16). */
     passThroughLayers: Set<Int> = emptySet(),
+    /**
+     * Бюджет рабочих пикселей (RGBA8) для этой сессии.
+     *
+     * Раньше это была константа 256 МиБ, и большой PSD (79 слоёв, 4800x7000) грузился
+     * «на треть»: бюджет заканчивался на ~34 слоях, остальные оставались без пикселей.
+     * Теперь бюджет считается от физической памяти машины, а константа осталась нижней
+     * границей и значением для тестов.
+     */
+    pixelBudgetOverride: Long? = null,
 ) {
+    /** Фактический бюджет этой сессии: нижняя граница — [MAX_WORKING_PIXEL_BYTES]. */
+    val workingPixelBudget: Long = pixelBudgetOverride ?: adaptivePixelBudget()
+
     data class LayerEntry(
         val info: LayerInfo,
         val visible: Boolean = info.isVisible,
@@ -51,8 +70,11 @@ internal class EditableSessionModel(
     ) {
         val bytes: Int
             get() {
-                var sum = base?.size ?: 0
-                for (buffer in cels.values) sum += buffer.size
+                // base и cel первого кадра могут быть одним и тем же массивом: считаем его один раз.
+                var sum = 0
+                val seen = java.util.IdentityHashMap<ByteArray, Boolean>()
+                base?.let { if (seen.put(it, true) == null) sum += it.size }
+                for (buffer in cels.values) if (seen.put(buffer, true) == null) sum += buffer.size
                 return sum
             }
     }
@@ -100,14 +122,29 @@ internal class EditableSessionModel(
         val thumbnails: Map<Int, Map<Int, CelThumb>> = emptyMap(),
     )
 
+    /**
+     * Снимок структуры таймлайна для Undo/Redo.
+     *
+     * Пиксели cel'ов **не копируются**: снимок держит те же массивы по ссылке. Раньше здесь
+     * был deep-copy, и на холсте 4800x7000 с 79 слоями один снимок требовал ~10 ГиБ — он не
+     * влезал в лимит истории, и `pushTimelineUndo` стирал историю таймлайна целиком. Снаружи
+     * это выглядело так: «добавил кадр, нажал Ctrl+Z — ничего не произошло».
+     *
+     * Стоимость истории считается двумя числами: структура ([structureBytes]) и пиксели,
+     * которые держит только история ([timelineHeldPixels]) — например cel'ы удалённых кадров.
+     */
     private data class TimelineSnapshotInternal(
         val frames: List<FrameSnapshot>,
         val activeIndex: Int,
         val nextFrameId: Int,
     ) {
-        fun estimatedBytes(): Long {
-            var sum = 0L
-            for (f in frames) for (b in f.layerBuffers.values) sum += b.size
+        /** Оценка памяти на структуру снимка: без пикселей. */
+        fun structureBytes(): Long {
+            var sum = 96L
+            for (f in frames) {
+                sum += 96L + f.label.length * 2L + f.layerBuffers.size * 32L +
+                    f.celLengths.size * 24L + f.celArt.size * 8L
+            }
             return sum
         }
     }
@@ -128,9 +165,46 @@ internal class EditableSessionModel(
         const val MAX_FRAMES = 300
         const val MAX_HISTORY_ENTRIES = 128
         const val MAX_PATCH_HISTORY_BYTES = 32 * 1024 * 1024 // 32 MiB bounded stroke undo/redo
-        const val MAX_WORKING_PIXEL_BYTES = 96L * 1024 * 1024 // 96 MiB bounded CPU layer/frame pixels
-        const val MAX_TIMELINE_HISTORY_BYTES = 32L * 1024 * 1024 // 32 MiB bounded timeline frame snapshots
+        const val MAX_WORKING_PIXEL_BYTES = 256L * 1024 * 1024 // нижняя граница бюджета рабочих пикселей
+        /** Верхняя граница: больше всё равно не нужно ни одному разумному PSD. */
+        const val MAX_ADAPTIVE_PIXEL_BYTES = 4096L * 1024 * 1024
+
+        /**
+         * Бюджет под пиксели слоёв: четверть физической памяти, но не меньше 256 МиБ и не
+         * больше 4 ГиБ.
+         *
+         * На большом PSD (4800x7000, 79 слоёв) один слой — это 134 МиБ, поэтому 4 ГиБ хватает
+         * не на все слои. Верхнюю границу можно поднять явно:
+         * `java -Dvibetoon.pixelBudgetMiB=12288 -jar ...` (значение в мегабайтах, только вверх).
+         * Без явного значения остаётся автоматический расчёт: так по умолчанию приложение
+         * не занимает всю память машины под один документ.
+         */
+        fun adaptivePixelBudget(): Long {
+            val explicit = runCatching {
+                System.getProperty("vibetoon.pixelBudgetMiB")?.trim()?.toLongOrNull()
+            }.getOrNull()
+            if (explicit != null && explicit > 0) {
+                return (explicit * 1024L * 1024L).coerceAtLeast(MAX_WORKING_PIXEL_BYTES)
+            }
+            val total = runCatching {
+                val bean = java.lang.management.ManagementFactory.getOperatingSystemMXBean()
+                val method = Class.forName("com.sun.management.OperatingSystemMXBean")
+                    .getMethod("getTotalMemorySize")
+                (method.invoke(bean) as Number).toLong()
+            }.getOrDefault(0L)
+            if (total <= 0L) return MAX_WORKING_PIXEL_BYTES
+            val quarter = total / 4
+            return quarter.coerceIn(MAX_WORKING_PIXEL_BYTES, MAX_ADAPTIVE_PIXEL_BYTES)
+        }
+        /** Лимит памяти на структуру снимков таймлайна (пиксели в снимках не дублируются). */
+        const val MAX_TIMELINE_HISTORY_BYTES = 32L * 1024 * 1024
         const val MAX_TIMELINE_HISTORY_ENTRIES = 32
+        /**
+         * Сколько пикселей разрешено держать **только** истории: cel'ы удалённых кадров, которые
+         * ещё можно вернуть отменой. Больше гигабайта не держим — лишние старые снимки
+         * отбрасываются, а не съедают память документа.
+         */
+        const val MAX_TIMELINE_HELD_PIXEL_BYTES = 1024L * 1024 * 1024
         /** Timeline thumbnails kept alive at once; a full eviction just re-rasterizes on demand. */
         const val MAX_THUMBNAIL_ENTRIES = 600
         /** Native kind code for an open folder (see PsdLayerReader mapKind). */
@@ -146,7 +220,11 @@ internal class EditableSessionModel(
         const val STARTER_WIDTH = 1024
         const val STARTER_HEIGHT = 768
 
-        fun starter(width: Int = STARTER_WIDTH, height: Int = STARTER_HEIGHT): EditableSessionModel {
+        fun starter(
+            width: Int = STARTER_WIDTH,
+            height: Int = STARTER_HEIGHT,
+            pixelBudgetOverride: Long? = null,
+        ): EditableSessionModel {
             require(width in 1..4096 && height in 1..4096 && width.toLong() * height <= MAX_PREVIEW_PIXELS)
             val layers = listOf(
                 LayerInfo(1, "Layer 1", 0, 0, width, height, 1f, true, 0, -1, "norm", false, true),
@@ -158,6 +236,7 @@ internal class EditableSessionModel(
                 canvasHeight = height,
                 compositeCanvas = true,
                 initialLayers = layers.map { LayerEntry(it, visible = true, previewable = true) },
+                pixelBudgetOverride = pixelBudgetOverride,
             )
             val byteSize = Math.multiplyExact(Math.multiplyExact(width, height), 4)
             for (l in layers) {
@@ -234,6 +313,135 @@ internal class EditableSessionModel(
             val total = before.rgba.size.toLong() + after.rgba.size.toLong()
             return if (total in 1L..Int.MAX_VALUE.toLong()) total.toInt() else -1
         }
+
+    const val PROJECT_MAGIC = "VIBETOON-PROJECT"
+    const val PROJECT_VERSION = 1
+    const val PROJECT_EXTENSION = "vtproj"
+
+    /** Читает проект, сохранённый [saveProject]. Бросает исключение с понятной причиной. */
+    fun loadProject(path: java.nio.file.Path, documentId: String = path.toString()): EditableSessionModel {
+        val blobs = HashMap<String, ByteArray>()
+        var manifestRaw: String? = null
+        java.util.zip.ZipInputStream(
+            java.io.BufferedInputStream(java.nio.file.Files.newInputStream(path)),
+        ).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                val bytes = zip.readBytes()
+                if (entry.name == "manifest.txt") manifestRaw = String(bytes, Charsets.UTF_8)
+                else blobs[entry.name] = bytes
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+        }
+        val manifestText = manifestRaw ?: error("В архиве нет manifest.txt — это не проект VibeToon")
+        val lines = manifestText.lineSequence().filter { it.isNotBlank() }.toList()
+        val header = lines.firstOrNull()?.split(' ') ?: error("Пустой манифест проекта")
+        require(header.size == 2 && header[0] == PROJECT_MAGIC) { "Это не файл проекта VibeToon" }
+        require(header[1].toInt() == PROJECT_VERSION) {
+            "Проект сохранён несовместимой версией (${header[1]}), ожидается $PROJECT_VERSION"
+        }
+        var width = 0
+        var height = 0
+        var activeIndex = 0
+        var nextFrame = 2
+        var nextLayer = 1
+        var selected = -1
+        var passThrough: Set<Int> = emptySet()
+        var locked: Set<Int> = emptySet()
+        val layerInfos = ArrayList<LayerInfo>()
+        val visibleFlags = ArrayList<Boolean>()
+        val framePlan = ArrayList<Pair<Int, String>>()
+        val celPlan = ArrayList<IntArray>()      // index, layerId, length, art, bytes
+        val basePlan = ArrayList<Pair<Int, Int>>() // layerId, bytes
+        for (line in lines.drop(1)) {
+            val parts = line.split(' ')
+            when (parts[0]) {
+                "canvas" -> {
+                    width = parts[1].toInt()
+                    height = parts[2].toInt()
+                }
+                "active" -> activeIndex = parts[1].toInt()
+                "nextFrame" -> nextFrame = parts[1].toInt()
+                "nextLayer" -> nextLayer = parts[1].toInt()
+                "selected" -> selected = parts[1].toInt()
+                "passThrough" -> passThrough = parts.getOrNull(1).orEmpty()
+                    .split(',').mapNotNull { it.toIntOrNull() }.toSet()
+                "locked" -> locked = parts.getOrNull(1).orEmpty()
+                    .split(',').mapNotNull { it.toIntOrNull() }.toSet()
+                "layer" -> {
+                    require(parts.size >= 14) { "Повреждена запись слоя" }
+                    layerInfos.add(
+                        LayerInfo(
+                            id = parts[1].toInt(),
+                            name = parts.drop(13).joinToString(" "),
+                            width = parts[6].toInt(),
+                            height = parts[7].toInt(),
+                            x = parts[4].toInt(),
+                            y = parts[5].toInt(),
+                            opacity = parts[8].toFloat(),
+                            blendMode = parts[12].replace('_', ' '),
+                            kindCode = parts[3].toInt(),
+                            parentId = parts[2].toInt(),
+                            isClipped = parts[9] == "1",
+                            isVisible = parts[11] == "1",
+                            hasAlphaChannel = parts[10] == "1",
+                        )
+                    )
+                    visibleFlags.add(parts[11] == "1")
+                }
+                "frame" -> framePlan.add(parts[2].toInt() to parts.drop(3).joinToString(" "))
+                "cel" -> celPlan.add(
+                    intArrayOf(parts[1].toInt(), parts[2].toInt(), parts[3].toInt(), parts[4].toInt(), parts[5].toInt())
+                )
+                "base" -> basePlan.add(parts[1].toInt() to parts[2].toInt())
+            }
+        }
+        require(width > 0 && height > 0) { "В проекте нет размеров холста" }
+        require(layerInfos.isNotEmpty()) { "В проекте нет слоёв" }
+        val model = EditableSessionModel(
+            documentId = documentId,
+            canvasWidth = width,
+            canvasHeight = height,
+            compositeCanvas = canCompositePsdCanvas(width, height),
+            initialLayers = layerInfos.mapIndexed { index, info -> LayerEntry(info, visibleFlags[index], isPreviewable(info)) },
+            passThroughLayers = passThrough,
+        )
+        model.layerEntries.clear()
+        model.layerEntries.addAll(
+            layerInfos.mapIndexed { index, info -> LayerEntry(info, visibleFlags[index], isPreviewable(info)) }
+        )
+        model.frames.clear()
+        val celsByFrame = celPlan.groupBy { it[0] }
+        for ((index, idAndLabel) in framePlan.withIndex()) {
+            val cell = FrameCell(idAndLabel.first, idAndLabel.second)
+            for (cel in celsByFrame[index].orEmpty()) {
+                val layerId = cel[1]
+                val bytes = blobs["cel_${index}_$layerId"] ?: error("В проекте нет данных рисунка кадра ${index + 1}")
+                require(bytes.size == cel[4]) { "Повреждены данные рисунка кадра ${index + 1}" }
+                cell.layerBuffers[layerId] = bytes
+                cell.celLengths[layerId] = cel[2].coerceAtLeast(1)
+                if (cel[3] == 1) cell.celArt.add(layerId)
+            }
+            model.frames.add(cell)
+        }
+        require(model.frames.isNotEmpty()) { "В проекте нет кадров" }
+        for ((layerId, expected) in basePlan) {
+            val bytes = blobs["base_$layerId"] ?: continue
+            require(bytes.size == expected) { "Повреждены данные слоя $layerId" }
+            model.baseLayerPixels[layerId] = bytes
+        }
+        model.activeFrameIndex = activeIndex.coerceIn(model.frames.indices)
+        model.nextFrameId = maxOf(nextFrame, model.frames.size + 1, model.frames.maxOf { it.id } + 1)
+        model.nextLayerId = maxOf(nextLayer, layerInfos.maxOf { it.id } + 1)
+        model.selectedLayerId = selected.takeIf { id -> layerInfos.any { it.id == id } }
+            ?: layerInfos.firstOrNull { isPreviewable(it) }?.id
+        model.lockedLayerIds.clear()
+        model.lockedLayerIds.addAll(locked)
+        model.clampCelLengths()
+        model.invalidateAllCelThumbnails()
+        return model
+    }
     }
 
     init {
@@ -259,6 +467,19 @@ internal class EditableSessionModel(
     private val undoStack = ArrayDeque<EditAction>()
     private val redoStack = ArrayDeque<EditAction>()
     private var patchBytesUsed = 0
+
+    /**
+     * Монотонная метка «когда запись истории появилась». Одна на обе истории — штриховую и
+     * таймлайновую: без неё `Ctrl+Z` умел отменять только штрихи, а изменение кадров молча
+     * игнорировал («undo не работает»). Метки параллельны стекам, размеры всегда совпадают.
+     */
+    private var historyClock = 0L
+    private val undoStamps = ArrayDeque<Long>()
+    private val redoStamps = ArrayDeque<Long>()
+    private val timelineUndoStamps = ArrayDeque<Long>()
+    private val timelineRedoStamps = ArrayDeque<Long>()
+
+    private fun nextHistoryStamp(): Long = ++historyClock
 
     /** Кривые интерполяции по id слоя; живут вне пиксельных данных и пишутся одной записью Undo. */
     private val layerCurves = LinkedHashMap<Int, AnimationCurve>()
@@ -286,8 +507,73 @@ internal class EditableSessionModel(
     val activeFramePosition: Int get() = activeFrameIndex
     val frameCount: Int get() = frames.size
     val retainedPatchBytes: Int get() = patchBytesUsed
+    /** Память на структуру снимков таймлайна (пиксели в снимках разделяются с документом). */
     val retainedTimelineBytes: Long get() = timelineBytesUsed
+
+    /** Пиксели, которые держит только история таймлайна (вытесненные cel'ы), в байтах. */
+    fun timelineHeldPixels(): Long {
+        val live = java.util.IdentityHashMap<ByteArray, Boolean>()
+        for (b in baseLayerPixels.values) live[b] = true
+        for (frame in frames) for (b in frame.layerBuffers.values) live[b] = true
+        val seen = java.util.IdentityHashMap<ByteArray, Boolean>()
+        var sum = 0L
+        for (stack in listOf(timelineUndo, timelineRedo)) {
+            for (snap in stack) {
+                for (f in snap.frames) {
+                    for (b in f.layerBuffers.values) {
+                        if (live.containsKey(b) || seen.put(b, true) != null) continue
+                        sum += b.size
+                    }
+                }
+            }
+        }
+        return sum
+    }
+
+    /**
+     * Строка диагностики для лога: глубины обеих историй, метки выбора и память истории.
+     * Нужна, чтобы «Ctrl+Z не работает» можно было отличить от «история пуста» и от
+     * «отмена ушла в таймлайн» по одному логу.
+     */
+    fun undoDiagnostics(): String =
+        "штрихи=${undoStack.size}/${redoStack.size} таймлайн=${timelineUndo.size}/${timelineRedo.size} " +
+            "метки=${(undoStamps.lastOrNull() ?: 0L)}/${(timelineUndoStamps.lastOrNull() ?: 0L)} " +
+            "история-пиксели=${timelineHeldPixels() / (1024 * 1024)} МиБ"
+
     val retainedDetachedBytes: Int get() = detachedBytesUsed
+
+    /** Слои, чьи пиксели не поместились в бюджет: строка «имя WxH (N МиБ)». */
+    private val refusedPixelLayerNames = ArrayList<String>()
+
+    /** Сколько слоёв PSD осталось без пикселей из-за бюджета (для лога и тестов). */
+    val refusedPixelLayerCount: Int get() = refusedPixelLayerNames.size
+    val refusedPixelLayerList: List<String> get() = refusedPixelLayerNames.toList()
+
+    /** Последняя причина отказа: имя слоя, нужный объём и остаток бюджета. */
+    var lastPixelRefusal: String? = null
+        private set
+
+    private fun refusePixelLayer(info: LayerInfo, needed: Long) {
+        val neededMiB = (needed + 1024 * 1024 - 1) / (1024 * 1024)
+        val freeMiB = ((workingPixelBudget - workingBytesUsed()).coerceAtLeast(0)) / (1024 * 1024)
+        val text = "${info.name} ${info.width}x${info.height} ($neededMiB МиБ)"
+        if (refusedPixelLayerNames.none { it.startsWith(info.name + " ") }) refusedPixelLayerNames += text
+        lastPixelRefusal = "$text — свободно $freeMiB МиБ из ${workingPixelBudget / (1024 * 1024)} МиБ"
+    }
+
+    /**
+     * Одна строка для лога: сколько слоёв получило пиксели, сколько не влезло и сколько
+     * памяти занято. Без неё пустые слои после открытия PSD выглядят как «слой не загрузился».
+     */
+    fun pixelLoadSummary(): String {
+        val previewable = layerEntries.count { it.previewable }
+        val withPixels = layerEntries.count { it.previewable && hasLayerPixelsAnywhere(it.info.id) }
+        val usedMiB = workingBytesUsed() / (1024 * 1024)
+        val budgetMiB = workingPixelBudget / (1024 * 1024)
+        val refused = if (refusedPixelLayerNames.isEmpty()) "" else
+            ", без пикселей ${refusedPixelLayerNames.size}: ${refusedPixelLayerNames.joinToString()}"
+        return "слоёв с пикселями $withPixels из $previewable, занято $usedMiB МиБ из $budgetMiB МиБ$refused"
+    }
 
     /** Layer ids observed as pass-through folders; never part of LayerInfo so the JNI ABI stays fixed. */
     fun passThroughLayers(): Set<Int> = passThroughLayerIds.toSet()
@@ -309,6 +595,20 @@ internal class EditableSessionModel(
     }
 
     fun toggleLayerLock(layerId: Int): Boolean = setLayerLocked(layerId, layerId !in lockedLayerIds)
+
+    /**
+     * Переименование слоя. Имя живёт только в Kotlin-модели (в нативную сцену уходят id,
+     * геометрия и режимы), поэтому это чисто локальная правка — без перестройки сцены.
+     */
+    fun renameLayer(layerId: Int, name: String): Boolean {
+        val index = layerEntries.indexOfFirst { it.info.id == layerId }
+        if (index < 0) return false
+        val clean = name.trim().take(80).ifBlank { layerEntries[index].info.name }
+        if (clean == layerEntries[index].info.name) return false
+        val entry = layerEntries[index]
+        layerEntries[index] = entry.copy(info = entry.info.copy(name = clean))
+        return true
+    }
 
     /** A layer is paint-locked when it or any ancestor folder is locked (locking a folder locks its subtree). */
     fun isLayerLockedEffective(layerId: Int): Boolean =
@@ -335,6 +635,48 @@ internal class EditableSessionModel(
 
     val canUndoEdit: Boolean get() = undoStack.isNotEmpty()
     val canRedoEdit: Boolean get() = redoStack.isNotEmpty()
+
+    /** Глубины обеих историй: по ним Ctrl+Z выбирает путь и пишет диагностику. */
+    val strokeUndoDepth: Int get() = undoStack.size
+    val strokeRedoDepth: Int get() = redoStack.size
+    val timelineUndoDepth: Int get() = timelineUndo.size
+    val timelineRedoDepth: Int get() = timelineRedo.size
+
+    /** Метка самой свежей отменяемой записи (штрихи и таймлайн сравниваются по ней). */
+    fun nextUndoTarget(): HistoryTarget? = pickNewer(
+        strokesEmpty = undoStack.isEmpty(),
+        strokeStamp = undoStamps.lastOrNull() ?: Long.MIN_VALUE,
+        timelineEmpty = timelineUndo.isEmpty(),
+        timelineStamp = timelineUndoStamps.lastOrNull() ?: Long.MIN_VALUE,
+    )
+
+    fun nextRedoTarget(): HistoryTarget? = pickNewer(
+        strokesEmpty = redoStack.isEmpty(),
+        strokeStamp = redoStamps.lastOrNull() ?: Long.MIN_VALUE,
+        timelineEmpty = timelineRedo.isEmpty(),
+        timelineStamp = timelineRedoStamps.lastOrNull() ?: Long.MIN_VALUE,
+    )
+
+    /**
+     * Кто отменяется первым: запись с самой свежей меткой.
+     *
+     * Метки выдаёт один монотонный счётчик на обе истории, и при повторном применении
+     * (redo) запись сохраняет свою исходную метку — поэтому порядок отмены совпадает с
+     * порядком действий пользователя. При равенстве (метка потерялась при обрезке старой
+     * записи) выбираются штрихи: они не двигают кадры и не пересоздают модель.
+     */
+    private fun pickNewer(
+        strokesEmpty: Boolean,
+        strokeStamp: Long,
+        timelineEmpty: Boolean,
+        timelineStamp: Long,
+    ): HistoryTarget? = when {
+        strokesEmpty && timelineEmpty -> null
+        strokesEmpty -> HistoryTarget.TIMELINE
+        timelineEmpty -> HistoryTarget.STROKES
+        strokeStamp >= timelineStamp -> HistoryTarget.STROKES
+        else -> HistoryTarget.TIMELINE
+    }
     val canUndoTimeline: Boolean get() = timelineUndo.isNotEmpty()
     val canRedoTimeline: Boolean get() = timelineRedo.isNotEmpty()
 
@@ -346,21 +688,38 @@ internal class EditableSessionModel(
         return sum
     }
 
+    /**
+     * Кладёт пиксели слоя, декодированные из PSD (RGBA8, top-down, без премультипликации).
+     *
+     * Массив забирается во владение: вызывающий больше его не меняет, поэтому лишняя копия
+     * не нужна. Первый кадр, которому нужен cel этого слоя, получает **тот же массив**, что и
+     * `baseLayerPixels`: на холсте 4800x7000 слой весит 134 МиБ, и вторая копия «на всякий
+     * случай» съедала половину бюджета — из-за этого в памяти помещалось вдвое меньше слоёв
+     * PSD, чем могло. Дальнейшие кадры по-прежнему получают свою копию (их рисунок отдельный).
+     *
+     * `false` — пиксели не поместились в бюджет ([lastPixelRefusal] объясняет, что и сколько).
+     */
     fun putInitialLayerPixels(layerId: Int, rgba: ByteArray): Boolean {
         val entry = layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
         val expected = entry.info.width.toLong() * entry.info.height * 4L
         if (rgba.size.toLong() != expected) return false
+        // base — это отдельный массив; первый кадр получает тот же самый, остальные — копии.
         var additionalBytes = expected
+        var sharedWithFirstFrame = false
         for (frame in frames) {
-            if (!frame.layerBuffers.containsKey(layerId)) additionalBytes += expected
+            if (frame.layerBuffers.containsKey(layerId)) continue
+            if (sharedWithFirstFrame) additionalBytes += expected else sharedWithFirstFrame = true
         }
         val existingBase = baseLayerPixels[layerId]?.size ?: 0
-        if (workingBytesUsed() - existingBase + additionalBytes > MAX_WORKING_PIXEL_BYTES) return false
-        val copy = rgba.copyOf()
-        baseLayerPixels[layerId] = copy
+        if (workingBytesUsed() - existingBase + additionalBytes > workingPixelBudget) {
+            refusePixelLayer(entry.info, expected)
+            return false
+        }
+        baseLayerPixels[layerId] = rgba
+        var handedOut = false
         for (frame in frames) {
             if (!frame.layerBuffers.containsKey(layerId)) {
-                frame.layerBuffers[layerId] = copy.copyOf()
+                frame.layerBuffers[layerId] = if (!handedOut) rgba.also { handedOut = true } else rgba.copyOf()
                 if (!frame.celLengths.containsKey(layerId)) frame.celLengths[layerId] = 1
                 frame.celArt.add(layerId)
             }
@@ -506,7 +865,28 @@ internal class EditableSessionModel(
     fun applyLayerDrop(layerId: Int, target: LayerDropTarget): Boolean = when (target) {
         is LayerDropTarget.Before -> moveLayerRelativeTo(layerId, target.targetId, above = true)
         is LayerDropTarget.After -> moveLayerRelativeTo(layerId, target.targetId, above = false)
-        is LayerDropTarget.Inside -> moveLayerIntoGroup(layerId, target.targetId)
+        is LayerDropTarget.Inside -> moveLayerAsChild(layerId, target.targetId)
+    }
+
+    /**
+     * Перетаскивание одного слоя **на** другой: цель становится родителем, перетащенный слой
+     * уходит в её детей (даже если цель — обычный пиксельный слой). Запись, у которой есть
+     * дети, ведёт себя как папка (см. [isFolder]), поэтому отдельная «папка-обёртка» не нужна.
+     */
+    fun moveLayerAsChild(layerId: Int, parentId: Int): Boolean {
+        if (layerId == parentId) return false
+        val host = layerEntries.firstOrNull { it.info.id == parentId } ?: return false
+        if (layerEntries.none { it.info.id == layerId }) return false
+        // Разделитель секции (kindCode 3) не может быть родителем: это не слой.
+        if (host.info.kindCode == 3) return false
+        val moving = descendantIds(layerId)
+        if (parentId in moving) return false
+        val rest = layerEntries.filterNot { it.info.id in moving }
+        val targetChildren = descendantIds(parentId) - parentId
+        val lastChild = rest.indexOfLast { it.info.id in targetChildren }
+        val parentIndex = rest.indexOfFirst { it.info.id == parentId }
+        // Внутрь цели, сразу под её последним ребёнком — так порядок стека не «переворачивается».
+        return relocateSubtree(layerId, parentId, maxOf(lastChild + 1, parentIndex))
     }
 
     /** Drops a layer (with its subtree) inside [groupId] as that folder's topmost child, studio-style. */
@@ -563,7 +943,12 @@ internal class EditableSessionModel(
      */
     private fun relocateSubtree(layerId: Int, parentId: Int, insertBefore: Int): Boolean {
         val entry = layerEntries.firstOrNull { it.info.id == layerId } ?: return false
-        if (parentId >= 0 && !isFolder(parentId)) return false
+        if (parentId >= 0) {
+            // Родителем может быть папка или обычный слой, на который уронили другой слой
+            // (тогда он сам становится папкой). Разделитель секции — не слой.
+            val parent = layerEntries.firstOrNull { it.info.id == parentId } ?: return false
+            if (parent.info.kindCode == 3 && !isFolder(parentId)) return false
+        }
         val subtree = descendantIds(layerId)
         if (parentId >= 0 && parentId in subtree) return false
         val block = layerEntries.filter { it.info.id in subtree }
@@ -631,7 +1016,7 @@ internal class EditableSessionModel(
         val width = canvasWidth.coerceIn(1, 4096)
         val height = canvasHeight.coerceIn(1, 4096)
         val size = Math.multiplyExact(Math.multiplyExact(width, height), 4)
-        if (workingBytesUsed() + size > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() + size > workingPixelBudget) return false
         val id = nextLayerId++
         val parent = parentId ?: selectedEntry?.info?.parentId ?: -1
         val info = LayerInfo(id, name ?: "Layer $id", 0, 0, width, height, 1f, true, 0, parent, "norm", false, true)
@@ -774,7 +1159,7 @@ internal class EditableSessionModel(
         val start = celStartIndex(info.id, frameIndex)
         if (start != null) return frames[start].layerBuffers[info.id]
         val size = Math.multiplyExact(Math.multiplyExact(info.width, info.height), 4)
-        if (workingBytesUsed() + size > MAX_WORKING_PIXEL_BYTES) return null
+        if (workingBytesUsed() + size > workingPixelBudget) return null
         val fresh = ByteArray(size)
         val frame = frames[frameIndex]
         frame.layerBuffers[info.id] = fresh
@@ -800,16 +1185,22 @@ internal class EditableSessionModel(
         while (redoStack.isNotEmpty()) {
             releaseAction(redoStack.removeLast())
         }
+        redoStamps.clear()
     }
 
     private fun pushEdit(action: EditAction) {
         clearRedoStack()
+        // Таймлайновый redo тоже устарел: его снимок вернул бы кадры и cel'ы «как было»,
+        // уничтожив только что нарисованное. Раньше он оставался живым — отсюда «Ctrl+Y съел штрих».
+        clearTimelineRedo()
         val cost = actionBytes(action)
         while (undoStack.isNotEmpty() &&
             (undoStack.size >= MAX_HISTORY_ENTRIES || patchBytesUsed + cost > MAX_PATCH_HISTORY_BYTES)) {
             releaseAction(undoStack.removeFirst())
+            undoStamps.removeFirstOrNull()
         }
         undoStack.addLast(action)
+        undoStamps.addLast(nextHistoryStamp())
         patchBytesUsed += cost
     }
 
@@ -822,12 +1213,14 @@ internal class EditableSessionModel(
     fun undoEdit(): AppliedEdit? {
         while (undoStack.isNotEmpty()) {
             val action = undoStack.removeLast()
+            val stamp = undoStamps.removeLastOrNull() ?: 0L
             val outcome = applyEdit(action, redo = false)
             if (!outcome.applied) {
                 releaseAction(action)
                 continue
             }
             redoStack.addLast(action)
+            redoStamps.addLast(stamp)
             return AppliedEdit(action, redo = false, switchedFrame = outcome.switchedFrame)
         }
         return null
@@ -836,12 +1229,14 @@ internal class EditableSessionModel(
     fun redoEdit(): AppliedEdit? {
         while (redoStack.isNotEmpty()) {
             val action = redoStack.removeLast()
+            val stamp = redoStamps.removeLastOrNull() ?: 0L
             val outcome = applyEdit(action, redo = true)
             if (!outcome.applied) {
                 releaseAction(action)
                 continue
             }
             undoStack.addLast(action)
+            undoStamps.addLast(stamp)
             return AppliedEdit(action, redo = true, switchedFrame = outcome.switchedFrame)
         }
         return null
@@ -1085,7 +1480,8 @@ internal class EditableSessionModel(
             FrameSnapshot(
                 id = cell.id,
                 label = cell.label,
-                layerBuffers = cell.layerBuffers.mapValues { (_, bytes) -> bytes.copyOf() },
+                // Ссылки, а не копии массивов: см. TimelineSnapshotInternal.structureBytes().
+                layerBuffers = LinkedHashMap(cell.layerBuffers),
                 celLengths = LinkedHashMap(cell.celLengths),
                 celArt = LinkedHashSet(cell.celArt),
             )
@@ -1096,47 +1492,73 @@ internal class EditableSessionModel(
 
     private fun clearTimelineRedo() {
         while (timelineRedo.isNotEmpty()) {
-            timelineBytesUsed -= timelineRedo.removeLast().estimatedBytes()
+            timelineBytesUsed -= timelineRedo.removeLast().structureBytes()
         }
+        timelineRedoStamps.clear()
+    }
+
+    /**
+     * Обрезка истории таймлайна: по числу снимков, по памяти структуры и по пикселям,
+     * которые держит только история. Последняя запись не выбрасывается никогда — иначе
+     * «отменить последнее действие» перестало бы работать на большом документе.
+     */
+    private fun trimTimelineHistory(stack: ArrayDeque<TimelineSnapshotInternal>, stamps: ArrayDeque<Long>) {
+        while (stack.size > MAX_TIMELINE_HISTORY_ENTRIES ||
+            (stack.size > 1 && timelineBytesUsed > MAX_TIMELINE_HISTORY_BYTES)) {
+            timelineBytesUsed -= stack.removeFirst().structureBytes()
+            stamps.removeFirstOrNull()
+        }
+        while (stack.size > 1 && timelineHeldPixels() > MAX_TIMELINE_HELD_PIXEL_BYTES) {
+            timelineBytesUsed -= stack.removeFirst().structureBytes()
+            stamps.removeFirstOrNull()
+        }
+        // Счётчик общий на обе истории: после обрезки он не должен уйти в минус.
+        timelineBytesUsed = timelineBytesUsed.coerceAtLeast(0L)
     }
 
     private fun pruneEvictedFrameEdits() {
         val liveFrameIds = frames.mapTo(hashSetOf()) { it.id }
         val retainedUndo = ArrayList<EditAction>(undoStack.size)
-        for (act in undoStack) {
+        val retainedUndoStamps = ArrayList<Long>(undoStamps.size)
+        undoStack.forEachIndexed { index, act ->
             if (act is EditAction.Stroke && act.frameId !in liveFrameIds) {
                 patchBytesUsed -= actionBytes(act)
-            } else retainedUndo.add(act)
+            } else {
+                retainedUndo.add(act)
+                retainedUndoStamps.add(undoStamps.elementAtOrNull(index) ?: 0L)
+            }
         }
         undoStack.clear()
         undoStack.addAll(retainedUndo)
+        undoStamps.clear()
+        undoStamps.addAll(retainedUndoStamps)
 
         val retainedRedo = ArrayList<EditAction>(redoStack.size)
-        for (act in redoStack) {
+        val retainedRedoStamps = ArrayList<Long>(redoStamps.size)
+        redoStack.forEachIndexed { index, act ->
             if (act is EditAction.Stroke && act.frameId !in liveFrameIds) {
                 patchBytesUsed -= actionBytes(act)
-            } else retainedRedo.add(act)
+            } else {
+                retainedRedo.add(act)
+                retainedRedoStamps.add(redoStamps.elementAtOrNull(index) ?: 0L)
+            }
         }
         redoStack.clear()
         redoStack.addAll(retainedRedo)
+        redoStamps.clear()
+        redoStamps.addAll(retainedRedoStamps)
     }
 
     private fun pushTimelineUndo() {
         clearTimelineRedo()
+        // Новая правка обнуляет и штриховой redo: иначе Ctrl+Y возвращал штрих «как было»,
+        // затирая только что изменённый кадр — правка исчезала без всякого сообщения.
+        clearRedoStack()
         val snap = captureTimeline()
-        val cost = snap.estimatedBytes()
-        if (cost > MAX_TIMELINE_HISTORY_BYTES) {
-            while (timelineUndo.isNotEmpty()) {
-                timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
-            }
-            return
-        }
-        while (timelineUndo.isNotEmpty() &&
-            (timelineUndo.size >= MAX_TIMELINE_HISTORY_ENTRIES || timelineBytesUsed + cost > MAX_TIMELINE_HISTORY_BYTES)) {
-            timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
-        }
         timelineUndo.addLast(snap)
-        timelineBytesUsed += cost
+        timelineUndoStamps.addLast(nextHistoryStamp())
+        timelineBytesUsed += snap.structureBytes()
+        trimTimelineHistory(timelineUndo, timelineUndoStamps)
     }
 
     fun seekFrame(index: Int): Boolean {
@@ -1160,7 +1582,7 @@ internal class EditableSessionModel(
         val targets = layerEntries.filter { it.previewable && hasLayerPixelsAnywhere(it.info.id) }
         var extraBytes = 0L
         for (entry in targets) extraBytes += layerBufferSize(entry.info)
-        if (workingBytesUsed() + extraBytes > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() + extraBytes > workingPixelBudget) return false
         pushTimelineUndo()
         val buffers = linkedMapOf<Int, ByteArray>()
         val lengths = linkedMapOf<Int, Int>()
@@ -1185,7 +1607,7 @@ internal class EditableSessionModel(
         }
         var extraBytes = 0L
         for ((_, pixels) in copies) extraBytes += pixels.size
-        if (workingBytesUsed() + extraBytes > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() + extraBytes > workingPixelBudget) return false
         pushTimelineUndo()
         val buffers = linkedMapOf<Int, ByteArray>()
         val lengths = linkedMapOf<Int, Int>()
@@ -1251,7 +1673,7 @@ internal class EditableSessionModel(
         val cell = frames[frameIndex]
         if (cell.layerBuffers.containsKey(layerId)) return false
         val size = layerBufferSize(entry.info)
-        if (workingBytesUsed() + size > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() + size > workingPixelBudget) return false
         pushTimelineUndo()
         cell.layerBuffers[layerId] = ByteArray(size)
         cell.celLengths[layerId] = 1
@@ -1269,7 +1691,7 @@ internal class EditableSessionModel(
         val start = celStartIndex(layerId, frameIndex) ?: return false
         val pixels = frames[start].layerBuffers[layerId] ?: return false
         if (frames.size >= MAX_FRAMES) return false
-        if (workingBytesUsed() + pixels.size > MAX_WORKING_PIXEL_BYTES) return false
+        if (workingBytesUsed() + pixels.size > workingPixelBudget) return false
         pushTimelineUndo()
         val id = nextFrameId++
         val cell = FrameCell(id, "Frame $id")
@@ -1329,6 +1751,88 @@ internal class EditableSessionModel(
         frames[start].celLengths[layerId] = plan.newLength
         // Хвост режем только за пределами новой группы: иначе рост «съедался» бы сразу же.
         val trimmed = trimTrailingEmptyFrames(keepThrough = start + plan.newLength)
+        activeFrameIndex = activeFrameIndex.coerceIn(0, frames.lastIndex)
+        clampCelLengths()
+        invalidateAllCelThumbnails()
+        if (trimmed) pruneEvictedFrameEdits()
+        return true
+    }
+
+    /**
+     * Тянем **левый** край cel'а: рисунок переезжает на [newStart], а правый край остаётся на
+     * месте, поэтому длительность меняется сама. Это тот же «hold frame», только с другой
+     * стороны: растяжение влево = кадр держится дольше, вправо = короче.
+     */
+    fun resizeCelGroupLeft(layerId: Int, frameIndex: Int, newStart: Int): Boolean {
+        if (layerEntries.none { it.info.id == layerId && it.previewable }) return false
+        val start = celStartIndex(layerId, frameIndex) ?: return false
+        val end = start + celLength(frames[start], layerId)
+        // Левее не пускаем предыдущий рисунок этой дорожки, правее — минимум один кадр.
+        val prevEnd = celSpansByLayer()[layerId].orEmpty()
+            .filter { it.start < start }
+            .maxOfOrNull { it.start + it.length } ?: 0
+        val target = newStart.coerceIn(prevEnd, end - 1)
+        if (target == start) return false
+        val destination = frames.getOrNull(target) ?: return false
+        if (destination.layerBuffers.containsKey(layerId)) return false
+        pushTimelineUndo()
+        moveCel(layerId, start, target)
+        frames[target].celLengths[layerId] = end - target
+        activeFrameIndex = activeFrameIndex.coerceIn(0, frames.lastIndex)
+        clampCelLengths()
+        invalidateAllCelThumbnails()
+        return true
+    }
+
+    /**
+     * Двигает всю дорожку группы (папки) во времени: все рисунки слоёв внутри неё
+     * переезжают на [delta] кадров одной записью истории. Сдвиг ограничен краями
+     * таймлайна, а переезд на занятую колонку отклоняется целиком — половину группы
+     * двигать нельзя.
+     */
+    fun shiftCelGroup(groupLayerId: Int, delta: Int): Boolean {
+        if (delta == 0) return false
+        // Группа без детей просто не имеет рисунков — shiftCels вернёт false.
+        return shiftCels(descendantIds(groupLayerId), delta)
+    }
+
+    fun shiftCels(layerIds: Set<Int>, delta: Int): Boolean {
+        if (delta == 0 || layerIds.isEmpty()) return false
+        val spansByLayer = celSpansByLayer()
+        // (слой, кадр-начало, длительность) — Triple вместо локального data-класса.
+        val moves = ArrayList<Triple<Int, Int, Int>>()
+        var minStart = Int.MAX_VALUE
+        var maxEnd = Int.MIN_VALUE
+        for (id in layerIds) {
+            for (span in spansByLayer[id].orEmpty()) {
+                moves.add(Triple(id, span.start, span.length))
+                minStart = minOf(minStart, span.start)
+                maxEnd = maxOf(maxEnd, span.start + span.length)
+            }
+        }
+        if (moves.isEmpty()) return false
+        val shift = delta.coerceAtLeast(-minStart)
+        if (shift == 0) return false
+        val neededFrames = maxEnd + shift
+        if (neededFrames > MAX_FRAMES) return false
+        // Куда переезжает каждый рисунок: цели внутри сдвига освобождаются сами.
+        val vacated = moves.mapTo(HashSet<Pair<Int, Int>>()) { (layerId, from, _) -> layerId to from }
+        for ((layerId, from, _) in moves) {
+            val to = from + shift
+            if (to < 0) return false
+            if (frames.getOrNull(to)?.layerBuffers?.containsKey(layerId) == true && (layerId to to) !in vacated) {
+                return false
+            }
+        }
+        pushTimelineUndo()
+        while (frames.size < neededFrames) {
+            val id = nextFrameId++
+            frames.add(FrameCell(id, "Frame $id"))
+        }
+        // Порядок переезда: при сдвиге вправо — от последних кадров к первым, иначе наоборот.
+        val ordered = if (shift > 0) moves.sortedByDescending { it.third } else moves.sortedBy { it.third }
+        for ((layerId, from, _) in ordered) moveCel(layerId, from, from + shift)
+        val trimmed = trimTrailingEmptyFrames()
         activeFrameIndex = activeFrameIndex.coerceIn(0, frames.lastIndex)
         clampCelLengths()
         invalidateAllCelThumbnails()
@@ -1427,50 +1931,29 @@ internal class EditableSessionModel(
 
     fun undoTimeline(): Boolean {
         val snap = timelineUndo.removeLastOrNull() ?: return false
-        timelineBytesUsed -= snap.estimatedBytes()
+        val stamp = timelineUndoStamps.removeLastOrNull() ?: 0L
+        timelineBytesUsed -= snap.structureBytes()
+        // Снимок держит ссылки на те же буферы, поэтому восстановление ничего не выделяет и
+        // не может «не влезть в бюджет». Раньше здесь стояла проверка `base + target > budget`,
+        // и на холсте 4800x7000 с 79 слоями она отказывала всегда: отмена кадра не срабатывала.
         val current = captureTimeline()
-        val currentCost = current.estimatedBytes()
-        var targetBytes = 0L
-        for (f in snap.frames) for (b in f.layerBuffers.values) targetBytes += b.size
-        var baseOnlyBytes = 0L
-        for (b in baseLayerPixels.values) baseOnlyBytes += b.size
-        if (baseOnlyBytes + targetBytes > MAX_WORKING_PIXEL_BYTES) {
-            timelineUndo.addLast(snap)
-            timelineBytesUsed += snap.estimatedBytes()
-            return false
-        }
-        if (currentCost <= MAX_TIMELINE_HISTORY_BYTES) {
-            while (timelineUndo.isNotEmpty() && timelineBytesUsed + currentCost > MAX_TIMELINE_HISTORY_BYTES) {
-                timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
-            }
-            timelineRedo.addLast(current)
-            timelineBytesUsed += currentCost
-        }
+        timelineRedo.addLast(current)
+        timelineRedoStamps.addLast(stamp)
+        timelineBytesUsed += current.structureBytes()
+        trimTimelineHistory(timelineRedo, timelineRedoStamps)
         restoreTimeline(snap)
         return true
     }
 
     fun redoTimeline(): Boolean {
         val snap = timelineRedo.removeLastOrNull() ?: return false
-        timelineBytesUsed -= snap.estimatedBytes()
+        val stamp = timelineRedoStamps.removeLastOrNull() ?: 0L
+        timelineBytesUsed -= snap.structureBytes()
         val current = captureTimeline()
-        val currentCost = current.estimatedBytes()
-        var targetBytes = 0L
-        for (f in snap.frames) for (b in f.layerBuffers.values) targetBytes += b.size
-        var baseOnlyBytes = 0L
-        for (b in baseLayerPixels.values) baseOnlyBytes += b.size
-        if (baseOnlyBytes + targetBytes > MAX_WORKING_PIXEL_BYTES) {
-            timelineRedo.addLast(snap)
-            timelineBytesUsed += snap.estimatedBytes()
-            return false
-        }
-        if (currentCost <= MAX_TIMELINE_HISTORY_BYTES) {
-            while (timelineRedo.isNotEmpty() && timelineBytesUsed + currentCost > MAX_TIMELINE_HISTORY_BYTES) {
-                timelineBytesUsed -= timelineRedo.removeFirst().estimatedBytes()
-            }
-            timelineUndo.addLast(current)
-            timelineBytesUsed += currentCost
-        }
+        timelineUndo.addLast(current)
+        timelineUndoStamps.addLast(stamp)
+        timelineBytesUsed += current.structureBytes()
+        trimTimelineHistory(timelineUndo, timelineUndoStamps)
         restoreTimeline(snap)
         return true
     }
@@ -1478,14 +1961,87 @@ internal class EditableSessionModel(
     private fun restoreTimeline(snap: TimelineSnapshotInternal) {
         frames.clear()
         for (f in snap.frames) {
+            // Буферы переиспользуются как есть: отмена структуры не должна копировать гигабайты.
             val map = linkedMapOf<Int, ByteArray>()
-            f.layerBuffers.forEach { (k, v) -> map[k] = v.copyOf() }
+            f.layerBuffers.forEach { (k, v) -> map[k] = v }
             frames.add(FrameCell(f.id, f.label, map, LinkedHashMap(f.celLengths), LinkedHashSet(f.celArt)))
         }
         activeFrameIndex = snap.activeIndex.coerceIn(frames.indices)
         nextFrameId = snap.nextFrameId
         clampCelLengths()
         invalidateAllCelThumbnails()
+    }
+
+    // --- Сохранение и загрузка проекта (.vtproj) ---
+
+    /**
+     * Пишет проект в zip: текстовый манифест со структурой (холст, слои, кадры, cel'ы,
+     * длительности) плюс сырые RGBA-буферы. Формат внутренний, версия в первой строке;
+     * при несовпадении версии загрузка честно отказывает, а не читает мусор.
+     *
+     * Вызывается с рабочего потока рендера (пиксели живут там же).
+     */
+    fun saveProject(path: java.nio.file.Path) {
+        val manifest = StringBuilder(1024)
+        manifest.append(PROJECT_MAGIC).append(' ').append(PROJECT_VERSION).append('\n')
+        manifest.append("canvas ").append(canvasWidth).append(' ').append(canvasHeight).append('\n')
+        manifest.append("active ").append(activeFrameIndex).append('\n')
+        manifest.append("nextFrame ").append(nextFrameId).append('\n')
+        manifest.append("nextLayer ").append(nextLayerId).append('\n')
+        manifest.append("selected ").append(selectedLayerId ?: -1).append('\n')
+        manifest.append("passThrough ").append(passThroughLayerIds.joinToString(",")).append('\n')
+        manifest.append("locked ").append(lockedLayerIds.joinToString(",")).append('\n')
+        for (entry in layerEntries) {
+            val info = entry.info
+            manifest.append("layer ")
+                .append(info.id).append(' ')
+                .append(info.parentId).append(' ')
+                .append(info.kindCode).append(' ')
+                .append(info.x).append(' ')
+                .append(info.y).append(' ')
+                .append(info.width).append(' ')
+                .append(info.height).append(' ')
+                .append(info.opacity).append(' ')
+                .append(if (info.isClipped) 1 else 0).append(' ')
+                .append(if (info.hasAlphaChannel) 1 else 0).append(' ')
+                .append(if (entry.visible) 1 else 0).append(' ')
+                .append(info.blendMode.replace(' ', '_')).append(' ')
+                .append(info.name.replace('\n', ' '))
+                .append('\n')
+        }
+        for ((layerId, bytes) in baseLayerPixels) {
+            manifest.append("base ").append(layerId).append(' ').append(bytes.size).append('\n')
+        }
+        for ((index, cell) in frames.withIndex()) {
+            manifest.append("frame ").append(index).append(' ').append(cell.id).append(' ')
+                .append(cell.label.replace('\n', ' ')).append('\n')
+            for ((layerId, bytes) in cell.layerBuffers) {
+                manifest.append("cel ").append(index).append(' ')
+                    .append(layerId).append(' ')
+                    .append(cell.celLengths[layerId] ?: 1).append(' ')
+                    .append(if (layerId in cell.celArt) 1 else 0).append(' ')
+                    .append(bytes.size).append('\n')
+            }
+        }
+        java.util.zip.ZipOutputStream(
+            java.io.BufferedOutputStream(java.nio.file.Files.newOutputStream(path)),
+        ).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("manifest.txt"))
+            zip.write(manifest.toString().toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            for ((layerId, bytes) in baseLayerPixels) {
+                zip.putNextEntry(java.util.zip.ZipEntry("base_$layerId"))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            for ((index, cell) in frames.withIndex()) {
+                for ((layerId, bytes) in cell.layerBuffers) {
+                    zip.putNextEntry(java.util.zip.ZipEntry("cel_${index}_$layerId"))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
+            }
+        }
     }
 
     // --- Scene & Export Composition ---
