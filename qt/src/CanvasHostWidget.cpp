@@ -75,7 +75,10 @@ void CanvasHostWidget::mousePressEvent(QMouseEvent* event) {
     // Начало штриха: измеритель Krita начинает копить окно сглаживания с этой точки.
     m_speed.begin();
     m_speed.addPoint(event->position());
+    // Новый штрих: движок Krita сам ставит оттиск в точке касания.
+    m_dabs += m_stepper.begin(event->position(), m_speed.elapsedMs());
     refreshSpeedStatus(false);
+    update();
     event->accept();
 }
 
@@ -85,14 +88,18 @@ void CanvasHostWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
     m_speed.addPoint(event->position());
+    m_dabs += m_stepper.stepTo(event->position(), m_speed.elapsedMs());
     refreshSpeedStatus(false);
+    update();
     event->accept();
 }
 
 void CanvasHostWidget::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && m_speed.hasSample()) {
         m_speed.addPoint(event->position());
+        m_dabs += m_stepper.stepTo(event->position(), m_speed.elapsedMs());
         refreshSpeedStatus(true);
+        update();
         event->accept();
         return;
     }
@@ -104,7 +111,10 @@ void CanvasHostWidget::refreshSpeedStatus(bool finished) {
     const qreal current = m_speed.current();
     const qreal average = m_speed.average();
     const qreal peak = m_speed.max();
-    const QString text = QStringLiteral("Скорость штриха (Krita): %1 px/мс, средняя %2, максимум %3%4")
+    const QString text = QStringLiteral("Оттисков: %0 (шаг %1 px, движок Krita) · скорость %2 px/мс, "
+                                        "средняя %3, максимум %4%5")
+                             .arg(m_dabs.size())
+                             .arg(m_stepper.spacing(), 0, 'f', 1)
                              .arg(current, 0, 'f', 2)
                              .arg(average, 0, 'f', 2)
                              .arg(peak, 0, 'f', 2)
@@ -123,6 +133,18 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     // Заглушка холста до Блока 3: тёмная «бумага» и состояние хоста. Когда сюда придёт
     // DXGI-вывод, эта отрисовка останется только как аварийный фон.
     painter.fillRect(rect(), QColor(0x17, 0x1A, 0x1F));
+    // Оттиски, которые поставил движок шага Krita (KisDistanceInformation + paintLine).
+    // Настоящая кисть Krita закрашивает ими слои; здесь они показывают, что шаг действительно
+    // считается родным кодом, а не нашей интерполяцией.
+    if (!m_dabs.isEmpty()) {
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(0x6E, 0x9A, 0xD0, 160));
+        for (const vt::KritaDab& dab : m_dabs) {
+            const qreal radius = 2.0 + 4.0 * dab.pressure;
+            painter.drawEllipse(dab.pos, radius, radius);
+        }
+    }
     painter.setPen(QColor(0x9A, 0x9A, 0x9A));
     const QString text = m_gestureActive ? QStringLiteral("Холст: жест перемещения/ресайза — только последний кадр")
                                          : QStringLiteral("Холст: готов к подключению D3D11 (Блок 3)");

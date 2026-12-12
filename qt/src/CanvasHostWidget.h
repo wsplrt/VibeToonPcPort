@@ -4,6 +4,7 @@
 #include <QWidget>
 
 #include "StrokeSpeed.h"
+#include "StrokeStepper.h"
 
 /**
  * Хост холста: дочерняя нативная поверхность, в которую Блок 3 подключит
@@ -35,6 +36,9 @@ public:
 
     /** Скорость последнего штриха (px/мс) — считается родным измерителем Krita. */
     qreal strokeSpeed() const { return m_speed.current(); }
+
+    /** Сколько оттисков поставил движок Krita в текущем/последнем штрихе. */
+    int dabCount() const { return m_dabs.size(); }
 
 signals:
     /** Размер устоялся — можно пересоздавать буферы (Блок 3: ResizeBuffers + attach). */
@@ -68,6 +72,9 @@ private:
     QString m_status;
     /** Блок 1: скорость штриха меряет KisStrokeSpeedMeasurer из Krita. */
     vt::StrokeSpeed m_speed;
+    /** Блок 2: шаг оттисков считает KisDistanceInformation + paintLine из Krita. */
+    vt::StrokeStepper m_stepper{12.0};
+    QVector<vt::KritaDab> m_dabs;
     /** Обновить подпись внизу холста по текущим измерениям. */
     void refreshSpeedStatus(bool finished);
 };

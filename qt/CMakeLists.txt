@@ -11,7 +11,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Xml)
 
 # --- Блок 1 прямого переноса Krita (см. docs/qt/krita-blocks.md) -------------------------
 # Здесь лежат файлы Krita, скопированные из официального репозитория KDE/krita как есть
@@ -29,6 +29,34 @@ set(KRITA_BLOCK1_INCLUDE_DIRS
     krita/libs/image
     krita/libs/image/brushengine
 )
+
+# --- Блок 2: движок шага оттисков Krita (KisDistanceInformation + KisPaintInformation) ----
+# Нужны внешние математические библиотеки, которые использует сам код Krita:
+#   * boost (optional/operators/random/accumulators) — kis_algebra_2d, random sources;
+#   * Eigen3 — подгонка кривых в kis_algebra_2d/KisBezierUtils.
+# Оба ставятся через vcpkg в CI (см. .github/workflows/qt-build.yml); GSL выключен через
+# config-gsl.h — это штатный режим сборки Krita без GSL.
+find_path(BOOST_INCLUDE_DIR boost/optional.hpp)
+find_path(EIGEN3_INCLUDE_DIR Eigen/Dense)
+if(NOT BOOST_INCLUDE_DIR)
+    message(FATAL_ERROR "Не найден boost (boost/optional.hpp). Установите boost (vcpkg или системный менеджер).")
+endif()
+if(NOT EIGEN3_INCLUDE_DIR)
+    message(FATAL_ERROR "Не найден Eigen3 (Eigen/Dense). Установите eigen3 (vcpkg или системный менеджер).")
+endif()
+
+set(KRITA_BLOCK2_SOURCES
+    krita/libs/global/kis_algebra_2d.cpp
+    krita/libs/global/KisBezierUtils.cpp
+    krita/libs/global/KisBezierPatch.cpp
+    krita/libs/global/kis_dom_utils.cpp
+    krita/libs/global/kis_debug.cpp
+    krita/libs/global/kis_random_source.cpp
+    krita/libs/image/kis_distance_information.cpp
+    krita/libs/image/brushengine/kis_paint_information.cc
+    krita/libs/image/brushengine/KisPerStrokeRandomSource.cpp
+)
+set(KRITA_BLOCK2_INCLUDE_DIRS ${KRITA_BLOCK1_INCLUDE_DIRS} ${BOOST_INCLUDE_DIR} ${EIGEN3_INCLUDE_DIR})
 
 add_executable(vibetoon-qt WIN32
     src/main.cpp
@@ -48,11 +76,14 @@ add_executable(vibetoon-qt WIN32
     src/StrokeSampler.h
     src/StrokeSpeed.cpp
     src/StrokeSpeed.h
+    src/StrokeStepper.cpp
+    src/StrokeStepper.h
     ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
 )
 
-target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK1_INCLUDE_DIRS})
-target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK2_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml)
 
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
 # Так C++-часть не остаётся «написанной, но никогда не собранной».
@@ -85,6 +116,18 @@ add_executable(vibetoon-qt-krita-tests
     src/StrokeSpeed.h
     ${KRITA_BLOCK1_SOURCES}
 )
+# Тест Блока 2: движок шага оттисков Krita (KisDistanceInformation) и родной paintLine().
+add_executable(vibetoon-qt-krita2-tests
+    tests/krita_block2_test.cpp
+    src/StrokeStepper.cpp
+    src/StrokeStepper.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita2-tests PRIVATE src ${KRITA_BLOCK2_INCLUDE_DIRS})
+# Widgets нужен из-за KisPortingUtils.h (там QWidget/QScreen для DPI): его подключает
+# kis_dom_utils.h, а тот — XML-сериализация Krita.
+target_link_libraries(vibetoon-qt-krita2-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml)
 target_include_directories(vibetoon-qt-krita-tests PRIVATE ${KRITA_BLOCK1_INCLUDE_DIRS})
 # QVector2D (нужен kis_spacing_information.h) живёт в QtGui, а не в QtCore.
 target_link_libraries(vibetoon-qt-krita-tests PRIVATE Qt6::Gui)
@@ -106,6 +149,7 @@ add_test(NAME ShortcutMap COMMAND vibetoon-qt-tests)
 add_test(NAME ShortcutMatcher COMMAND vibetoon-qt-input-tests)
 add_test(NAME StrokeSampler COMMAND vibetoon-qt-stroke-tests)
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
+add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)
 # Спейсинг прогоняется через тип Krita, поэтому тесту нужны её заголовки.
 target_include_directories(vibetoon-qt-stroke-tests PRIVATE ${KRITA_BLOCK1_INCLUDE_DIRS})
 # QVector2D из kis_spacing_information.h — тип QtGui; спейсинг без него не собрать.

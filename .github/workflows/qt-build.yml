@@ -25,6 +25,21 @@ jobs:
           arch: win64_msvc2019_64
           cache: true
 
+      # Krita-блок 2 требует те же внешние библиотеки, что и сам Krita: boost (optional,
+      # operators, random, accumulators) и Eigen3 (подгонка кривых в kis_algebra_2d).
+      # Ставим их через vcpkg — как Sprint 1 ставит нативные зависимости.
+      - name: Install boost and Eigen (vcpkg)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vcpkg = Join-Path $env:RUNNER_TEMP 'vcpkg'
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git $vcpkg
+          & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
+          & (Join-Path $vcpkg 'vcpkg.exe') install boost-optional boost-operators boost-random boost-accumulators eigen3 --triplet x64-windows --clean-after-build
+          $toolchain = Join-Path $vcpkg 'scripts/buildsystems/vcpkg.cmake'
+          if (!(Test-Path -LiteralPath $toolchain)) { throw "vcpkg toolchain не найден: $toolchain" }
+          "VCPKG_CMAKE=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       # Всё в одном шаге с записью в лог: логи прогонов недоступны через API, единственный
       # рабочий канал разбора ошибок — check-run с хвостом вывода (как в Sprint 1).
       - name: Build and test
@@ -46,7 +61,7 @@ jobs:
           Set-Content $log 'Qt skeleton build' -Encoding utf8
           try {
             Note "Qt root: $env:QT_ROOT_DIR"
-            Run 'cmake configure' { cmake -S qt -B out/qt -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" }
+            Run 'cmake configure' { cmake -S qt -B out/qt -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_CMAKE" '-DVCPKG_TARGET_TRIPLET=x64-windows' }
             Run 'cmake build' { cmake --build out/qt --config Release }
             $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
             $exe = Join-Path $env:GITHUB_WORKSPACE 'out/qt/Release/vibetoon-qt-tests.exe'
