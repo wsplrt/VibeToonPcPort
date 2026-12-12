@@ -49,3 +49,12 @@
 | Отложенные `Ctrl+Z`/`Ctrl+Y` до готовности превью вместо строки «превью ещё не создано» | Godot action queue | `DeferredActionQueue` (лимит 8), `Main.dispatchHistoryAction`, `LaunchedEffect(preview)` в `Main.kt` |
 | Явный UTF-8 для stderr и файла лога, `/utf-8` для MSVC-сборки нативной части | — | `VtLog.install`/`VtLog.encodeRecord`, `app/src/main/cpp/CMakeLists.txt` |
 | Каркас Qt-окна с политикой жеста и дебаунсом ресайза (отдельный проект, вне текущей сборки) | GLFW `win32_window.c` (`WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`), Dear ImGui #3672 | `qt/src/WindowSessionFilter`, `qt/src/CanvasHostWidget`; лицензия — `docs/qt/license-and-qt.md` |
+
+## 6. Модель документа, слои и история (Блок 2 перевода на Qt)
+
+| Что | Референс | Где в коде |
+| --- | --- | --- |
+| История одной линейкой: штрихи и кадры отменяются в порядке действий, новая правка обнуляет повтор в обеих историях | Photoshop/Krita undo stack, Godot `UndoRedo` | `EditableSessionModel`: `historyClock`/`undoStamps`/`timelineUndoStamps`, `nextUndoTarget()`/`pickNewer`, `pushEdit`→`clearTimelineRedo`, `pushTimelineUndo`→`clearRedoStack` |
+| Снимок таймлайна без копий пикселей (структура по ссылке), лимит по числу снимков, по структуре и по «пикселям, которые держит история» | dirty-region / structural undo в движковых редакторах | `TimelineSnapshotInternal.structureBytes()`, `timelineHeldPixels()`, `trimTimelineHistory()`; `MAX_TIMELINE_HELD_PIXEL_BYTES` = 1 ГиБ |
+| Один буфер на слой вместо двух: base и cel первого кадра — один массив | copy-on-write рабочих буферов | `putInitialLayerPixels` (владеет массивом, делит его с первым кадром), `DetachedLayer.bytes` (дедуп по идентичности) |
+| Бюджет пикселей: авто (четверть RAM, 256 МиБ…4 ГиБ) и явное поднятие `-Dvibetoon.pixelBudgetMiB=...`; отказ виден в логе | Unity/Photoshop «не хватает памяти под слой» | `adaptivePixelBudget()`, `refusePixelLayer`, `pixelLoadSummary()`, лог `[psd] пиксели слоёв: ...` и `[history] модель: ...` |

@@ -1792,6 +1792,9 @@ class RendererPreview(
         VtLog.i("history", "undo(redo=$redo): сессия=${model != null} " +
             "штрихи=${model?.strokeUndoDepth}/${model?.strokeRedoDepth} " +
             "таймлайн=${model?.timelineUndoDepth}/${model?.timelineRedoDepth} выбор=${target ?: "пусто"}")
+        // Диагностика модели: метки выбора истории и память, которую держит только история.
+        // По строке видно, почему ход ушёл не туда (штрихи/таймлайн) и не съела ли память отмену.
+        if (target != null) VtLog.i("history", "модель: ${model?.undoDiagnostics()}")
         if (target == HistoryTarget.TIMELINE) {
             val action = if (redo) WorkingTimelineAction.REDO else WorkingTimelineAction.UNDO
             if (applyTimelineAction(action)) return

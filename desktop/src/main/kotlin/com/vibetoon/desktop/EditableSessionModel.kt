@@ -70,8 +70,11 @@ internal class EditableSessionModel(
     ) {
         val bytes: Int
             get() {
-                var sum = base?.size ?: 0
-                for (buffer in cels.values) sum += buffer.size
+                // base и cel первого кадра могут быть одним и тем же массивом: считаем его один раз.
+                var sum = 0
+                val seen = java.util.IdentityHashMap<ByteArray, Boolean>()
+                base?.let { if (seen.put(it, true) == null) sum += it.size }
+                for (buffer in cels.values) if (seen.put(buffer, true) == null) sum += buffer.size
                 return sum
             }
     }
@@ -119,14 +122,29 @@ internal class EditableSessionModel(
         val thumbnails: Map<Int, Map<Int, CelThumb>> = emptyMap(),
     )
 
+    /**
+     * Снимок структуры таймлайна для Undo/Redo.
+     *
+     * Пиксели cel'ов **не копируются**: снимок держит те же массивы по ссылке. Раньше здесь
+     * был deep-copy, и на холсте 4800x7000 с 79 слоями один снимок требовал ~10 ГиБ — он не
+     * влезал в лимит истории, и `pushTimelineUndo` стирал историю таймлайна целиком. Снаружи
+     * это выглядело так: «добавил кадр, нажал Ctrl+Z — ничего не произошло».
+     *
+     * Стоимость истории считается двумя числами: структура ([structureBytes]) и пиксели,
+     * которые держит только история ([timelineHeldPixels]) — например cel'ы удалённых кадров.
+     */
     private data class TimelineSnapshotInternal(
         val frames: List<FrameSnapshot>,
         val activeIndex: Int,
         val nextFrameId: Int,
     ) {
-        fun estimatedBytes(): Long {
-            var sum = 0L
-            for (f in frames) for (b in f.layerBuffers.values) sum += b.size
+        /** Оценка памяти на структуру снимка: без пикселей. */
+        fun structureBytes(): Long {
+            var sum = 96L
+            for (f in frames) {
+                sum += 96L + f.label.length * 2L + f.layerBuffers.size * 32L +
+                    f.celLengths.size * 24L + f.celArt.size * 8L
+            }
             return sum
         }
     }
@@ -153,9 +171,21 @@ internal class EditableSessionModel(
 
         /**
          * Бюджет под пиксели слоёв: четверть физической памяти, но не меньше 256 МиБ и не
-         * больше 4 ГиБ. На машине с 32 ГБ это 4 ГиБ — большой PSD (79 слоёв) грузится целиком.
+         * больше 4 ГиБ.
+         *
+         * На большом PSD (4800x7000, 79 слоёв) один слой — это 134 МиБ, поэтому 4 ГиБ хватает
+         * не на все слои. Верхнюю границу можно поднять явно:
+         * `java -Dvibetoon.pixelBudgetMiB=12288 -jar ...` (значение в мегабайтах, только вверх).
+         * Без явного значения остаётся автоматический расчёт: так по умолчанию приложение
+         * не занимает всю память машины под один документ.
          */
         fun adaptivePixelBudget(): Long {
+            val explicit = runCatching {
+                System.getProperty("vibetoon.pixelBudgetMiB")?.trim()?.toLongOrNull()
+            }.getOrNull()
+            if (explicit != null && explicit > 0) {
+                return (explicit * 1024L * 1024L).coerceAtLeast(MAX_WORKING_PIXEL_BYTES)
+            }
             val total = runCatching {
                 val bean = java.lang.management.ManagementFactory.getOperatingSystemMXBean()
                 val method = Class.forName("com.sun.management.OperatingSystemMXBean")
@@ -166,8 +196,15 @@ internal class EditableSessionModel(
             val quarter = total / 4
             return quarter.coerceIn(MAX_WORKING_PIXEL_BYTES, MAX_ADAPTIVE_PIXEL_BYTES)
         }
-        const val MAX_TIMELINE_HISTORY_BYTES = 32L * 1024 * 1024 // 32 MiB bounded timeline frame snapshots
+        /** Лимит памяти на структуру снимков таймлайна (пиксели в снимках не дублируются). */
+        const val MAX_TIMELINE_HISTORY_BYTES = 32L * 1024 * 1024
         const val MAX_TIMELINE_HISTORY_ENTRIES = 32
+        /**
+         * Сколько пикселей разрешено держать **только** истории: cel'ы удалённых кадров, которые
+         * ещё можно вернуть отменой. Больше гигабайта не держим — лишние старые снимки
+         * отбрасываются, а не съедают память документа.
+         */
+        const val MAX_TIMELINE_HELD_PIXEL_BYTES = 1024L * 1024 * 1024
         /** Timeline thumbnails kept alive at once; a full eviction just re-rasterizes on demand. */
         const val MAX_THUMBNAIL_ENTRIES = 600
         /** Native kind code for an open folder (see PsdLayerReader mapKind). */
@@ -470,8 +507,73 @@ internal class EditableSessionModel(
     val activeFramePosition: Int get() = activeFrameIndex
     val frameCount: Int get() = frames.size
     val retainedPatchBytes: Int get() = patchBytesUsed
+    /** Память на структуру снимков таймлайна (пиксели в снимках разделяются с документом). */
     val retainedTimelineBytes: Long get() = timelineBytesUsed
+
+    /** Пиксели, которые держит только история таймлайна (вытесненные cel'ы), в байтах. */
+    fun timelineHeldPixels(): Long {
+        val live = java.util.IdentityHashMap<ByteArray, Boolean>()
+        for (b in baseLayerPixels.values) live[b] = true
+        for (frame in frames) for (b in frame.layerBuffers.values) live[b] = true
+        val seen = java.util.IdentityHashMap<ByteArray, Boolean>()
+        var sum = 0L
+        for (stack in listOf(timelineUndo, timelineRedo)) {
+            for (snap in stack) {
+                for (f in snap.frames) {
+                    for (b in f.layerBuffers.values) {
+                        if (live.containsKey(b) || seen.put(b, true) != null) continue
+                        sum += b.size
+                    }
+                }
+            }
+        }
+        return sum
+    }
+
+    /**
+     * Строка диагностики для лога: глубины обеих историй, метки выбора и память истории.
+     * Нужна, чтобы «Ctrl+Z не работает» можно было отличить от «история пуста» и от
+     * «отмена ушла в таймлайн» по одному логу.
+     */
+    fun undoDiagnostics(): String =
+        "штрихи=${undoStack.size}/${redoStack.size} таймлайн=${timelineUndo.size}/${timelineRedo.size} " +
+            "метки=${(undoStamps.lastOrNull() ?: 0L)}/${(timelineUndoStamps.lastOrNull() ?: 0L)} " +
+            "история-пиксели=${timelineHeldPixels() / (1024 * 1024)} МиБ"
+
     val retainedDetachedBytes: Int get() = detachedBytesUsed
+
+    /** Слои, чьи пиксели не поместились в бюджет: строка «имя WxH (N МиБ)». */
+    private val refusedPixelLayerNames = ArrayList<String>()
+
+    /** Сколько слоёв PSD осталось без пикселей из-за бюджета (для лога и тестов). */
+    val refusedPixelLayerCount: Int get() = refusedPixelLayerNames.size
+    val refusedPixelLayerList: List<String> get() = refusedPixelLayerNames.toList()
+
+    /** Последняя причина отказа: имя слоя, нужный объём и остаток бюджета. */
+    var lastPixelRefusal: String? = null
+        private set
+
+    private fun refusePixelLayer(info: LayerInfo, needed: Long) {
+        val neededMiB = (needed + 1024 * 1024 - 1) / (1024 * 1024)
+        val freeMiB = ((workingPixelBudget - workingBytesUsed()).coerceAtLeast(0)) / (1024 * 1024)
+        val text = "${info.name} ${info.width}x${info.height} ($neededMiB МиБ)"
+        if (refusedPixelLayerNames.none { it.startsWith(info.name + " ") }) refusedPixelLayerNames += text
+        lastPixelRefusal = "$text — свободно $freeMiB МиБ из ${workingPixelBudget / (1024 * 1024)} МиБ"
+    }
+
+    /**
+     * Одна строка для лога: сколько слоёв получило пиксели, сколько не влезло и сколько
+     * памяти занято. Без неё пустые слои после открытия PSD выглядят как «слой не загрузился».
+     */
+    fun pixelLoadSummary(): String {
+        val previewable = layerEntries.count { it.previewable }
+        val withPixels = layerEntries.count { it.previewable && hasLayerPixelsAnywhere(it.info.id) }
+        val usedMiB = workingBytesUsed() / (1024 * 1024)
+        val budgetMiB = workingPixelBudget / (1024 * 1024)
+        val refused = if (refusedPixelLayerNames.isEmpty()) "" else
+            ", без пикселей ${refusedPixelLayerNames.size}: ${refusedPixelLayerNames.joinToString()}"
+        return "слоёв с пикселями $withPixels из $previewable, занято $usedMiB МиБ из $budgetMiB МиБ$refused"
+    }
 
     /** Layer ids observed as pass-through folders; never part of LayerInfo so the JNI ABI stays fixed. */
     fun passThroughLayers(): Set<Int> = passThroughLayerIds.toSet()
@@ -555,6 +657,14 @@ internal class EditableSessionModel(
         timelineStamp = timelineRedoStamps.lastOrNull() ?: Long.MIN_VALUE,
     )
 
+    /**
+     * Кто отменяется первым: запись с самой свежей меткой.
+     *
+     * Метки выдаёт один монотонный счётчик на обе истории, и при повторном применении
+     * (redo) запись сохраняет свою исходную метку — поэтому порядок отмены совпадает с
+     * порядком действий пользователя. При равенстве (метка потерялась при обрезке старой
+     * записи) выбираются штрихи: они не двигают кадры и не пересоздают модель.
+     */
     private fun pickNewer(
         strokesEmpty: Boolean,
         strokeStamp: Long,
@@ -578,21 +688,38 @@ internal class EditableSessionModel(
         return sum
     }
 
+    /**
+     * Кладёт пиксели слоя, декодированные из PSD (RGBA8, top-down, без премультипликации).
+     *
+     * Массив забирается во владение: вызывающий больше его не меняет, поэтому лишняя копия
+     * не нужна. Первый кадр, которому нужен cel этого слоя, получает **тот же массив**, что и
+     * `baseLayerPixels`: на холсте 4800x7000 слой весит 134 МиБ, и вторая копия «на всякий
+     * случай» съедала половину бюджета — из-за этого в памяти помещалось вдвое меньше слоёв
+     * PSD, чем могло. Дальнейшие кадры по-прежнему получают свою копию (их рисунок отдельный).
+     *
+     * `false` — пиксели не поместились в бюджет ([lastPixelRefusal] объясняет, что и сколько).
+     */
     fun putInitialLayerPixels(layerId: Int, rgba: ByteArray): Boolean {
         val entry = layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
         val expected = entry.info.width.toLong() * entry.info.height * 4L
         if (rgba.size.toLong() != expected) return false
+        // base — это отдельный массив; первый кадр получает тот же самый, остальные — копии.
         var additionalBytes = expected
+        var sharedWithFirstFrame = false
         for (frame in frames) {
-            if (!frame.layerBuffers.containsKey(layerId)) additionalBytes += expected
+            if (frame.layerBuffers.containsKey(layerId)) continue
+            if (sharedWithFirstFrame) additionalBytes += expected else sharedWithFirstFrame = true
         }
         val existingBase = baseLayerPixels[layerId]?.size ?: 0
-        if (workingBytesUsed() - existingBase + additionalBytes > workingPixelBudget) return false
-        val copy = rgba.copyOf()
-        baseLayerPixels[layerId] = copy
+        if (workingBytesUsed() - existingBase + additionalBytes > workingPixelBudget) {
+            refusePixelLayer(entry.info, expected)
+            return false
+        }
+        baseLayerPixels[layerId] = rgba
+        var handedOut = false
         for (frame in frames) {
             if (!frame.layerBuffers.containsKey(layerId)) {
-                frame.layerBuffers[layerId] = copy.copyOf()
+                frame.layerBuffers[layerId] = if (!handedOut) rgba.also { handedOut = true } else rgba.copyOf()
                 if (!frame.celLengths.containsKey(layerId)) frame.celLengths[layerId] = 1
                 frame.celArt.add(layerId)
             }
@@ -1063,6 +1190,9 @@ internal class EditableSessionModel(
 
     private fun pushEdit(action: EditAction) {
         clearRedoStack()
+        // Таймлайновый redo тоже устарел: его снимок вернул бы кадры и cel'ы «как было»,
+        // уничтожив только что нарисованное. Раньше он оставался живым — отсюда «Ctrl+Y съел штрих».
+        clearTimelineRedo()
         val cost = actionBytes(action)
         while (undoStack.isNotEmpty() &&
             (undoStack.size >= MAX_HISTORY_ENTRIES || patchBytesUsed + cost > MAX_PATCH_HISTORY_BYTES)) {
@@ -1350,7 +1480,8 @@ internal class EditableSessionModel(
             FrameSnapshot(
                 id = cell.id,
                 label = cell.label,
-                layerBuffers = cell.layerBuffers.mapValues { (_, bytes) -> bytes.copyOf() },
+                // Ссылки, а не копии массивов: см. TimelineSnapshotInternal.structureBytes().
+                layerBuffers = LinkedHashMap(cell.layerBuffers),
                 celLengths = LinkedHashMap(cell.celLengths),
                 celArt = LinkedHashSet(cell.celArt),
             )
@@ -1361,9 +1492,28 @@ internal class EditableSessionModel(
 
     private fun clearTimelineRedo() {
         while (timelineRedo.isNotEmpty()) {
-            timelineBytesUsed -= timelineRedo.removeLast().estimatedBytes()
+            timelineBytesUsed -= timelineRedo.removeLast().structureBytes()
         }
         timelineRedoStamps.clear()
+    }
+
+    /**
+     * Обрезка истории таймлайна: по числу снимков, по памяти структуры и по пикселям,
+     * которые держит только история. Последняя запись не выбрасывается никогда — иначе
+     * «отменить последнее действие» перестало бы работать на большом документе.
+     */
+    private fun trimTimelineHistory(stack: ArrayDeque<TimelineSnapshotInternal>, stamps: ArrayDeque<Long>) {
+        while (stack.size > MAX_TIMELINE_HISTORY_ENTRIES ||
+            (stack.size > 1 && timelineBytesUsed > MAX_TIMELINE_HISTORY_BYTES)) {
+            timelineBytesUsed -= stack.removeFirst().structureBytes()
+            stamps.removeFirstOrNull()
+        }
+        while (stack.size > 1 && timelineHeldPixels() > MAX_TIMELINE_HELD_PIXEL_BYTES) {
+            timelineBytesUsed -= stack.removeFirst().structureBytes()
+            stamps.removeFirstOrNull()
+        }
+        // Счётчик общий на обе истории: после обрезки он не должен уйти в минус.
+        timelineBytesUsed = timelineBytesUsed.coerceAtLeast(0L)
     }
 
     private fun pruneEvictedFrameEdits() {
@@ -1401,23 +1551,14 @@ internal class EditableSessionModel(
 
     private fun pushTimelineUndo() {
         clearTimelineRedo()
+        // Новая правка обнуляет и штриховой redo: иначе Ctrl+Y возвращал штрих «как было»,
+        // затирая только что изменённый кадр — правка исчезала без всякого сообщения.
+        clearRedoStack()
         val snap = captureTimeline()
-        val cost = snap.estimatedBytes()
-        if (cost > MAX_TIMELINE_HISTORY_BYTES) {
-            while (timelineUndo.isNotEmpty()) {
-                timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
-            }
-            timelineUndoStamps.clear()
-            return
-        }
-        while (timelineUndo.isNotEmpty() &&
-            (timelineUndo.size >= MAX_TIMELINE_HISTORY_ENTRIES || timelineBytesUsed + cost > MAX_TIMELINE_HISTORY_BYTES)) {
-            timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
-            timelineUndoStamps.removeFirstOrNull()
-        }
         timelineUndo.addLast(snap)
         timelineUndoStamps.addLast(nextHistoryStamp())
-        timelineBytesUsed += cost
+        timelineBytesUsed += snap.structureBytes()
+        trimTimelineHistory(timelineUndo, timelineUndoStamps)
     }
 
     fun seekFrame(index: Int): Boolean {
@@ -1791,28 +1932,15 @@ internal class EditableSessionModel(
     fun undoTimeline(): Boolean {
         val snap = timelineUndo.removeLastOrNull() ?: return false
         val stamp = timelineUndoStamps.removeLastOrNull() ?: 0L
-        timelineBytesUsed -= snap.estimatedBytes()
+        timelineBytesUsed -= snap.structureBytes()
+        // Снимок держит ссылки на те же буферы, поэтому восстановление ничего не выделяет и
+        // не может «не влезть в бюджет». Раньше здесь стояла проверка `base + target > budget`,
+        // и на холсте 4800x7000 с 79 слоями она отказывала всегда: отмена кадра не срабатывала.
         val current = captureTimeline()
-        val currentCost = current.estimatedBytes()
-        var targetBytes = 0L
-        for (f in snap.frames) for (b in f.layerBuffers.values) targetBytes += b.size
-        var baseOnlyBytes = 0L
-        for (b in baseLayerPixels.values) baseOnlyBytes += b.size
-        if (baseOnlyBytes + targetBytes > workingPixelBudget) {
-            timelineUndo.addLast(snap)
-            timelineUndoStamps.addLast(stamp)
-            timelineBytesUsed += snap.estimatedBytes()
-            return false
-        }
-        if (currentCost <= MAX_TIMELINE_HISTORY_BYTES) {
-            while (timelineUndo.isNotEmpty() && timelineBytesUsed + currentCost > MAX_TIMELINE_HISTORY_BYTES) {
-                timelineBytesUsed -= timelineUndo.removeFirst().estimatedBytes()
-                timelineUndoStamps.removeFirstOrNull()
-            }
-            timelineRedo.addLast(current)
-            timelineRedoStamps.addLast(stamp)
-            timelineBytesUsed += currentCost
-        }
+        timelineRedo.addLast(current)
+        timelineRedoStamps.addLast(stamp)
+        timelineBytesUsed += current.structureBytes()
+        trimTimelineHistory(timelineRedo, timelineRedoStamps)
         restoreTimeline(snap)
         return true
     }
@@ -1820,28 +1948,12 @@ internal class EditableSessionModel(
     fun redoTimeline(): Boolean {
         val snap = timelineRedo.removeLastOrNull() ?: return false
         val stamp = timelineRedoStamps.removeLastOrNull() ?: 0L
-        timelineBytesUsed -= snap.estimatedBytes()
+        timelineBytesUsed -= snap.structureBytes()
         val current = captureTimeline()
-        val currentCost = current.estimatedBytes()
-        var targetBytes = 0L
-        for (f in snap.frames) for (b in f.layerBuffers.values) targetBytes += b.size
-        var baseOnlyBytes = 0L
-        for (b in baseLayerPixels.values) baseOnlyBytes += b.size
-        if (baseOnlyBytes + targetBytes > workingPixelBudget) {
-            timelineRedo.addLast(snap)
-            timelineRedoStamps.addLast(stamp)
-            timelineBytesUsed += snap.estimatedBytes()
-            return false
-        }
-        if (currentCost <= MAX_TIMELINE_HISTORY_BYTES) {
-            while (timelineRedo.isNotEmpty() && timelineBytesUsed + currentCost > MAX_TIMELINE_HISTORY_BYTES) {
-                timelineBytesUsed -= timelineRedo.removeFirst().estimatedBytes()
-                timelineRedoStamps.removeFirstOrNull()
-            }
-            timelineUndo.addLast(current)
-            timelineUndoStamps.addLast(stamp)
-            timelineBytesUsed += currentCost
-        }
+        timelineUndo.addLast(current)
+        timelineUndoStamps.addLast(stamp)
+        timelineBytesUsed += current.structureBytes()
+        trimTimelineHistory(timelineUndo, timelineUndoStamps)
         restoreTimeline(snap)
         return true
     }
@@ -1849,8 +1961,9 @@ internal class EditableSessionModel(
     private fun restoreTimeline(snap: TimelineSnapshotInternal) {
         frames.clear()
         for (f in snap.frames) {
+            // Буферы переиспользуются как есть: отмена структуры не должна копировать гигабайты.
             val map = linkedMapOf<Int, ByteArray>()
-            f.layerBuffers.forEach { (k, v) -> map[k] = v.copyOf() }
+            f.layerBuffers.forEach { (k, v) -> map[k] = v }
             frames.add(FrameCell(f.id, f.label, map, LinkedHashMap(f.celLengths), LinkedHashSet(f.celArt)))
         }
         activeFrameIndex = snap.activeIndex.coerceIn(frames.indices)

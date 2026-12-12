@@ -139,7 +139,14 @@ internal fun loadPsdEditableSession(
                 if (!isPreviewable(info)) continue
                 val byteLen = info.width.toLong() * info.height * 4L
                 // Decode visible art before hidden records; skip rather than stop when a layer cannot fit.
-                if (model.workingBytesUsed() + byteLen * 2L > model.workingPixelBudget) continue
+                // Слой занимает один буфер: base и cel первого кадра делят один массив, поэтому
+                // множитель 2 здесь отбрасывал бы слои, которые на самом деле помещаются.
+                if (model.workingBytesUsed() + byteLen > model.workingPixelBudget) {
+                    VtLog.w("psd", "слой ${index} «${info.name}» не помещается в бюджет: нужно " +
+                        "${byteLen / (1024 * 1024)} МиБ, занято ${model.workingBytesUsed() / (1024 * 1024)} " +
+                        "из ${model.workingPixelBudget / (1024 * 1024)} МиБ")
+                    continue
+                }
                 decodePsdLayerIntoSession(doc, index, info, model, required = false)
             }
         }
@@ -148,6 +155,9 @@ internal fun loadPsdEditableSession(
         VtLog.i("psd", "сессия готова: decoded=${model.layers.count { model.hasLayerPixelsAnywhere(it.info.id) }}/${records.size}, " +
             "composite=$canComposite, память=${model.workingBytesUsed() / (1024 * 1024)} MiB " +
             "из бюджета ${model.workingPixelBudget / (1024 * 1024)} MiB")
+        // Отдельная строка про пиксели слоёв: если часть слоёв осталась пустой, здесь видно,
+        // сколько их, что именно не влезло и где предел. Раньше такие слои выглядели как «не загрузились».
+        VtLog.i("psd", "пиксели слоёв: ${model.pixelLoadSummary()}")
         model
     }
 }
@@ -188,8 +198,10 @@ private fun decodePsdLayerIntoSession(
         if (required) error("Preview layer exceeds 64 MiB")
         return
     }
-    if (model.workingBytesUsed() + size * 2L > model.workingPixelBudget) {
+    if (model.workingBytesUsed() + size > model.workingPixelBudget) {
         if (required) error("Working pixel budget exceeded while loading layer ${info.name}")
+        VtLog.w("psd", "слой «${info.name}» пропущен: нужно ${size / (1024 * 1024)} МиБ, " +
+            "свободно ${(model.workingPixelBudget - model.workingBytesUsed()) / (1024 * 1024)} МиБ")
         return
     }
     val stride = Math.multiplyExact(info.width, 4)

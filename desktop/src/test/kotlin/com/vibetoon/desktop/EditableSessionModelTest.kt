@@ -126,11 +126,12 @@ class EditableSessionModelTest {
 
     @Test fun workingPixelBudgetAndPatchHistoryBudgetEnforceBoundaries() {
         // 1. Working pixel budget (MAX_WORKING_PIXEL_BYTES):
-        // One 2048x2048 RGBA8 buffer is 16 MiB. Starter(2048, 2048) uses 2 base + 2 frame-1 = 64 MiB.
+        // One 2048x2048 RGBA8 buffer is 16 MiB. Starter(2048, 2048) — два слоя по одному буферу:
+        // base и cel первого кадра делят один массив (иначе слой большого PSD весил вдвое больше).
         // Явно маленький бюджет: иначе на машине с большим объёмом RAM цикл ниже
         // дублировал бы кадры гигабайтами.
         val big = EditableSessionModel.starter(2048, 2048, EditableSessionModel.MAX_WORKING_PIXEL_BYTES)
-        assertEquals(64L * 1024 * 1024, big.workingBytesUsed())
+        assertEquals(32L * 1024 * 1024, big.workingBytesUsed())
         // Duplicating the frame adds 2 * 16 MiB = 32 MiB. Доводим модель ровно до границы бюджета,
         // чтобы проверка не зависела от конкретного размера лимита.
         var expectedFrames = 1
