@@ -183,7 +183,8 @@ LGPL-2.1-or-later; плюс два файла Блока 1 под GPL-3.0-or-lat
 
 ### Тест (`ctest -R KritaStrokeEngine`)
 
-`qt/tests/krita_block2_test.cpp`:
+`qt/tests/krita_block2_test.cpp` (в CI: `ctest` — 5/5, четыре прежних теста плюс
+`KritaStrokeEngine`):
 
 * `KisPaintInformation`: позиция/давление/`mix`/XML round-trip;
 * `KisDistanceInformation`: `getSpacingInterval`, `isStarted`, `hasLastPaintInformation`,
@@ -193,6 +194,23 @@ LGPL-2.1-or-later; плюс два файла Блока 1 под GPL-3.0-or-lat
 * ломаная 200 px при шаге 8 — оттиски продолжаются между сегментами без разрыва;
 * малый шаг 2 px на 100 px → 49–53 оттиска; шаг 0 не зацикливает цикл (подменяется на 0.5);
 * интервальный тайминг (`KisTimingInformation`, 20 мс) при неподвижном пере.
+
+### Подводные камни движка (найдены при сборке и тестах)
+
+1. **`registerPaintedDab()` перезаписывает спейсинг и тайминг.** Значение, которое paintop вернул
+   из `paintAt()`/`updateTimingImpl()`, движок записывает как текущее. Если приёмник вернёт
+   «выключенный» `KisTimingInformation()`, аэрозольные (по времени) оттиски исчезают после
+   первого же оттиска. Наш `KritaDabSink` поэтому всегда возвращает тот интервал, что задан
+   в конструкторе.
+2. **`getSpacingInterval()` — не шаг оттисков.** Это интервал, через который paintop
+   пересчитывает спейсинг (пришёл из конструктора `KisDistanceInformation`); сам шаг лежит
+   в `currentSpacing().distanceSpacing()`.
+3. **Без GSL `KisBezierUtils.cpp` не собирается и в самом Krita** — см. отклонение 2 выше.
+4. **`paintAt()` не константный** (блокирует угол рисования), поэтому стартовая точка штриха
+   в тестах должна быть неконстантной.
+5. **Линковка требует `kis_shared.cpp`:** конструктор/деструктор `KisShared` объявлены в
+   заголовке, а определены в .cpp — без него MSVC даёт LNK2019 при копировании
+   `KisRandomSource`.
 
 ### Внешние зависимости блока
 
