@@ -46,12 +46,13 @@ qreal effectiveSpacing(qreal diameter, qreal spacingCoeff, qreal scale = 1.0, bo
  * расходились, и полупрозрачный мазок выглядел бледной цепочкой точек.
  *
  * Инвариант непрерывности: шаг **никогда не больше радиуса**, иначе между оттисками
- * остаётся зазор; для очень тонких кистей действует нижняя граница [minSpacing].
+ * остаётся зазор; для очень тонких кистей действует нижняя граница [minSpacing] (0.5 px) —
+ * ровно как в нативном `dabSpacing`.
  *
  * @param radius радиус оттиска (половина диаметра) в пикселях слоя.
  * @param spacingCoeff доля диаметра (как `spacing` пресета кисти в Krita).
  */
-qreal dabSpacingForRadius(qreal radius, qreal spacingCoeff = 0.10, qreal minSpacing = 0.25);
+qreal dabSpacingForRadius(qreal radius, qreal spacingCoeff = 0.10, qreal minSpacing = 0.5);
 
 /**
  * Оттиски вдоль отрезка между двумя событиями.

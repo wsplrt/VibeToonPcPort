@@ -29,7 +29,7 @@ qreal effectiveSpacing(qreal diameter, qreal spacingCoeff, qreal scale, bool aut
 }
 
 qreal dabSpacingForRadius(qreal radius, qreal spacingCoeff, qreal minSpacing) {
-    const qreal floorStep = std::isfinite(minSpacing) ? std::max<qreal>(0.01, minSpacing) : 0.25;
+    const qreal floorStep = std::isfinite(minSpacing) ? std::max<qreal>(0.01, minSpacing) : 0.5;
     if (!std::isfinite(radius) || radius <= 0.0) return floorStep;
     const qreal coeff = std::isfinite(spacingCoeff) ? std::clamp(spacingCoeff, qreal(0.02), qreal(0.5)) : 0.10;
     const qreal byDiameter = 2.0 * radius * coeff;

@@ -56,7 +56,8 @@ int main(int argc, char** argv) {
     bool continuityOk = true;
     for (const qreal radius : {0.3, 1.0, 2.0, 6.0, 20.0, 60.0, 240.0}) {
         const qreal step = vt::dabSpacingForRadius(radius);
-        if (!(step > 0.0) || step > std::max(radius, qreal(0.25)) + 1e-9) continuityOk = false;
+        // Шаг не больше радиуса; для тонких кистей действует минимум 0.5 px (как в нативе).
+        if (!(step > 0.0) || step > std::max(radius, qreal(0.5)) + 1e-9) continuityOk = false;
         // Разбиваем 400 px на оттиски этим шагом: соседние центры не должны расходиться
         // больше чем на шаг, а покрытие — не иметь дыр.
         DabSample a;
@@ -74,8 +75,9 @@ int main(int argc, char** argv) {
     }
     check(continuityOk, "оттиски идут без разрывов: шаг ≤ радиуса на всех толщинах");
     checkNear(vt::dabSpacingForRadius(20.0), 4.0, "шаг 10% диаметра для радиуса 20");
-    checkNear(vt::dabSpacingForRadius(0.2), 0.25, "минимальный шаг для тонкой кисти");
-    checkNear(vt::dabSpacingForRadius(std::nan("")), 0.25, "NaN-радиус → минимальный шаг");
+    checkNear(vt::dabSpacingForRadius(0.2), 0.5, "минимальный шаг для тонкой кисти");
+    checkNear(vt::dabSpacingForRadius(0.6), 0.5, "тонкая кисть упирается в минимум, а не в радиус");
+    checkNear(vt::dabSpacingForRadius(std::nan("")), 0.5, "NaN-радиус → минимальный шаг");
 
     // --- Оттиски вдоль отрезка ----------------------------------------------------------
     DabSample from;

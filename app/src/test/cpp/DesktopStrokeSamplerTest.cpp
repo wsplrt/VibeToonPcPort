@@ -23,13 +23,23 @@ int main() {
         float v = markerOpacity(.4f, float(x), float(y));
         assert(std::isfinite(v) && v >= .4f && v <= .5f);
     }
+    // Шаг оттисков — единое правило `dabSpacing`: доля ДИАМЕТРА, но не больше радиуса.
+    // Для радиуса 5 это 2*5*0.1 = 1.0 px, то есть на 20 px приходится ~20 оттисков.
+    // Раньше шаг считался отдельной константой «12% радиуса» и не совпадал с тем, что
+    // движок оттисков использовал при компенсации перекрытия: мазок выходил бледным.
+    assert(std::abs(dabSpacing(5.0f) - 1.0f) < 1e-5f);
+    assert(std::abs(dabSpacing(20.0f) - 4.0f) < 1e-5f);          // 10% диаметра
+    assert(std::abs(dabSpacing(0.01f) - 0.5f) < 1e-5f);          // нижняя граница шага
+    assert(dabSpacing(0.8f) <= 0.8f);                            // шаг никогда не больше радиуса
+    assert(std::abs(dabSpacing(0.6f) - 0.5f) < 1e-5f);           // тонкая кисть: минимум важнее
+    assert(std::abs(dabSpacing(5.0f, 0.02f) - 0.5f) < 1e-5f);    // 2% диаметра упирается в минимум
+    assert(std::abs(dabSpacing(std::numeric_limits<float>::quiet_NaN()) - 0.5f) < 1e-5f);
+
     Sample a{10, 10, 0}, b{30, 10, 1};
     assert(segment(a,b,5,64,64,out));
-    // Шаг оттисков — 12% ширины кисти: на 20 px при радиусе 5 это ~34 оттиска
-    // (было 8 при шаге 50% — из-за него полупрозрачный мазок шёл «валиком»).
     const std::size_t dabs = out.size() / kStride;
     assert(out.size() % kStride == 0);
-    assert(dabs >= 30 && dabs <= 40);
+    assert(dabs >= 19 && dabs <= 21);
     assert(std::abs(out.front() - (10.f + 20.f / static_cast<float>(dabs))) < .01f);
     assert(out[out.size()-kStride] == 30.f);
     // Давление интерполируется по оттискам: первый — 1/dabs (t=1/steps), последний — 1.0.
@@ -77,8 +87,14 @@ int main() {
             assert(out[i+1] >= -margin-.001f && out[i+1] <= 96+margin+.001f);
             assert(out[i+2] == r && out[i+3] >= 0 && out[i+3] <= 1);
             for (int j = 4; j < kStride; ++j) assert(out[i+j] == 0);
-            if (i) assert(std::hypot(out[i]-out[i-kStride],out[i+1]-out[i-kStride+1]) <= std::max(.5f,r*.5f)+.001f);
+            // Непрерывность: соседние оттиски не расходятся больше шага, а шаг не больше
+            // радиуса (для тонких кистей — не больше нижней границы 0.5 px).
+            if (i) {
+                const float gap = std::hypot(out[i]-out[i-kStride], out[i+1]-out[i-kStride+1]);
+                assert(gap <= std::max(0.5f, r) + .001f);
+                assert(gap <= std::max(dabSpacing(r), 0.5f) + .001f);
+            }
         }
     }
-    std::cout << "DesktopStrokeSampler bounded/clip/pressure tests OK\n";
+    std::cout << "DesktopStrokeSampler bounded/clip/pressure/spacing tests OK\n";
 }

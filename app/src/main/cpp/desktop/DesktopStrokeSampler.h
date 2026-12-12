@@ -31,14 +31,17 @@ constexpr float kDefaultSpacingFactor = 0.10f;
  * @param radius радиус оттиска (половина диаметра), как его присылает движок штриха.
  * @param factor доля диаметра; ограничивается разумными пределами (2%..50%).
  *
- * Гарантия непрерывности: шаг никогда не больше радиуса оттиска, иначе между оттисками
- * появился бы зазор (для очень тонких кистей радиус < 0.25 px — там шаг 0.25 px).
+ * Гарантия непрерывности: шаг никогда не больше радиуса оттиска — зазора между соседними
+ * оттисками нет. Для очень тонких кистей (радиус меньше 0.5 px) действует нижняя граница
+ * 0.5 px: иначе на одном пикселе приходилось бы до сотни оттисков, а разница на экране
+ * всё равно не видна.
  */
 inline float dabSpacing(float radius, float factor = kDefaultSpacingFactor) {
-    if (!std::isfinite(radius) || radius <= 0.0f) return 0.25f;
+    constexpr float kMinStep = 0.5f;
+    if (!std::isfinite(radius) || radius <= 0.0f) return kMinStep;
     const float clamped = std::isfinite(factor) ? std::clamp(factor, 0.02f, 0.5f) : kDefaultSpacingFactor;
     const float byDiameter = 2.0f * radius * clamped;
-    return std::clamp(byDiameter, 0.25f, std::max(0.25f, radius));
+    return std::clamp(byDiameter, kMinStep, std::max(kMinStep, radius));
 }
 
 // Experimental marker only: tilt increases the deposited opacity modestly.
