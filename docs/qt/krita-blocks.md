@@ -91,26 +91,118 @@ Qt-тестами в workflow `Qt skeleton build`):
 * наша обёртка `StrokeSpeed` и неизменность чисел `dabSpacingForRadius`
   (0.01→0.5, 1→0.5, 5→1.0, 20→4.0, 60→12, 240→48) + инвариант «шаг ≤ радиуса».
 
-## 2. План следующих блоков
+## 2. Блок 2 — движок шага оттисков: `KisDistanceInformation` + `paintLine` (раунд 25)
+
+Это первый блок, который **не просто подключает типы**, а заставляет работать самую суть
+рисования в Krita: «где поставить следующий оттиск». Движок получает точки, время и давление,
+сам решает, когда ставить оттиск (изотропный и анизотропный спейсинг, накопленное расстояние,
+интервальный тайминг), и возвращает готовые позиции.
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+Upstream: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce` (тот же, что в Блоке 1).
+
+| Файл в проекте | Upstream | SPDX | Зачем |
+| --- | --- | --- | --- |
+| `qt/krita/libs/image/kis_distance_information.h` | `libs/image/kis_distance_information.h` | GPL-2.0-or-later | состояние шага оттисков: последний оттиск, накопленное расстояние, скорость, `registerDab`/`nextDab` |
+| `qt/krita/libs/image/kis_distance_information.cpp` | `libs/image/kis_distance_information.cpp` | GPL-2.0-or-later | расчёт следующей точки: изотропный/анизотропный спейсинг, `getNextPointPosition`, `calculateTiming` |
+| `qt/krita/libs/image/brushengine/kis_paint_information.h` | `libs/image/brushengine/kis_paint_information.h` | GPL-2.0-or-later | `KisPaintInformation`: позиция + давление + время + наклон + поворот + скорость + направление рисования |
+| `qt/krita/libs/image/brushengine/kis_paint_information.cc` | `libs/image/brushengine/kis_paint_information.cc` | GPL-2.0-or-later | реализация, включая `mix()` — интерполяцию между двумя точками штриха |
+| `qt/krita/libs/image/brushengine/kis_paintop_utils.h` | `libs/image/brushengine/kis_paintop_utils.h` | GPL-2.0-or-later | шаблон `KisPaintOpUtils::paintLine()` — родной цикл «чертить отрезок оттисками» |
+| `qt/krita/libs/image/brushengine/kis_paintop.h` | `libs/image/brushengine/kis_paintop.h` | GPL-2.0-or-later | объявление `KisPaintOp`, который ждёт `paintLine()` (копия вхолостую — см. отклонения) |
+| `qt/krita/libs/image/brushengine/KisPerStrokeRandomSource.h` | `libs/image/brushengine/KisPerStrokeRandomSource.h` | GPL-2.0-or-later | генератор «случайности кисти» на штрих: от него зависит `KisDistanceInformation` (jitter) |
+| `qt/krita/libs/image/brushengine/KisPerStrokeRandomSource.cpp` | `libs/image/brushengine/KisPerStrokeRandomSource.cpp` | GPL-2.0-or-later | реализация на `boost::random` |
+| `qt/krita/libs/global/kis_algebra_2d.h` | `libs/global/kis_algebra_2d.h` | GPL-2.0-or-later | геометрия, которой считает движок (углы, пересечения, нормализация) |
+| `qt/krita/libs/global/kis_algebra_2d.cpp` | `libs/global/kis_algebra_2d.cpp` | GPL-2.0-or-later | реализация + подгонка кривых (Eigen, `boost::accumulators`) |
+| `qt/krita/libs/global/KisBezierUtils.h` | `libs/global/KisBezierUtils.h` | GPL-2.0-or-later | работа с кривыми Безье (сглаживание штриха) |
+| `qt/krita/libs/global/KisBezierUtils.cpp` | `libs/global/KisBezierUtils.cpp` | GPL-2.0-or-later | реализация на Eigen |
+| `qt/krita/libs/global/KisBezierPatch.h` | `libs/global/KisBezierPatch.h` | GPL-2.0-or-later | заплатка Безье (нужна `KisBezierUtils.cpp`) |
+| `qt/krita/libs/global/KisBezierPatch.cpp` | `libs/global/KisBezierPatch.cpp` | GPL-2.0-or-later | реализация |
+| `qt/krita/libs/global/kis_dom_utils.h` | `libs/global/kis_dom_utils.h` | GPL-2.0-or-later | чтение/запись геометрии в XML (сериализация состояния штриха) |
+| `qt/krita/libs/global/kis_dom_utils.cpp` | `libs/global/kis_dom_utils.cpp` | GPL-2.0-or-later | реализация (QtXml) |
+| `qt/krita/libs/global/kis_debug.h` | `libs/global/kis_debug.h` | GPL-2.0-or-later | категории логирования `KIS_*_LOG` внутри скопированного кода |
+| `qt/krita/libs/global/kis_debug.cpp` | `libs/global/kis_debug.cpp` | GPL-2.0-or-later | реализация категорий |
+| `qt/krita/libs/global/kis_random_source.h` | `libs/global/kis_random_source.h` | GPL-2.0-or-later | базовый генератор случайных чисел кисти |
+| `qt/krita/libs/global/kis_random_source.cpp` | `libs/global/kis_random_source.cpp` | GPL-2.0-or-later | реализация на `boost::random` |
+| `qt/krita/libs/global/kis_shared.h` | `libs/global/kis_shared.h` | GPL-2.0-or-later | `KisShared`: счётчик ссылок, который используют типы движка |
+| `qt/krita/libs/global/kis_shared_ptr.h` | `libs/global/kis_shared_ptr.h` | GPL-2.0-or-later | `KisSharedPtr`/`KisWeakSharedPtr` |
+| `qt/krita/libs/global/kis_pinned_shared_ptr.h` | `libs/global/kis_pinned_shared_ptr.h` | GPL-2.0-or-later | `KisPinnedSharedPtr` (подключает `kis_types.h`) |
+| `qt/krita/libs/image/kis_restricted_shared_ptr.h` | `libs/image/kis_restricted_shared_ptr.h` | GPL-2.0-or-later | `KisRestrictedSharedPtr` (тоже из `kis_types.h`) |
+| `qt/krita/libs/image/kis_types.h` | `libs/image/kis_types.h` | GPL-2.0-or-later | прямые объявления типов движка (без `pigment`) |
+| `qt/krita/libs/global/kis_lod_transform_base.h` | `libs/global/kis_lod_transform_base.h` | GPL-2.0-or-later | база LOD-масштаба (используется в `kis_paint_information`) |
+| `qt/krita/libs/image/kis_lod_transform.h` | `libs/image/kis_lod_transform.h` | GPL-2.0-or-later | LOD-масштаб уровня изображения |
+| `qt/krita/libs/global/kis_memory_leak_tracker.h` | `libs/global/kis_memory_leak_tracker.h` | **LGPL-2.1-or-later** | трекер утечек (единственный файл блока под LGPL) |
+| `qt/krita/libs/global/krita_container_utils.h` | `libs/global/krita_container_utils.h` | GPL-2.0-or-later | утилиты контейнеров (`KIS_DECLARE_...`), нужны `KisBezierPatch` |
+| `qt/krita/libs/global/KisPortingUtils.h` | `libs/global/KisPortingUtils.h` | GPL-2.0-or-later | DPI/QScreen-хелперы (подключает `kis_dom_utils.h`) |
+
+Всего 30 файлов (28 под GPL-2.0-or-later, 1 под LGPL-2.1-or-later, плюс уже учтённые в Блоке 1
+два файла под GPL-3.0-or-later, которые блок использует).
+
+### Наши файлы рядом (НЕ код Krita)
+
+| Файл | Что это |
+| --- | --- |
+| `qt/krita/include/config-debug.h` | замена сгенерированного `config-debug.h`: `HAVE_BACKTRACE 0` (нет `execinfo.h`/`cxxabi.h` в MSVC) |
+| `qt/krita/include/config-gsl.h` | замена сгенерированного `config-gsl.h`: GSL выключен — штатный режим сборки Krita без GSL |
+| `qt/krita/include/config-memory-leak-tracker.h` | замена сгенерированного заголовка: трекер утечек выключен |
+| `qt/krita/include/klocalizedstring.h` | замена KDE `KLocalizedString`: `i18n`/`i18nc` возвращают формат Krita и подставляют аргументы через `QString::arg` (без переводов KDE) |
+| `qt/src/StrokeStepper.{h,cpp}` | наш слой: `vt::KritaDabSink` (приёмник оттисков) и `vt::StrokeStepper` (обёртка над `KisPaintOpUtils::paintLine()`) |
+
+### Как это работает
+
+```
+мышь (CanvasHostWidget)
+   └─ vt::StrokeStepper::begin/stepTo(pos, timeMs, pressure)
+        └─ KisPaintInformation  ← позиция, давление, время, скорость, угол
+             └─ KisPaintOpUtils::paintLine(sink, prev, next, distanceInfo, false, 0)
+                  └─ KisDistanceInformation::getNextPointPosition()  ← родной шаг Krita
+                       └─ vt::KritaDabSink::paintAt(pi) → оттиск (позиция, давление, время)
+```
+
+`StrokeStepper` не содержит своей математики шага: он только упаковывает события Qt в
+`KisPaintInformation` и передаёт их родному `paintLine()`. Оттиски складываются в
+`QVector<vt::KritaDab>` и рисуются на холсте `CanvasHostWidget`; число оттисков видно в
+строке состояния.
+
+### Отклонения от upstream
+
+1. `kis_paintop.h` скопирован, хотя в нашей сборке не используется напрямую: единственное
+   включение — в `kis_paint_information.cc` (в Krita там объявлен `KisPaintOp`). Оставлен как
+   есть, чтобы не править upstream-файл.
+2. Правок в логике, именах и поведении скопированных файлов **нет**. Все отличия окружения
+   вынесены в наши заглушки (`config-*.h`, `klocalizedstring.h`) — это ровно те файлы, которые
+   в Krita генерирует CMake или предоставляют KDE Frameworks.
+
+### Тест (`ctest -R KritaStrokeEngine`)
+
+`qt/tests/krita_block2_test.cpp`:
+
+* `KisPaintInformation`: позиция/давление/`mix`/XML round-trip;
+* `KisDistanceInformation`: `getSpacingInterval`, `isStarted`, `hasLastPaintInformation`,
+  регистрация оттисков через `getNextPointPosition` (35 px при шаге 10 → 3 шага);
+* `StrokeStepper`: прямая 200 px при шаге 10 → 19–22 оттиска, зазор ≤ шаг + 0.5 px,
+  монотонность по x, y ≈ 0;
+* ломаная 200 px при шаге 8 — оттиски продолжаются между сегментами без разрыва;
+* малый шаг 2 px на 100 px → 49–53 оттиска; шаг 0 не зацикливает цикл (подменяется на 0.5);
+* интервальный тайминг (`KisTimingInformation`, 20 мс) при неподвижном пере.
+
+### Внешние зависимости блока
+
+* **boost** (`boost-utility` → `boost/operators.hpp`, `boost-optional`, `boost-random`,
+  `boost-accumulators`) — те же библиотеки, что нужны самому Krita;
+* **Eigen3** — подгонка кривых в `kis_algebra_2d.cpp`/`KisBezierUtils.cpp`.
+
+Ставятся через vcpkg в workflow `Qt skeleton build` (робот сам бутстрапит/использует
+`vcpkg`, ставит пакеты из временного каталога и передаёт `CMAKE_TOOLCHAIN_FILE`). Локально
+достаточно любого способа дать CMake эти заголовки: `find_path` для boost и
+`find_package(Eigen3 CONFIG)` (или каталог `.../eigen3`) для Eigen; при отсутствии —
+понятная ошибка конфигурации.
+
+## 3. План следующих блоков
 
 Порядок выбран так, чтобы каждый блок был **собираемым и проверяемым** без библиотек
 Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подсистемы, у которых зависимости —
 только Qt и уже скопированный слой.
-
-### Блок 2 — движок шага оттисков (`KisDistanceInformation`)
-
-* `libs/image/kis_distance_information.{h,cpp}` — собственно «где ставить следующий оттиск»
-  (`registerDab`, `nextDab`, `lastDab`, `distanceSinceLastDab`, `setSpacing`);
-* `libs/image/brushengine/kis_paint_information.{h,cc}` — `KisPaintInformation`, который этот
-  движок принимает;
-* поддержка: `libs/global/kis_algebra_2d.{h,cpp}`, `libs/global/kis_dom_utils.{h,cpp}`,
-  `libs/global/kis_debug.h`, `libs/image/kis_lod_transform.h`, `libs/global/kis_random_source.{h,cpp}`,
-  `libs/image/brushengine/KisPerStrokeRandomSource.{h,cpp}`.
-* Известные препятствия: `boost::optional`/`boost::operators` в `kis_distance_information.h`
-  (нужен boost или наша замена — решение принимать отдельно, чтобы не менять upstream-код),
-  `KisLodPreferences` из `kis_lod_transform_base.h`.
-* Результат: нативный шаг Krita заменяет наши `dabsAlongSegment`/`dabSpacing` в Qt-слое,
-  `KisTimingInformation` включает аэрограф.
 
 ### Блок 3 — пресет кисти и спейсинг из настроек (`KisSpacingOption`)
 
@@ -149,7 +241,7 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 * Возврат к нашей задаче: `CanvasHostWidget` получает swap chain (как `DesktopRenderHost`)
   и выводит тайлы Krita через `presentFrame`. Здесь же — `docs/qt/readiness.md`.
 
-## 3. Границы лицензии
+## 4. Границы лицензии
 
 * Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
   исполняемый файл `vibetoon-qt.exe` (Qt-порт). Kotlin/Compose-приложение (`desktop/`) и

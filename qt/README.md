@@ -1,4 +1,4 @@
-# VibeToon — каркас Qt-порта (Блок 1)
+# VibeToon — каркас Qt-порта (Блоки 1–2)
 
 Отдельный проект, **не входящий** в текущую сборку (Gradle + CMake в `app/src/main/cpp`)
 и в текущий portable-релиз. Существующий Kotlin-редактор продолжает работать как раньше;
@@ -14,13 +14,22 @@
 
 Блок 1: `KisSpacingInformation` (шаг оттисков), `KisTimingInformation` (интервальный
 спейсинг), `KisStrokeSpeedMeasurer` (скорость штриха, показывается внизу холста),
-плюс `kis_global.h`/`kis_assert.h` как их зависимости. Состав, отклонения от upstream и
-план блоков 2–8 — `docs/qt/krita-blocks.md`; лицензионные правила —
-`docs/qt/license-and-qt.md` §7, перечень файлов — `THIRD_PARTY_NOTICES.txt` пункт 13.
+плюс `kis_global.h`/`kis_assert.h` как их зависимости.
+
+Блок 2: `KisDistanceInformation` + `KisPaintInformation` + шаблон
+`KisPaintOpUtils::paintLine()` — **сам движок шага оттисков**. `vt::StrokeStepper`
+(`src/StrokeStepper.*`) упаковывает события Qt в `KisPaintInformation` и отдаёт их родному
+`paintLine()`; оттиски рисуются на холсте, их число видно в строке состояния. Блоку нужны
+boost (utility/optional/random/accumulators) и Eigen3 — в CI они ставятся через vcpkg,
+локально достаточно любых заголовков, которые найдёт CMake.
+
+Состав блоков, отклонения от upstream и план блоков 3–8 — `docs/qt/krita-blocks.md`;
+лицензионные правила — `docs/qt/license-and-qt.md` §7, перечень файлов —
+`THIRD_PARTY_NOTICES.txt` пункты 13–14.
 
 ## Лицензия
 
-Qt используется только модулями под **LGPLv3** (Core, Gui, Widgets) и только в
+Qt используется только модулями под **LGPLv3** (Core, Gui, Widgets, Xml) и только в
 **динамической** компоновке. Скопированный код Krita (см. выше) делает сам `vibetoon-qt.exe`
 GPL-3.0-or-later — это отдельный бинарник, а не приложение в целом. Подробный разбор совместимости с VibeToon Joint License 1.0,
 список обязательств и запретов — `docs/qt/license-and-qt.md`. Статическая сборка Qt

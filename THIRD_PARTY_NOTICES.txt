@@ -165,3 +165,65 @@ This inventory is incomplete and is not a release-ready licensing audit.
     Note: item 12 above describes the earlier (superseded) policy of studying Krita
     without copying. It remains as a record of the previous decision; this item 13 is
     the current one.
+
+14) Krita — Блок 2: размер шага оттисков и KisPaintInformation (round 25; supersedes
+    nothing, extends item 13)
+
+    Source: KDE/krita, https://github.com/KDE/krita (official hosting:
+    https://invent.kde.org/graphics/krita), branch master,
+    commit 3e209ff68cdfbfda7826d52fdd0a02d711d628ce.
+
+    Copied files (verbatim, original paths and SPDX headers preserved), all under
+    qt/krita/:
+
+       libs/image/kis_distance_information.h            GPL-2.0-or-later
+       libs/image/kis_distance_information.cpp          GPL-2.0-or-later
+       libs/image/brushengine/kis_paint_information.h   GPL-2.0-or-later
+       libs/image/brushengine/kis_paint_information.cc  GPL-2.0-or-later
+       libs/image/brushengine/kis_paintop_utils.h       GPL-2.0-or-later
+       libs/image/brushengine/kis_paintop.h             GPL-2.0-or-later
+       libs/image/brushengine/KisPerStrokeRandomSource.h   GPL-2.0-or-later
+       libs/image/brushengine/KisPerStrokeRandomSource.cpp GPL-2.0-or-later
+       libs/global/kis_algebra_2d.h                     GPL-2.0-or-later
+       libs/global/kis_algebra_2d.cpp                   GPL-2.0-or-later
+       libs/global/KisBezierUtils.h                     GPL-2.0-or-later
+       libs/global/KisBezierUtils.cpp                   GPL-2.0-or-later
+       libs/global/KisBezierPatch.h                     GPL-2.0-or-later
+       libs/global/KisBezierPatch.cpp                   GPL-2.0-or-later
+       libs/global/kis_dom_utils.h                      GPL-2.0-or-later
+       libs/global/kis_dom_utils.cpp                    GPL-2.0-or-later
+       libs/global/kis_debug.h                          GPL-2.0-or-later
+       libs/global/kis_debug.cpp                        GPL-2.0-or-later
+       libs/global/kis_random_source.h                  GPL-2.0-or-later
+       libs/global/kis_random_source.cpp                GPL-2.0-or-later
+       libs/global/kis_shared.h                         GPL-2.0-or-later
+       libs/global/kis_shared_ptr.h                     GPL-2.0-or-later
+       libs/global/kis_pinned_shared_ptr.h              GPL-2.0-or-later
+       libs/global/kis_lod_transform_base.h             GPL-2.0-or-later
+       libs/global/kis_memory_leak_tracker.h            LGPL-2.1-or-later
+       libs/global/krita_container_utils.h              GPL-2.0-or-later
+       libs/global/KisPortingUtils.h                    GPL-2.0-or-later
+       libs/image/kis_lod_transform.h                   GPL-2.0-or-later
+       libs/image/kis_restricted_shared_ptr.h           GPL-2.0-or-later
+       libs/image/kis_types.h                           GPL-2.0-or-later
+
+    Our files next to them (NOT Krita code, written by this project):
+       qt/krita/include/config-debug.h                    (HAVE_BACKTRACE 0)
+       qt/krita/include/config-gsl.h                      (GSL disabled)
+       qt/krita/include/config-memory-leak-tracker.h      (leak tracker disabled)
+       qt/krita/include/klocalizedstring.h                (i18n/i18nc shim, no KDE translations)
+       qt/src/StrokeStepper.{h,cpp}                       (event -> paintLine() adapter)
+
+    Deviations from upstream: none in logic, naming or behaviour. No copied file was
+    edited in this round (environment differences live in the four shim headers above).
+
+    Build dependencies of this block, installed by the build environment (not vendored
+    into this repository):
+       * Boost (Boost Software License 1.0) — vcpkg ports boost-utility
+         (boost/operators.hpp, boost::equality_comparable), boost-optional,
+         boost-random, boost-accumulators;
+       * Eigen (Mozilla Public License 2.0) — vcpkg port eigen3, used by
+         kis_algebra_2d.cpp / KisBezierUtils.cpp.
+
+    License consequence: unchanged from item 13 — vibetoon-qt.exe contains GPL code and is
+    distributed under GPL-3.0-or-later, sources are in this repository.

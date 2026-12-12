@@ -17,7 +17,7 @@
 | Krita-блок | Содержимое | Состояние |
 | --- | --- | --- |
 | 1 | `kis_global.h`, `kis_assert.h`, `KisSpacingInformation`, `KisTimingInformation`, `KisStrokeSpeedMeasurer` | сделан (раунд 24): шаг оттисков и скорость штриха считает код Krita, ctest `KritaLayer` |
-| 2 | `KisDistanceInformation` + `KisPaintInformation` + поддержка | план |
+| 2 | `KisDistanceInformation` + `KisPaintInformation` + `paintLine()` + поддержка (30 файлов) | сделан (раунд 25): оттиски на холсте ставит родной движок Krita, ctest `KritaStrokeEngine` |
 | 3 | `KisSpacingOption` (спейсинг из пресета) | план |
 | 4 | `KisStrokesQueue` (очередь штрихов) | план |
 | 5 | `KisShortcutMatcher` (ввод) | план |
