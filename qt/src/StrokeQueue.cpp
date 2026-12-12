@@ -188,10 +188,17 @@ void StrokeQueue::clear() {
 
 void StrokeQueue::addMutatedJobs(KisStrokeId strokeId, const QVector<KisStrokeJobData *> list) {
     KisStrokeSP stroke = strokeId.toStrongRef();
-    if (!stroke || stroke->isEnded()) {
+    // Штрих мог уже уйти из очереди (его джобы выполнились) — тогда добавлять некуда.
+    if (!stroke) {
         qDeleteAll(list);
         return;
     }
+
+    // ЗАКРЫТЫЙ, но ещё не выполненный штрих — не повод отбрасывать подзадачу: именно так и
+    // работает upstream (KisStrokesQueue::addMutatedJobs() не смотрит на isEnded()). Джоб
+    // встанет перед первым «своим» джобом, то есть перед finish, и успеет выполниться.
+    // Это отличие от addJob(): там закрытый штрих новых джобов не принимает (наша защита от
+    // утечек), а подзадачи — часть контракта addMutatedJobs() из kis_stroke_strategy.h.
     stroke->addMutatedJobs(list);
 }
 
