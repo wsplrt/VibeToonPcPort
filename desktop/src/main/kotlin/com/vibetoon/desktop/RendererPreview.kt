@@ -209,7 +209,7 @@ class RendererPreview(
     @Volatile private var passThroughIds: Set<Int> = emptySet()
         private set
 
-    private var finishingStroke = false
+    @Volatile private var finishingStroke = false
     private var strokeTool = StrokeTool.BRUSH
     private var lastPointX = 0f
     private var lastPointY = 0f
@@ -478,7 +478,7 @@ class RendererPreview(
                 if (!mouseDown || activeKind != PointerKind.MOUSE) return
                 if (!readPointForMouse(e)) return cancelMouseStroke()
                 lastPointX = pendingPointX; lastPointY = pendingPointY
-                if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT) {
+                if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT && inputOverflowed()) {
                     cancelMouseStroke()
                 } else {
                     queueInput(PenPhase.MOVE, pendingPointX, pendingPointY)
@@ -686,7 +686,11 @@ class RendererPreview(
         lastTiltX = tiltX; lastTiltY = tiltY
         when (phase) {
             0 -> queueInput(PenPhase.DOWN, pointX, pointY)
-            1 -> if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT) cancelMouseStroke() else queueInput(PenPhase.MOVE, pointX, pointY)
+            1 -> if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT && inputOverflowed()) {
+                cancelMouseStroke()
+            } else {
+                queueInput(PenPhase.MOVE, pointX, pointY)
+            }
             2, 3 -> {
                 mouseDown = false; finishingStroke = true
                 queueInput(if (phase == 2) PenPhase.UP else PenPhase.CANCEL, pointX, pointY)
@@ -748,6 +752,10 @@ class RendererPreview(
     }
 
     @Volatile private var ringRedrawPending = false
+    /** Последнее состояние прицела кисти: применяется рабочим потоком перед кадром. */
+    @Volatile private var ringDirty = false
+    @Volatile private var ringSnapshot = RingSnapshot(false, 0f, 0f, 0f, 0f)
+    private data class RingSnapshot(val visible: Boolean, val x: Float, val y: Float, val radius: Float, val width: Float)
     @Volatile private var busySinceNanos = 0L
 
     /**
@@ -771,12 +779,23 @@ class RendererPreview(
     private val strokeWatchdog = Timer(2000) { checkStuckStroke() }.apply { isRepeats = true }
 
     private fun checkStuckStroke() {
-        if (closed || failed || !mouseDown) return
+        if (closed || failed) return
         val last = lastStrokeActivityNanos
-        if (last == 0L) return
-        if (System.nanoTime() - last < 4_000_000_000L) return
-        VtLog.w("render", "штрих «залип»: 4 c без событий пера — завершаю принудительно, отмена снова доступна")
-        cancelMouseStroke()
+        if (last != 0L && System.nanoTime() - last < 4_000_000_000L) return
+        if (mouseDown) {
+            VtLog.w("render", "штрих «залип»: 4 c без событий пера — завершаю принудительно, отмена снова доступна")
+            cancelMouseStroke()
+            return
+        }
+        // Второй случай того же залипания: `finishingStroke` ждал последний сэмпл из
+        // очереди, а воркер уже закрыл хост и событие потерялось. Флаг оставался
+        // выставленным, `strokePending()` блокировал любые правки, а undo/redo вечно
+        // откладывались. Здесь он снимается по тишине, как и сам штрих.
+        if (finishingStroke && inputBacklog == 0 && !historyBusy) {
+            finishingStroke = false
+            VtLog.w("stroke", "«штрих в полёте» не завершился: 4 c без событий — флаг снят, история снова доступна")
+            pendingHistory.poll()?.let { undoSmart(it.redo) }
+        }
     }
 
     private fun checkFrameStall() {
@@ -801,19 +820,51 @@ class RendererPreview(
      */
     private fun redrawCursorRing() {
         val handle = host
-        if (!presentMode || handle == 0L || closed || ringRedrawPending) return
+        if (!presentMode || handle == 0L || closed) return
+        ringDirty = true
+        // Раньше при занятом рабочем потоке запрос ПРОСТО ВЫБРАСЫВАЛСЯ: кольцо замирало
+        // на старой позиции и «залипало», пока не придёт следующий кадр. Теперь запрос
+        // копится (ringDirty) и дорисовывается в конце текущей задачи — как у Krita, где
+        // обновление курсора коалесцируется, а не теряется.
+        if (ringRedrawPending) return
         ringRedrawPending = true
         worker.execute {
             try {
-                if (!closed && presentMode) NativeSmoke.redrawCursorRing(handle)
+                var guard = 0
+                while (ringDirty && !closed && guard++ < 64) {
+                    ringDirty = false
+                    applyRingOnWorker(handle)
+                    if (!presentMode) break
+                    NativeSmoke.redrawCursorRing(handle)
+                }
             } catch (e: Throwable) {
                 VtLog.w("render", "кольцо курсора: present не удался (${e.message}) — переходим на AWT-кадр")
                 dropPresentMode(handle, "кольцо курсора: ${e.message}")
                 SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
             } finally {
-                SwingUtilities.invokeLater { ringRedrawPending = false }
+                ringRedrawPending = false
+                if (ringDirty && !closed) SwingUtilities.invokeLater { if (!closed) redrawCursorRing() }
             }
         }
+    }
+
+    /**
+     * Прицел кисти: состояние кольца задаётся на рабочем потоке.
+     *
+     * Раньше `setCursorRing` вызывался прямо с EDT параллельно с `Present` воркера:
+     * координаты и радиус могли разойтись (кольцо прыгало) или остаться от прошлого
+     * положения (визуально «курсор не пропадает»). Теперь EDT только складывает снимок,
+     * а в натив он попадает перед кадром — в том же потоке, что и презентация.
+     */
+    private fun applyRingOnWorker(handle: Long) {
+        if (handle == 0L) return
+        val ring = ringSnapshot
+        NativeSmoke.setCursorRing(handle, ring.visible, ring.x, ring.y, ring.radius, ring.width)
+    }
+
+    private fun publishRing(visible: Boolean, x: Float, y: Float, radius: Float, width: Float) {
+        ringSnapshot = RingSnapshot(visible, x, y, radius, width)
+        ringDirty = true
     }
 
     /**
@@ -964,7 +1015,11 @@ class RendererPreview(
         presentMode = false
         // Прицел рисуется прямо в буфер окна: после отцепления его некому перерисовать,
         // и на CPU-кадре он остался бы «призраком» прошлого кадра.
-        if (handle != 0L) runCatching { NativeSmoke.setCursorRing(handle, false, 0f, 0f, 0f, 0f) }
+        // Кольцо гасится через снимок (см. publishRing): нативный вызов делает тот поток,
+        // который сейчас владеет хост-поверхностью.
+        publishRing(false, 0f, 0f, 0f, 0f)
+        ringDirty = false
+        if (!SwingUtilities.isEventDispatchThread()) runCatching { applyRingOnWorker(handle) }
         runCatching { if (handle != 0L) NativeSmoke.detachPresentSurface(handle) }
         // После отцепления нативный рендерер обязан вернуться к CPU-кадру: иначе
         // renderHostDirect отдаёт пиксели, которых никто не заполняет (на экране — мусор).
@@ -1011,6 +1066,20 @@ class RendererPreview(
     }
 
     internal fun strokePending(): Boolean = mouseDown || finishingStroke || historyBusy || inputBacklog != 0 || pointerCallbacks.get() != 0
+
+    /**
+     * Можно ли прямо сейчас применить отмену/повтор.
+     *
+     * Нужен вызывающему (очередь отложенных команд главного окна): раньше `Ctrl+Z`,
+     * нажатый до готовности документа, «применялся» к пустой сессии и молча пропадал.
+     * Теперь команда ждёт в очереди, пока превью не подтвердит готовность.
+     */
+    internal fun historyReady(): Boolean {
+        if (!SwingUtilities.isEventDispatchThread()) return false
+        // Признак готовности — опубликованный список слоёв, а не «loaded»: в композитной
+        // сессии PSD флаг открытия может не выставляться, и отмена оказалась бы заблокирована.
+        return !closed && !failed && !recovering && latestLayerPanel.layers.isNotEmpty() && !strokePending()
+    }
     internal fun releasePointerForSmoke() = detachPointer()
     internal fun probePointer(): Boolean = pointerAdapter != 0L && NativeSmoke.probePointerAdapter(pointerAdapter)
     internal fun syntheticMouse(x: Int, y: Int, dragToX: Int? = null, dragToY: Int? = null) {
@@ -1426,6 +1495,27 @@ class RendererPreview(
         return true
     }
 
+    /** Метка последней записи о переполнении очереди ввода (не чаще раза в секунду). */
+    private var lastOverflowLogNanos = 0L
+
+    /**
+     * Очередь ввода переполнилась — штрих придётся отменить.
+     *
+     * Раньше это происходило МОЛЧА: мазок обрывался на середине, следующий начинался
+     * отдельным касанием, и на холсте получалась «линия из точечек». Причина (воркер не
+     * успевает разбирать очередь) в логе не была видна вообще. Теперь видна, с частотой
+     * не чаще раза в секунду.
+     */
+    private fun inputOverflowed(): Boolean {
+        val now = System.nanoTime()
+        if (now - lastOverflowLogNanos > 1_000_000_000L) {
+            lastOverflowLogNanos = now
+            VtLog.w("input", "очередь ввода переполнена (${inputQueue.size} сэмплов) — " +
+                "штрих отменяется, иначе задержка за пером растёт неограниченно")
+        }
+        return true
+    }
+
     private fun cancelMouseStroke() {
         if (!mouseDown || closed) return
         mouseDown = false; finishingStroke = true
@@ -1562,8 +1652,20 @@ class RendererPreview(
     private fun processInputSamples() {
         val handle = host
         if (handle == 0L) {
+            // Хост исчез (потеря устройства, пересоздание, закрытие документа): событий
+            // больше не будет. Раньше здесь просто очищалась очередь, а `finishingStroke`
+            // оставался выставленным НАВСЕГДА — из-за этого `strokePending()` не давал
+            // начать новый мазок, а отмена уходила в очередь, которую уже никто не
+            // разбирал. В отчёте это выглядело как «Undo/Redo застряли».
             inputQueue.clear()
             moveBatch.reset()
+            SwingUtilities.invokeLater {
+                if (!closed) {
+                    mouseDown = false
+                    finishingStroke = false
+                    pendingHistory.poll()?.let { undoSmart(it.redo) }
+                }
+            }
             return
         }
         val epoch = recoveryEpoch
@@ -3002,6 +3104,9 @@ class RendererPreview(
                 if (presentMode) {
                     frameStep = "present"
                     // Кадр рисуется и сразу уходит в окно; пиксели в JVM не копируются.
+                    // Прицел применяется на рабочем потоке прямо перед презентацией:
+                    // снимок с EDT не гоняется с Present.
+                    applyRingOnWorker(host)
                     NativeSmoke.renderHostPresented(host)
                     // Рендерер мог отцепить поверхность (например, после сбоя ResizeBuffers):
                     // тогда переходим на AWT-кадр, иначе окно осталось бы чёрным.
@@ -3258,7 +3363,7 @@ class RendererPreview(
         val handle = host
         if (!presentMode || handle == 0L) return
         if (!ringWanted()) {
-            NativeSmoke.setCursorRing(handle, false, 0f, 0f, 0f, 0f)
+            publishRing(false, 0f, 0f, 0f, 0f)
             return
         }
         val image = frame ?: return
@@ -3267,7 +3372,7 @@ class RendererPreview(
         if (targetW <= 0 || targetH <= 0) return
         val layer = inputPreviewLayer(latestLayerPanel) ?: return
         if (studioTool.strokeTool == null) {
-            NativeSmoke.setCursorRing(handle, false, 0f, 0f, 0f, 0f)
+            publishRing(false, 0f, 0f, 0f, 0f)
             return
         }
         val radius = previewScreenBrushRadius(
@@ -3285,16 +3390,19 @@ class RendererPreview(
         if (!ringRadius.isFinite() || !(cursorX * scale).isFinite() || !(cursorY * scale).isFinite() ||
             ringRadius > 8192f || ringRadius <= 0f
         ) {
-            NativeSmoke.setCursorRing(handle, false, 0f, 0f, 0f, 0f)
+            publishRing(false, 0f, 0f, 0f, 0f)
             return
         }
-        NativeSmoke.setCursorRing(handle, true, cursorX * scale, cursorY * scale, ringRadius, 1.5f)
+        publishRing(true, cursorX * scale, cursorY * scale, ringRadius, 1.5f)
     }
 
     private fun paintPreview(g: Graphics) {
         if (presentMode) {
             // Пиксели холста принадлежат swap chain'у; AWT только передаёт позицию кольца.
+            // Перерисовка прицела идёт тем же путём, что и у движения мыши: копится и
+            // выполняется на рабочем потоке. Без этого кольцо «замирало» до следующего кадра.
             pushCursorRing()
+            redrawCursorRing()
             return
         }
         val image = frame

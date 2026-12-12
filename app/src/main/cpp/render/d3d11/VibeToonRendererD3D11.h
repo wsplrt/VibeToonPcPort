@@ -424,6 +424,12 @@ private:
         float width = 1.0f;
     } ring_;
     ComPtr<IDXGISwapChain1> swapChain_;
+    // Swap chain создан с DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING: во время активного ввода
+    // кадры отдаются без ожидания vblank (см. presentFrameInternal в .cpp).
+    bool tearingSupported_ = false;
+    // Время последнего Present в наносекундах (steady_clock): по нему отличаем «серию
+    // кадров при рисовании» от одиночной перерисовки, которой нужен ровный vsync.
+    long long lastPresentNs_ = 0;
     void* swapHwnd_ = nullptr;
     int backWidth_ = 0;
     int backHeight_ = 0;

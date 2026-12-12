@@ -28,6 +28,15 @@ qreal effectiveSpacing(qreal diameter, qreal spacingCoeff, qreal scale, bool aut
     return std::max<qreal>(std::isfinite(minSpacing) ? minSpacing : 0.5, spacing);
 }
 
+qreal dabSpacingForRadius(qreal radius, qreal spacingCoeff, qreal minSpacing) {
+    const qreal floorStep = std::isfinite(minSpacing) ? std::max<qreal>(0.01, minSpacing) : 0.25;
+    if (!std::isfinite(radius) || radius <= 0.0) return floorStep;
+    const qreal coeff = std::isfinite(spacingCoeff) ? std::clamp(spacingCoeff, qreal(0.02), qreal(0.5)) : 0.10;
+    const qreal byDiameter = 2.0 * radius * coeff;
+    // Верхняя граница — радиус: шаг больше радиуса означал бы разрыв мазка.
+    return std::clamp(byDiameter, floorStep, std::max(floorStep, radius));
+}
+
 QVector<DabSample> dabsAlongSegment(const DabSample& from, const DabSample& to, qreal spacing, int maxDabs) {
     QVector<DabSample> dabs;
     const qreal step = std::isfinite(spacing) ? spacing : 0.0;

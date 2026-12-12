@@ -141,16 +141,49 @@ fun main(args: Array<String>) {
             if (startup?.isSuccess == true) RendererPreview(triangle, initialPsdPath, layerIndex, enableStarterCanvas = enableStarter)
             else null
         }
-        // Команды, нажатые до готовности превью (грузится JNI/окно редактора): копятся здесь
-        // и выполняются сразу, как только превью появилось. Раньше они терялись с сообщением
-        // «undo: превью ещё не создано» — пользователь видел отказ вместо отмены.
-        val deferredActions = remember { DeferredActionQueue() }
-        LaunchedEffect(preview) {
+        // Единый диспетчер отмены/повтора: «выполнить сейчас или как только будет можно».
+        // Команды, нажатые до готовности превью (грузится JNI/окно/документ), не теряются:
+        // раньше они оседали в очереди, которую после старта уже никто не разбирал, — и
+        // `Ctrl+Z`/`Ctrl+Y` не работали вообще, хотя в логе было «команда отложена».
+        val historyDispatch = remember { DeferredHistoryDispatch() }
+        // Единый источник «текущего превью» для всех долгоживущих обработчиков.
+        //
+        // `DisposableEffect(awtWindow)` (потеря фокуса), `remember { PieMenuController(...) }`
+        // и прочие объекты, созданные до готовности рендерера, захватывают ЗНАЧЕНИЕ `preview`
+        // на момент первого состава — то есть `null`. Из-за этого пирог-меню и завершение
+        // штриха при потере фокуса молча ничего не делали, а Ctrl+Z в этом окне писал
+        // «превью ещё создаётся» уже при живом холсте. Теперь все читают [previewRef],
+        // который обновляется на каждом составе (паттерн «current value» из Krita
+        // `KisInputManager`: один актуальный указатель вместо копий в замыканиях).
+        val previewRef = remember { java.util.concurrent.atomic.AtomicReference<RendererPreview?>(null) }
+        SideEffect { previewRef.set(preview) }
+        // Ключ разбора очереди: сколько команд ждёт. Разбор «по появлению превью» не
+        // покрывал команду, отложенную позже, — теперь каждая постановка перезапускает эффект.
+        var deferredCount by remember { mutableIntStateOf(0) }
+        /** Выполнить отмену/повтор на конкретном превью, если оно к этому готово. */
+        fun runHistoryCommand(action: ActionId): Boolean {
+            val target = previewRef.get() ?: return false
+            // Документ ещё грузится/идёт штрих: `undoSmart` на пустой сессии команду теряет.
+            if (!target.historyReady()) return false
+            if (action == ActionId.REDO) target.undoSmart(true) else target.undoSmart(false)
+            return true
+        }
+        LaunchedEffect(preview, deferredCount) {
             val ready = preview ?: return@LaunchedEffect
-            while (true) {
-                val action = deferredActions.poll() ?: break
-                VtLog.i("keys", "отложенная команда ${action.name} выполняется: превью готово")
-                if (action == ActionId.REDO) ready.undoSmart(true) else ready.undoSmart(false)
+            if (historyDispatch.isEmpty) return@LaunchedEffect
+            // Ждём готовности истории (документ открывается секундами), но не бесконечно.
+            var waitedMs = 0
+            while (!ready.historyReady() && waitedMs < DEFERRED_HISTORY_TIMEOUT_MS) {
+                delay(50)
+                waitedMs += 50
+            }
+            val applied = historyDispatch.drain(::runHistoryCommand)
+            deferredCount = historyDispatch.pending
+            if (applied > 0) {
+                VtLog.i("keys", "отложенных команд выполнено: $applied (ждали $waitedMs мс)")
+            } else if (!historyDispatch.isEmpty) {
+                VtLog.w("keys", "отложенные команды не выполнены: история не готова за ${DEFERRED_HISTORY_TIMEOUT_MS} мс " +
+                    "(в очереди ${historyDispatch.pending})")
             }
         }
         // Studio default is 1280x820; clamp it to the desktop work area so small or virtual
@@ -171,7 +204,7 @@ fun main(args: Array<String>) {
         var timelinePlaying by remember { mutableStateOf(false) }
         fun setTimelinePlayback(active: Boolean) {
             timelinePlaying = active
-            val apply: () -> Unit = { preview?.setTimelinePlaybackActive(active); Unit }
+            val apply: () -> Unit = { previewRef.get()?.setTimelinePlaybackActive(active); Unit }
             if (SwingUtilities.isEventDispatchThread()) apply() else SwingUtilities.invokeLater(apply)
         }
         var exportFps by remember { mutableIntStateOf(10) }
@@ -207,6 +240,18 @@ fun main(args: Array<String>) {
                         while ((preview.frameSignature == blankSig || preview.strokePending()) && attempts++ < 100) delay(100)
                         check(!preview.strokePending() && preview.frameSignature != blankSig) { "Starter canvas mouse drag did not draw" }
                         val afterLayer1Sig = preview.frameSignature
+                        // Отмена/повтор через тот же путь, что и хоткеи (`undoSmart`): команда,
+                        // поданная при готовом документе, выполняется сразу, а не встаёт в
+                        // очередь — в логе раунда 23 она оставалась «отложенной» навсегда.
+                        check(preview.historyReady()) { "historyReady() ложно при готовом документе" }
+                        SwingUtilities.invokeLater { preview.undoSmart(false) }
+                        attempts = 0
+                        while (preview.frameSignature != blankSig && attempts++ < 100) delay(100)
+                        check(preview.frameSignature == blankSig) { "undoSmart не отменил штрих (${preview.latestLayerPanel.error})" }
+                        SwingUtilities.invokeLater { preview.undoSmart(true) }
+                        attempts = 0
+                        while (preview.frameSignature != afterLayer1Sig && attempts++ < 100) delay(100)
+                        check(preview.frameSignature == afterLayer1Sig) { "undoSmart(true) не вернул штрих (${preview.latestLayerPanel.error})" }
                         // Switch to Layer 2 and verify Layer 1 stroke remains visible!
                         val beforeSwitch = preview.framesCompleted
                         SwingUtilities.invokeLater { preview.selectLayer(1) }
@@ -760,8 +805,9 @@ fun main(args: Array<String>) {
 
         fun selectTool(chosen: StudioTool) {
             studioTool = chosen
-            preview?.setStudioTool(chosen)
-            chosen.strokeTool?.let { preview?.setTool(it); tool = it }
+            val p = previewRef.get()
+            p?.setStudioTool(chosen)
+            chosen.strokeTool?.let { p?.setTool(it); tool = it }
         }
 
         var pieOpen by remember { mutableStateOf(false) }
@@ -773,22 +819,26 @@ fun main(args: Array<String>) {
             // 16 мс: вращение выглядело «20 fps» при интервале 33 мс и перекраске UI на тик.
             javax.swing.Timer(16) { _ ->
                 val milli = pieRotationMilli.getAndSet(0)
-                if (milli != 0) preview?.rotateCameraBy(milli / 1000f)
+                if (milli != 0) previewRef.get()?.rotateCameraBy(milli / 1000f)
             }.apply { isRepeats = true }
         }
         val pieMenu = remember {
             PieMenuController(
+                // Пирог-меню создаётся один раз (`remember` без ключей), поэтому все
+                // обращения идут через previewRef: иначе после старта в замыкании
+                // навсегда остаётся `null` и Undo/Redo из меню «не работают».
                 onPick = { action ->
+                    val p = previewRef.get()
                     when (action) {
                         PieAction.BRUSH -> selectTool(StudioTool.BRUSH)
                         PieAction.MARKER -> selectTool(StudioTool.MARKER)
                         PieAction.ERASER -> selectTool(StudioTool.ERASER)
                         PieAction.EYEDROPPER -> selectTool(StudioTool.EYEDROPPER)
-                        PieAction.UNDO -> preview?.undoSmart(false)
-                        PieAction.REDO -> preview?.undoSmart(true)
-                        PieAction.ROTATE_LEFT -> preview?.rotateCameraBy(-15f)
-                        PieAction.ROTATE_RIGHT -> preview?.rotateCameraBy(15f)
-                        PieAction.RESET -> preview?.resetCamera()
+                        PieAction.UNDO -> p?.undoSmart(false)
+                        PieAction.REDO -> p?.undoSmart(true)
+                        PieAction.ROTATE_LEFT -> p?.rotateCameraBy(-15f)
+                        PieAction.ROTATE_RIGHT -> p?.rotateCameraBy(15f)
+                        PieAction.RESET -> p?.resetCamera()
                     }
                 },
                 // Свободное вращение: холст поворачивается на угол, который курсор обвёл
@@ -1038,33 +1088,33 @@ fun main(args: Array<String>) {
         }
 
         /**
-         * Исполнение действия из реестра горячих клавиш. Одно место для всех входов
-         * (Compose-клавиши, AWT-диспетчер, пост-процессор, глобальный слушатель) — иначе
-         * одно действие обрабатывалось по-разному в зависимости от того, кто поймал клавишу.
-         */
-        /**
-         * Отмена/повтор из любого входа (хоткей, меню, пирог-меню).
+         * Отмена/повтор из любого входа (хоткей, пирог-меню, кнопка).
          *
-         * Если превью ещё не создано (грузится JNI, окно редактора не готово), команда
-         * откладывается и выполняется сразу после появления превью. Раньше здесь писалось
-         * «undo: превью ещё не создано» и нажатие пропадало — ровно эта строка была в логе.
+         * Одно место для всех входов: раньше Compose-клавиши, AWT-диспетчер, пост-процессор
+         * и глобальный слушатель могли выполнить одно нажатие по-разному.
+         *
+         * Читает актуальный указатель ([previewRef]), а не захваченное значение `preview`:
+         * этот метод вызывают и обработчики, созданные до готовности рендерера. Раньше
+         * такой обработчик видел `null` и просил «подождать превью», хотя холст уже работал.
          */
         fun dispatchHistoryAction(action: ActionId): Boolean {
-            val p = preview
-            if (p == null) {
-                if (deferredActions.push(action)) {
-                    VtLog.i("keys", "${action.name}: превью ещё создаётся — команда отложена")
-                } else {
-                    VtLog.w("keys", "${action.name}: превью ещё создаётся, очередь отложенных команд переполнена")
+            when (historyDispatch.submit(action, ::runHistoryCommand)) {
+                DeferredHistoryDispatch.Outcome.EXECUTED -> Unit
+                DeferredHistoryDispatch.Outcome.DEFERRED -> {
+                    deferredCount = historyDispatch.pending
+                    VtLog.i("keys", "${action.name}: история ещё не готова — команда отложена " +
+                        "(в очереди ${historyDispatch.pending}, выполнится сама)")
                 }
-                return true
+                DeferredHistoryDispatch.Outcome.DROPPED -> VtLog.w(
+                    "keys",
+                    "${action.name}: очередь отложенных команд переполнена — нажатие не сохранено",
+                )
             }
-            if (action == ActionId.REDO) p.undoSmart(true) else p.undoSmart(false)
             return true
         }
 
         fun runAction(action: ActionId): Boolean {
-            val p = preview
+            val p = previewRef.get()
             when (action) {
                 ActionId.UNDO -> dispatchHistoryAction(ActionId.UNDO)
                 ActionId.REDO -> dispatchHistoryAction(ActionId.REDO)
@@ -1265,7 +1315,7 @@ fun main(args: Array<String>) {
                         if (textFocus.clear()) VtLog.i("keys", "ввод сброшен: окно потеряло фокус")
                         // Зажатое перо при переключении окна: отпускание не придёт, поэтому
                         // штрих завершается самим (паттерн Krita lostFocusEvent).
-                        preview?.finishActiveStrokeOnFocusLoss()
+                        previewRef.get()?.finishActiveStrokeOnFocusLoss()
                         pieMenu.hide()
                         pieOverlay?.hide()
                         pieRotateTimer.stop()
@@ -1367,7 +1417,7 @@ fun main(args: Array<String>) {
                         pie.commit(screenX, screenY)
                         pieOverlay?.hide()
                         val milli = pieRotationMilli.getAndSet(0)
-                        if (milli != 0) preview?.rotateCameraBy(milli / 1000f)
+                        if (milli != 0) previewRef.get()?.rotateCameraBy(milli / 1000f)
                         pieRotateTimer.stop()
                         pieOpen = false
                     }

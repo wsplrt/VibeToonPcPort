@@ -50,6 +50,33 @@ int main(int argc, char** argv) {
     // Мусор на входе не ломает вычисление.
     checkNear(vt::effectiveSpacing(std::nan(""), std::nan(""), 0.0, true, 0.5, 0.5), 0.5, "NaN → минимум");
 
+    // --- Непрерывность мазка (та же формула, что в нативном движке) ---------------------
+    // Шаг = доля ДИАМЕТРА, но не больше радиуса: иначе между оттисками появляется зазор,
+    // и линия выглядит «точечками». Проверяем на всём диапазоне толщин.
+    bool continuityOk = true;
+    for (const qreal radius : {0.3, 1.0, 2.0, 6.0, 20.0, 60.0, 240.0}) {
+        const qreal step = vt::dabSpacingForRadius(radius);
+        if (!(step > 0.0) || step > std::max(radius, qreal(0.25)) + 1e-9) continuityOk = false;
+        // Разбиваем 400 px на оттиски этим шагом: соседние центры не должны расходиться
+        // больше чем на шаг, а покрытие — не иметь дыр.
+        DabSample a;
+        a.pos = QPointF(0, 0);
+        a.radius = radius;
+        DabSample b = a;
+        b.pos = QPointF(400, 0);
+        const auto line = vt::dabsAlongSegment(a, b, step, 100000);
+        if (line.size() < 2) { continuityOk = false; continue; }
+        for (int i = 1; i < line.size(); ++i) {
+            const qreal gap = std::hypot(line[i].pos.x() - line[i - 1].pos.x(),
+                                         line[i].pos.y() - line[i - 1].pos.y());
+            if (gap > step + 1e-6) continuityOk = false;
+        }
+    }
+    check(continuityOk, "оттиски идут без разрывов: шаг ≤ радиуса на всех толщинах");
+    checkNear(vt::dabSpacingForRadius(20.0), 4.0, "шаг 10% диаметра для радиуса 20");
+    checkNear(vt::dabSpacingForRadius(0.2), 0.25, "минимальный шаг для тонкой кисти");
+    checkNear(vt::dabSpacingForRadius(std::nan("")), 0.25, "NaN-радиус → минимальный шаг");
+
     // --- Оттиски вдоль отрезка ----------------------------------------------------------
     DabSample from;
     from.pos = QPointF(0, 0);

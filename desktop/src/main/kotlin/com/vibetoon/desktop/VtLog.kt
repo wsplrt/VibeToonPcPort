@@ -1,12 +1,17 @@
 package com.vibetoon.desktop
 
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.PrintStream
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
+import java.nio.charset.Charset
+import java.nio.charset.CharsetEncoder
+import java.nio.charset.CodingErrorAction
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicLong
@@ -27,6 +32,8 @@ internal object VtLog {
     private val dropped = AtomicLong()
     private var logFile: Path? = null
     private var mirrorToConsole = true
+    /** Кодировка консоли: в неё печатается зеркало лога (файл всегда UTF-8). */
+    private var console: Charset = Charsets.UTF_8
 
     /** Каталог данных приложения: `~/.vibetoon` (или `%USERPROFILE%\.vibetoon`). */
     fun dataDir(): Path = Paths.get(System.getProperty("user.home") ?: ".", ".vibetoon")
@@ -36,13 +43,7 @@ internal object VtLog {
     /** Открывает файл лога, ставит обработчики необработанных исключений. Идемпотентно. */
     fun install() {
         if (logFile != null) return
-        // Консоль Windows по умолчанию печатает в кодировке ANSI/CP866: кириллица и имена
-        // слоёв PSD превращались в «╨╕╨╖ ╨║╤Н╤И╨░» и «?Обычный слой». Явный UTF-8 и для
-        // stderr, и для файла убирает кракозябры на всех машинах без настройки локали.
-        runCatching {
-            val utf8 = java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.err), true, "UTF-8")
-            System.setErr(utf8)
-        }.onFailure { System.err.println("VibeToon: stderr остаётся в системной кодировке (${it.message})") }
+        installConsole()
         val dir = dataDir()
         runCatching { Files.createDirectories(dir) }
         val file = dir.resolve("vibetoon.log")
@@ -52,6 +53,11 @@ internal object VtLog {
             }
             Files.createDirectories(dir)
             logFile = file
+            // BOM в начале файла: без него PowerShell 5.1 (`Get-Content`) и часть редакторов
+            // читают UTF-8 как ANSI/CP1251 и снова показывают «╨╖╨░╨┐╨╕╤Б╨░╨╜» вместо текста.
+            if (Files.notExists(file) || Files.size(file) == 0L) {
+                runCatching { Files.write(file, FILE_BOM, StandardOpenOption.CREATE, StandardOpenOption.APPEND) }
+            }
             file.toString()
         }.onFailure { System.err.println("VibeToon: лог-файл недоступен ($it); пишем только в консоль") }
         mirrorToConsole = true
@@ -79,7 +85,7 @@ internal object VtLog {
         val time = LocalDateTime.now().format(stamp)
         val thread = Thread.currentThread().name
         val line = "$time [$tag] $level $thread: $message"
-        if (mirrorToConsole) System.err.println(line)
+        if (mirrorToConsole) System.err.println(consoleLine(line, console))
         val file = logFile ?: return
         val bytes = encodeRecord(line, error)
         synchronized(this) {
@@ -96,6 +102,71 @@ internal object VtLog {
     }
 
     /**
+     * Консольный поток в кодировке самой консоли.
+     *
+     * Раньше здесь принудительно ставился UTF-8 «для файла и консоли». Файл от этого стал
+     * правильным, а консоль — нет: `cmd.exe`/PowerShell на русской Windows печатают в CP866,
+     * поэтому UTF-8-байты показывались как «╨╖╨░╨┐╨╕╤Б╨░╨╜», а длинное тире — как «тАФ»
+     * (это ровно те кракозябры из отчёта). Теперь stderr собирается с кодировкой консоли,
+     * а непредставимые символы заменяются ASCII-аналогами.
+     */
+    private fun installConsole() {
+        console = runCatching { consoleCharset() }.getOrDefault(Charsets.UTF_8)
+        runCatching {
+            System.setErr(PrintStream(FileOutputStream(java.io.FileDescriptor.err), true, console))
+        }.onFailure { System.err.println("VibeToon: stderr остаётся в системной кодировке (${it.message})") }
+    }
+
+    /**
+     * Кодировка, в которой печатает консоль: у JVM это `sun.stdout.encoding` (JDK 8..18),
+     * `stdout.encoding` (JDK 19+) или `native.encoding`. Если ничего не известно —
+     * системная кодировка: печатать «по-своему» всё равно нельзя, выйдут кракозябры.
+     */
+    internal fun consoleCharset(): Charset {
+        val candidates = listOf(
+            System.getProperty("sun.stdout.encoding"),
+            System.getProperty("stdout.encoding"),
+            System.getProperty("native.encoding"),
+        )
+        for (name in candidates) {
+            if (name.isNullOrBlank()) continue
+            val charset = runCatching { Charset.forName(name) }.getOrNull() ?: continue
+            if (charset.canEncode()) return charset
+        }
+        return Charset.defaultCharset()
+    }
+
+    /**
+     * Готовит строку к печати в консоли с кодировкой [charset].
+     *
+     * Типографские символы («—», ««», «»», «…», «✓») в CP866/CP1251 не представимы, и без
+     * замены они превращались в «тАФ» и «?». Для консоли (не для файла!) они заменяются
+     * ASCII-аналогами; всё остальное, что не кодируется, печатается как «?».
+     */
+    internal fun consoleLine(line: String, charset: Charset): String {
+        val encoder = runCatching { encoderFor(charset) }.getOrNull() ?: return line
+        val out = StringBuilder(line.length + 8)
+        var i = 0
+        while (i < line.length) {
+            val cp = line.codePointAt(i)
+            val chars = Character.charCount(cp)
+            val replacement = ASCII_ALIASES[cp]
+            when {
+                replacement != null -> out.append(replacement)
+                encoder.canEncode(line.substring(i, i + chars)) -> out.appendCodePoint(cp)
+                else -> out.append('?')
+            }
+            i += chars
+        }
+        return out.toString()
+    }
+
+    private fun encoderFor(charset: Charset): CharsetEncoder =
+        charset.newEncoder()
+            .onMalformedInput(CodingErrorAction.REPLACE)
+            .onUnmappableCharacter(CodingErrorAction.REPLACE)
+
+    /**
      * Запись лога в байтах строго UTF-8.
      *
      * Вынесено отдельной функцией, потому что раньше кодировку задавала «системная»
@@ -109,6 +180,40 @@ internal object VtLog {
             if (error != null) append(stackTrace(error))
         }
         return text.toByteArray(Charsets.UTF_8)
+    }
+
+    companion object {
+        /** BOM UTF-8: по нему Windows-инструменты (PowerShell 5.1, часть редакторов) узнают UTF-8. */
+        internal val FILE_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+
+        /**
+         * ASCII-аналоги символов, которых нет в консольных кодировках Windows.
+         * Ключ — код символа, значение — то, что безопасно печатать в любой кодировке.
+         */
+        private val ASCII_ALIASES: Map<Int, String> = mapOf(
+            0x2014 to "-",    // —
+            0x2013 to "-",    // –
+            0x2015 to "-",    // ―
+            0x2212 to "-",    // −
+            0x00AB to "\"",   // «
+            0x00BB to "\"",   // »
+            0x201C to "\"",   // “
+            0x201D to "\"",   // ”
+            0x201E to "\"",   // „
+            0x2026 to "...",  // …
+            0x2192 to "->",   // →
+            0x2190 to "<-",   // ←
+            0x2265 to ">=",   // ≥
+            0x2264 to "<=",   // ≤
+            0x00D7 to "x",    // ×
+            0x00B7 to ".",    // ·
+            0x2022 to "*",    // •
+            0x2713 to "ok",   // ✓
+            0x2717 to "x",    // ✗
+            0x26A0 to "!",    // ⚠
+            0x00B1 to "+/-",  // ±
+            0x00A0 to " ",    // неразрывный пробел
+        )
     }
 
     private fun stackTrace(error: Throwable): String {

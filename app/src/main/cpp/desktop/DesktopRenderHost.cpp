@@ -973,14 +973,23 @@ bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float 
     // Маркер-резец — «долото»: горизонтальная полуось radius, вертикальная 0.35*radius.
     dab.hardness = strokeTool_ == 2 ? std::max(0.9f, brushHardness_) : brushHardness_;
     dab.verticalScale = strokeTool_ == 2 ? 0.35f : 1.0f;
-    // Шаг оттисков — половина ширины кисти (см. DesktopStrokeSampler::segment), поэтому
-    // одну точку перекрывают ~4 оттиска. Без поправки полупрозрачный мазок выглядел
-    // как цепочка «бусин»: каждый оттиск накладывался со своей альфой заново.
+    // Шаг оттисков берётся из общего правила движка штриха (DesktopStrokeSampler::dabSpacing):
+    // иначе сэмплер и компенсация перекрытия считали разную плотность.
+    //
+    // Компенсация перекрытия: точку мазка перекрывают `coverage` оттисков, поэтому альфа
+    // каждого оттиска подбирается так, чтобы после многократного наложения по правилу
+    // source-over получилась ровно заданная непрозрачность: a = 1 - (1 - A)^(1/n).
+    // Раньше стояло линейное `1/overlap` — при малейшем расхождении плотности (или после
+    // обрыва/перезапуска штриха) мазок становился полупрозрачным, а при плотной
+    // штамповке — наоборот, темнее заданного. Это и были «бледные точечки» в логе.
     if (accumulate) {
-        // Шаг — 12% ширины (DesktopStrokeSampler::segment): одну точку перекрывают ~16 оттисков.
-        const float spacing = std::max(0.5f, radius * 0.12f);
-        const float overlap = std::clamp(2.0f * radius / spacing, 1.0f, 24.0f);
-        dab.accumulation = 1.0f / overlap;
+        const float spacing = vt::desktopstroke::dabSpacing(radius);
+        const float coverage = std::max(1.0f, 2.0f * radius / spacing);
+        const float target = std::clamp(opacity * paintOpacity_, 0.0f, 1.0f);
+        dab.alpha = target;
+        dab.accumulation = target > 1e-4f
+                               ? (1.0f - std::pow(1.0f - target, 1.0f / coverage)) / target
+                               : 0.0f;
     }
     strokeDabs_.push_back(dab);
     return strokeDabs_.size() >= kMaxDabsPerBatch ? flushStrokeDabs(error) : true;

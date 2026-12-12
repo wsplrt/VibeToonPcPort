@@ -13,6 +13,21 @@
 namespace vt::d3d11 {
 namespace {
 
+// Серия кадров: если предыдущий Present был меньше 40 мс назад, идёт активный ввод
+// (рисование, кольцо курсора, тяга слайдера) — ждать vblank нельзя, иначе пропущенный
+// vblank удваивает интервал и холст держится на ~30 FPS вместо частоты монитора.
+constexpr long long kInteractivePresentWindowNs = 40000000LL;
+
+// Значения DXGI-флагов заданы числами: в разных SDK они лежат в enum'ах под разными
+// `#if NTDDI_VERSION`, и обращение к имени ломало сборку на части toolchain'ов.
+constexpr UINT kSwapChainFlagAllowTearing = 0x00000400u;   // DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+constexpr UINT kPresentFlagAllowTearing = 0x00000200u;     // DXGI_PRESENT_ALLOW_TEARING
+
+long long steadyNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
 // ---------------------------------------------------------------- HLSL
 const char* kCommonVs = R"(
 struct VSOut {
@@ -2285,14 +2300,29 @@ bool RendererD3D11::createSwapChainForWindow(void* hwnd, std::string& error) {
     desc.Scaling = DXGI_SCALING_STRETCH;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-    desc.Flags = 0;
+    // ALLOW_TEARING нужен, чтобы во время рисования отдавать кадр без ожидания vblank.
+    // При FLIP-модели и двух буферах `Present(1)` пропускает vblank, если кадр не успел —
+    // интервал удваивается и холст «намертво» уходит на ~30 FPS (ровно это и было в отчёте
+    // по FPS). Флаг действует только вместе с `Present(0, DXGI_PRESENT_ALLOW_TEARING)`,
+    // а такое сочетание требует BufferCount >= 2 — оно выполнено.
+    desc.Flags = kSwapChainFlagAllowTearing;
 
     hr = factory->CreateSwapChainForHwnd(device_.Get(), static_cast<HWND>(hwnd), &desc, nullptr, nullptr, &swapChain_);
+    if (FAILED(hr) && desc.Flags != 0) {
+        // Старый драйвер/система без поддержки tearing: приложению важнее запуститься,
+        // поэтому повторяем без флага (тогда останется обычный Present с vblank).
+        desc.Flags = 0;
+        hr = factory->CreateSwapChainForHwnd(device_.Get(), static_cast<HWND>(hwnd), &desc, nullptr, nullptr, &swapChain_);
+    }
     if (FAILED(hr)) {
         error = "swap chain: CreateSwapChainForHwnd " + hresultText(hr);
         swapChain_.Reset();
         return false;
     }
+    DXGI_SWAP_CHAIN_DESC1 actual{};
+    tearingSupported_ = SUCCEEDED(swapChain_->GetDesc1(&actual)) &&
+                        (actual.Flags & kSwapChainFlagAllowTearing) != 0;
+    lastPresentNs_ = 0;
     // Alt+Enter не должен переводить студийное окно в полноэкранный режим.
     factory->MakeWindowAssociation(static_cast<HWND>(hwnd), DXGI_MWA_NO_ALT_ENTER);
     // Минимальная очередь кадров: подписчик не должен копить лаг за курсором.
@@ -2435,7 +2465,9 @@ bool RendererD3D11::presentStretchedFrame(std::string& error) {
         }
     }
     // 0 в первом аргументе — не ждать vblank: во время drag важно отдать кадр как можно раньше.
-    const HRESULT hr = swapChain_->Present(0, 0);
+    const UINT stretchFlags = tearingSupported_ ? kPresentFlagAllowTearing : 0u;
+    const HRESULT hr = swapChain_->Present(0, stretchFlags);
+    lastPresentNs_ = steadyNowNs();
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         // Префикс D3D11_DEVICE_LOST: — контракт с Kotlin: по нему кадр считается потерей
         // устройства и хост пересоздаётся. Без префикса потеря драйвера выглядела как
@@ -2507,7 +2539,15 @@ bool RendererD3D11::presentFrameInternal(std::string& error, int depth) {
     backBuffer.Reset();
     if (!ringDrawn) return false;
 
-    const HRESULT presented = swapChain_->Present(1, 0);
+    // Во время серии кадров (рисование, кольцо курсора) Present не ждёт vblank:
+    // ожидание блокировало единственный рабочий поток — из-за него же копилась очередь
+    // ввода, штрих рвался на «точечки», а кольцо курсора отставало от пера.
+    const long long nowNs = steadyNowNs();
+    const bool interactive = lastPresentNs_ != 0 && nowNs - lastPresentNs_ < kInteractivePresentWindowNs;
+    const UINT syncInterval = (tearingSupported_ && interactive) ? 0u : 1u;
+    const UINT presentFlags = syncInterval == 0 ? kPresentFlagAllowTearing : 0u;
+    const HRESULT presented = swapChain_->Present(syncInterval, presentFlags);
+    lastPresentNs_ = steadyNowNs();
     if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET) {
         // См. выше: только с этим префиксом Kotlin понимает, что нужен recovery устройства.
         error = "D3D11_DEVICE_LOST: Present: устройство потеряно";
