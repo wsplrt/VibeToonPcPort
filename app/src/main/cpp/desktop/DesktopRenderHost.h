@@ -74,6 +74,13 @@ public:
     float pressureRadiusFactor(float shaped) const;
     bool setCameraView(float zoom, float panX, float panY, float rotDeg, bool flipX, bool flipY, std::string& error);
     bool setCanvasBackground(float r, float g, float b, float a, std::string& error);
+
+    /**
+     * Однострочная статистика последнего кадра для лога: сколько слоёв реально собрано и
+     * сколько отсечено, была ли пересборка полной или по области, сколько было кальки,
+     * штампов и readback'ов. Без неё «1,9 кадр/с» невозможно разложить на причину.
+     */
+    std::string frameStats() const;
     int sampleScreenPixel(int x, int y, std::string& error);
     // Координаты приходят в пикселях слоя; путь WM_POINTER и синтетические события общий.
     bool penEvent(int phase, int pointerId, int pointerType, int tool, float x, float y, float pressure,

@@ -40,3 +40,12 @@
 * `EditableSessionModelTest`, `ToolSessionHistoryTest` — отмена штриха на уровне модели.
 * Smoke-прогоны (`--renderer-smoke`, `--psd-smoke`) — реальная отрисовка, отмена/повтор через
   `moveStrokeHistory`, ресайз окна (`state.size = 1024x720`) и восстановление после сбоя.
+
+## 5. Диагностика, добавленная в Блоке 1 перевода на Qt
+
+| Что | Референс | Где в коде |
+| --- | --- | --- |
+| Статистика кадра в строке «кадры/с»: сколько слоёв собрано, сколько отсечено, полная пересборка или по области, калька, группы, readback/present | Tracy/GPU-зоны (тот же принцип: цифры рядом с кадром) | `RendererD3D11::Stats`, `DesktopRenderHost::frameStats()`, JNI `NativeSmoke.renderStats`, строка `[render] N кадр/с (...)` в `RendererPreview.noteFrameForFpsLog`; читается рабочим потоком не чаще раза в секунду |
+| Отложенные `Ctrl+Z`/`Ctrl+Y` до готовности превью вместо строки «превью ещё не создано» | Godot action queue | `DeferredActionQueue` (лимит 8), `Main.dispatchHistoryAction`, `LaunchedEffect(preview)` в `Main.kt` |
+| Явный UTF-8 для stderr и файла лога, `/utf-8` для MSVC-сборки нативной части | — | `VtLog.install`/`VtLog.encodeRecord`, `app/src/main/cpp/CMakeLists.txt` |
+| Каркас Qt-окна с политикой жеста и дебаунсом ресайза (отдельный проект, вне текущей сборки) | GLFW `win32_window.c` (`WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`), Dear ImGui #3672 | `qt/src/WindowSessionFilter`, `qt/src/CanvasHostWidget`; лицензия — `docs/qt/license-and-qt.md` |

@@ -139,6 +139,15 @@ class RendererPreview(
     /** Окно подсчёта кадров/с для лога: «2 fps» из отчёта должно быть видно в логе. */
     private var fpsWindowStartNanos = 0L
     private var fpsWindowFrames = 0
+
+    /**
+     * Статистика последнего кадра от нативного рендерера (слои, отсечение, регион, калька).
+     * Читается рабочим потоком не чаще раза в секунду и попадает в строку «кадры/с»:
+     * без неё «1,9 кадр/с» на холсте 4800x7000 нельзя разложить на причину — полная
+     * пересборка 79 слоёв, калька или readback.
+     */
+    @Volatile private var lastFrameStats = ""
+    private var lastFrameStatsNanos = 0L // worker only
     private var panStartX = 0f
     private var panStartY = 0f
     internal var onColorPicked: ((Int) -> Unit)? = null // EDT only
@@ -829,12 +838,13 @@ class RendererPreview(
         val fps = fpsWindowFrames * 1000.0 / elapsedMs
         // В строку добавлен состав кадра: по ней видно, включена ли калька и какой холст
         // считается, когда пользователь присылает «всё жёлтое» — иначе причину не найти.
-        VtLog.i("render", "%.1f кадр/с (%.0f мс, present=%b, %dx%d, холст=%dx%d, слоёв=%d, калька=%s/%d, зум=%.2f)".format(
+        VtLog.i("render", "%.1f кадр/с (%.0f мс, present=%b, %dx%d, холст=%dx%d, слоёв=%d, калька=%s/%d, зум=%.2f, %s)".format(
             fps, elapsedMs, presentMode, hostWidth, hostHeight,
             activeCanvasWidth, activeCanvasHeight,
             latestLayerPanel.layers.size,
             if (onionSettings.enabled) "вкл" else "выкл", onionImages.count,
             cameraZoom,
+            lastFrameStats.ifEmpty { "нативный кадр ещё не отчитался" },
         ))
         fpsWindowStartNanos = now
         fpsWindowFrames = 0
@@ -3007,6 +3017,11 @@ class RendererPreview(
                     frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
                 }
                 val signature = if (presentMode) 0L else NativeSmoke.frameHash(host)
+                // Раз в секунду забираем статистику кадра: она объясняет просадки FPS.
+                if (started - lastFrameStatsNanos > 1_000_000_000L) {
+                    lastFrameStatsNanos = started
+                    lastFrameStats = runCatching { NativeSmoke.renderStats(host) }.getOrDefault("")
+                }
                 if (cacheActive && image != null) {
                     playFrameCache.put(cacheKeyFrame, contentRevision, pixelWidth, pixelHeight, image)
                 }

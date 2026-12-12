@@ -321,6 +321,21 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_frameGe
 }
 
 // Подпись кадра: используется UI как «кадр изменился» без сравнения пикселей.
+extern "C" JNIEXPORT jstring JNICALL Java_com_vibetoon_desktop_NativeSmoke_renderStats(JNIEnv* env, jobject,
+                                                                                       jlong handle) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "invalid host");
+        return nullptr;
+    }
+    // Статистика читается только с потока-владельца устройства: иначе это гонка с рендером.
+    if (!host->onOwnerThread()) {
+        fail(env, "render stats requested from wrong thread");
+        return nullptr;
+    }
+    return env->NewStringUTF(host->frameStats().c_str());
+}
+
 extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_frameHash(JNIEnv* env, jobject,
                                                                                    jlong handle) {
     auto* host = from(handle);

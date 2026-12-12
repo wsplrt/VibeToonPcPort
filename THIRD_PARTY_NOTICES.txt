@@ -80,3 +80,11 @@ This inventory is incomplete and is not a release-ready licensing audit.
     servicing and license terms require independent review before release.
     The bundled Check-Runtime.ps1 is a project-written diagnostic that probes
     system libraries only; it does not redistribute, install, or license them.
+
+7. Qt 6 (планируется, Блок 1 каркаса в каталоге qt/) - Qt Core, Qt Gui, Qt Widgets.
+   Copyright The Qt Company Ltd. License: GNU LGPL version 3.
+   Usage: динамическая компоновка, неизменённые библиотеки Qt поставляются рядом с
+   исполняемым файлом; статическая сборка Qt не используется.
+   Source: https://www.qt.io/ , исходники: https://code.qt.io/cgit/qt/
+   License text to be shipped with the Qt build: LICENSE.LGPLv3 (см. docs/qt/license-and-qt.md).
+   Коммерческая сборка Qt (GPLv3-модули) в проекте не применяется.

@@ -36,6 +36,13 @@ internal object VtLog {
     /** Открывает файл лога, ставит обработчики необработанных исключений. Идемпотентно. */
     fun install() {
         if (logFile != null) return
+        // Консоль Windows по умолчанию печатает в кодировке ANSI/CP866: кириллица и имена
+        // слоёв PSD превращались в «╨╕╨╖ ╨║╤Н╤И╨░» и «?Обычный слой». Явный UTF-8 и для
+        // stderr, и для файла убирает кракозябры на всех машинах без настройки локали.
+        runCatching {
+            val utf8 = java.io.PrintStream(java.io.FileOutputStream(java.io.FileDescriptor.err), true, "UTF-8")
+            System.setErr(utf8)
+        }.onFailure { System.err.println("VibeToon: stderr остаётся в системной кодировке (${it.message})") }
         val dir = dataDir()
         runCatching { Files.createDirectories(dir) }
         val file = dir.resolve("vibetoon.log")
@@ -74,13 +81,10 @@ internal object VtLog {
         val line = "$time [$tag] $level $thread: $message"
         if (mirrorToConsole) System.err.println(line)
         val file = logFile ?: return
-        val text = buildString {
-            append(line).append('\n')
-            if (error != null) append(stackTrace(error))
-        }
+        val bytes = encodeRecord(line, error)
         synchronized(this) {
             try {
-                Files.write(file, text.toByteArray(), StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+                Files.write(file, bytes, StandardOpenOption.CREATE, StandardOpenOption.APPEND)
             } catch (io: IOException) {
                 // Файл занят/диск полон: не роняем приложение из-за логирования.
                 if (dropped.incrementAndGet() == 1L) {
@@ -91,10 +95,28 @@ internal object VtLog {
         }
     }
 
+    /**
+     * Запись лога в байтах строго UTF-8.
+     *
+     * Вынесено отдельной функцией, потому что раньше кодировку задавала «системная»
+     * (на русской Windows — CP1251): файл лога не читался как UTF-8, а имена слоёв PSD
+     * превращались в «?Обычный слой». Тест кодировки проверяет именно эту функцию —
+     * она же используется при записи, так что проверка не расходится с поведением.
+     */
+    internal fun encodeRecord(line: String, error: Throwable? = null): ByteArray {
+        val text = buildString {
+            append(line).append('\n')
+            if (error != null) append(stackTrace(error))
+        }
+        return text.toByteArray(Charsets.UTF_8)
+    }
+
     private fun stackTrace(error: Throwable): String {
         val writer = StringWriter()
         PrintWriter(writer).use { error.printStackTrace(it) }
-        return writer.toString().lineSequence().joinToString("") { "    at-marker$it\n" }
-            .replace("at-marker", "")
+        val text = writer.toString()
+        // Каждая строка стека начинается с отступа — так же, как в консоли JVM: строку
+        // легко отличить от записи лога и при этом ничего не переписываем.
+        return if (text.endsWith("\n")) text else text + "\n"
     }
 }

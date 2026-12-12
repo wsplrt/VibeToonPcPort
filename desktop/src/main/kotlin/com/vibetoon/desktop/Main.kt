@@ -141,6 +141,18 @@ fun main(args: Array<String>) {
             if (startup?.isSuccess == true) RendererPreview(triangle, initialPsdPath, layerIndex, enableStarterCanvas = enableStarter)
             else null
         }
+        // Команды, нажатые до готовности превью (грузится JNI/окно редактора): копятся здесь
+        // и выполняются сразу, как только превью появилось. Раньше они терялись с сообщением
+        // «undo: превью ещё не создано» — пользователь видел отказ вместо отмены.
+        val deferredActions = remember { DeferredActionQueue() }
+        LaunchedEffect(preview) {
+            val ready = preview ?: return@LaunchedEffect
+            while (true) {
+                val action = deferredActions.poll() ?: break
+                VtLog.i("keys", "отложенная команда ${action.name} выполняется: превью готово")
+                if (action == ActionId.REDO) ready.undoSmart(true) else ready.undoSmart(false)
+            }
+        }
         // Studio default is 1280x820; clamp it to the desktop work area so small or virtual
         // screens (CI runners run at 1024x768) still show the whole frameless window.
         val workArea = remember {
@@ -1008,19 +1020,32 @@ fun main(args: Array<String>) {
          * (Compose-клавиши, AWT-диспетчер, пост-процессор, глобальный слушатель) — иначе
          * одно действие обрабатывалось по-разному в зависимости от того, кто поймал клавишу.
          */
+        /**
+         * Отмена/повтор из любого входа (хоткей, меню, пирог-меню).
+         *
+         * Если превью ещё не создано (грузится JNI, окно редактора не готово), команда
+         * откладывается и выполняется сразу после появления превью. Раньше здесь писалось
+         * «undo: превью ещё не создано» и нажатие пропадало — ровно эта строка была в логе.
+         */
+        fun dispatchHistoryAction(action: ActionId): Boolean {
+            val p = preview
+            if (p == null) {
+                if (deferredActions.push(action)) {
+                    VtLog.i("keys", "${action.name}: превью ещё создаётся — команда отложена")
+                } else {
+                    VtLog.w("keys", "${action.name}: превью ещё создаётся, очередь отложенных команд переполнена")
+                }
+                return true
+            }
+            if (action == ActionId.REDO) p.undoSmart(true) else p.undoSmart(false)
+            return true
+        }
+
         fun runAction(action: ActionId): Boolean {
             val p = preview
             when (action) {
-                ActionId.UNDO -> {
-                    // Молчаливый отказ здесь раньше выглядел как «Ctrl+Z не работает»:
-                    // клавиша разобрана, а действие даже не дошло до превью.
-                    if (p == null) { VtLog.w("keys", "undo: превью ещё не создано"); return false }
-                    p.undoSmart(false)
-                }
-                ActionId.REDO -> {
-                    if (p == null) { VtLog.w("keys", "redo: превью ещё не создано"); return false }
-                    p.undoSmart(true)
-                }
+                ActionId.UNDO -> dispatchHistoryAction(ActionId.UNDO)
+                ActionId.REDO -> dispatchHistoryAction(ActionId.REDO)
                 ActionId.SAVE -> saveProjectQuick()
                 ActionId.SAVE_AS -> saveProjectAs()
                 ActionId.NEW_PROJECT -> newProjectOpen = true
@@ -1121,8 +1146,12 @@ fun main(args: Array<String>) {
                     java.awt.event.KeyEvent.VK_O -> { choosePsd(); true }
                     java.awt.event.KeyEvent.VK_S -> { if (shift) saveProjectAs() else saveProjectQuick(); true }
                     java.awt.event.KeyEvent.VK_COMMA -> { showSettings = true; true }
-                    java.awt.event.KeyEvent.VK_Z -> { p?.undoSmart(shift); true }
-                    java.awt.event.KeyEvent.VK_Y -> { p?.undoSmart(true); true }
+                    // Тот же путь, что и у реестра горячих клавиш: команда не теряется,
+                    // если превью ещё создаётся.
+                    java.awt.event.KeyEvent.VK_Z -> {
+                        dispatchHistoryAction(if (shift) ActionId.REDO else ActionId.UNDO); true
+                    }
+                    java.awt.event.KeyEvent.VK_Y -> { dispatchHistoryAction(ActionId.REDO); true }
                     java.awt.event.KeyEvent.VK_0 -> { p?.resetCamera(); true }
                     else -> false
                 }

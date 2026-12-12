@@ -27,6 +27,11 @@ if(WIN32)
     target_link_libraries(vibetoon_native PRIVATE
         d3d11 dxgi d3dcompiler ${JAVA_AWT_LIBRARY} comctl32 user32)
     target_compile_definitions(vibetoon_native PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0602)
+    # Русские строки в исходниках должны попадать в лог как настоящий UTF-8, а не как
+    # «╨╕╨╖»: без /utf-8 MSVC читает файл в системной кодовой странице и портит литералы.
+    if(MSVC)
+        target_compile_options(vibetoon_native PRIVATE /utf-8)
+    endif()
     enable_testing()
     # Портативное ядро композиции собирается и проверяется без GPU.
     add_executable(ComposeCoreTest ../../test/cpp/ComposeCoreTest.cpp render/core/ComposeCore.cpp

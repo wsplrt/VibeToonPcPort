@@ -44,6 +44,9 @@ object NativeSmoke {
     external fun renderHostDirect(host: Long): java.nio.ByteBuffer
     /** Подпись содержимого кадра: сравнение «изменился/не изменился» без копий. */
     external fun frameHash(host: Long): Long
+
+    /** Однострочная статистика последнего кадра (слои, отсечение, регион, калька, readback). */
+    external fun renderStats(host: Long): String
     external fun uploadOnionFrame(host: Long, slot: Int, width: Int, height: Int, pixels: java.nio.ByteBuffer, stride: Int, tintR: Float, tintG: Float, tintB: Float, alpha: Float)
     external fun clearOnionFrames(host: Long)
     external fun penMoveBatch(host: Long, samples: java.nio.ByteBuffer, count: Int)
