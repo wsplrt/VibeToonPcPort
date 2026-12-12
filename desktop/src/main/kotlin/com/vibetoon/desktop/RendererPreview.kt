@@ -786,7 +786,15 @@ class RendererPreview(
         val elapsedMs = (now - fpsWindowStartNanos) / 1_000_000.0
         if (elapsedMs < 5_000.0) return
         val fps = fpsWindowFrames * 1000.0 / elapsedMs
-        VtLog.i("render", "%.1f кадр/с (%.0f мс, present=%b, %dx%d)".format(fps, elapsedMs, presentMode, hostWidth, hostHeight))
+        // В строку добавлен состав кадра: по ней видно, включена ли калька и какой холст
+        // считается, когда пользователь присылает «всё жёлтое» — иначе причину не найти.
+        VtLog.i("render", "%.1f кадр/с (%.0f мс, present=%b, %dx%d, холст=%dx%d, слоёв=%d, калька=%s/%d, зум=%.2f)".format(
+            fps, elapsedMs, presentMode, hostWidth, hostHeight,
+            activeCanvasWidth, activeCanvasHeight,
+            latestLayerPanel.layers.size,
+            if (onionSettings.enabled) "вкл" else "выкл", onionImages.count,
+            cameraZoom,
+        ))
         fpsWindowStartNanos = now
         fpsWindowFrames = 0
     }
