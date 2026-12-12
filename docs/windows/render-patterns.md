@@ -1,0 +1,42 @@
+# Эталонные паттерны рендера, окон и ввода (и где они живут в коде)
+
+Файл фиксирует, какие именно проверенные движковые практики взяты за основу, чтобы
+дальнейшие правки не откатывались к самописным костылям. Для каждого пункта указан
+источник-референс и место в репозитории.
+
+## 1. Окно, swap chain, перетаскивание и ресайз
+
+| Паттерн | Референс | Где в коде |
+| --- | --- | --- |
+| Модальный цикл перемещения/ресайза окна Windows блокирует обычный поток сообщений — кадр надо пере-презентовать, а тяжёлый `ResizeBuffers` отложить | GLFW `src/win32_window.c` (обработка `WM_SIZE`, `WM_ENTERSIZEMOVE`), Dear ImGui #3672 | `app/src/main/cpp/desktop/WinPointer.cpp`: `messageHook` (WH_GETMESSAGE для рамки) и `subclass` (WM_ENTERSIZEMOVE=1 / WM_EXITSIZEMOVE=2 / WM_SIZE=3) → `RendererPreview.onNativeWindowSession` |
+| Жест длится — не пересобирать кадр целиком, а лишь повторно вывести уже готовый кадр (DXGI растянет его сам) | DXGI flip-model practice | `RendererPreview.presentCachedForInteraction` → `VibeToonRendererD3D11::presentStretchedFrame` (копия `frame_` в back buffer + перерисовка кольца, без `ResizeBuffers`) |
+| Ресайз буферов только на «устоявшемся» размере, защита от нулевых и мусорных размеров | DirectXTK `DeviceResources`, GLFW | `ResizeSmoothing` (дебаунс 120 мс + потолок ожидания), `DesktopRenderHost::resize` (нулевой размер — не ошибка) |
+| Ошибки `DXGI_ERROR_DEVICE_REMOVED` / `DEVICE_RESET` — не фатальны: пересоздать устройство и вернуть документ | DirectXTK `DeviceResources::HandleDeviceLost` | `D3D11_DEVICE_LOST:`-префиксы в `VibeToonRendererD3D11.cpp`, `SelectionUploadGuard.isPreviewContextLoss`, `RendererPreview.recoverAfterLoss` |
+| После отцепления поверхности кадр в CPU невалиден: буферы сбрасываются, следующий кадр — полный | DirectXTK `DeviceResources` | `DesktopRenderHost::detachPresentSurface` (`frameValid_ = false`, очистка `frameBuffers_`) |
+
+## 2. Состояния и батчинг отрисовки
+
+| Паттерн | Референс | Где в коде |
+| --- | --- | --- |
+| Готовые состояния смешивания (`Opaque`, `AlphaBlend`, `NonPremultiplied`) вместо ручной сборки на каждый вызов | DirectXTK `CommonStates` | `opaqueBlend_`, `alphaBlend_`, `ringInvertBlend_` создаются один раз в `createStates`; шейдеры только переключают готовый state |
+| Пакетная отрисовка штампов кисти одним вызовом (инстансинг) | DirectXTK `SpriteBatch` (батчинг спрайтов) | `kDabBatchVs` + `InstIn` и `DabBatchCB`: одна полоса на пачку сэмплов, поправка перекрытия `1/k` в `dabAlpha` |
+| Кэш render target'ов, dirty-rect и переиспользование буферов вместо полного кадра | движковый render pass / bounded regions | `DirtyTracker` (`frameDirty`/`frameFull`), `groupBounds_`, `compositeClip_`, `Accumulator` пинг-понг `canvasA_/canvasB_`, `playFrameCache` |
+| Калька в отдельной текстуре-оверлее под композитом | ImGui draw list / layered pass | `ensureOnionCanvas`, финальный проход `kPresentPs` (`canvas over onion`) |
+
+## 3. Ввод и горячие клавиши
+
+| Паттерн | Референс | Где в коде |
+| --- | --- | --- |
+| Реестр именованных действий + комбинации, контексты, переназначение, сериализация профиля | Godot `InputMap`/`Shortcut`, Dear ImGui #2637, imgui-facet `docs/input.md` | `ShortcutSystem.kt`: `ActionId`, `KeyChord`, `ShortcutContext`, `ShortcutRegistry` (профиль `~/.vibetoon/shortcuts.json`), UI в `StudioShortcuts.kt` |
+| Маршрутизация по областям: глобальные / холст / таймлайн, приоритет контекста, блокировка в текстовых полях и попапах | imgui-facet (scopes), ImGui | `ShortcutRegistry.resolve(inTextField, popupOpen, timelineActive)`; три входа в `Main.kt` (KeyEventDispatcher, KeyEventPostProcessor, AWTEventListener) с дедупом по метке события |
+| Одна команда — несколько входов, команда не теряется при занятом обработчике | Godot action queue | `HistoryCommandQueue`: нажатия Ctrl+Z/Y копятся, пока занята история или завершается штрих; плюс резервный `KeyListener` на холсте (`RendererPreview`), который срабатывает, только если AWT-диспетчер событие не увидел |
+
+## 4. Что проверяется тестами
+
+* `ShortcutSystemTest` — маршрутизация Ctrl+Z в любом окружении, переназначение, конфликты,
+  профиль, разбор «сырого» токена `ctrl+90` (так комбинация печатается в лог).
+* `HistoryCommandQueueTest` — порядок и предел очереди отложенных нажатий.
+* `ResizeSmoothingTest`, `StudioWindowResizeTest` — политика ресайза окна.
+* `EditableSessionModelTest`, `ToolSessionHistoryTest` — отмена штриха на уровне модели.
+* Smoke-прогоны (`--renderer-smoke`, `--psd-smoke`) — реальная отрисовка, отмена/повтор через
+  `moveStrokeHistory`, ресайз окна (`state.size = 1024x720`) и восстановление после сбоя.

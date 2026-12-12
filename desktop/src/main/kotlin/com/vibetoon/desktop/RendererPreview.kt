@@ -16,6 +16,7 @@ import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
+import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
@@ -365,6 +366,24 @@ class RendererPreview(
         canvas.isFocusable = true
         // Курсор скрыт с первого кадра: виден только контурный прицел.
         refreshCanvasCursor()
+        // Резервный (последний) путь отмены прямо на компоненте холста — паттерн «одна
+        // команда, несколько входов» из Godot InputMap / ImGui routing: если глобальные
+        // AWT-диспетчеры клавиш событие не увидели (фокус уехал, событие забрал тяжёлый
+        // компонент), отмену всё равно получит сама модель. Двойного срабатывания нет:
+        // когда диспетчер обработал клавишу, событие до компонента не доходит.
+        canvas.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                if (!e.isControlDown || e.isAltDown) return
+                val code = e.keyCode
+                val isUndo = code == java.awt.event.KeyEvent.VK_Z && !e.isShiftDown
+                val isRedo = (code == java.awt.event.KeyEvent.VK_Z && e.isShiftDown) ||
+                    code == java.awt.event.KeyEvent.VK_Y
+                if (!isUndo && !isRedo) return
+                VtLog.i("keys", "${if (isRedo) "redo" else "undo"}: клавиша пришла прямо на холст")
+                undoSmart(isRedo)
+                e.consume()
+            }
+        })
         val mouse = object : MouseAdapter() {
             /** Начало панорамирования: средняя кнопка, Space+ЛКМ и инструмент «рука». */
             private fun beginPan(x: Int, y: Int) {
@@ -539,7 +558,7 @@ class RendererPreview(
         }
         SwingUtilities.invokeLater {
             ensurePointerAdapterInstalled()
-            if (!closed) frameWatchdog.start()
+            if (!closed) { frameWatchdog.start(); strokeWatchdog.start() }
         }
     }
 
@@ -729,6 +748,28 @@ class RendererPreview(
      */
     private val frameWatchdog = Timer(2000) { checkFrameStall() }.apply { isRepeats = true }
 
+    /** Время последнего события штриха: по нему ловится «залипший» mouseDown. */
+    @Volatile private var lastStrokeActivityNanos = 0L
+
+    /**
+     * Сторож залипшего штриха (EDT).
+     *
+     * Потерянный `WM_POINTERUP` (переключение окна, отвалившийся драйвер пера) оставлял
+     * `mouseDown = true` навсегда: холст переставал обновляться, а каждая отмена отклонялась
+     * как «штрих не завершён» — со стороны это выглядело как «Ctrl+Z опять не работает».
+     * Тот же признак ловится здесь, и штрих принудительно завершается.
+     */
+    private val strokeWatchdog = Timer(2000) { checkStuckStroke() }.apply { isRepeats = true }
+
+    private fun checkStuckStroke() {
+        if (closed || failed || !mouseDown) return
+        val last = lastStrokeActivityNanos
+        if (last == 0L) return
+        if (System.nanoTime() - last < 4_000_000_000L) return
+        VtLog.w("render", "штрих «залип»: 4 c без событий пера — завершаю принудительно, отмена снова доступна")
+        cancelMouseStroke()
+    }
+
     private fun checkFrameStall() {
         if (closed || failed || !busy) return
         val since = busySinceNanos
@@ -825,8 +866,11 @@ class RendererPreview(
     /** Один раз и только в лог: автоповторы кончились, прямой вывод не вернулся. */
     @Volatile private var presentRetryExhaustedLogged = false
 
-    /** Нажатия Ctrl+Z/Ctrl+Y, пришедшие, пока применялось предыдущее (только EDT). */
-    private val pendingHistoryPresses = ArrayDeque<Boolean>()
+    /**
+     * Нажатия Ctrl+Z/Ctrl+Y, пришедшие, пока применялось предыдущее (только EDT).
+     * Очередь команд вместо счётчика: важен порядок, в котором пользователь жал.
+     */
+    private val pendingHistory = HistoryCommandQueue()
 
     /**
      * Worker: пересоздаёт нативный хост, не теряя документ.
@@ -1384,6 +1428,9 @@ class RendererPreview(
      * объект [PenEvent] и отдельный `invokeLater`; на 1000 Гц это была основная причина лага.
      */
     private fun queueInput(phase: PenPhase, rawX: Float, rawY: Float) {
+        // Метка «перо живое»: по ней сторож ловит залипший штрих (потерянный WM_POINTERUP),
+        // из-за которого каждая отмена отклонялась как «штрих не завершён».
+        lastStrokeActivityNanos = System.nanoTime()
         strokeEngine.brushRadius = brushRadius
         val accepted = when (phase) {
             PenPhase.DOWN -> {
@@ -1583,6 +1630,9 @@ class RendererPreview(
                 }
                 if (ended || failedNow != null) finishingStroke = false
                 if (!failed) invalidateFrame()
+                // Штрих завершился — самое время применить отложенные нажатия отмены:
+                // раньше они отбрасывались именно в это окно (штрих ещё «в полёте»).
+                if (ended) pendingHistory.poll()?.let { undoSmart(it.redo) }
             }
         }
     }
@@ -1708,13 +1758,13 @@ class RendererPreview(
      */
     internal fun undoSmart(redo: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
-        if (historyBusy && !closed && !failed && !recovering && !mouseDown && !finishingStroke) {
-            // Раньше нажатие во время уже идущей операции истории просто отбрасывалось:
-            // при медленном кадре (большой холст) серия Ctrl+Z ничего не отменяла —
-            // «Ctrl+Z опять не работает». Теперь нажатия копятся и применяются по очереди.
-            if (pendingHistoryPresses.size < 32) pendingHistoryPresses.addLast(redo)
-            VtLog.i("history", "${if (redo) "redo" else "undo"}: отложен (идёт предыдущая операция, " +
-                "в очереди ${pendingHistoryPresses.size})")
+        // Откладываем, а не отбрасываем: на большом холсте применение отмены и завершение
+        // штриха идут секундами, и серия Ctrl+Z раньше просто терялась («undo не работает»).
+        if ((historyBusy || finishingStroke) && !closed && !failed && !recovering && !mouseDown) {
+            val queued = pendingHistory.push(redo)
+            VtLog.i("history", "${if (redo) "redo" else "undo"}: отложен " +
+                "(занята история=${historyBusy}, штрих завершается=$finishingStroke, " +
+                if (queued) "в очереди ${pendingHistory.size}" else "очередь переполнена")
             return
         }
         if (closed || failed || recovering || historyBusy || mouseDown || finishingStroke) {
@@ -1832,10 +1882,9 @@ class RendererPreview(
                     if (failure != null) { latestLayerPanel = latestLayerPanel.copy(error = failure); onLayersChanged?.invoke(latestLayerPanel) }
                     invalidateFrame()
                     // Отложенные нажатия Ctrl+Z/Y: применяем по одному, пока очередь не опустеет.
-                    val next = pendingHistoryPresses.removeFirstOrNull()
-                    if (next != null) undoSmart(next)
+                    pendingHistory.poll()?.let { undoSmart(it.redo) }
                 } else {
-                    pendingHistoryPresses.clear()
+                    pendingHistory.clear()
                 }
             }
         }
@@ -3245,6 +3294,7 @@ class RendererPreview(
         onTimelineChanged = null
         timer.stop()
         frameWatchdog.stop()
+        strokeWatchdog.stop()
         worker.execute {
             try { if (host != 0L) { NativeSmoke.closeHost(host); host = 0L } }
             catch (e: Throwable) { lastError = "close: ${e.message}" }

@@ -110,6 +110,39 @@ internal class ShortcutSystemTest {
         dir.toFile().deleteRecursively()
     }
 
+    /**
+     * Токен из лога (`ctrl+90` — это VK_Z в любой раскладке, в том числе русской) обязан
+     * указывать на отмену: именно по такой строке профиль восстанавливает Ctrl+Z.
+     */
+    @Test
+    fun rawChordTokenFromLogResolvesToUndo() {
+        val registry = ShortcutRegistry(profilePath = null)
+        val parsed = assertNotNull(KeyChord.parse("ctrl+90"))
+        assertEquals(KeyEvent.VK_Z, parsed.keyCode)
+        assertTrue(parsed.ctrl)
+        assertEquals(ActionId.UNDO, registry.resolve(parsed))
+        // Ctrl+Shift+Z и Ctrl+Y — повтор, а не отмена.
+        assertEquals(ActionId.REDO, registry.resolve(assertNotNull(KeyChord.parse("ctrl+shift+90"))))
+        assertEquals(ActionId.REDO, registry.resolve(assertNotNull(KeyChord.parse("ctrl+89"))))
+    }
+
+    /**
+     * Отмена должна оставаться доступной в любом окружении маршрутизации: без модальностей,
+     * с открытым попапом и при вводе текста. Иначе «Ctrl+Z не работает» воспроизводится
+     * только в конкретном состоянии интерфейса.
+     */
+    @Test
+    fun undoSurvivesEveryRoutingScope() {
+        val registry = ShortcutRegistry(profilePath = null)
+        val ctrlZ = chord(KeyEvent.VK_Z, ctrl = true)
+        assertEquals(ActionId.UNDO, registry.resolve(ctrlZ))
+        assertEquals(ActionId.UNDO, registry.resolve(ctrlZ, inTextField = true))
+        assertEquals(ActionId.UNDO, registry.resolve(ctrlZ, popupOpen = true))
+        assertEquals(ActionId.UNDO, registry.resolve(ctrlZ, inTextField = true, popupOpen = true))
+        // Без Ctrl «Z» — это инструмент «лупа», а не отмена.
+        assertEquals(ActionId.TOOL_ZOOM, registry.resolve(chord(KeyEvent.VK_Z)))
+    }
+
     @Test
     fun brokenProfileIsIgnored() {
         val registry = ShortcutRegistry(profilePath = null)
