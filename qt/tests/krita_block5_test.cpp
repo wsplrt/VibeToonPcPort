@@ -114,10 +114,12 @@ int main(int argc, char** argv) {
     // нужен для жеста панорамы (в профиле это контекст Timeline).
     router.setTimelineActive(false);
 
-    // 26 привязок: 10 глобальных + 7 контекста «холст» + по 2 у «кисть меньше/больше» +
-    // 3 у «приблизить» (основной `=`, цифровой `+`, `Shift+=`) + 2 у «отдалить».
-    // Проверка ловит массовую потерю привязок (например, если перевод AWT→Qt::Key сломается).
-    check(router.keyBindingCount() >= 26, "из реестра построено не меньше 26 привязок клавиш");
+    // 25 привязок: 10 глобальных + 7 контекста «холст» + по 2 у «кисть меньше/больше» +
+    // 3 у «приблизить» (основной `=`, цифровой `+` и `Shift+=`; коды 521 и 107 — обе
+    // цифровые `+` — схлопываются в один `Qt::Key_Plus`) + 1 у «отдалить» (45 и 109 — один
+    // `Qt::Key_Minus`). Проверка ловит массовую потерю привязок (например, если перевод
+    // AWT→Qt::Key сломается).
+    check(router.keyBindingCount() >= 25, "из реестра построено не меньше 25 привязок клавиш");
 
     check(!router.keyPress(Qt::Key_Control, Qt::ControlModifier), "Ctrl сам по себе не съедает событие");
     check(router.keyPress(Qt::Key_Z, Qt::ControlModifier), "Ctrl+Z разобран матчером");
@@ -200,7 +202,14 @@ int main(int argc, char** argv) {
     router.mouseRelease(Qt::LeftButton);
     router.entered();
 
-    // Ready: Space нажат, кнопка ещё нет — матчер «взводит» панораму.
+    // Наведение курсора само взводит рисование: набор клавиш и кнопок пуст, а у жеста
+    // «ЛКМ без модификаторов» нет условий — ровно так KisToolInvocationAction в Krita
+    // показывает готовность инструмента под курсором.
+    checkText(ready.join(QLatin1Char(',')), QStringLiteral("PAINT"), "наведение взвело кисть");
+    ready.clear();
+    deactivated.clear();
+
+    // Ready: Space нажат, кнопка ещё нет — матчер «взводит» панораму и снимает готовность кисти.
     router.keyPress(Qt::Key_Space, Qt::NoModifier);
     checkText(ready.join(QLatin1Char(',')), QStringLiteral("canvas.pan"), "Space взвёл панораму (Ready)");
     check(!router.hasRunningShortcut(), "до нажатия кнопки жест ещё не идёт");
@@ -222,6 +231,7 @@ int main(int argc, char** argv) {
               "панорама готова, пока Space зажат");
     check(router.mouseRelease(Qt::LeftButton), "отпускание завершило повторную панораму");
 
+    deactivated.clear();
     router.keyRelease(Qt::Key_Space, Qt::NoModifier);
     checkText(deactivated.join(QLatin1Char(',')), QStringLiteral("canvas.pan"),
               "отпускание Space сняло готовность панорамы");
@@ -330,8 +340,9 @@ int main(int argc, char** argv) {
     }
 
     // --- 11. Сводка для строки состояния --------------------------------------------------
-    check(router.summary().contains(QLatin1String("привязок клавиш")), "summary() описывает привязки");
-    check(router.summary().contains(QLatin1String("жестов 2")), "summary() видит оба жеста");
+    // Только QStringLiteral: QLatin1String с кириллицей сравнивал бы байты UTF-8 как Latin-1.
+    check(router.summary().contains(QStringLiteral("привязок клавиш")), "summary() описывает привязки");
+    check(router.summary().contains(QStringLiteral("жестов 2")), "summary() видит оба жеста");
 
     if (g_failures == 0) {
         std::printf("OK: блок 5 — матчер ввода Krita и мост к реестру горячих клавиш\n");
