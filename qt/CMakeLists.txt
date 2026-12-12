@@ -19,6 +19,13 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Xml)
 # заглушки, которые в Krita генерирует CMake (kritaglobal_export.h, kritaimage_export.h,
 # KoConfig.h), плюс замена libs/global/kis_assert.cpp без Gui и локализации KDE.
 # Структура каталогов повторяет дерево Krita: следующий блок можно сравнивать с upstream.
+# MSVC не определяет M_PI в <cmath> без _USE_MATH_DEFINES: M_PI нужен скопированному
+# libs/pigment/KoColorConversions.cpp (переводы HSY/HSV). Определение безвредно для остальных
+# платформ и компиляторов.
+if(MSVC)
+    add_compile_definitions(_USE_MATH_DEFINES)
+endif()
+
 set(KRITA_BLOCK1_SOURCES
     krita/libs/image/brushengine/KisStrokeSpeedMeasurer.cpp
     krita/glue/kis_assert_stub.cpp

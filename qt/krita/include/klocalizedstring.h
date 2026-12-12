@@ -67,6 +67,18 @@ inline QString substitute(const QString &text, Args... args) {
 
 }  // namespace KLocalizedStringShim
 
+// [Блок 6] ki18n()/ki18nc() — отложенный перевод (аналог KDE): у нас возвращают готовый
+// KLocalizedString с исходным текстом. Их требует KoColorModelStandardIds.cpp:
+// `KoID("RGBA", ki18n("Red Green Blue Alpha"))`.
+inline KLocalizedString ki18n(const char *text) {
+    return KLocalizedString(QString::fromUtf8(text));
+}
+
+inline KLocalizedString ki18nc(const char *context, const char *text) {
+    Q_UNUSED(context);
+    return KLocalizedString(QString::fromUtf8(text));
+}
+
 // i18n("текст %1", value) — как в KDE: текст + аргументы подставляются в %.N.
 template <typename T, typename... Args>
 inline QString i18n(const char *text, T first, Args... rest) {

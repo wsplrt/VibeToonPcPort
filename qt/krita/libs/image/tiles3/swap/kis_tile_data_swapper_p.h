@@ -55,7 +55,11 @@ public:
         m_hardLimitThreshold = m_emergencyThreshold - (m_emergencyThreshold / 8);
         m_hardLimit = m_hardLimitThreshold - (m_hardLimitThreshold / 8);
 
-        m_softLimitThreshold = qBound(0, MiB_TO_METRIC(config.tilesSoftLimit()), m_hardLimitThreshold);
+
+        // [Блок 6, наше отклонение от upstream] Явное quint64(0) вместо 0: в Qt 6 qBound
+        // не выводит общий тип для смешанных signed/unsigned аргументов, а лимиты
+        // (см. наш kis_image_config.h) — quint64.
+        m_softLimitThreshold = qBound(quint64(0), MiB_TO_METRIC(config.tilesSoftLimit()), m_hardLimitThreshold);
         m_softLimit = m_softLimitThreshold - m_softLimitThreshold / 8;
     }
 
