@@ -1,0 +1,60 @@
+name: Qt skeleton build
+# Каркас Qt (qt/**) раньше не собирался нигде: код писался, но не компилировался ни локально,
+# ни в CI. Этот job закрывает главный долг перехода — Qt-часть проверяется компилятором и
+# тестами на каждом изменении.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'qt/**'
+      - '.github/workflows/qt-build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6.7.2 (MSVC 2019 x64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.2'
+          arch: win64_msvc2019_64
+          cache: true
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S qt -B out/qt -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
+          if ($LASTEXITCODE -ne 0) { throw "configure failed: $LASTEXITCODE" }
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --build out/qt --config Release
+          if ($LASTEXITCODE -ne 0) { throw "build failed: $LASTEXITCODE" }
+
+      - name: Shortcut map tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
+          $exe = Join-Path $env:GITHUB_WORKSPACE 'out/qt/Release/vibetoon-qt-tests.exe'
+          if (!(Test-Path -LiteralPath $exe)) { throw "тестовый исполняемый файл не собран: $exe" }
+          & $exe
+          if ($LASTEXITCODE -ne 0) { throw "тесты реестра горячих клавиш не пройдены: $LASTEXITCODE" }
+          ctest --test-dir out/qt -C Release --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { throw "ctest failed: $LASTEXITCODE" }
+
+      - name: Note missing pieces
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host 'Qt-каркас собирается и проверяется, но в переносимый релиз не входит:'
+          Write-Host '  * документ, слои и рендер в Qt ещё не подключены (Блоки 2–3 сделаны в Compose-ветке);'
+          Write-Host '  * лицензионный вопрос Qt LGPLv3 против Joint License не закрыт (docs/qt/license-and-qt.md);'
+          Write-Host '  * окно Qt — каркас: холст, панели и меню действий пока живут в Compose-сборке.'

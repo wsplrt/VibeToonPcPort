@@ -713,7 +713,25 @@ fun main(args: Array<String>) {
         var hotkeyRevision by remember { mutableStateOf(0) }
         var hotkeyCapture by remember { mutableStateOf<ActionId?>(null) }
         var showAbout by remember { mutableStateOf(false) }
-        var textEditing by remember { mutableStateOf(false) }
+        // Ввод текста учитывается по идентификаторам полей, а не одним флагом: порядок событий
+        // фокуса не гарантирован, и «потеря фокуса» одним полем гасила ввод в другом
+        // (буквенные хоткеи срабатывали вместо набора имени проекта).
+        val textFocus = remember { TextFieldFocusTracker() }
+        val onInputFocus: (String, Boolean) -> Unit = { id, focused ->
+            if (textFocus.set(id, focused)) {
+                VtLog.i(
+                    "keys",
+                    "ввод ${if (textFocus.editing) "начат" else "закончен"}: полей ${textFocus.focusedCount} ($id=$focused)",
+                )
+            }
+        }
+        // Закрытие окна нового проекта не всегда присылает потерю фокуса: «залипшее» поле
+        // глушило бы буквенные хоткеи до конца сессии. Сбрасываем его поля по префиксу.
+        androidx.compose.runtime.LaunchedEffect(newProjectOpen) {
+            if (!newProjectOpen && textFocus.clearPrefix("np.")) {
+                VtLog.i("keys", "ввод сброшен: окно нового проекта закрыто")
+            }
+        }
         var projectName by remember { mutableStateOf("Без названия") }
         var projectConfig by remember { mutableStateOf(NewProjectConfig()) }
         var recentProjects by remember {
@@ -1122,7 +1140,7 @@ fun main(args: Array<String>) {
             }
             // Единая маршрутизация через реестр действий. Ниже остаётся резервный разбор для
             // клавиш, которых в реестре нет (и он же работает, если профиль сломан).
-            val resolved = shortcuts.resolve(chord, inTextField = textEditing, popupOpen = pieOpen)
+            val resolved = shortcuts.resolve(chord, inTextField = textFocus.editing, popupOpen = pieOpen)
             if (resolved != null) {
                 VtLog.i("keys", "${chord.token()} → ${resolved.name} (${chord.display()})")
                 if (runAction(resolved)) return true
@@ -1132,7 +1150,7 @@ fun main(args: Array<String>) {
                 VtLog.w("keys", "${resolved.name} нажат, но не выполнен (нет контекста/документа)")
             } else if (event.isControlDown || event.isAltDown) {
                 // Видимая причина «ctrl+клавиша не работает»: клавиша дошла, но привязки нет.
-                VtLog.w("keys", "нет действия для ${chord.token()} (${chord.display()}), текст=$textEditing")
+                VtLog.w("keys", "нет действия для ${chord.token()} (${chord.display()}), текст=${textFocus.editing}")
             }
             val p = preview
             if (newProjectOpen || showShortcuts) {
@@ -1164,7 +1182,7 @@ fun main(args: Array<String>) {
                     else -> false
                 }
             }
-            if (textEditing) return false
+            if (textFocus.editing) return false
             return when (code) {
                 java.awt.event.KeyEvent.VK_OPEN_BRACKET -> {
                     brushDiameter = (brushDiameter * 0.85f).coerceAtLeast(MIN_BRUSH_DIAMETER); true
@@ -1244,7 +1262,7 @@ fun main(args: Array<String>) {
                         hotkeyCapture = null
                         newProjectOpen = false
                         showAbout = false
-                        textEditing = false
+                        if (textFocus.clear()) VtLog.i("keys", "ввод сброшен: окно потеряло фокус")
                         pieMenu.hide()
                         pieOverlay?.hide()
                         pieRotateTimer.stop()
@@ -1807,7 +1825,7 @@ fun main(args: Array<String>) {
                                     onAlphaLock = { alphaLock = it },
                                     onStabilizer = { stabilizerEnabled = it },
                                     onSmoothing = { smoothingAmount = it },
-                                    onTextFocus = { textEditing = it },
+                                    onTextFocus = { onInputFocus("tools", it) },
                                     onOpenBrushLab = { brushLabOpen = !brushLabOpen },
                                 )
                                 StudioSplitterVertical { dx -> leftDockWidth = (leftDockWidth + dx.dp).coerceIn(220.dp, 420.dp) }
@@ -2132,7 +2150,7 @@ fun main(args: Array<String>) {
                                 initial = projectConfig,
                                 onCreate = { startNewProject(it) },
                                 onDismiss = { newProjectOpen = false },
-                                onTextFocus = { textEditing = it },
+                                onTextFocus = onInputFocus,
                                 scrim = false,
                             )
                         }

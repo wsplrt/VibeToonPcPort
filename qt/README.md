@@ -38,6 +38,17 @@ cmake --build build-qt --config Release
   атомарное сохранение, отбор комбинации у прежнего владельца и её возврат при сбросе.
   Подробности — `docs/windows/shortcut-system.md`.
 
+## Проверка
+
+```powershell
+cmake -S qt -B build-qt -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH=C:\Qt\6.7.2\msvc2019_64
+cmake --build build-qt --config Release
+ctest --test-dir build-qt -C Release --output-on-failure
+```
+
+`vibetoon-qt-tests` — тесты реестра горячих клавиш (паритет с `ShortcutSystemTest`).
+В CI это job `Qt skeleton build` (`.github/workflows/qt-build.yml`).
+
 ## Что дальше по блокам
 
 | Блок | Содержимое |
@@ -46,4 +57,4 @@ cmake --build build-qt --config Release
 | 3 | Холст и рендер: D3D11/DXGI (или QRhi), композит, зум/панорама, большой холст |
 | 4 | Горячие клавиши (профили, контексты, текстовые поля/попапы), инструменты, панели — **реестр и разбор нажатий готовы** (`ShortcutMap`), панели — дальше |
 | 5 | Кисти `.vtbrush`, конструктор с предпросмотром, QR, стабилизатор/интерполяция/taper |
-| 6 | Стабилизация, тесты, сборка/CI, готовность к переходу |
+| 6 | Стабилизация, тесты, сборка/CI, готовность к переходу — `docs/qt/readiness.md` (переход пока **не** готов: в Qt нет документа, холста, кистей и экспорта) |

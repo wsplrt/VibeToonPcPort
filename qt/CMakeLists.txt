@@ -29,6 +29,19 @@ add_executable(vibetoon-qt WIN32
 
 target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
 
+# Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
+# Так C++-часть не остаётся «написанной, но никогда не собранной».
+enable_testing()
+add_executable(vibetoon-qt-tests tests/shortcut_map_test.cpp src/ShortcutMap.cpp src/ShortcutMap.h)
+target_include_directories(vibetoon-qt-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-tests PRIVATE Qt6::Core)
+if(MSVC)
+    target_compile_options(vibetoon-qt-tests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(vibetoon-qt-tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME ShortcutMap COMMAND vibetoon-qt-tests)
+
 if(MSVC)
     target_compile_options(vibetoon-qt PRIVATE /W4 /permissive- /utf-8)
 else()

@@ -235,7 +235,9 @@ internal fun NewProjectDialog(
     initial: NewProjectConfig,
     onCreate: (NewProjectConfig) -> Unit,
     onDismiss: () -> Unit,
-    onTextFocus: (Boolean) -> Unit = {},
+    // (идентификатор поля, фокус): диалог сообщает, какое именно поле захватило ввод,
+    // иначе три поля на один булев флаг гасили друг друга (см. TextFieldFocusTracker).
+    onTextFocus: (String, Boolean) -> Unit = { _, _ -> },
     // false — диалог живёт в собственном окне: затемнение и fillMaxSize там не нужны.
     scrim: Boolean = true,
 ) {
@@ -307,9 +309,13 @@ internal fun NewProjectDialog(
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioField("Name", name, Modifier.weight(1f), onTextFocus) { name = it }
-                StudioField("Width", width, Modifier.width(92.dp), onTextFocus) { width = it.filter(Char::isDigit).take(4) }
-                StudioField("Height", height, Modifier.width(92.dp), onTextFocus) { height = it.filter(Char::isDigit).take(4) }
+                StudioField("np.Name", "Name", name, Modifier.weight(1f), onTextFocus) { name = it }
+                StudioField("np.Width", "Width", width, Modifier.width(92.dp), onTextFocus) {
+                    width = it.filter(Char::isDigit).take(4)
+                }
+                StudioField("np.Height", "Height", height, Modifier.width(92.dp), onTextFocus) {
+                    height = it.filter(Char::isDigit).take(4)
+                }
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -350,10 +356,11 @@ internal fun NewProjectDialog(
 
 @Composable
 private fun StudioField(
+    focusId: String,
     label: String,
     value: String,
     modifier: Modifier,
-    onTextFocus: (Boolean) -> Unit,
+    onTextFocus: (String, Boolean) -> Unit,
     onChange: (String) -> Unit,
 ) {
     Column(modifier.heightIn(min = 52.dp)) {
@@ -362,7 +369,7 @@ private fun StudioField(
             onValueChange = onChange,
             singleLine = true,
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, color = StudioPalette.Text),
-            modifier = Modifier.onFocusChanged { onTextFocus(it.isFocused) },
+            modifier = Modifier.onFocusChanged { onTextFocus(focusId, it.isFocused) },
             colors = TextFieldDefaults.textFieldColors(
                 textColor = StudioPalette.Text,
                 backgroundColor = StudioPalette.Sunken,
