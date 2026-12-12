@@ -72,7 +72,13 @@ jobs:
           Write-Host ("Публикуем прогон {0} -> релиз {1} ({2:N1} МиБ)" -f $runId, $tag, ($artifact.size_in_bytes / 1MB))
           "run_id=$runId" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
-          "notes=$notes" >> $env:GITHUB_OUTPUT
+          # Заметки бывают многострочными (в publish-build.json это обычный текст с абзацами).
+          # Формат "key=value" для них не годится: GitHub отвечает "Invalid format", поэтому
+          # пишем через разделитель (heredoc) — так требует документация GITHUB_OUTPUT.
+          $delimiter = "EOF_NOTES_" + [guid]::NewGuid().ToString("N")
+          "notes<<$delimiter" >> $env:GITHUB_OUTPUT
+          $notes >> $env:GITHUB_OUTPUT
+          "$delimiter" >> $env:GITHUB_OUTPUT
 
       - name: Download the portable build
         uses: actions/download-artifact@v4
