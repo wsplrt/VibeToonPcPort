@@ -65,11 +65,14 @@ internal data class BrushPreset(
     }
 
     /**
-     * Квантование под компактную QR-строку: проценты и сотые доли, поэтому после
-     * `encode` → `decode` пресет совпадает с [quantized] до последнего бита.
+     * Квантование под перенос между устройствами: проценты и десятые доли пикселя.
+     *
+     * Диаметр округляется до 0.1, потому что компактная QR-строка хранит его именно так
+     * (`d` — десятые доли). Раньше здесь были сотые, и `encodeCompact` → `decodeCompact`
+     * не возвращал [quantized] для пресета вида 18.27: пресет «менялся» после шаринга.
      */
     fun quantized(): BrushPreset = sanitized().copy(
-        diameter = diameter.roundTo(2),
+        diameter = diameter.roundTo(1),
         opacity = opacity.toPercent().toFloat() / 100f,
         hardness = hardness.toPercent().toFloat() / 100f,
         spacing = spacing.toPercent().toFloat() / 100f,
@@ -84,8 +87,23 @@ internal data class BrushPreset(
         ),
     )
 
+    /**
+     * Пресет в том виде, в котором он уедет в QR: квантование плюс имя, влезающее в префикс
+     * `n=`. Без этого длинное имя молча обрезалось при кодировании, и получатель видел уже
+     * другой пресет.
+     */
+    fun quantizedForShare(): BrushPreset {
+        val clean = quantized()
+        // Обрезка по середине слова может оставить пробел на конце — санитизация его срежет,
+        // поэтому срезаем здесь же: иначе получатель увидел бы имя на символ короче.
+        val short = clean.name.trim().take(MAX_QR_NAME).trimEnd().ifBlank { "Brush" }
+        return if (short == clean.name) clean else clean.copy(name = short)
+    }
+
     companion object {
         const val MAX_NAME = 48
+        /** Бюджет имени в компактной строке QR: длиннее — не влезает в разумную версию кода. */
+        const val MAX_QR_NAME = 24
         const val MIN_OPACITY = 0.01f
         const val MIN_SPACING = 0.02f
         const val MAX_FILE_BYTES = 64 * 1024
@@ -123,6 +141,8 @@ internal object BrushPresetFormat {
     const val EXTENSION = "vtbrush"
     private const val MAGIC = "vtbrush"
     private const val VERSION = 1
+    /** Предел основы имени файла: длиннее — уже неудобно, и путь может упереться в лимит. */
+    private const val MAX_FILE_STEM = 40
 
     fun encode(preset: BrushPreset): String {
         val clean = preset.sanitized()
@@ -147,7 +167,10 @@ internal object BrushPresetFormat {
         return builder.toString()
     }
 
-    fun decode(text: String): BrushPresetResult {
+    fun decode(source: String): BrushPresetResult {
+        // Блокнот сохраняет UTF-8 с BOM, и файл с «невидимым» первым символом раньше
+        // отвергался как «это не пресет VibeToon» — на Windows это самый частый случай.
+        val text = source.removePrefix("\uFEFF")
         if (text.isBlank()) return BrushPresetResult.Error("файл пресета пуст")
         if (text.length > BrushPreset.MAX_FILE_BYTES) return BrushPresetResult.Error("файл пресета слишком велик")
         val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
@@ -243,24 +266,63 @@ internal object BrushPresetFormat {
         BrushPresetResult.Error("не удалось прочитать пресет: ${e.message ?: e::class.simpleName}")
     }
 
+    /**
+     * Запись пресета атомарная: временный файл рядом, затем переименование поверх цели.
+     * Прямая запись оставляла обрезанный `.vtbrush`, если приложение падало посреди
+     * сохранения, — а пресет в библиотеке после этого уже не читался.
+     */
     fun write(path: Path, preset: BrushPreset): BrushPresetResult = try {
         path.parent?.let { Files.createDirectories(it) }
-        Files.writeString(path, encode(preset))
+        val temp = path.resolveSibling(path.fileName.toString() + ".tmp")
+        Files.writeString(temp, encode(preset))
+        runCatching {
+            Files.move(
+                temp, path,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+        }.recoverCatching {
+            Files.move(temp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }.getOrThrow()
         BrushPresetResult.Ok(preset.sanitized())
     } catch (e: Throwable) {
         BrushPresetResult.Error("не удалось сохранить пресет: ${e.message ?: e::class.simpleName}")
     }
 
-    /** Имя файла, безопасное для диска: без разделителей и управляющих символов. */
+    /**
+     * Имя файла, безопасное для диска.
+     *
+     * Кроме разделителей и управляющих символов учитываются правила Win32, которых нет в
+     * POSIX: имена устройств (`CON`, `NUL`, `COM1`…) запрещены даже с расширением, а точки и
+     * пробелы в конце имени система молча отбрасывает — пресет «CON» или «кисть.» раньше
+     * сохранялся в файл, который нельзя создать или прочитать обратно.
+     */
     fun fileNameFor(preset: BrushPreset): String {
         val base = preset.name.trim()
             .map { if (it.isLetterOrDigit() || it == '-' || it == '_' || it == ' ') it else '_' }
             .joinToString("")
             .trim()
             .replace(' ', '_')
+            .trimEnd('.', ' ')
+            .take(MAX_FILE_STEM)
+            .trimEnd('.', ' ')
             .ifBlank { "brush" }
-            .take(40)
-        return "$base.$EXTENSION"
+        val stem = if (isWindowsDeviceName(base)) "${base}_" else base
+        return "$stem.$EXTENSION"
+    }
+
+    /** Занятые имена устройств Win32: `CON.vtbrush` — тоже устройство, а не файл. */
+    private val WINDOWS_DEVICE_NAMES: Set<String> = buildSet {
+        addAll(listOf("CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"))
+        for (i in 1..9) {
+            add("COM$i")
+            add("LPT$i")
+        }
+    }
+
+    internal fun isWindowsDeviceName(stem: String): Boolean {
+        val upper = stem.uppercase()
+        return upper.substringBefore('.') in WINDOWS_DEVICE_NAMES
     }
 
     private fun escape(name: String): String = name.replace("\n", " ").replace("\r", " ")
@@ -276,13 +338,14 @@ internal object BrushPresetFormat {
  */
 internal object BrushPresetCodec {
     private const val PREFIX = "vtbrush1:"
-    private const val NAME_LIMIT = 24
 
     fun encodeCompact(preset: BrushPreset): String {
-        val clean = preset.quantized()
+        val clean = preset.quantizedForShare()
         fun p(value: Float): Int = kotlin.math.round(value * 100f).toInt()
         val fields = ArrayList<String>(16)
-        fields += "n=${clean.name.take(NAME_LIMIT).replace(',', ' ').replace(';', ' ')}"
+        // Имя экранируется, а не «портится» заменой разделителей на пробелы: раньше пресет
+        // «Ink, pen» после QR становился «Ink  pen», и получатель видел другое имя.
+        fields += "n=${escapeName(clean.name)}"
         fields += "t=${toolLetter(clean.tool)}"
         fields += "d=${kotlin.math.round(clean.diameter * 10f).toInt()}"
         fields += "o=${p(clean.opacity)}"
@@ -301,8 +364,9 @@ internal object BrushPresetCodec {
         return PREFIX + fields.joinToString(",")
     }
 
-    fun decodeCompact(text: String): BrushPresetResult {
-        val trimmed = text.trim()
+    fun decodeCompact(source: String): BrushPresetResult {
+        // Строку пресета копируют из чата: BOM и переводы строк там тоже встречаются.
+        val trimmed = source.removePrefix("\uFEFF").trim()
         if (!trimmed.startsWith(PREFIX)) {
             return BrushPresetResult.Error("это не компактный пресет кисти: ожидался префикс \"$PREFIX\"")
         }
@@ -341,7 +405,7 @@ internal object BrushPresetCodec {
             else -> return BrushPresetResult.Error("неизвестная интерполяция: ${values["i"]}")
         }
         val preset = BrushPreset(
-            name = values["n"] ?: "Brush",
+            name = values["n"]?.let(::unescapeName) ?: "Brush",
             tool = tool,
             diameter = number("d", 180f, 10f),
             opacity = number("o", 100f, 100f),
@@ -382,6 +446,43 @@ internal object BrushPresetCodec {
         StudioTool.MARKER -> "m"
         StudioTool.ERASER -> "e"
         else -> "b"
+    }
+
+    /**
+     * Экранирование имени внутри компактной строки: разделители полей (`=` и `,`) и `;`
+     * заменяются на `%XX`, поэтому имя переживает QR без потери символов.
+     */
+    private fun escapeName(name: String): String = buildString(name.length + 4) {
+        for (c in name) {
+            when (c) {
+                '%' -> append("%25")
+                ',' -> append("%2C")
+                ';' -> append("%3B")
+                '=' -> append("%3D")
+                else -> append(c)
+            }
+        }
+    }
+
+    /** Обратное к [escapeName]; одиночный `%` без пары остаётся как есть. */
+    private fun unescapeName(value: String): String {
+        if ('%' !in value) return value
+        val out = StringBuilder(value.length)
+        var i = 0
+        while (i < value.length) {
+            val c = value[i]
+            if (c == '%' && i + 2 < value.length) {
+                val code = value.substring(i + 1, i + 3).toIntOrNull(16)
+                if (code != null && code in 0x20..0x7E) {
+                    out.append(code.toChar())
+                    i += 3
+                    continue
+                }
+            }
+            out.append(c)
+            i++
+        }
+        return out.toString()
     }
 
     private fun interpolationLetter(mode: StrokeInterpolation): String = when (mode) {
