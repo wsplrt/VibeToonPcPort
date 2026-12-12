@@ -1,5 +1,6 @@
 package com.vibetoon.desktop
 
+import com.vibetoon.nativebridge.LayerInfo
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
