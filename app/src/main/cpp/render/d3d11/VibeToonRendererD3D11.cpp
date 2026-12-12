@@ -1901,6 +1901,17 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     // (панорамирование, зум колесом, поворот, смена фона), слои не пересобираются: готовый
     // композит просто выводится заново одним полноэкранным проходом. Раньше любое движение
     // камеры шло через markFrame() и пересобирало 79 слоёв — на 4800x7000 это ~2 кадра/с.
+    // Общее состояние для композита и для финального прохода: в кадре «только вывод» слои не
+    // рисуются, но финальный шейдер всё равно сэмплит композит — без сэмплера он читал бы нули.
+    ID3D11Buffer* cbs[1];
+    {
+        ID3D11SamplerState* samplers[1] = {sampler_.Get()};
+        context_->PSSetSamplers(0, 1, samplers);
+        context_->IASetInputLayout(nullptr);
+        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context_->VSSetShader(quadVs_.Get(), nullptr, 0);
+    }
+
     const bool presentOnly = !force && canvasValid_ && compositeReady_ && dirty_.presentOnlyDirty();
     stats_.lastPresentOnly = presentOnly;
     if (presentOnly) {
@@ -1923,8 +1934,8 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         // прошлого кадра, поэтому при мазке пересобирается только прямоугольник изменённого
         // слоя, а слои ниже/выше переиспользуются как есть вне этой области. Полная
         // пересборка — только когда изменилась структура сцены (setScene: порядок, видимость,
-        // прозрачность, режимы, клиппинг, группы), фон, камера, калька, размер холста или
-        // контекст устройства.
+        // прозрачность, режимы, клиппинг, группы), калька, размер холста или контекст
+        // устройства. Камера и фон сюда больше не входят: для них есть ветка presentOnly.
         const bool structural = force || !canvasValid_ || dirty_.frameFull();
         vt::core::Rect region;
         if (structural || !context1_) {
@@ -1957,12 +1968,7 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         compositeClip_ = region;
         compositeClipActive_ = !wholeCanvas;
 
-        ID3D11Buffer* cbs[1];
-        ID3D11SamplerState* samplers[1] = {sampler_.Get()};
-        context_->PSSetSamplers(0, 1, samplers);
-        context_->IASetInputLayout(nullptr);
-        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        context_->VSSetShader(quadVs_.Get(), nullptr, 0);
+        // Сэмплеры, layout, топология и вершинный шейдер выставлены до ветки presentOnly.
 
         // 2. Калька: до пяти кадров до и после, каждый рисуется только по своему
         // прямоугольнику контента — полноэкранных проходов на слот нет.
