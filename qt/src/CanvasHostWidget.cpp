@@ -1,5 +1,6 @@
 #include "CanvasHostWidget.h"
 
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
@@ -82,11 +83,16 @@ void CanvasHostWidget::mousePressEvent(QMouseEvent* event) {
         QWidget::mousePressEvent(event);
         return;
     }
-    // Начало штриха: измеритель Krita начинает копить окно сглаживания с этой точки.
+    // Страховка от потерянного отпускания кнопки: незакрытый штрих стоял бы стеной перед новым.
+    if (m_strokeQueue.hasOpenedStrokes()) cancelCurrentStroke();
+    // Блок 4: жест пера — это штрих в очереди (как KisStrokesFacade::startStroke() в Krita).
+    // Стратегия ставит init-джоб, очередь выполняет его сразу: оттиск в точке касания.
     m_speed.begin();
     m_speed.addPoint(event->position());
-    // Новый штрих: движок Krita сам ставит оттиск в точке касания.
-    m_dabs += m_stepper.begin(event->position(), m_speed.elapsedMs());
+    m_strokeStrategy = new vt::PaintStrokeStrategy(&m_stepper, &m_dabs, &m_strokeResult, event->position(),
+                                                   m_speed.elapsedMs());
+    m_currentStroke = m_strokeQueue.startStroke(m_strokeStrategy);
+    m_strokeQueue.processQueue();
     refreshSpeedStatus(false);
     update();
     event->accept();
@@ -98,7 +104,12 @@ void CanvasHostWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
     m_speed.addPoint(event->position());
-    m_dabs += m_stepper.stepTo(event->position(), m_speed.elapsedMs());
+    // Одно событие пера — один dab-джоб: очередь решает, когда его выполнить.
+    if (m_strokeStrategy) {
+        m_strokeQueue.addJob(m_currentStroke,
+                             m_strokeStrategy->createDabData(event->position(), m_speed.elapsedMs()));
+        m_strokeQueue.processQueue();
+    }
     refreshSpeedStatus(false);
     update();
     event->accept();
@@ -107,13 +118,45 @@ void CanvasHostWidget::mouseMoveEvent(QMouseEvent* event) {
 void CanvasHostWidget::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && m_speed.hasSample()) {
         m_speed.addPoint(event->position());
-        m_dabs += m_stepper.stepTo(event->position(), m_speed.elapsedMs());
+        // Закрываем штрих: последний dab-джоб, затем finish. После processQueue() очередь
+        // пуста — это и есть «штрих корректно завершён, зависших состояний нет».
+        if (m_strokeStrategy) {
+            m_strokeQueue.addJob(m_currentStroke,
+                                 m_strokeStrategy->createDabData(event->position(), m_speed.elapsedMs()));
+            m_strokeQueue.endStroke(m_currentStroke);
+            m_strokeQueue.processQueue();
+            // Штрих завершён и убран из очереди — стратегию уже удалил KisStroke.
+            m_strokeStrategy = nullptr;
+        }
         refreshSpeedStatus(true);
         update();
         event->accept();
         return;
     }
     QWidget::mouseReleaseEvent(event);
+}
+
+bool CanvasHostWidget::cancelCurrentStroke() {
+    // Отмена — штатная операция очереди: канцел-джоб откатывает оттиски именно этого штриха.
+    // Если штриха нет (уже завершён и убран из очереди) — честно говорим «нечего отменять».
+    if (!m_strokeQueue.hasOpenedStrokes()) return false;
+    const bool cancelled = m_strokeQueue.cancelStroke(m_currentStroke);
+    m_strokeQueue.processQueue();
+    // Отменённый штрих закрыт и убран из очереди: стратегия удалена вместе с ним.
+    m_strokeStrategy = nullptr;
+    refreshSpeedStatus(false);
+    update();
+    return cancelled;
+}
+
+void CanvasHostWidget::keyPressEvent(QKeyEvent* event) {
+    // Esc отменяет текущий штрих — как в Krita (KisShortcutMatcher → tryCancelCurrentStroke).
+    // Обработчик стоит на холсте, потому что при рисовании фокус у него.
+    if (event->key() == Qt::Key_Escape && cancelCurrentStroke()) {
+        event->accept();
+        return;
+    }
+    QWidget::keyPressEvent(event);
 }
 
 void CanvasHostWidget::refreshSpeedStatus(bool finished) {
@@ -138,7 +181,20 @@ void CanvasHostWidget::refreshSpeedStatus(bool finished) {
                              .arg(average, 0, 'f', 2)
                              .arg(peak, 0, 'f', 2)
                              .arg(finished ? QStringLiteral(" — штрих завершён") : QString());
-    setStatusText(text);
+    // Блок 4: видно, что жест идёт через очередь штрихов, а не напрямую в движок.
+    QString queueText = QStringLiteral(" · очередь: джобов %1, открытых штрихов %2")
+                            .arg(m_strokeQueue.executedJobs())
+                            .arg(m_strokeQueue.openedStrokes());
+    if (!m_strokeQueue.isEmpty()) {
+        queueText += QStringLiteral(" (штрихов %1, нагрузка %2)")
+                         .arg(m_strokeQueue.strokeCount())
+                         .arg(m_strokeQueue.sizeMetric());
+    }
+    // Отмена видна и после того, как штрих убран из очереди: итог живёт в m_strokeResult.
+    if (m_strokeResult.cancelledDabs > 0) {
+        queueText += QStringLiteral(" · отменено оттисков: %1").arg(m_strokeResult.cancelledDabs);
+    }
+    setStatusText(text + queueText);
 }
 
 void CanvasHostWidget::resizeEvent(QResizeEvent* event) {

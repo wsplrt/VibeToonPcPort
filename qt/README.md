@@ -1,4 +1,4 @@
-# VibeToon — каркас Qt-порта (Блоки 1–3)
+# VibeToon — каркас Qt-порта (Блоки 1–4)
 
 Отдельный проект, **не входящий** в текущую сборку (Gradle + CMake в `app/src/main/cpp`)
 и в текущий portable-релиз. Существующий Kotlin-редактор продолжает работать как раньше;
@@ -30,9 +30,19 @@ boost (utility/optional/random/accumulators) и Eigen3 — в CI они став
 посреди штриха (`StrokeStepper::applyPreset()`); аэрозольный тайминг при регистрации оттисков
 не затирается.
 
-Состав блоков, отклонения от upstream и план блоков 4–8 — `docs/qt/krita-blocks.md`;
+Блок 4: типы штриха Krita — `KisStroke` (очередь джобов штриха, завершение и отмена),
+`KisStrokeJob`/`KisStrokeJobData` (последовательность и эксклюзивность),
+`KisStrokeStrategy` (фабрики init/dab/finish/cancel), `KUndo2MagicString` (имя штриха для
+будущей истории правок). Сама `KisStrokesQueue` не копировалась: её замыкание — 92 файла с
+pigment и `KisUpdaterContext` (Блок 6). Вместо неё `src/StrokeQueue.*` — наша очередь с тем же
+смыслом API, а `src/PaintStrokeStrategy.*` превращает жест пера в штрих: init-джоб ставит
+оттиск в точке касания, dab-джобы двигают `StrokeStepper`, finish закрывает штрих, cancel
+снимает оттиски именно этого штриха. Esc (или «Правка → Отменить текущий штрих») отменяет
+открытый штрих без зависших состояний.
+
+Состав блоков, отклонения от upstream и план блоков 5–8 — `docs/qt/krita-blocks.md`;
 лицензионные правила — `docs/qt/license-and-qt.md` §7, перечень файлов —
-`THIRD_PARTY_NOTICES.txt` пункты 13–15.
+`THIRD_PARTY_NOTICES.txt` пункты 13–16.
 
 ## Лицензия
 
@@ -84,6 +94,8 @@ ctest --test-dir build-qt -C Release --output-on-failure
 ```
 
 `vibetoon-qt-tests` — тесты реестра горячих клавиш (паритет с `ShortcutSystemTest`).
+Тесты Krita-блоков: `ctest -R Krita` — `KritaLayer`, `KritaStrokeEngine`, `KritaBrushSpacing`,
+`KritaStrokesQueue` (очередь штрихов: порядок джобов, завершение, отмена, граничные случаи).
 В CI это job `Qt skeleton build` (`.github/workflows/qt-build.yml`).
 
 ## Что дальше по блокам

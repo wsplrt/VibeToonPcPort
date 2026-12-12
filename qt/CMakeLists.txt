@@ -84,6 +84,24 @@ set(KRITA_BLOCK3_SOURCES
 )
 set(KRITA_BLOCK3_INCLUDE_DIRS ${KRITA_BLOCK2_INCLUDE_DIRS})
 
+# --- Блок 4: очередь штрихов --------------------------------------------------------------
+# Из Krita взяты типы штриха как есть: kis_stroke.{h,cpp}, kis_stroke_job.h,
+# kis_stroke_job_strategy.{h,cpp}, kis_stroke_strategy.{h,cpp}, KisLodPreferences.h,
+# KisStrokesQueueMutatedJobInterface.{h,cpp}, kis_strokes_queue_undo_result.h,
+# kis_runnable*.h и libs/command/kundo2magicstring.{h,cpp} (LGPL-2.0-or-later).
+# Сама KisStrokesQueue НЕ переносится: её замыкание — 92 файла с pigment/paint device/
+# KisUpdaterContext (Блок 6). Наш аналог её API — src/StrokeQueue.{h,cpp}, см.
+# docs/qt/krita-blocks.md §4.
+set(KRITA_BLOCK4_SOURCES
+    krita/libs/image/kis_stroke_job_strategy.cpp
+    krita/libs/image/kis_stroke_strategy.cpp
+    krita/libs/image/kis_stroke.cpp
+    krita/libs/image/KisStrokesQueueMutatedJobInterface.cpp
+    krita/libs/command/kundo2magicstring.cpp
+)
+# krita/libs/command — ради kundo2magicstring.h: его подключает kis_stroke_strategy.h по имени.
+set(KRITA_BLOCK4_INCLUDE_DIRS ${KRITA_BLOCK3_INCLUDE_DIRS} krita/libs/command)
+
 
 add_executable(vibetoon-qt WIN32
     src/main.cpp
@@ -109,12 +127,17 @@ add_executable(vibetoon-qt WIN32
     src/BrushPreset.h
     src/BrushSettingsPanel.cpp
     src/BrushSettingsPanel.h
+    src/StrokeQueue.cpp
+    src/StrokeQueue.h
+    src/PaintStrokeStrategy.cpp
+    src/PaintStrokeStrategy.h
     ${KRITA_BLOCK1_SOURCES}
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_BLOCK4_SOURCES}
 )
 
-target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK2_INCLUDE_DIRS})
+target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK4_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
 
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
@@ -197,6 +220,28 @@ add_executable(vibetoon-qt-krita3-tests
 target_include_directories(vibetoon-qt-krita3-tests PRIVATE src ${KRITA_BLOCK3_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita3-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
 add_test(NAME KritaBrushSpacing COMMAND vibetoon-qt-krita3-tests)
+
+# Тест Блока 4: очередь штрихов. Половина проверок — на типах Krita (KisStroke/KisStrokeJob/
+# KisStrokeStrategy) с журналирующей стратегией, вторая — на реальном движке оттисков
+# (PaintStrokeStrategy + StrokeStepper): завершение и отмена штриха без зависших состояний.
+add_executable(vibetoon-qt-krita4-tests
+    tests/krita_block4_test.cpp
+    src/StrokeQueue.cpp
+    src/StrokeQueue.h
+    src/PaintStrokeStrategy.cpp
+    src/PaintStrokeStrategy.h
+    src/StrokeStepper.cpp
+    src/StrokeStepper.h
+    src/BrushPreset.cpp
+    src/BrushPreset.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_BLOCK4_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita4-tests PRIVATE src ${KRITA_BLOCK4_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita4-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
+add_test(NAME KritaStrokesQueue COMMAND vibetoon-qt-krita4-tests)
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)

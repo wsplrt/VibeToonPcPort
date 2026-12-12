@@ -3,7 +3,7 @@
 Документ фиксирует **что именно и откуда скопировано** из официального репозитория Krita,
 чем это подключено в наш Qt-каркас, какие сделаны отклонения и что запланировано дальше.
 Лицензионная часть — `docs/qt/license-and-qt.md` (§7), уведомление — `THIRD_PARTY_NOTICES.txt`
-(пункт 13).
+(пункты 13–16).
 
 ## 0. Правила блока
 
@@ -336,18 +336,166 @@ BrushSettingsPanel (размер, шаг %, изотропность, авто, 
 * полная совместимость с `.kpp`-пресетами Krita: сейчас читается наш `.vtbrush` (имена полей
   совпадают по смыслу с Krita), сам `.kpp` приходит вместе с `KisPaintOpPreset` в Блоках 4–6.
 
-## 4. План следующих блоков
+## 4. Блок 4 — очередь штрихов: типы штриха Krita + наш `vt::StrokeQueue` (раунд 27)
+
+### Замыкание: что измерено и что из него взято
+
+Сначала — измерение, а не копирование. Обход `#include` по дереву `KDE/krita` (`master`,
+`3e209ff68cdfbfda7826d52fdd0a02d711d628ce`) показал:
+
+* `libs/image/kis_strokes_queue.{h,cpp}` — **92 файла** замыкания, из них **38** в
+  `libs/pigment/**`, плюс `kis_paint_device.h`, `kis_node.h`, `kis_layer.h`, `psd.h`,
+  `kis_update_scheduler.h`, `kis_abstract_projection_plane.h` и — главное — `kis_updater_context.h`
+  (уже сам по себе 78 файлов: пул потоков обновления, `processQueue()`/`addStrokeJob()`).
+* Слой самого штриха (`KisStroke`, `KisStrokeJob`, `KisStrokeJobData`, `KisStrokeStrategy`,
+  `KisLodPreferences`, `KisStrokesQueueMutatedJobInterface`, `UndoResult`) — **лёгкий**: только Qt,
+  `kis_assert.h`/`kis_debug.h`/`kis_types.h` и `KUndo2MagicString`.
+
+Поэтому Блок 4 — это «типы штриха как есть + наша очередь с той же семантикой API», а
+`KisStrokesQueue` и `KisUpdaterContext` целиком остаются Блоку 6 (вместе с тайлами).
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+| файл Krita | SPDX | внутренних файлов в замыкании | зачем |
+| --- | --- | --- | --- |
+| `libs/image/kis_runnable.h` | GPL-2.0-or-later | 0 | `KisRunnable` — база джоба |
+| `libs/image/kis_runnable_with_debug_name.h` | GPL-2.0-or-later | 1 | имя джоба для отладки |
+| `libs/image/kis_stroke_job_strategy.h` | GPL-2.0-or-later | 0 | `KisStrokeJobData` (`Sequentiality`, `Exclusivity`, `isCancellable`), `KisStrokeJobStrategy` |
+| `libs/image/kis_stroke_job_strategy.cpp` | GPL-2.0-or-later | — | реализация `KisStrokeJobData` |
+| `libs/image/kis_stroke_job.h` | GPL-2.0-or-later | 3 | `KisStrokeJob` — владеет данными джоба, `run()` |
+| `libs/image/kis_stroke_strategy.h` | GPL-2.0-or-later | 9 | `KisStrokeStrategy`: фабрики init/dab/finish/cancel, флаги, `addMutatedJob()` |
+| `libs/image/kis_stroke_strategy.cpp` | GPL-2.0-or-later | — | флаги по умолчанию, интерфейс подзадач |
+| `libs/image/kis_stroke.h` | GPL-2.0-or-later | 11 | `KisStroke`: очередь джобов, `popOneJob()`, `endStroke()`, `cancelStroke()`, `canCancel()` |
+| `libs/image/kis_stroke.cpp` | GPL-2.0-or-later | — | логика отмены (4 состояния штриха) — скопирована без правок |
+| `libs/image/KisLodPreferences.h` | **нет строки SPDX** (см. отклонения) | 1 | предпочтения LOD для API очереди |
+| `libs/image/KisStrokesQueueMutatedJobInterface.h` | GPL-2.0-or-later | 8 | интерфейс подзадач (`addMutatedJobs`, `lodPreferences`) |
+| `libs/image/KisStrokesQueueMutatedJobInterface.cpp` | GPL-2.0-or-later | — | виртуальный деструктор |
+| `libs/image/kis_strokes_queue_undo_result.h` | GPL-2.0-or-later | 0 | `UndoResult{UNDO_FAIL, UNDO_OK, UNDO_WAIT}` |
+| `libs/command/kundo2magicstring.h` | **LGPL-2.0-or-later** | 0 (+ `klocalizedstring.h`, `boost/operators.hpp`) | имя штриха/команды для будущей истории правок |
+| `libs/command/kundo2magicstring.cpp` | LGPL-2.0-or-later | — | реализация |
+
+Наши заголовки-заглушки, которых в Krita нет (генерируются CMake):
+
+* `qt/krita/include/kritacommand_export.h` — пустой `KRITACOMMAND_EXPORT` (нет DLL-границ);
+  нужен `kundo2magicstring.h`.
+* `qt/krita/include/klocalizedstring.h` — расширен: добавлены `i18np()`/`i18ncp()` (их использует
+  `kundo2magicstring.h` для текстов с числом). Переводов по-прежнему нет: форма выбирается по
+  первому аргументу (1 → единственное число), каталогов `.mo` в проекте нет.
+
+### Наши файлы рядом (НЕ код Krita)
+
+| файл | что делает |
+| --- | --- |
+| `qt/src/StrokeQueue.{h,cpp}` | `vt::StrokeQueue` — повторяет **семантику** `KisStrokesQueue`: `startStroke`/`addJob`/`endStroke`/`cancelStroke`/`tryCancelCurrentStrokeAsync`/`tryUndoLastStrokeAsync`/`processQueue`/`isEmpty`/`isIdle`/`sizeMetric`/`currentStrokeName`/`needsExclusiveAccess`/`addMutatedJobs` |
+| `qt/src/PaintStrokeStrategy.{h,cpp}` | `vt::PaintStrokeStrategy` — рисующий штрих: init/dab/finish/cancel-джобы, которые двигают `vt::StrokeStepper`; `PaintStrokeJobData` (наши данные джоба) и `PaintStrokeResult` (итог штриха) |
+| `qt/src/CanvasHostWidget.{h,cpp}` | жест пера теперь идёт через очередь: press → `startStroke()`, move → `addJob()`, release → `endStroke()`, Esc → `cancelStroke()` |
+| `qt/src/MainWindow.{h,cpp}` | Esc и пункт «Отменить текущий штрих» в меню «Правка» (страховка, когда фокус не на холсте) |
+| `qt/tests/krita_block4_test.cpp` | тест `ctest -R KritaStrokesQueue` (13 групп проверок) |
+
+### Отклонения от upstream (по файлам)
+
+1. **`kis_stroke_strategy.cpp`** — убран `#include <KoCompositeOpRegistry.h>`: он тянет `pigment`
+   (Блок 6), а символов из него в файле нет. Помечено в файле как
+   `[Блок 4, наше отклонение от upstream]`.
+2. **`KisLodPreferences.h`** — в upstream у файла **нет строки SPDX**. Файл входит в `libs/image`,
+   который распространяется под GPL-2.0-or-later (в подавляющем большинстве файлов каталога
+   заголовок именно такой). Добавлен комментарий с этой констатацией; сам код не менялся.
+3. **`kis_strokes_queue.{h,cpp}` не копировались.** Причина — замыкание 92 файла (см. выше).
+   Вместо них `vt::StrokeQueue` с теми же именами и смыслом методов. Отдельно оговорено ниже,
+   что именно из поведения `KisStrokesQueue` воспроизведено, а что нет.
+4. **`kundo2magicstring` требует `klocalizedstring.h`** (ki18n) — у нас заглушка, расширенная
+   `i18np()`/`i18ncp()`; `boost/operators.hpp` берётся из vcpkg-порта `boost-utility`.
+5. **Владение стратегией.** `KisStroke` владеет стратегией (`QScopedPointer<KisStrokeStrategy>` в
+   `kis_stroke.h`) и удаляет её вместе с собой — ровно как в Krita, ничего не меняли. Следствие
+   для нашего кода: `vt::PaintStrokeStrategy` создаётся через `new` и после ухода штриха из
+   очереди уже не существует, поэтому итог штриха пишется в отдельный `vt::PaintStrokeResult`,
+   которым владеет холст/тест.
+6. **`endStroke()`/`cancelStroke()`/`addJob()` по неизвестным и уже закрытым штрихам** в нашей
+   очереди не считают штрихи повторно и не текут данными: `KisStrokesQueue::addJob()` на
+   несуществующем штрихе просто выходит, а переданные данные остаются висеть. Это осознанное
+   отличие ради «нет зависших состояний» (подробнее — в `qt/src/StrokeQueue.h`).
+
+### Что именно из `KisStrokesQueue` воспроизведено, а что нет
+
+Воспроизведено (и проверено тестом):
+
+* FIFO штрихов; джобы головного штриха выполняются строго по одному, `SEQUENTIAL`/`BARRIER`
+  соблюдаются по построению (обработчик один);
+* открытый штрих **держит** очередь: джобы следующих штрихов не выполняются, пока он не закрыт;
+* закрытый штрих уходит из очереди после последнего джоба (аналог `checkStrokeState()`);
+* `needsExclusiveAccess()` выставляется головным штрихом и снимается при его уходе;
+* `sizeMetric()` — та же формула `max(1, джобов у головного) × число штрихов`;
+* `tryCancelCurrentStrokeAsync()` отменяет только **закрытые** штрихи, непрерываемый хвост —
+  стена (как в Krita);
+* `tryUndoLastStrokeAsync()` → `UNDO_FAIL`/`UNDO_OK`/`UNDO_WAIT`;
+* порядок этапов штриха: init → dab… → finish, отмена ставит cancel-джоб в конец, а
+  незавершённая работа отбрасывается (`clearQueueOnCancel()` в `KisStroke`);
+* подзадачи (`addMutatedJob()`) встают перед следующим «своим» джобом.
+
+Не воспроизведено (осознанно, до Блока 6):
+
+* пул потоков `KisUpdaterContext`, `processQueue(KisUpdaterContext&, bool)`, merge/external-джобы —
+  у нас нет update-джобов и тайлов;
+* LOD-штрихи и пары `buddy` (`KisStroke::LOD0`/`LODN`): все штрихи `LEGACY`;
+* `KisSuspendResumePair` и «невидимые» штрихи остановки обновлений;
+* `QMutex` в очереди: джобы выполняются в GUI-потоке, гонок нет;
+* `tryUndoLastStrokeAsync()` в Krita ищет **только** `LOD0`-штрихи, а `LEGACY` считает стеной:
+  у нас штрихи только `LEGACY`, поэтому последним кандидатом считается последний завершённый
+  штрих. Настоящая отмена законченного штриха — дело стека undo (`KUndo2Command`, Блоки 5–7).
+
+### Как очередь встроена в `qt/`
+
+```
+QMouseEvent (press) ──► StrokeQueue::startStroke(new PaintStrokeStrategy(...))
+                          │  KisStroke: init-джоб
+                          ▼
+                        StrokeQueue::processQueue()
+                          │  init → StrokeStepper::begin()  → оттиск в точке касания
+QMouseEvent (move)  ──► StrokeQueue::addJob(id, PaintStrokeJobData{DabJob, pos, t})
+                          │  dab → StrokeStepper::stepTo() → оттиски по спейсингу пресета
+QMouseEvent (release) ► StrokeQueue::endStroke(id) → finish-джоб → штрих уходит из очереди
+Esc / меню            ► StrokeQueue::cancelStroke(id) → cancel-джоб → откат оттисков штриха
+```
+
+Строка состояния холста показывает число выполненных джобов, открытых штрихов, штрихов в
+очереди, метрику нагрузки и — после отмены — сколько оттисков снято.
+
+### Тест (`ctest -R KritaStrokesQueue`)
+
+`qt/tests/krita_block4_test.cpp` — 13 групп проверок:
+
+1. порядок джобов внутри штриха (init → dab₁…dab₃ → finish) и корректное завершение;
+2. FIFO штрихов, даже если второй закрыт раньше первого; метрика нагрузки;
+3. открытый штрих без джобов держит очередь (barrier), следующий штрих не выполняется;
+4. отмена до старта: ни один джоб не выполняется, очередь пуста;
+5. отмена идущего штриха: выполняется cancel, работа следующего штриха не теряется;
+6. пустой/неизвестный id, `addJob()`/`endStroke()` для него, поздний `addJob()`;
+7. двойной `endStroke()` (счётчик не уходит в минус) и `addJob()` после закрытия (данные
+   удаляются, а не текут);
+8. `tryCancelCurrentStrokeAsync()`: пустая очередь, открытый штрих, закрытый штрих, повтор;
+9. `tryUndoLastStrokeAsync()`: `UNDO_FAIL`/`UNDO_OK` и отказ трогать открытый штрих;
+10. подзадачи `addMutatedJob()` встают перед следующим «своим» джобом;
+11. `needsExclusiveAccess()` для эксклюзивного штриха;
+12. интеграция с настоящим движком: `PaintStrokeStrategy` + `StrokeStepper` ставят оттиски через
+    очередь, отмена снимает оттиски только этого штриха (первый штрих не тронут);
+13. уничтожение очереди с открытым штрихом не оставляет зависших состояний (деструктор
+    закрывает и опорожняет штрихи — иначе `Q_ASSERT` в `KisStroke`).
+
+### Что осталось за блоком
+
+* `KisUpdaterContext` (пул потоков, `processQueue()` с потоками), многопоточные джобы,
+  merge/external-джобы — Блок 6 вместе с тайлами и `pigment`;
+* LOD-штрихи, `KisStroke::LOD0/LODN`, `lodBuddy`, `KisStrokesQueue::startLod0ToNStroke()` — там же;
+* настоящая история правок (`KUndo2Command`, `KUndo2MagicString` в стеке, `kis_undo_store.h`) —
+  Блоки 5–7; сейчас имя штриха считается, но никуда не складывается;
+* слияние штрихов по приоритетам и `KisStrokeStrategy::requestsOtherStrokesToEnd()` — там же,
+  где появится второй поток.
+
+## 5. План следующих блоков
 
 Порядок выбран так, чтобы каждый блок был **собираемым и проверяемым** без библиотек
 Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подсистемы, у которых зависимости —
 только Qt и уже скопированный слой.
-
-### Блок 4 — очередь штрихов (`KisStrokesQueue`)
-
-* `libs/image/kis_strokes_queue.{h,cpp}`, `kis_strokes_queue_undo_result.h`,
-  `libs/image/kis_stroke.{h,cpp}`, `kis_stroke_strategy.*`.
-* Это нативный ответ на наши очереди из раундов 15–23 (`HistoryCommandQueue`,
-  `DeferredActionQueue`): приоритеты, отмена, слияние штрихов.
 
 ### Блок 5 — ввод и горячие клавиши (`KisShortcutMatcher`)
 
@@ -360,6 +508,10 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 * `libs/image/tiles3/kis_tile.{h,cc}`, `kis_tiled_data_manager.*`, `libs/pigment/**` (цвет).
 * Самый тяжёлый блок (тянет `pigment`/`lcms2`), но именно он даёт «родной движок» холста:
   тайлы 64×64, копирование при отмене, ленивое выделение.
+* Здесь же возвращаются отложенные части Блоков 3–4: `splitAndFilterDabRect()`/
+  `splitDabsIntoRects()` из `kis_paintop_utils.cpp`, `KisStrokesQueue` **целиком** (92 файла) и
+  `KisUpdaterContext` (78 файлов) — многопоточная обработка штрихов вместо нашей
+  однопоточной `vt::StrokeQueue`, LOD-штрихи и `KisSuspendResumePair`.
 
 ### Блок 7 — стабилизатор и кривые
 
@@ -371,7 +523,7 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 * Возврат к нашей задаче: `CanvasHostWidget` получает swap chain (как `DesktopRenderHost`)
   и выводит тайлы Krita через `presentFrame`. Здесь же — `docs/qt/readiness.md`.
 
-## 5. Границы лицензии
+## 6. Границы лицензии
 
 * Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
   исполняемый файл `vibetoon-qt.exe` (Qt-порт). Kotlin/Compose-приложение (`desktop/`) и
@@ -380,4 +532,4 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 * `vibetoon-qt.exe` распространяется под **GPL-3.0-or-later**; исходники — этот репозиторий,
   поэтому требование GPL о предоставлении исходников выполнено.
 * При добавлении каждого следующего блока обновляются: этот документ (таблица файлов и
-  отклонений), `THIRD_PARTY_NOTICES.txt` (пункт 13) и `docs/qt/license-and-qt.md` (§7).
+  отклонений), `THIRD_PARTY_NOTICES.txt` (пункт 16) и `docs/qt/license-and-qt.md` (§7).

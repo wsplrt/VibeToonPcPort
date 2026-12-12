@@ -6,6 +6,11 @@
 // (libs/global/kis_dom_utils.cpp). Здесь они возвращают исходный текст и поддерживают
 // подстановку %.N через QString::arg(), чтобы диагностика оставалась читаемой.
 //
+// [Блок 4] Добавлены i18np()/i18ncp() — их использует скопированный
+// libs/command/kundo2magicstring.h (тексты отмены с числом: «%1 слоёв»). Множественное
+// число выбирается по первому аргументу (1 → единственное, иначе множественное), как в KDE;
+// самих правил плюрализации языка у нас нет, потому что нет каталогов переводов.
+//
 // Ключевое отличие от KDE: переводов нет (интерфейс проекта русскоязычный и свой), но
 // сигнатуры совместимы, поэтому upstream-код компилируется без правок.
 #pragma once
@@ -13,6 +18,7 @@
 #include <QString>
 
 #include <initializer_list>
+#include <type_traits>
 
 inline QString i18n(const char *text) {
     return QString::fromUtf8(text);
@@ -45,4 +51,37 @@ template <typename T, typename... Args>
 inline QString i18nc(const char *context, const char *text, T first, Args... rest) {
     Q_UNUSED(context);
     return KLocalizedStringShim::substitute(QString::fromUtf8(text), first, rest...);
+}
+
+namespace KLocalizedStringShim {
+
+// Правило KDE: форму выбирает первый аргумент, если он целое число 1.
+// if constexpr, а не перегрузки: перегрузки с одинаковыми параметрами различались бы только
+// SFINAE и стали бы неоднозначными при вызове.
+template <typename T>
+inline const char *selectForm(const char *singular, const char *plural, const T &value) {
+    if constexpr (std::is_integral_v<T>) {
+        return value == 1 ? singular : plural;
+    } else {
+        Q_UNUSED(value);
+        return plural;
+    }
+}
+
+}  // namespace KLocalizedStringShim
+
+// i18np("один %1", "%1 штук", count) — без контекста.
+template <typename A1, typename... Args>
+inline QString i18np(const char *singular, const char *plural, const A1 &first, Args... rest) {
+    return KLocalizedStringShim::substitute(
+        QString::fromUtf8(KLocalizedStringShim::selectForm(singular, plural, first)), first, rest...);
+}
+
+// i18ncp("контекст", "один %1", "%1 штук", count, ...) — с контекстом.
+template <typename A1, typename... Args>
+inline QString i18ncp(const char *context, const char *singular, const char *plural,
+                      const A1 &first, Args... rest) {
+    Q_UNUSED(context);
+    return KLocalizedStringShim::substitute(
+        QString::fromUtf8(KLocalizedStringShim::selectForm(singular, plural, first)), first, rest...);
 }

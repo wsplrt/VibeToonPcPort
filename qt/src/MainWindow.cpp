@@ -19,7 +19,7 @@
 #include <QVBoxLayout>
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("VibeToon (Qt-порт) — Блоки 1–3: холст, движок оттисков, настройки кисти"));
+    setWindowTitle(QStringLiteral("VibeToon (Qt-порт) — Блоки 1–4: холст, движок оттисков, настройки кисти, очередь штрихов"));
     resize(1280, 820);
 
     m_commands = new CommandBus(this);
@@ -109,6 +109,13 @@ bool MainWindow::textInputActive() const {
 }
 
 void MainWindow::keyPressEvent(QKeyEvent* event) {
+    // Блок 4: Esc отменяет открытый штрих, даже если фокус ушёл с холста (панель кисти).
+    // Сам холст обрабатывает Esc у себя — здесь страховка для остальных виджетов окна.
+    if (event->key() == Qt::Key_Escape && m_canvas && m_canvas->cancelCurrentStroke()) {
+        statusBar()->showMessage(QStringLiteral("Штрих отменён: оттиски этого штриха сняты"), 2500);
+        event->accept();
+        return;
+    }
     const int vk = vt::qtKeyToVk(event->key());
     if (vk == 0) {
         QMainWindow::keyPressEvent(event);
@@ -192,6 +199,16 @@ void MainWindow::buildMenus() {
 
     auto* redo = edit->addAction(QStringLiteral("Повторить"));
     connect(redo, &QAction::triggered, this, [this] { m_commands->trigger(QStringLiteral("redo")); });
+
+    // Блок 4: отмена штриха — операция очереди штрихов, а не стека undo (тот появится
+    // вместе с документом). Поэтому она отдельным пунктом, а не вместо «Отменить».
+    auto* cancelStroke = edit->addAction(QStringLiteral("Отменить текущий штрих"));
+    connect(cancelStroke, &QAction::triggered, this, [this] {
+        const bool cancelled = m_canvas && m_canvas->cancelCurrentStroke();
+        statusBar()->showMessage(cancelled ? QStringLiteral("Штрих отменён: оттиски этого штриха сняты")
+                                           : QStringLiteral("Отменять нечего: открытого штриха нет"),
+                                 2500);
+    });
 
     auto* view = menuBar()->addMenu(QStringLiteral("Вид"));
     view->addAction(QStringLiteral("Сбросить вид"), this, [this] { m_commands->trigger(QStringLiteral("view.reset")); });

@@ -267,3 +267,71 @@ This inventory is incomplete and is not a release-ready licensing audit.
 
     License consequence: unchanged from items 13-14 — vibetoon-qt.exe contains GPL code
     and is distributed under GPL-3.0-or-later, sources are in this repository.
+
+16) Krita — Блок 4: очередь штрихов (round 27)
+
+    Source: KDE/krita, https://github.com/KDE/krita (official hosting:
+    https://invent.kde.org/graphics/krita), branch master,
+    commit 3e209ff68cdfbfda7826d52fdd0a02d711d628ce.
+
+    Copied files (original paths and SPDX headers preserved), under qt/krita/:
+
+       libs/image/kis_runnable.h                        GPL-2.0-or-later
+       libs/image/kis_runnable_with_debug_name.h        GPL-2.0-or-later
+       libs/image/kis_stroke_job_strategy.h             GPL-2.0-or-later
+       libs/image/kis_stroke_job_strategy.cpp           GPL-2.0-or-later
+       libs/image/kis_stroke_job.h                      GPL-2.0-or-later
+       libs/image/kis_stroke_strategy.h                 GPL-2.0-or-later
+       libs/image/kis_stroke_strategy.cpp               GPL-2.0-or-later
+       libs/image/kis_stroke.h                          GPL-2.0-or-later
+       libs/image/kis_stroke.cpp                        GPL-2.0-or-later
+       libs/image/KisLodPreferences.h                   GPL-2.0-or-later
+                                                        (no SPDX line upstream;
+                                                        see deviation below)
+       libs/image/KisStrokesQueueMutatedJobInterface.h  GPL-2.0-or-later
+       libs/image/KisStrokesQueueMutatedJobInterface.cpp GPL-2.0-or-later
+       libs/image/kis_strokes_queue_undo_result.h       GPL-2.0-or-later
+       libs/command/kundo2magicstring.h                 LGPL-2.0-or-later
+       libs/command/kundo2magicstring.cpp               LGPL-2.0-or-later
+
+    What they are: the stroke types of Krita — KisStroke (per-stroke job queue,
+    endStroke/cancelStroke/canCancel), KisStrokeJob (owns the job data, run()),
+    KisStrokeJobData (Sequentiality/Exclusivity/isCancellable), KisStrokeStrategy
+    (init/dab/finish/cancel factories, flags, addMutatedJob interface),
+    KisStrokesQueueMutatedJobInterface, KisLodPreferences, UndoResult and
+    KUndo2MagicString (undo-history name).
+
+    Deviations from upstream (marked inside the files with
+    "[Блок 4, наше отклонение от upstream]"):
+       * kis_stroke_strategy.cpp: the unused include <KoCompositeOpRegistry.h> was
+         removed — it pulls pigment (Block 6) and no symbol from it is used here.
+       * KisLodPreferences.h: upstream has no SPDX line in this file. It belongs to
+         libs/image, whose files are GPL-2.0-or-later, and is distributed on the same
+         terms; we recorded that as an SPDX comment. No code changes.
+       * kis_strokes_queue.{h,cpp} were NOT copied: their include closure is 92 files
+         (38 of them libs/pigment, plus paint device, node/layer, PSD, update
+         scheduler and kis_updater_context.h with 78 files). That is Block 6.
+         Instead, qt/src/StrokeQueue.{h,cpp} (our code, not Krita) reproduces the
+         public API semantics of KisStrokesQueue: FIFO strokes, one stroke job at a
+         time, cancelled-stroke cancel job, sizeMetric, exclusive access,
+         tryCancelCurrentStrokeAsync, tryUndoLastStrokeAsync, mutated jobs.
+
+    Our files next to the copied ones (NOT Krita code, written by this project):
+       qt/src/StrokeQueue.{h,cpp}          queue over Krita stroke types
+       qt/src/PaintStrokeStrategy.{h,cpp}  painting stroke: init/dab/finish/cancel
+                                           jobs driving vt::StrokeStepper;
+                                           PaintStrokeJobData, PaintStrokeResult
+       qt/src/CanvasHostWidget.{h,cpp}     press/move/release/Esc now go through the
+                                           stroke queue
+       qt/src/MainWindow.{h,cpp}           Esc and "Отменить текущий штрих" menu item
+       qt/tests/krita_block4_test.cpp      ctest target KritaStrokesQueue
+
+    Localization and export shims (our files, not Krita):
+       qt/krita/include/kritacommand_export.h   empty KRITACOMMAND_EXPORT
+       qt/krita/include/klocalizedstring.h      extended with i18np()/i18ncp()
+                                                (no translations, no .mo catalogs)
+
+    License consequence: unchanged from items 13-15 — vibetoon-qt.exe contains GPL
+    code and is distributed under GPL-3.0-or-later, sources are in this repository.
+    The two LGPL-2.0-or-later files (kundo2magicstring.*) are used inside a GPL
+    binary, which LGPL-2.0-or-later permits; relinking is not restricted by us.

@@ -161,7 +161,32 @@ Upstream тот же — `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d
 их цепочка требует `pigment` и `kritaui` (Блоки 6–7), взята их семантика — подробности в
 `docs/qt/krita-blocks.md` §3.
 
+**Блок 4 (раунд 27), состав:** пятнадцать файлов Krita:
+
+* `libs/image/kis_runnable.h`, `kis_runnable_with_debug_name.h`, `kis_stroke_job.h`,
+  `kis_stroke_job_strategy.{h,cpp}`, `kis_stroke_strategy.{h,cpp}`, `kis_stroke.{h,cpp}`,
+  `KisStrokesQueueMutatedJobInterface.{h,cpp}`, `kis_strokes_queue_undo_result.h` —
+  **GPL-2.0-or-later**: это типы штриха Krita (очередь джобов штриха, стратегия, данные джоба,
+  флаги `Sequentiality`/`Exclusivity`, `KisStroke::cancelStroke()`);
+* `libs/image/KisLodPreferences.h` — в upstream **без строки SPDX**; мы зафиксировали
+  GPL-2.0-or-later комментарием (код не менялся), см. `docs/qt/krita-blocks.md` §4;
+* `libs/command/kundo2magicstring.{h,cpp}` — **LGPL-2.0-or-later** (имя штриха для будущей
+  истории правок).
+
+Upstream тот же — `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`. Отклонения:
+удалён неиспользуемый `#include <KoCompositeOpRegistry.h>` в `kis_stroke_strategy.cpp` (тянул
+pigment — Блок 6); в `KisLodPreferences.h` добавлена строка SPDX. **`kis_strokes_queue.{h,cpp}`
+не копировались**: их замыкание — 92 файла с pigment, paint device и `KisUpdaterContext`
+(78 файлов), это Блок 6. Вместо них наш `qt/src/StrokeQueue.{h,cpp}` повторяет семантику
+публичного API `KisStrokesQueue`. Наши файлы рядом: `qt/src/StrokeQueue.{h,cpp}`,
+`qt/src/PaintStrokeStrategy.{h,cpp}`, обновлённые `qt/src/CanvasHostWidget.*` и
+`qt/src/MainWindow.*`, тест `qt/tests/krita_block4_test.cpp`. Заглушка Krita, которой нет в
+дереве: `qt/krita/include/kritacommand_export.h`; `qt/krita/include/klocalizedstring.h` расширен
+функциями `i18np()`/`i18ncp()`, которых требует `kundo2magicstring.h`.
+
 **Что это даёт проекту.** Шаг оттисков и скорость штриха в Qt-порте считает родной код Krita
-(`KisSpacingInformation`, `KisStrokeSpeedMeasurer`), а не наша формула рядом с ним. Порядок
-следующих блоков (2 — `KisDistanceInformation`, 3 — пресет/спейсинг, 4 — очередь штрихов,
-5 — ввод, 6 — тайлы, 7 — стабилизатор и кривые, 8 — DXGI-холст) — `docs/qt/krita-blocks.md`.
+(`KisSpacingInformation`, `KisStrokeSpeedMeasurer`), а не наша формула рядом с ним. Жест пера
+идёт через очередь штрихов с типами Krita: штрих можно корректно завершить и отменить
+(cancel-джоб снимает оттиски именно этого штриха). Порядок следующих блоков (5 — ввод,
+6 — тайлы и pigment вместе с `KisStrokesQueue`/`KisUpdaterContext`, 7 — стабилизатор и кривые,
+8 — DXGI-холст) — `docs/qt/krita-blocks.md`.

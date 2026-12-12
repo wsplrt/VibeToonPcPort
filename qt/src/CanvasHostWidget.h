@@ -3,8 +3,12 @@
 #include <QElapsedTimer>
 #include <QWidget>
 
+#include "PaintStrokeStrategy.h"
+#include "StrokeQueue.h"
 #include "StrokeSpeed.h"
 #include "StrokeStepper.h"
+
+class QKeyEvent;
 
 /**
  * Хост холста: дочерняя нативная поверхность, в которую Блок 3 подключит
@@ -44,6 +48,16 @@ public:
     void setBrushPreset(const vt::BrushPreset& preset);
     const vt::BrushPreset& brushPreset() const { return m_stepper.preset(); }
 
+    /**
+     * Блок 4: очередь штрихов Krita. Каждый жест пера — это штрих (`KisStroke`) с джобами
+     * init/dab/finish/cancel, а не прямой вызов движка из обработчика мыши. Отмена (Esc)
+     * закрывает штрих cancel-джобом и снимает оттиски этого штриха.
+     */
+    bool cancelCurrentStroke();
+    bool hasOpenedStroke() const { return m_strokeQueue.hasOpenedStrokes(); }
+    vt::StrokeQueue& strokeQueue() { return m_strokeQueue; }
+    const vt::StrokeQueue& strokeQueue() const { return m_strokeQueue; }
+
 signals:
     /** Размер устоялся — можно пересоздавать буферы (Блок 3: ResizeBuffers + attach). */
     void settledSizeChanged(int width, int height);
@@ -64,6 +78,7 @@ protected:
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     static constexpr int kSettleMillis = 120;
@@ -80,6 +95,17 @@ private:
      *  а сами шаг и интервал берутся из настроек кисти (vt::BrushPreset). */
     vt::StrokeStepper m_stepper;
     QVector<vt::KritaDab> m_dabs;
+    /** Блок 4: очередь штрихов (наша адаптация KisStrokesQueue) и текущий штрих. */
+    vt::StrokeQueue m_strokeQueue;
+    /**
+     * Стратегией владеет сам штрих (`QScopedPointer<KisStrokeStrategy>` в kis_stroke.h, как в
+     * Krita), поэтому здесь только сырой указатель. Он обнуляется, как только штрих уходит из
+     * очереди: дальше объект уже удалён.
+     */
+    vt::PaintStrokeStrategy* m_strokeStrategy = nullptr;
+    KisStrokeId m_currentStroke;
+    /** Итог последнего штриха: живёт вне стратегии, потому что стратегию удаляет KisStroke. */
+    vt::PaintStrokeResult m_strokeResult;
     /** Обновить подпись внизу холста по текущим измерениям. */
     void refreshSpeedStatus(bool finished);
 };
