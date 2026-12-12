@@ -65,7 +65,10 @@ public:
     // ---- геометрия ------------------------------------------------------
     bool resize(int width, int height, std::string& error);
     void setCanvas(int width, int height);
-    void setCamera(const vt::core::CameraState& camera) { camera_ = camera; dirty_.markFrame(); }
+    // Камера не влияет на композит холста: панорамирование, зум и поворот перерисовывают
+    // только финальный проход. Раньше здесь стоял markFrame(), и каждое движение камеры
+    // пересобирало все слои — на холсте 4800x7000 это давало ~2 кадра/с.
+    void setCamera(const vt::core::CameraState& camera) { camera_ = camera; dirty_.markPresent(); }
     void setBackground(float r, float g, float b, float a);
     int width() const { return viewportWidth_; }
     int height() const { return viewportHeight_; }
@@ -198,8 +201,13 @@ public:
         // Инкрементальная пересборка холста: сколько кадров было полными, сколько — по области.
         uint64_t fullRedraws = 0;
         uint64_t partialRedraws = 0;
+        // Кадры, где изменилась только камера/фон: слои не пересобирались, готовый
+        // композит просто выведен заново. По этому счётчику видно, что панорамирование
+        // и зум не трогают композит (и почему FPS на большом холсте не падает).
+        uint64_t presentOnlyFrames = 0;
         int lastRegionArea = 0;        // пиксели пересобранной области последнего кадра
         bool lastRedrawPartial = false;
+        bool lastPresentOnly = false;
     };
     const Stats& stats() const { return stats_; }
     void resetStats() { stats_ = Stats{}; }
@@ -372,6 +380,8 @@ private:
     // Аккумуляторы холста держат композит прошлого кадра: вне области перерисовки
     // пиксели не трогаются, поэтому мазок не пересобирает весь стек слоёв.
     bool canvasValid_ = false;
+    // Готовый композит холста в canvasA_ (не зависит от камеры и фона).
+    bool compositeReady_ = false;
     vt::core::Rect compositeClip_{};        // область пересборки на текущий кадр
     bool compositeClipActive_ = false;
 

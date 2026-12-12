@@ -58,3 +58,12 @@
 | Снимок таймлайна без копий пикселей (структура по ссылке), лимит по числу снимков, по структуре и по «пикселям, которые держит история» | dirty-region / structural undo в движковых редакторах | `TimelineSnapshotInternal.structureBytes()`, `timelineHeldPixels()`, `trimTimelineHistory()`; `MAX_TIMELINE_HELD_PIXEL_BYTES` = 1 ГиБ |
 | Один буфер на слой вместо двух: base и cel первого кадра — один массив | copy-on-write рабочих буферов | `putInitialLayerPixels` (владеет массивом, делит его с первым кадром), `DetachedLayer.bytes` (дедуп по идентичности) |
 | Бюджет пикселей: авто (четверть RAM, 256 МиБ…4 ГиБ) и явное поднятие `-Dvibetoon.pixelBudgetMiB=...`; отказ виден в логе | Unity/Photoshop «не хватает памяти под слой» | `adaptivePixelBudget()`, `refusePixelLayer`, `pixelLoadSummary()`, лог `[psd] пиксели слоёв: ...` и `[history] модель: ...` |
+
+## 7. Холст и камера (Блок 3 перевода на Qt)
+
+| Что | Референс | Где в коде |
+| --- | --- | --- |
+| Композит холста не зависит от камеры: панорамирование, зум колесом, поворот и смена фона перерисовывают только финальный проход | Photoshop/Krita (навигация не пересобирает слои), кэш «composite pass» в движках | `DirtyTracker::markPresent()` + `presentOnlyDirty()`, `RendererD3D11::setCamera`/`setBackground`, ветка `presentOnly` в `RendererD3D11::render`, флаг `compositeReady_` |
+| Кадр «только вывод» виден в статистике: сколько раз слои не пересобирались | Tracy-зоны/счётчики проходов | `Stats::presentOnlyFrames`, `Stats::lastPresentOnly`, строка `[render] N кадр/с (… только-вывод=… readback=… present=…)` |
+| Проверка: камера не пересобирает стек, композит не портится, правка слоя снова требует полной пересборки | — | `D3D11RendererSmoke` (блок «Камера и фон не пересобирают композит холста») |
+| Хост холста в Qt-порте: дочерняя нативная поверхность под DXGI-цепочку вывода, жест окна без пересборки | GLFW `win32_window.c`, Dear ImGui #3672 | `qt/src/CanvasHostWidget`, `qt/src/WindowSessionFilter` (Блок 1) — подключаются к тому же `RendererD3D11` в следующих блоках |

@@ -57,7 +57,13 @@ public:
     void markLayer(int layerId, const Rect& dirty);
     void markLayerFull(int layerId, int width, int height);
     void markFrame();
+    // Камера и фон меняют только финальный вывод: композит холста от них не зависит,
+    // поэтому панорамирование/зум/поворот не должны пересобирать слои.
+    void markPresent();
     void clear();
+    // С последнего собранного кадра менялось только то, что влияет на вывод (камера, фон):
+    // готовый композит холста валиден и пересобирать слои не нужно.
+    bool presentOnlyDirty() const { return presentDirty_ && presentOnly_; }
 
     bool layerDirty(int layerId) const;
     Rect layerRect(int layerId) const;
@@ -65,6 +71,8 @@ public:
     Rect takeLayer(int layerId);
 
     bool frameDirty() const { return frameDirty_; }
+    // Нужен только финальный проход (камера/фон): готовый композит холста остаётся валидным.
+    bool presentDirty() const { return presentDirty_; }
     // Полная пересборка кадра: изменилась структура сцены, фон, камера или калька.
     bool frameFull() const { return frameFull_; }
     // Объединение прямоугольников изменённых слоёв В КООРДИНАТАХ СЛОЯ (смещение слоя на
@@ -82,6 +90,9 @@ public:
     void clearFrame() {
         frameDirty_ = false;
         frameFull_ = false;
+        presentDirty_ = false;
+        // До следующей отметки ничего не менялось: если придёт только камера, композит переживёт кадр.
+        presentOnly_ = true;
         frameRegion_ = Rect{};
         frameEpoch_ = epoch_;
     }
@@ -96,6 +107,8 @@ private:
     std::unordered_map<int, Rect> layerSinceFrame_;
     bool frameDirty_ = true;
     bool frameFull_ = true;
+    bool presentDirty_ = true;
+    bool presentOnly_ = false;
     Rect frameRegion_{};
     uint64_t epoch_ = 1;
     uint64_t frameEpoch_ = 0;   // поколение последнего собранного кадра

@@ -830,7 +830,10 @@ bool RendererD3D11::createQuad(std::string& error) {
 bool RendererD3D11::ensureCanvasTargets(std::string& error) {
     if (canvasWidth_ <= 0 || canvasHeight_ <= 0) return true;
     // Новые текстуры не содержат прошлого композита: первый кадр после них — полный.
-    if (!canvasReady_ || !canvasA_ || !canvasB_) canvasValid_ = false;
+    if (!canvasReady_ || !canvasA_ || !canvasB_) {
+        canvasValid_ = false;
+        compositeReady_ = false;
+    }
     if (canvasReady_ && canvasA_ && canvasB_) {
         D3D11_TEXTURE2D_DESC existing{};
         canvasA_->GetDesc(&existing);
@@ -839,6 +842,7 @@ bool RendererD3D11::ensureCanvasTargets(std::string& error) {
         }
         // Размер холста изменился: старый композит недействителен.
         canvasValid_ = false;
+        compositeReady_ = false;
     }
 
     auto makeTarget = [&](ComPtr<ID3D11Texture2D>& texture, ComPtr<ID3D11RenderTargetView>& rtv,
@@ -1059,17 +1063,20 @@ void RendererD3D11::setCanvas(int width, int height) {
     canvasWidth_ = width;
     canvasHeight_ = height;
     canvasReady_ = false;
+    compositeReady_ = false;
     std::string ignored;
     ensureCanvasTargets(ignored);
     dirty_.markFrame();
 }
 
 void RendererD3D11::setBackground(float r, float g, float b, float a) {
+    if (background_[0] == r && background_[1] == g && background_[2] == b && background_[3] == a) return;
     background_[0] = r;
     background_[1] = g;
     background_[2] = b;
     background_[3] = a;
-    dirty_.markFrame();
+    // Фон рисуется только в финальном проходе: композит холста от него не зависит.
+    dirty_.markPresent();
 }
 
 // -------------------------------------------------------------------- слои
@@ -1886,193 +1893,214 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         return false;
     }
     if (viewportWidth_ <= 0 || viewportHeight_ <= 0) return false;
-    if (!force && !dirty_.frameDirty()) return false;   // кадр не изменился: CPU ничего не получает
+    if (!force && !dirty_.frameDirty() && !dirty_.presentDirty()) return false;   // кадр не изменился
 
-    if (canvasWidth_ <= 0 || canvasHeight_ <= 0) {
-        error = "render: холст не задан (setCanvas)";
-        return false;
-    }
     if (!ensureFrameTarget(error)) return false;
-    if (!ensureCanvasTargets(error)) return false;
 
-    // 1. Область пересборки. Аккумуляторы холста — это и есть кэш: они держат композит
-    // прошлого кадра, поэтому при мазке пересобирается только прямоугольник изменённого
-    // слоя, а слои ниже/выше переиспользуются как есть вне этой области. Полная
-    // пересборка — только когда изменилась структура сцены (setScene: порядок, видимость,
-    // прозрачность, режимы, клиппинг, группы), фон, камера, калька, размер холста или
-    // контекст устройства.
-    const bool structural = force || !canvasValid_ || dirty_.frameFull();
-    vt::core::Rect region;
-    if (structural || !context1_) {
-        region = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
+    // Композит холста не зависит от камеры и фона. Если с прошлого кадра менялись только они
+    // (панорамирование, зум колесом, поворот, смена фона), слои не пересобираются: готовый
+    // композит просто выводится заново одним полноэкранным проходом. Раньше любое движение
+    // камеры шло через markFrame() и пересобирало 79 слоёв — на 4800x7000 это ~2 кадра/с.
+    const bool presentOnly = !force && canvasValid_ && compositeReady_ && dirty_.presentOnlyDirty();
+    stats_.lastPresentOnly = presentOnly;
+    if (presentOnly) {
+        ++stats_.presentOnlyFrames;
+        stats_.compositedLayers = 0;
+        stats_.skippedLayers = 0;
+        stats_.onionLayers = 0;
+        stats_.groupBuffers = 0;
+        stats_.flatGroups = 0;
+        stats_.lastRegionArea = 0;
+        stats_.lastRedrawPartial = false;
     } else {
-        region = vt::core::clipToCanvas(sceneDirtyRegion(), canvasWidth_, canvasHeight_);
-    }
-    if (region.empty()) {
-        // Изменения не попали на холст: кадр вьюпорта не меняется.
-        dirty_.clearFrame();
-        return false;
-    }
-
-    const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    const bool wholeCanvas =
-        region.x0 <= 0 && region.y0 <= 0 && region.x1 >= canvasWidth_ && region.y1 >= canvasHeight_;
-    if (wholeCanvas) {
-        context_->ClearRenderTargetView(canvasARtv_.Get(), clear);
-        context_->ClearRenderTargetView(canvasBRtv_.Get(), clear);
-        ++stats_.fullRedraws;
-    } else {
-        const D3D11_RECT clearRect{region.x0, region.y0, region.x1, region.y1};
-        context1_->ClearView(canvasARtv_.Get(), clear, &clearRect, 1);
-        context1_->ClearView(canvasBRtv_.Get(), clear, &clearRect, 1);
-        ++stats_.partialRedraws;
-    }
-    canvasValid_ = true;
-    stats_.lastRedrawPartial = !wholeCanvas;
-    stats_.lastRegionArea = region.width() * region.height();
-    compositeClip_ = region;
-    compositeClipActive_ = !wholeCanvas;
-
-    ID3D11Buffer* cbs[1];
-    ID3D11SamplerState* samplers[1] = {sampler_.Get()};
-    context_->PSSetSamplers(0, 1, samplers);
-    context_->IASetInputLayout(nullptr);
-    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context_->VSSetShader(quadVs_.Get(), nullptr, 0);
-
-    // 2. Калька: до пяти кадров до и после, каждый рисуется только по своему
-    // прямоугольнику контента — полноэкранных проходов на слот нет.
-    // Калька пишется в собственную текстуру (onionCanvas_) и накладывается финальным
-    // проходом строго ПОД композит слоёв: так её альфа не зависит от того, сколько раз
-    // пересобиралась область, и она масштабируется вместе с холстом.
-    bool onionDrawn = false;
-    stats_.onionLayers = 0;
-    // Текстуру кальки не создаём, пока калька выключена: на холсте 4800x7000 это лишние 134 МБ.
-    bool anyOnionSlot = false;
-    for (const auto& slot : onion_) {
-        if (slot.ready && slot.params.active && slot.params.alpha > 0.0f) {
-            anyOnionSlot = true;
-            break;
-        }
-    }
-    if (anyOnionSlot && !ensureOnionCanvas(error)) return false;
-    {
-        // Кальку чистим целиком каждый кадр: финальный проход сэмплит её по всему холсту,
-        // поэтому частичная очистка оставляла бы «призраков» от прошлой раскладки кадров.
-        const float clearOnion[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (onionCanvasRtv_) context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
-        onionCanvasHasContent_ = false;
-    }
-    for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
-        const OnionRes& onion = onion_[slot];
-        if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
-
-        // Прямоугольник контента в пикселях холста: текстура кадра растянута на холст.
-        const float scaleX = static_cast<float>(canvasWidth_) / static_cast<float>(onion.width);
-        const float scaleY = static_cast<float>(canvasHeight_) / static_cast<float>(onion.height);
-        const float left = std::max(0.0f, std::floor(onion.content[0] * scaleX));
-        const float top = std::max(0.0f, std::floor(onion.content[1] * scaleY));
-        const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(onion.content[2] * scaleX));
-        const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
-        if (!(right > left) || !(bottom > top)) continue;
-
-        // Калька НЕ режется областью пересборки: она живёт в собственной текстуре, которую
-        // финальный проход читает по всему холсту, и очищается каждый кадр целиком.
-        D3D11_VIEWPORT onionViewport{};
-        onionViewport.TopLeftX = left;
-        onionViewport.TopLeftY = top;
-        onionViewport.Width = right - left;
-        onionViewport.Height = bottom - top;
-        onionViewport.MaxDepth = 1.0f;
-
-        ID3D11RenderTargetView* rtvs[1] = {onionCanvasRtv_.Get()};
-        context_->OMSetRenderTargets(1, rtvs, nullptr);
-        context_->RSSetViewports(1, &onionViewport);
-        context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
-
-        OnionCB cb{};
-        cb.tint[0] = onion.params.tint[0];
-        cb.tint[1] = onion.params.tint[1];
-        cb.tint[2] = onion.params.tint[2];
-        cb.tint[3] = onion.params.alpha;
-        cb.rect[0] = left;
-        cb.rect[1] = top;
-        cb.rect[2] = right - left;
-        cb.rect[3] = bottom - top;
-        cb.canvasSize[0] = static_cast<float>(canvasWidth_);
-        cb.canvasSize[1] = static_cast<float>(canvasHeight_);
-        cb.canvasSize[2] = 0.0f;
-        cb.canvasSize[3] = 0.0f;
-
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-            error = "калька: не удалось обновить константы";
+        if (canvasWidth_ <= 0 || canvasHeight_ <= 0) {
+            error = "render: холст не задан (setCanvas)";
             return false;
         }
-        std::memcpy(mapped.pData, &cb, sizeof(cb));
-        context_->Unmap(presentCb_.Get(), 0);
+        if (!ensureCanvasTargets(error)) return false;
 
-        ID3D11ShaderResourceView* srvs[1] = {onion.srv.Get()};
-        context_->PSSetShaderResources(0, 1, srvs);
-        cbs[0] = presentCb_.Get();
-        context_->PSSetConstantBuffers(0, 1, cbs);
-        context_->PSSetShader(onionPs_.Get(), nullptr, 0);
-        context_->Draw(3, 0);
-        ++stats_.onionLayers;
-        onionDrawn = true;
-    }
-    onionCanvasHasContent_ = onionDrawn;
-    compositeClipActive_ = !wholeCanvas;
-    compositeClip_ = region;
-
-    // 3. Слои и группы снизу вверх с пинг-понгом накопителя.
-    stats_.compositedLayers = 0;
-    stats_.skippedLayers = 0;
-    stats_.groupBuffers = 0;
-    stats_.flatGroups = 0;
-    groupBytesInUse_ = 0;
-
-    // Границы групп считает портируемое ядро: bbox = объединение прямоугольников
-    // потомков, обрезанное холстом. Один проход по сцене, без обхода холста.
-    {
-        std::vector<vt::core::SceneOp> ops;
-        std::vector<vt::core::Rect> rects;
-        ops.reserve(scene_.size());
-        rects.reserve(scene_.size());
-        for (const SceneItem& item : scene_) {
-            ops.push_back(item.op);
-            vt::core::Rect rect{};
-            if (item.op == vt::core::SceneOp::Layer && item.width > 0.0f && item.height > 0.0f) {
-                const vt::core::Rect raw{static_cast<int>(std::floor(item.x)), static_cast<int>(std::floor(item.y)),
-                                         static_cast<int>(std::ceil(item.x + item.width)),
-                                         static_cast<int>(std::ceil(item.y + item.height))};
-                rect = vt::core::clipToCanvas(raw, canvasWidth_, canvasHeight_);
-            }
-            rects.push_back(rect);
+        // 1. Область пересборки. Аккумуляторы холста — это и есть кэш: они держат композит
+        // прошлого кадра, поэтому при мазке пересобирается только прямоугольник изменённого
+        // слоя, а слои ниже/выше переиспользуются как есть вне этой области. Полная
+        // пересборка — только когда изменилась структура сцены (setScene: порядок, видимость,
+        // прозрачность, режимы, клиппинг, группы), фон, камера, калька, размер холста или
+        // контекст устройства.
+        const bool structural = force || !canvasValid_ || dirty_.frameFull();
+        vt::core::Rect region;
+        if (structural || !context1_) {
+            region = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
+        } else {
+            region = vt::core::clipToCanvas(sceneDirtyRegion(), canvasWidth_, canvasHeight_);
         }
-        groupBounds_ = vt::core::groupBounds(ops, rects, canvasWidth_, canvasHeight_);
+        if (region.empty()) {
+            // Изменения не попали на холст: кадр вьюпорта не меняется.
+            dirty_.clearFrame();
+            return false;
+        }
+
+        const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        const bool wholeCanvas =
+            region.x0 <= 0 && region.y0 <= 0 && region.x1 >= canvasWidth_ && region.y1 >= canvasHeight_;
+        if (wholeCanvas) {
+            context_->ClearRenderTargetView(canvasARtv_.Get(), clear);
+            context_->ClearRenderTargetView(canvasBRtv_.Get(), clear);
+            ++stats_.fullRedraws;
+        } else {
+            const D3D11_RECT clearRect{region.x0, region.y0, region.x1, region.y1};
+            context1_->ClearView(canvasARtv_.Get(), clear, &clearRect, 1);
+            context1_->ClearView(canvasBRtv_.Get(), clear, &clearRect, 1);
+            ++stats_.partialRedraws;
+        }
+        canvasValid_ = true;
+        stats_.lastRedrawPartial = !wholeCanvas;
+        stats_.lastRegionArea = region.width() * region.height();
+        compositeClip_ = region;
+        compositeClipActive_ = !wholeCanvas;
+
+        ID3D11Buffer* cbs[1];
+        ID3D11SamplerState* samplers[1] = {sampler_.Get()};
+        context_->PSSetSamplers(0, 1, samplers);
+        context_->IASetInputLayout(nullptr);
+        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context_->VSSetShader(quadVs_.Get(), nullptr, 0);
+
+        // 2. Калька: до пяти кадров до и после, каждый рисуется только по своему
+        // прямоугольнику контента — полноэкранных проходов на слот нет.
+        // Калька пишется в собственную текстуру (onionCanvas_) и накладывается финальным
+        // проходом строго ПОД композит слоёв: так её альфа не зависит от того, сколько раз
+        // пересобиралась область, и она масштабируется вместе с холстом.
+        bool onionDrawn = false;
+        stats_.onionLayers = 0;
+        // Текстуру кальки не создаём, пока калька выключена: на холсте 4800x7000 это лишние 134 МБ.
+        bool anyOnionSlot = false;
+        for (const auto& slot : onion_) {
+            if (slot.ready && slot.params.active && slot.params.alpha > 0.0f) {
+                anyOnionSlot = true;
+                break;
+            }
+        }
+        if (anyOnionSlot && !ensureOnionCanvas(error)) return false;
+        {
+            // Кальку чистим целиком каждый кадр: финальный проход сэмплит её по всему холсту,
+            // поэтому частичная очистка оставляла бы «призраков» от прошлой раскладки кадров.
+            const float clearOnion[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            if (onionCanvasRtv_) context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
+            onionCanvasHasContent_ = false;
+        }
+        for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
+            const OnionRes& onion = onion_[slot];
+            if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
+
+            // Прямоугольник контента в пикселях холста: текстура кадра растянута на холст.
+            const float scaleX = static_cast<float>(canvasWidth_) / static_cast<float>(onion.width);
+            const float scaleY = static_cast<float>(canvasHeight_) / static_cast<float>(onion.height);
+            const float left = std::max(0.0f, std::floor(onion.content[0] * scaleX));
+            const float top = std::max(0.0f, std::floor(onion.content[1] * scaleY));
+            const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(onion.content[2] * scaleX));
+            const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
+            if (!(right > left) || !(bottom > top)) continue;
+
+            // Калька НЕ режется областью пересборки: она живёт в собственной текстуре, которую
+            // финальный проход читает по всему холсту, и очищается каждый кадр целиком.
+            D3D11_VIEWPORT onionViewport{};
+            onionViewport.TopLeftX = left;
+            onionViewport.TopLeftY = top;
+            onionViewport.Width = right - left;
+            onionViewport.Height = bottom - top;
+            onionViewport.MaxDepth = 1.0f;
+
+            ID3D11RenderTargetView* rtvs[1] = {onionCanvasRtv_.Get()};
+            context_->OMSetRenderTargets(1, rtvs, nullptr);
+            context_->RSSetViewports(1, &onionViewport);
+            context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+
+            OnionCB cb{};
+            cb.tint[0] = onion.params.tint[0];
+            cb.tint[1] = onion.params.tint[1];
+            cb.tint[2] = onion.params.tint[2];
+            cb.tint[3] = onion.params.alpha;
+            cb.rect[0] = left;
+            cb.rect[1] = top;
+            cb.rect[2] = right - left;
+            cb.rect[3] = bottom - top;
+            cb.canvasSize[0] = static_cast<float>(canvasWidth_);
+            cb.canvasSize[1] = static_cast<float>(canvasHeight_);
+            cb.canvasSize[2] = 0.0f;
+            cb.canvasSize[3] = 0.0f;
+
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                error = "калька: не удалось обновить константы";
+                return false;
+            }
+            std::memcpy(mapped.pData, &cb, sizeof(cb));
+            context_->Unmap(presentCb_.Get(), 0);
+
+            ID3D11ShaderResourceView* srvs[1] = {onion.srv.Get()};
+            context_->PSSetShaderResources(0, 1, srvs);
+            cbs[0] = presentCb_.Get();
+            context_->PSSetConstantBuffers(0, 1, cbs);
+            context_->PSSetShader(onionPs_.Get(), nullptr, 0);
+            context_->Draw(3, 0);
+            ++stats_.onionLayers;
+            onionDrawn = true;
+        }
+        onionCanvasHasContent_ = onionDrawn;
+        compositeClipActive_ = !wholeCanvas;
+        compositeClip_ = region;
+
+        // 3. Слои и группы снизу вверх с пинг-понгом накопителя.
+        stats_.compositedLayers = 0;
+        stats_.skippedLayers = 0;
+        stats_.groupBuffers = 0;
+        stats_.flatGroups = 0;
+        groupBytesInUse_ = 0;
+
+        // Границы групп считает портируемое ядро: bbox = объединение прямоугольников
+        // потомков, обрезанное холстом. Один проход по сцене, без обхода холста.
+        {
+            std::vector<vt::core::SceneOp> ops;
+            std::vector<vt::core::Rect> rects;
+            ops.reserve(scene_.size());
+            rects.reserve(scene_.size());
+            for (const SceneItem& item : scene_) {
+                ops.push_back(item.op);
+                vt::core::Rect rect{};
+                if (item.op == vt::core::SceneOp::Layer && item.width > 0.0f && item.height > 0.0f) {
+                    const vt::core::Rect raw{static_cast<int>(std::floor(item.x)), static_cast<int>(std::floor(item.y)),
+                                             static_cast<int>(std::ceil(item.x + item.width)),
+                                             static_cast<int>(std::ceil(item.y + item.height))};
+                    rect = vt::core::clipToCanvas(raw, canvasWidth_, canvasHeight_);
+                }
+                rects.push_back(rect);
+            }
+            groupBounds_ = vt::core::groupBounds(ops, rects, canvasWidth_, canvasHeight_);
+        }
+
+        // Накопитель холста: полная картинка в A, B — scratch-копия для чтения базы.
+        Accumulator acc;
+        acc.texture = canvasA_.Get();
+        acc.rtv = canvasARtv_.Get();
+        acc.srv = canvasASrv_.Get();
+        acc.scratch = canvasB_.Get();
+        acc.scratchSrv = canvasBSrv_.Get();
+        acc.rect = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
+
+        std::vector<PendingMask> masks;
+        size_t sceneIndex = 0;
+        while (sceneIndex < scene_.size()) {
+            const size_t before = sceneIndex;
+            if (!compositeRange(sceneIndex, acc, 0, masks, error)) return false;
+            // Защита от зависания на несбалансированном потоке (лишний EndGroup).
+            if (sceneIndex == before) ++sceneIndex;
+        }
+
+        compositeClipActive_ = false;
+        compositeClip_ = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
+        // Композит готов и не зависит от камеры: следующие кадры панорамирования/зума/поворота
+        // смогут обойтись без пересборки слоёв.
+        compositeReady_ = true;
     }
-
-    // Накопитель холста: полная картинка в A, B — scratch-копия для чтения базы.
-    Accumulator acc;
-    acc.texture = canvasA_.Get();
-    acc.rtv = canvasARtv_.Get();
-    acc.srv = canvasASrv_.Get();
-    acc.scratch = canvasB_.Get();
-    acc.scratchSrv = canvasBSrv_.Get();
-    acc.rect = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
-
-    std::vector<PendingMask> masks;
-    size_t sceneIndex = 0;
-    while (sceneIndex < scene_.size()) {
-        const size_t before = sceneIndex;
-        if (!compositeRange(sceneIndex, acc, 0, masks, error)) return false;
-        // Защита от зависания на несбалансированном потоке (лишний EndGroup).
-        if (sceneIndex == before) ++sceneIndex;
-    }
-
-    compositeClipActive_ = false;
-    compositeClip_ = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
 
     // 4. Финальный проход: холст с камерой поверх фона -> кадр вьюпорта.
     ID3D11RenderTargetView* frameRtv[1] = {frameRtv_.Get()};
@@ -2113,8 +2141,10 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     std::memcpy(mapped.pData, &present, sizeof(present));
     context_->Unmap(presentCb_.Get(), 0);
 
-    // Финальный проход читает последний записанный аккумулятор (после пинг-понга — base).
-    ID3D11ShaderResourceView* canvasSrv[1] = {acc.srv != nullptr ? acc.srv : canvasASrv_.Get()};
+    // Композит холста всегда лежит в canvasA_: на уровне холста аккумулятор не меняется
+    // (пинг-понг только внутри групп), поэтому и финальный проход, и кадр «только вывод»
+    // читают одну и ту же текстуру.
+    ID3D11ShaderResourceView* canvasSrv[1] = {canvasASrv_.Get()};
     context_->PSSetShaderResources(0, 1, canvasSrv);
     ID3D11ShaderResourceView* onionSrv[1] = {
         onionCanvasSrv_.Get() != nullptr ? onionCanvasSrv_.Get() : canvasASrv_.Get()};

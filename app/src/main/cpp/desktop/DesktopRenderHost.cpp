@@ -497,14 +497,16 @@ bool DesktopRenderHost::setCameraView(float zoom, float panX, float panY, float 
 std::string DesktopRenderHost::frameStats() const {
     if (!renderer_) return "renderer=нет";
     const auto& stats = renderer_->stats();
-    char buffer[256];
+    char buffer[384];
     std::snprintf(buffer, sizeof(buffer),
                   "слоёв=%d отсечено=%d калька=%d групп=%d/плоско=%d регион=%d%s полных=%llu по области=%llu "
-                  "readback=%llu present=%llu",
+                  "только-вывод=%llu%s readback=%llu present=%llu",
                   stats.compositedLayers, stats.skippedLayers, stats.onionLayers, stats.groupBuffers,
                   stats.flatGroups, stats.lastRegionArea, stats.lastRedrawPartial ? "(частично)" : "(полностью)",
                   static_cast<unsigned long long>(stats.fullRedraws),
                   static_cast<unsigned long long>(stats.partialRedraws),
+                  static_cast<unsigned long long>(stats.presentOnlyFrames),
+                  stats.lastPresentOnly ? "(камера)" : "",
                   static_cast<unsigned long long>(stats.readbacks),
                   static_cast<unsigned long long>(stats.presents));
     return std::string(buffer);
