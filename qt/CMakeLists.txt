@@ -180,7 +180,7 @@ set(KRITA_BLOCK6_SOURCES
     krita/libs/pigment/KoAlphaMaskApplicatorFactory.cpp
     krita/libs/pigment/KoAlphaMaskApplicatorFactoryImpl.cpp
     krita/libs/pigment/colorprofiles/KoDummyColorProfile.cpp
-    glue/kocolorspaceregistry_stub.cpp
+    krita/glue/kocolorspaceregistry_stub.cpp
 )
 set(KRITA_BLOCK6_INCLUDE_DIRS
     ${KRITA_BLOCK5_INCLUDE_DIRS}
