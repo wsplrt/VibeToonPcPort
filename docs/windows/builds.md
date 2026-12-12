@@ -30,6 +30,7 @@ gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
 
 | Релиз | Прогон | Содержимое |
 | --- | --- | --- |
+| [`build-48936742868`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48936742868) | [48936742868](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48936742868) | `VibeToonPreview-portable-windows-x64.zip` — 87 519 924 байт (очередь команд Ctrl+Z, резервный вход отмены, сторож залипшего штриха, коммит `c1c30f1`) |
 | [`build-48934178390`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48934178390) | [48934178390](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48934178390) | `VibeToonPreview-portable-windows-x64.zip` — 87 514 287 байт (очередь Ctrl+Z, прямой вывод после ресайза, коммит `80844cd`) |
 | [`build-48867875119`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48867875119) | [48867875119](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48867875119) | `VibeToonPreview-portable-windows-x64.zip` — 87 513 046 байт (старт проекта без лагов и без мусора на холсте, коммит `43be65e`) |
 | [`build-48852622432`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48852622432) | [48852622432](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48852622432) | `VibeToonPreview-portable-windows-x64.zip` — 87 511 862 байт (сбой кадра больше не замораживает редактор, коммит `bc0b2ad`) |
@@ -39,7 +40,7 @@ gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
 | [`build-48757265202`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48757265202) | [48757265202](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48757265202) | `VibeToonPreview-portable-windows-x64.zip` — 87 478 868 байт (раунд 8, коммит `3b24ac9`) |
 
 Прямая ссылка на файл:
-<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48934178390/VibeToonPreview-portable-windows-x64.zip>
+<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48936742868/VibeToonPreview-portable-windows-x64.zip>
 
 Диагностика (`sprint1-diagnostics`) остаётся в артефактах прогона — она нужна только при разборе
 проблем и весит немного.
