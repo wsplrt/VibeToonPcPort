@@ -21,6 +21,7 @@
 | 3 | `kis_paintop_utils.cpp` (`effectiveSpacing`/`effectiveTiming`) + `vt::BrushPreset`/`BrushSettingsPanel` | сделан (раунд 26): шаг и аэрозоль считаются из настроек кисти родной математикой Krita, ctest `KritaBrushSpacing`; сам `KisSpacingOption` ждёт pigment/kritaui (Блоки 6–7) |
 | 4 | типы штриха Krita (`KisStroke`, `KisStrokeJob`, `KisStrokeStrategy`, `Kundo2MagicString`) + наша `vt::StrokeQueue` | сделан (раунд 27): жест пера идёт через очередь штрихов, отмена снимает оттиски штриха, ctest `KritaStrokesQueue`; сама `KisStrokesQueue` с `KisUpdaterContext` ждёт Блока 6 (тайлы/pigment) |
 | 5 | `KisShortcutMatcher` (ввод) + `KisAbstractInputAction`, `KisShortcutConfiguration`, тач/native-жесты; наш мост `vt::InputRouter` | сделан (раунд 28): комбинации, автоповтор, жесты Idle/Ready/Running, фокус, текстовые поля/попапы — на коде Krita, ctest `KritaShortcutMatcher`; `KisInputManager`/`KisExtendedModifiersMapper` ждут `kritaui` |
+| 6 | тайлы Krita (`kis_tile`, `KisTiledDataManager`, `tiles3/swap`) + цвет/пигмент (`KoColorSpace`, RGBA8, `KoCompositeOpOver`) | сделан (раунд 29): 146 файлов, оттиски штриха ложатся в настоящие тайлы 64×64 через OVER pigment, ctest `KritaTilesAndPigment`; `KoColor`/реестр пространств/конверсии/lcms2 и `KisPaintDevice`+`KisPainter` — Блок 7 |
 | 6 | тайлы `kis_tile` + `pigment` | план |
 | 7 | стабилизатор и кривые | план |
 | 8 | DXGI-холст в `CanvasHostWidget` | план |
@@ -65,7 +66,7 @@
   портативного архива. Именно этот прогон кладёт zip в релиз.
 * `Qt skeleton build` (новый) — ставит Qt 6.7.2 (MSVC 2019 x64), конфигурирует `qt/`,
   собирает `vibetoon-qt` и `vibetoon-qt-tests`, запускает тесты реестра горячих клавиш и
-  `ctest` (7 тестов, включая тесты Krita-блоков 1–5). Раньше `qt/**` не компилировался
+  `ctest` (8 тестов, включая тесты Krita-блоков 1–6). Раньше `qt/**` не компилировался
   нигде: код писался «в стол».
 * `Publish build to repository` — публикация портативного архива в Releases по
   `.github/publish-build.json`.

@@ -8,6 +8,7 @@
 #include "StrokeQueue.h"
 #include "StrokeSpeed.h"
 #include "StrokeStepper.h"
+#include "TileSurface.h"
 
 class QKeyEvent;
 
@@ -70,6 +71,15 @@ public:
     void finishStrokeAt(const QPointF& pos);
     bool strokeRunning() const { return m_strokeStrategy != nullptr; }
 
+    /**
+     * Блок 6: тайловый пиксельный слой холста — `KisTiledDataManager` Krita (тайлы 64×64)
+     * плюс цветовое пространство pigment RGBA8 и композитная операция OVER. Каждый оттиск
+     * штриха ставится в этот слой, поэтому после штриха у холста есть реальные пиксели,
+     * а не только список оттисков.
+     */
+    vt::TileSurface& surface() { return m_surface; }
+    const vt::TileSurface& surface() const { return m_surface; }
+
 signals:
     /** Размер устоялся — можно пересоздавать буферы (Блок 3: ResizeBuffers + attach). */
     void settledSizeChanged(int width, int height);
@@ -117,4 +127,14 @@ private:
     vt::PaintStrokeResult m_strokeResult;
     /** Обновить подпись внизу холста по текущим измерениям. */
     void refreshSpeedStatus(bool finished);
+
+    /** Блок 6: поставить в тайловый слой все оттиски, которых там ещё нет. */
+    void paintNewDabsIntoTiles();
+    /** Блок 6: перерисовать слой с нуля по текущему списку оттисков (после отмены). */
+    void rebuildTilesFromDabs();
+
+    /** Блок 6: пиксельный слой в тайлах Krita. */
+    vt::TileSurface m_surface;
+    /** Сколько оттисков уже перенесено в тайловый слой. */
+    int m_tiledDabs = 0;
 };

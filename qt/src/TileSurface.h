@@ -1,0 +1,86 @@
+// НАШ файл (не из Krita).
+//
+// Тайловый слой холста: `KisTiledDataManager` из Krita (Блок 6) + цветовое
+// пространство pigment `KoRgbU8ColorSpace` (RGBA8) и композитная операция
+// `KoCompositeOpOver` из pigment. В Krita этой связкой управляет `KisPaintDevice`
+// (`libs/image/kis_paint_device.h`), но он тянет весь слой изображения Krita
+// (ноды, слои, маски, paintop'ы), поэтому здесь — тонкая обёртка только над тем,
+// что нужно холсту и штрихам: прямоугольный буфер в тайлах 64×64, оттиск кисти
+// и чтение пикселя.
+//
+// Что делает Krita, а что мы:
+//   * тайлы, хеш-таблица, менеджер данных, своп, extent — код Krita как есть;
+//   * цветовое пространство RGBA8 и композит OVER — код Krita (шаблоны pigment);
+//   * нарезка оттиска на патчи, обход патчей и чтение/запись байтов тайлов —
+//     наш код: у Krita это делает `KisPainter` + `KisPaintDevice::pixelData()`,
+//     которых в порте пока нет.
+#pragma once
+
+#include <QColor>
+#include <QPointF>
+#include <QRect>
+#include <QString>
+
+#include <memory>
+
+class KoColorSpace;
+class KisTiledDataManager;
+
+namespace vt {
+
+/**
+ * Тайловый слой RGBA8: буфер холста в том же виде, в каком его держит Krita
+ * (`KisTiledDataManager`: тайлы 64×64, copy-on-write, extent, своп).
+ *
+ * Координаты — целые пиксели холста, начало координат в левом верхнем углу.
+ */
+class TileSurface {
+public:
+    TileSurface();
+    ~TileSurface();
+
+    TileSurface(const TileSurface&) = delete;
+    TileSurface& operator=(const TileSurface&) = delete;
+
+    /** Цветовое пространство слоя (RGBA8 из pigment Krita, с операцией OVER). */
+    KoColorSpace* colorSpace() const;
+
+    /** Менеджер тайлов Krita: прямой доступ для тестов и диагностики. */
+    KisTiledDataManager* dataManager() const;
+
+    /** Область, в которой лежат непустые тайлы (`KisTiledDataManager::extent()`). */
+    QRect extent() const;
+
+    /** Сколько тайлов сейчас выделено под слой (всего и «грязных»). */
+    int tileCount() const;
+    /** Заполненные пиксели: ширина × высота extent, без служебных краёв тайлов. */
+    qint64 paintedPixels() const;
+
+    /** Залить прямоугольник цветом (по умолчанию — прозрачным). */
+    void clear(const QRect& rect, const QColor& color = QColor(0, 0, 0, 0));
+    void clearAll();
+
+    /**
+     * Оттиск кисти: круг радиусом `radius` в точке `pos`, цвет `color`,
+     * непрозрачность `opacity` (0..1). Оттиск режется на патчи размером с тайл
+     * (`kis_paintop_utils`), каждый патч композитится операцией OVER pigment.
+     *
+     * Возвращает число затронутых патчей (0 — оттиск вне слоя).
+     */
+    int stampDab(const QPointF& pos, qreal radius, const QColor& color, qreal opacity);
+
+    /** Пиксель слоя (для тестов и строки состояния). */
+    QColor pixelAt(int x, int y) const;
+
+    /** Краткая сводка: тайлы, патчи, размер. */
+    QString summary() const;
+
+    /** Сколько патчей поставил последний `stampDab()` (диагностика). */
+    int lastDabPatches() const;
+
+private:
+    struct Private;
+    std::unique_ptr<Private> d;
+};
+
+}  // namespace vt

@@ -718,21 +718,198 @@ CommandBus (undo/redo/…)                 CanvasHostWidget → vt::StrokeQueue 
 * `KisToolInvocationAction`/`KisToolProxy` (действие «текущий инструмент» из Krita) — Блоки 6–8,
   когда появится `KisCanvas2`.
 
-## 6. План следующих блоков
+## 6. Блок 6 — тайлы и цвет/пигмент: `KisTiledDataManager` + `KoColorSpace` (раунд 29)
+
+### Замыкание: что измерено и что из него взято
+
+Замер по снимку `KDE/krita@3e209ff68cdfbfda7826d52fdd0a02d711d628ce` (`/tmp/closure.py`, тот же
+скрипт, что в Блоках 4–5): тайлы-ядро (`kis_tiled_data_manager.h` + `kis_tile*` + `tiles3/*`) —
+**31** файл, вместе со свопом (`tiles3/swap/*`) — **80**, со всеми cpp-корнями `libs/image` — **108**;
+ядро pigment (`KoColorSpace` + `KoCompositeOp` + реестр + `KoColorSpaceMaths`) — **36**;
+`KoColorSpace.h` отдельно — **7**; `KoColor` — **33**; `KoRgbU8ColorSpace` — **69** (вместе с
+`KoColor`, реестром пространств и конверсиями).
+
+Решения по замыканию:
+
+* **Взято**: тайлы + своп целиком (80 файлов) — это и есть «родной движок холста»; из pigment —
+  ядро `KoColorSpace`/`KoCompositeOp`/реестр операций/базовые модели/`KoColorConversions` и
+  RGBA8-пространство `KoRgbU8ColorSpace`; из `libs/global` — `KoID`, `KoGenericRegistry`,
+  `KisLazyStorage`, `KisMpl`, `KisRegion`, `KisStaticInitializer`, `KisCppQuirks`,
+  `kis_lockless_stack.h` (нужны тайлам и pigment).
+* **Отсечено** (Блок 7): `KoColor` (33 файла: цвет как объект с профилем), реестр цветовых
+  пространств и системы конверсий (`KoColorSpaceRegistry`, `KoColorConversionSystem`,
+  `KoColorConversionCache`, `KoFallBackColorTransformation`,
+  `KoCopyColorConversionTransformation`, `KoColorProofingConversionTransformation`), icc-движок
+  lcms2 (`KoColorSpaceEngine`), фабрики цветовых трансформаций, `KoLut`-конвейеры по глубинам,
+  оптимизированные композитные операции (`KoOptimizedCompositeOpFactory`, SIMD) и дайзеринг
+  (`KisDitherOp`). Заголовки этих классов лежат в `qt/krita/libs/pigment/` (их подключает
+  `KoColorSpace.h`), но их `.cpp` не собираются, а все функции `KoColorSpace.cpp`, которые на
+  них опирались, заглушены.
+* `KisHalfTraits.h`/`half.h` не нужны: в traits и `KoColorSpaceMaths.h` они под `#ifdef
+  HAVE_OPENEXR`, а `HAVE_OPENEXR` в нашем `KoConfig.h` не определён — значит, half-пикселей нет.
+* PCH Krita (`pch/kis_image_pch.h`, `pch/kis_global_pch.h`, `pch/kis_qt_only_pch.h`) содержат
+  только Qt-заголовки и `kis_types.h`/`kis_debug.h`/`kis_global.h`, поэтому не копируются:
+  в CMake они не нужны, а `kis_types.h` уже есть с Блока 4.
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+Всего **146** файлов; все сохраняют путь upstream относительно `qt/krita/`.
+
+`libs/image/` — тайлы и своп (64 файла):
+
+```
+  3rdparty/lock_free_map/atomic.h       3rdparty/lock_free_map/concurrent_map.h  3rdparty/lock_free_map/leapfrog.h
+  3rdparty/lock_free_map/map_traits.h   3rdparty/lock_free_map/qsbr.h         3rdparty/lock_free_map/simple_job_coordinator.h
+  KisWraparoundAxis.h                   kis_base_accessor.h                   kis_datamanager.h
+  kis_image_config.h                    kis_iterator_complete_listener.h      kis_iterator_ng.h
+  kis_paint_device_writer.h             kis_random_accessor_ng.h              tiles3/KisTiledExtentManager.cpp
+  tiles3/KisTiledExtentManager.h        tiles3/kis_base_iterator.h            tiles3/kis_hline_iterator.cpp
+  tiles3/kis_hline_iterator.h           tiles3/kis_memento.h                  tiles3/kis_memento_item.h
+  tiles3/kis_memento_manager.cc         tiles3/kis_memento_manager.h          tiles3/kis_random_accessor.cc
+  tiles3/kis_random_accessor.h          tiles3/kis_tile.cc                    tiles3/kis_tile.h
+  tiles3/kis_tile_data.cc               tiles3/kis_tile_data.h                tiles3/kis_tile_data_interface.h
+  tiles3/kis_tile_data_pooler.cc        tiles3/kis_tile_data_pooler.h         tiles3/kis_tile_data_store.cc
+  tiles3/kis_tile_data_store.h          tiles3/kis_tile_data_store_iterators.h  tiles3/kis_tile_data_wrapper.h
+  tiles3/kis_tile_hash_table.h          tiles3/kis_tile_hash_table2.h         tiles3/kis_tile_hash_table_p.h
+  tiles3/kis_tiled_data_manager.cc      tiles3/kis_tiled_data_manager.h       tiles3/kis_tiled_data_manager_p.h
+  tiles3/kis_vline_iterator.cpp         tiles3/kis_vline_iterator.h           tiles3/swap/kis_abstract_compression.cpp
+  tiles3/swap/kis_abstract_compression.h  tiles3/swap/kis_abstract_tile_compressor.cpp  tiles3/swap/kis_abstract_tile_compressor.h
+  tiles3/swap/kis_chunk_allocator.cpp   tiles3/swap/kis_chunk_allocator.h     tiles3/swap/kis_legacy_tile_compressor.cpp
+  tiles3/swap/kis_legacy_tile_compressor.h  tiles3/swap/kis_lzf_compression.cpp   tiles3/swap/kis_lzf_compression.h
+  tiles3/swap/kis_memory_window.cpp     tiles3/swap/kis_memory_window.h       tiles3/swap/kis_swapped_data_store.cpp
+  tiles3/swap/kis_swapped_data_store.h  tiles3/swap/kis_tile_compressor_2.cpp  tiles3/swap/kis_tile_compressor_2.h
+  tiles3/swap/kis_tile_compressor_factory.h  tiles3/swap/kis_tile_data_swapper.cpp  tiles3/swap/kis_tile_data_swapper.h
+  tiles3/swap/kis_tile_data_swapper_p.h
+```
+
+`libs/pigment/` — цвет и композитные операции (71 файл):
+
+```
+  DebugPigment.h                        KisDitherOp.h                         KoAlphaMaskApplicatorBase.h
+  KoAlphaMaskApplicatorFactory.h        KoBgrColorSpaceTraits.h               KoChannelInfo.h
+  KoCmykColorSpaceMaths.h               KoCmykColorSpaceTraits.h              KoColorConversionAlphaTransformation.h
+  KoColorConversionCache.h              KoColorConversionSystem.h             KoColorConversionTransformation.cpp
+  KoColorConversionTransformation.h     KoColorConversionTransformationAbstractFactory.h  KoColorConversionTransformationFactory.h
+  KoColorConversions.cpp                KoColorConversions.h                  KoColorModelStandardIds.cpp
+  KoColorModelStandardIds.h             KoColorModelStandardIdsUtils.h        KoColorProfile.h
+  KoColorProfileConstants.h             KoColorProofingConversionTransformation.h  KoColorSpace.cpp
+  KoColorSpace.h                        KoColorSpaceAbstract.h                KoColorSpaceConstants.h
+  KoColorSpaceEngine.h                  KoColorSpaceFactory.h                 KoColorSpaceMaths.h
+  KoColorSpacePreserveLightnessUtils.h  KoColorSpaceRegistry.h                KoColorSpaceTraits.h
+  KoColorSpace_p.h                      KoColorTransformation.h               KoColorTransformationFactory.h
+  KoColorTransformationFactoryRegistry.h  KoColorimetryUtils.h                  KoCompositeOp.cpp
+  KoCompositeOp.h                       KoCompositeOpRegistry.cpp             KoCompositeOpRegistry.h
+  KoConvolutionOp.h                     KoConvolutionOpImpl.h                 KoCopyColorConversionTransformation.h
+  KoDummyColorProfile.h                 KoFallBackColorTransformation.h       KoGrayColorSpaceTraits.h
+  KoIntegerMaths.h                      KoInvertColorTransformation.h         KoLabColorSpaceMaths.h
+  KoLabColorSpaceTraits.h               KoLabDarkenColorTransformation.h      KoLut.h
+  KoMixColorsOp.h                       KoMixColorsOpImpl.h                   KoRgbColorSpaceTraits.h
+  KoXyzColorSpaceTraits.h               KoYcbcrColorSpaceTraits.h             colorprofiles/KoDummyColorProfile.h
+  colorspaces/KoRgbU8ColorSpace.cpp     colorspaces/KoRgbU8ColorSpace.h       colorspaces/KoSimpleColorSpace.h
+  colorspaces/KoSimpleColorSpaceEngine.h  colorspaces/KoSimpleColorSpaceFactory.h  compositeops/KoCompositeOpAlphaBase.h
+  compositeops/KoCompositeOpBase.h      compositeops/KoCompositeOpFunctions.h  compositeops/KoCompositeOpOver.h
+  compositeops/KoCompositeOps.h         lut.h
+```
+
+`libs/global/` — поддержка тайлов и pigment (9 файлов):
+
+```
+  KisCppQuirks.h                        KisLazyStorage.h                      KisMpl.h
+  KisRegion.h                           KisStaticInitializer.h                KoGenericRegistry.h
+  KoID.cpp                              KoID.h                                kis_lockless_stack.h
+```
+
+Заголовки-заглушки, сгенерированные нами (НЕ код Krita):
+
+```
+  config-hash-table-implementation.h    kritapigment_export.h
+```
+
+Лицензии: `libs/image/tiles3/**` (включая `swap/`) и `libs/image/3rdparty/lock_free_map/**` —
+**GPL-2.0-or-later**; `libs/pigment/**` и `libs/global/**` — **LGPL-2.1-or-later**; SPDX-заголовки
+в файлах сохранены.
+
+### Отклонения от upstream (по файлам)
+
+* `qt/krita/libs/pigment/KoColorSpace.cpp` — **16 функций заглушены** (помечены в файле
+  `[Блок 6, наше отклонение от upstream]`): `gamutXYY()`, `estimatedTRCXYY()`,
+  `toLabA16()`/`fromLabA16()`, `toRgbA16()`/`fromRgbA16()`, четыре `*A16Converter()`,
+  `createColorConverter()`, `convertPixelsTo()`, `createProofingTransform()`, `proofPixelsTo()`,
+  `createColorTransformation()`, `convertToQImage()`. Все они — про конверсии/icc/proofing,
+  их замыкание 200+ файлов и lcms2 (Блок 7). Убраны include реестра/кеша конверсий и движка,
+  вычеркнут вызов `KoColorSpaceRegistry::instance()->colorConversionCache()` в деструкторе и
+  инициализация `d->iccEngine`.
+* `qt/krita/libs/pigment/colorspaces/KoRgbU8ColorSpace.cpp` — убраны
+  `addStandardCompositeOps<KoBgrU8Traits>()` и `addStandardDitherOps<KoBgrU8Traits>()`
+  (20+ операций + SIMD + дайзеринг). Пространство регистрирует только OVER — это делает наш
+  `vt::TileSurface` шаблоном Krita `KoCompositeOpOver`.
+* `qt/krita/libs/image/kis_iterator_ng.h` — убран include `kis_sequential_iterator.h`
+  (тот тянет `kis_paint_device.h` и весь `libs/image`).
+* `qt/krita/libs/image/tiles3/kis_base_iterator.h` — убран include `kis_types.h`
+  (он приходит из `kis_tile_data.h`; правка ради единого набора include в порте).
+* `qt/krita/libs/image/kis_image_config.h` — переписан как **наш адаптер** лимитов памяти/свопа
+  (пул 512 МБ, жёсткий лимит 512 МБ, мягкий 256 МБ, максимум свопа 2000 МБ, slab 64 МБ,
+  окно 256 МБ, каталог свопа — `QDir::tempPath()`). Настоящий `kis_image_config.cpp` —
+  KConfig-хранилище настроек Krita, в порте настроек ещё нет.
+
+### Как это подключено
+
+* `qt/src/TileSurface.{h,cpp}` (наш файл) — тайловый слой холста: `KisTiledDataManager`
+  (pixelSize 4, прозрачный default-пиксель), `KoRgbU8ColorSpace` + `KoCompositeOpOver`
+  в том же объекте пространства. `stampDab()` режет оттиск на патчи размером с тайл 64×64,
+  строит маску круга и композитит каждый патч операцией OVER (`readBytes` → `composite` →
+  `writeBytes`).
+* `qt/src/CanvasHostWidget.*` — после каждого шага очереди штрихов (init/dab/finish) новые
+  оттиски переносятся в тайловый слой (`paintNewDabsIntoTiles()`), при отмене штриха слой
+  перерисовывается с нуля (`rebuildTilesFromDabs()`), потому что настоящих memento-транзакций
+  `KisPainter` у нас пока нет.
+* В Krita эту работу делают `KisPaintDevice` + `KisPainter` (n пикселей, memento, update).
+  Их замыкание — весь `libs/image` (слои, маски, ноды), поэтому в Блоке 6 мост наш,
+  а тайлы/цвет/композит — Krita. См. §7.
+
+### Тест (`ctest -R KritaTilesAndPigment`)
+
+`qt/tests/krita_block6_test.cpp`:
+
+1. **Цветовое пространство RGBA8**: `pixelSize()==4`, 4 канала (3 цветовых), `alphaPos()==3`,
+   `colorModelId()=="RGBA"`, `colorDepthId()=="U8"`, не HDR; `fromQColor`/`toQColor` (порядок
+   BGRA в памяти), `opacityU8()`/`setOpacity()`.
+2. **Композитная операция pigment**: `compositeOp("normal")` есть, неизвестной нет; OVER на
+   прозрачном приёмнике с маской 50% даёт половинную альфу, без маски — цвет источника,
+   с непрозрачностью 0.5 поверх непрозрачного — смешение с сохранением альфы.
+3. **Тайлы**: `KisTileData::WIDTH/HEIGHT == 64`; запись/чтение `writeBytes`/`readBytes` в двух
+   разных тайлах; extent покрывает оба; `KisTiledDataManager`-копия правится независимо
+   (copy-on-write); `clear()` освобождает тайлы.
+4. **Наш слой**: маленький оттиск — один патч; оттиск на стыке четырёх тайлов — ≥4 патча,
+   закрашены пиксели по обе стороны стыка, вне оттиска пусто; extent и `summary()`;
+   два оттиска по 50% плотнее одного.
+
+### Что осталось за блоком
+
+* `KoColor` и реестр цветовых пространств, конверсии (`convertPixelsTo`, `*A16`, icc/proofing,
+  `convertToQImage`), `KoColorSpaceEngine` (lcms2), фабрики трансформаций, dither-операции,
+  оптимизированные SIMD-операции — **Блок 7**.
+* `KisPaintDevice`/`KisPainter`/`KisUpdateInfo`, memento-транзакции и `KisUpdaterContext`
+  (многопоточная обработка штрихов, `KisStrokesQueue` целиком) — Блок 7–8, после реестра
+  цветовых пространств: без него `KisPaintDevice` не создать.
+* `splitAndFilterDabRect()`/`splitDabsIntoRects()` из `kis_paintop_utils.cpp` остаются
+  объявленными, но не определёнными: им нужен `KritaUtils::splitRectIntoPatches`
+  (`libs/global/krita_utils.cpp`, замыкание — половина `libs/global`). Нарезку оттиска на патчи
+  Блок 6 делает в `vt::TileSurface` тем же алгоритмом.
+* Показ пикселей тайлов на экране (`paintEvent` рисует оттиски, а не тайлы) — Блок 8 вместе
+  с DXGI-выводом: нужен `QImage` из тайлов, то есть `convertToQImage()` (Блок 7).
+
+## 7. План следующих блоков
 
 Порядок выбран так, чтобы каждый блок был **собираемым и проверяемым** без библиотек
 Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подсистемы, у которых зависимости —
 только Qt и уже скопированный слой.
 
-### Блок 6 — тайлы и пиксели (`kis_tile`, `kis_tiled_data_manager`)
+### Блок 6 — сделан (тайлы и цвет/пигмент)
 
-* `libs/image/tiles3/kis_tile.{h,cc}`, `kis_tiled_data_manager.*`, `libs/pigment/**` (цвет).
-* Самый тяжёлый блок (тянет `pigment`/`lcms2`), но именно он даёт «родной движок» холста:
-  тайлы 64×64, копирование при отмене, ленивое выделение.
-* Здесь же возвращаются отложенные части Блоков 3–4: `splitAndFilterDabRect()`/
-  `splitDabsIntoRects()` из `kis_paintop_utils.cpp`, `KisStrokesQueue` **целиком** (92 файла) и
-  `KisUpdaterContext` (78 файлов) — многопоточная обработка штрихов вместо нашей
-  однопоточной `vt::StrokeQueue`, LOD-штрихи и `KisSuspendResumePair`.
+См. §6: тайлы 64×64 и композит OVER работают на коде Krita, ctest `KritaTilesAndPigment`.
+Отложено на Блок 7: `KoColor`/реестр пространств/конверсии/lcms2, `KisPaintDevice`+`KisPainter`
+(memento-транзакции), `KisStrokesQueue` целиком и `KisUpdaterContext`.
 
 ### Блок 7 — стабилизатор и кривые
 
@@ -744,7 +921,7 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 * Возврат к нашей задаче: `CanvasHostWidget` получает swap chain (как `DesktopRenderHost`)
   и выводит тайлы Krita через `presentFrame`. Здесь же — `docs/qt/readiness.md`.
 
-## 7. Границы лицензии
+## 8. Границы лицензии
 
 * Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
   исполняемый файл `vibetoon-qt.exe` (Qt-порт). Kotlin/Compose-приложение (`desktop/`) и

@@ -210,6 +210,36 @@ Idle → Ready → Running, модификаторы, автоповтор, по
 `qt/tests/shortcut_matcher_test.cpp` — их заменил настоящий матчер Krita. Подробности —
 `docs/qt/krita-blocks.md` §5.
 
+**Блок 6 (раунд 29), состав:** сто сорок шесть файлов Krita.
+
+* `libs/image/tiles3/**` — 64 файла (тайлы 64×64, менеджер данных, extent, memento-менеджер,
+  хранилище тайлов и пулер, хеш-таблица, итераторы, `swap/**` со chunk allocator, memory
+  window, LZF- и «легаси»-компрессорами, swapped data store и swapper, а также
+  `3rdparty/lock_free_map/**`) — **GPL-2.0-or-later**;
+* `libs/pigment/**` — 71 файл (`KoColorSpace`, `KoCompositeOp` + реестр, `KoColorModelStandardIds`,
+  `KoColorConversions`, стратегии каналов `Ko*ColorSpaceTraits`, `colorspaces/KoRgbU8ColorSpace`
+  на `KoSimpleColorSpace`, `compositeops/KoCompositeOp{Base,AlphaBase,Over,Generic,...}`,
+  `colorprofiles/KoDummyColorProfile`, `KoLut`/`lut.h`, заголовки конверсий — они лежат для
+  Блока 7 и не собираются) — **LGPL-2.1-or-later**;
+* `libs/global/` — 9 файлов (`KoID.{h,cpp}`, `KoGenericRegistry.h`, `KisLazyStorage.h`,
+  `KisMpl.h`, `KisRegion.h`, `KisStaticInitializer.h`, `KisCppQuirks.h`,
+  `kis_lockless_stack.h`) — **LGPL-2.1-or-later**.
+
+Upstream тот же: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`. Заглушки,
+созданные нами (не код Krita): `qt/krita/include/kritapigment_export.h` (пустой
+`KRITAPIGMENT_EXPORT`), `qt/krita/include/config-hash-table-implementation.h` (выбор
+`QHash`-реализации, как в сгенерированном CMake-конфиге Krita) и
+`qt/krita/include/config-memory-leak-tracker.h` (трекер выключен). Наши файлы рядом:
+`qt/src/TileSurface.{h,cpp}` (тайловый слой холста), обновлённые `qt/src/CanvasHostWidget.*`
+(оттиски штриха переносятся в тайлы), тест `qt/tests/krita_block6_test.cpp`.
+`qt/krita/libs/image/kis_image_config.h` переписан как наш адаптер лимитов памяти/свопа
+(в upstream это заголовок KConfig-хранилища, его `.cpp` не копировался). Отклонения по файлам
+(16 заглушек в `KoColorSpace.cpp`, снятый стандартный набор операций в `KoRgbU8ColorSpace.cpp`,
+два include-патча в итераторах) перечислены в `docs/qt/krita-blocks.md` §6. Лицензионное
+следствие не изменилось: `vibetoon-qt.exe` остаётся GPL-3.0-or-later, исходники — в этом
+репозитории. GPL-часть расширилась до `libs/image/tiles3/**`, LGPL-часть — до `libs/pigment/**`
+и `libs/global/**`.
+
 **Что это даёт проекту.** Шаг оттисков и скорость штриха в Qt-порте считает родной код Krita
 (`KisSpacingInformation`, `KisStrokeSpeedMeasurer`), а не наша формула рядом с ним. Жест пера
 идёт через очередь штрихов с типами Krita: штрих можно корректно завершить и отменить

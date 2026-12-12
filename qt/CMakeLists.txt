@@ -125,6 +125,55 @@ set(KRITA_BLOCK5_SOURCES
 )
 set(KRITA_BLOCK5_INCLUDE_DIRS ${KRITA_BLOCK4_INCLUDE_DIRS} krita/libs/ui krita/libs/ui/input)
 
+# --- Блок 6: тайлы (KisTiledDataManager) и цвет/пигмент (KoColorSpace) ---------------------
+# Из Krita взяты как есть:
+#   * libs/image/tiles3 — тайлы 64×64: kis_tile, kis_tile_data, менеджер данных, extent,
+#     memento-менеджер, хранилище тайлов и пулер (KisTileDataStore/KisTileDataPooler);
+#   * libs/image/tiles3/swap — своп тайлов на диск: chunk allocator, memory window,
+#     swapped data store, компрессоры (LZF и «легаси»), swapper;
+#   * libs/pigment — KoColorSpace, KoCompositeOp(+Registry), базовые цветовые модели
+#     (KoColorModelStandardIds), KoColorConversions и RGBA8-пространство
+#     (colorspaces/KoRgbU8ColorSpace на стратегии KoSimpleColorSpace<KoBgrU8Traits>);
+#   * libs/global/KoID.cpp — идентификаторы моделей/глубин/операций.
+# Не взято (Блок 7, см. docs/qt/krita-blocks.md §6): KoColor, реестр цветовых пространств,
+# конверсии (convertPixelsTo/*A16/createColorConverter/proofing), icc-движок lcms2,
+# фабрики трансформаций, оптимизированные композитные операции (KoOptimizedCompositeOpFactory,
+# SIMD) и дайзеринг. В KoColorSpace.cpp эти функции заглушены — см. комментарии там.
+set(KRITA_BLOCK6_SOURCES
+    krita/libs/global/KoID.cpp
+    krita/libs/image/tiles3/KisTiledExtentManager.cpp
+    krita/libs/image/tiles3/kis_tile.cc
+    krita/libs/image/tiles3/kis_tile_data.cc
+    krita/libs/image/tiles3/kis_tile_data_store.cc
+    krita/libs/image/tiles3/kis_tile_data_pooler.cc
+    krita/libs/image/tiles3/kis_memento_manager.cc
+    krita/libs/image/tiles3/kis_tiled_data_manager.cc
+    krita/libs/image/tiles3/swap/kis_abstract_compression.cpp
+    krita/libs/image/tiles3/swap/kis_abstract_tile_compressor.cpp
+    krita/libs/image/tiles3/swap/kis_chunk_allocator.cpp
+    krita/libs/image/tiles3/swap/kis_legacy_tile_compressor.cpp
+    krita/libs/image/tiles3/swap/kis_lzf_compression.cpp
+    krita/libs/image/tiles3/swap/kis_memory_window.cpp
+    krita/libs/image/tiles3/swap/kis_swapped_data_store.cpp
+    krita/libs/image/tiles3/swap/kis_tile_compressor_2.cpp
+    krita/libs/image/tiles3/swap/kis_tile_data_swapper.cpp
+    krita/libs/pigment/KoColorSpace.cpp
+    krita/libs/pigment/KoCompositeOp.cpp
+    krita/libs/pigment/KoCompositeOpRegistry.cpp
+    krita/libs/pigment/KoColorConversions.cpp
+    krita/libs/pigment/KoColorModelStandardIds.cpp
+    krita/libs/pigment/colorspaces/KoRgbU8ColorSpace.cpp
+)
+set(KRITA_BLOCK6_INCLUDE_DIRS
+    ${KRITA_BLOCK5_INCLUDE_DIRS}
+    krita/libs/pigment
+    krita/libs/pigment/colorspaces
+    krita/libs/pigment/compositeops
+    krita/libs/pigment/colorprofiles
+    krita/libs/image/tiles3
+    krita/libs/image/tiles3/swap
+)
+
 
 add_executable(vibetoon-qt WIN32
     src/main.cpp
@@ -161,9 +210,11 @@ add_executable(vibetoon-qt WIN32
     ${KRITA_BLOCK3_SOURCES}
     ${KRITA_BLOCK4_SOURCES}
     ${KRITA_BLOCK5_SOURCES}
+    ${KRITA_BLOCK6_SOURCES}
+    src/TileSurface.cpp
 )
 
-target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK5_INCLUDE_DIRS})
+target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK6_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
 
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
@@ -282,6 +333,24 @@ add_executable(vibetoon-qt-krita5-tests
 target_include_directories(vibetoon-qt-krita5-tests PRIVATE src ${KRITA_BLOCK5_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita5-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
 add_test(NAME KritaShortcutMatcher COMMAND vibetoon-qt-krita5-tests)
+
+# Тест Блока 6: тайлы Krita и цвет/пигмент. Проверяется код Krita как есть —
+# `KisTiledDataManager` (запись/чтение байтов, границы тайла 64×64, extent, copy-on-write,
+# очистка), `KoColorSpace` RGBA8 (размер пикселя, каналы, идентификаторы модели/глубины,
+# QColor↔пиксель, альфа) и композитная операция `KoCompositeOpOver` (маска, непрозрачность,
+# порядок «источник поверх приёмника»). Плюс наш слой `vt::TileSurface`: оттиск кисти,
+# нарезка оттиска на патчи по тайлам (в том числе через стык четырёх тайлов).
+add_executable(vibetoon-qt-krita6-tests
+    tests/krita_block6_test.cpp
+    src/TileSurface.cpp
+    src/TileSurface.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK6_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita6-tests PRIVATE src ${KRITA_BLOCK6_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita6-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
+add_test(NAME KritaTilesAndPigment COMMAND vibetoon-qt-krita6-tests)
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)

@@ -1,4 +1,4 @@
-# VibeToon — каркас Qt-порта (Блоки 1–5)
+# VibeToon — каркас Qt-порта (Блоки 1–6)
 
 Отдельный проект, **не входящий** в текущую сборку (Gradle + CMake в `app/src/main/cpp`)
 и в текущий portable-релиз. Существующий Kotlin-редактор продолжает работать как раньше;
@@ -52,9 +52,18 @@ pigment и `KisUpdaterContext` (Блок 6). Вместо неё `src/StrokeQueu
 открытый штрих. Не копировались `kis_input_manager.*` и `kis_extended_modifiers_mapper.*`
 (60+ файлов `kritaui`/pigment) — подробности в `docs/qt/krita-blocks.md` §5.
 
-Состав блоков, отклонения от upstream и план блоков 6–8 — `docs/qt/krita-blocks.md`;
+Блок 6: тайлы и цвет/пигмент Krita. Холст получил настоящий пиксельный слой:
+`KisTiledDataManager` (тайлы 64×64, copy-on-write, extent, своп на диск) и цветовое
+пространство pigment `KoRgbU8ColorSpace` с композитной операцией `KoCompositeOpOver`.
+Каждый оттиск штриха режется на патчи размером с тайл и композитится OVER'ом — мост наш
+(`src/TileSurface.*`), тайлы и композит — Krita. `src/CanvasHostWidget.*` переносит оттиски
+в тайлы после каждого шага очереди и перерисовывает слой при отмене штриха. Не копировались
+(Блок 7): `KoColor`, реестр цветовых пространств, конверсии и icc-движок lcms2,
+`KisPaintDevice`/`KisPainter` — подробности в `docs/qt/krita-blocks.md` §6.
+
+Состав блоков, отклонения от upstream и план блоков 7–8 — `docs/qt/krita-blocks.md`;
 лицензионные правила — `docs/qt/license-and-qt.md` §7, перечень файлов —
-`THIRD_PARTY_NOTICES.txt` пункты 13–17.
+`THIRD_PARTY_NOTICES.txt` пункты 13–18.
 
 ## Лицензия
 
@@ -110,7 +119,9 @@ ctest --test-dir build-qt -C Release --output-on-failure
 Тесты Krita-блоков: `ctest -R Krita` — `KritaLayer`, `KritaStrokeEngine`, `KritaBrushSpacing`,
 `KritaStrokesQueue` (очередь штрихов: порядок джобов, завершение, отмена, граничные случаи),
 `KritaShortcutMatcher` (матчер ввода: комбинации, автоповтор, жесты Idle/Ready/Running,
-потеря фокуса, текстовое поле, попап, `KisShortcutConfiguration`).
+потеря фокуса, текстовое поле, попап, `KisShortcutConfiguration`),
+`KritaTilesAndPigment` (тайлы 64×64 и copy-on-write `KisTiledDataManager`, RGBA8-пространство
+pigment, OVER с маской и непрозрачностью, оттиск кисти и его нарезка на патчи по тайлам).
 В CI это job `Qt skeleton build` (`.github/workflows/qt-build.yml`).
 
 ## Что дальше по блокам

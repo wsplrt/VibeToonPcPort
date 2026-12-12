@@ -423,3 +423,41 @@ This inventory is incomplete and is not a release-ready licensing audit.
 
     License consequence: unchanged — vibetoon-qt.exe contains GPL code and is
     distributed under GPL-3.0-or-later, sources are in this repository.
+
+18. Krita (тайлы и цвет/пигмент, Qt-порт, Блок 6, раунд 29)
+    Upstream: https://github.com/KDE/krita, master @ 3e209ff68cdfbfda7826d52fdd0a02d711d628ce
+    Files copied into this repository (paths kept as upstream, SPDX headers untouched):
+      qt/krita/libs/image/tiles3/**              64 files, GPL-2.0-or-later
+        (kis_tile*, kis_tiled_data_manager*, KisTiledExtentManager, kis_memento_manager,
+         kis_tile_data_store/pooler, kis_tile_hash_table, kis_hline/vline_iterator,
+         kis_random_accessor*, kis_datamanager.h, kis_paint_device_writer.h,
+         kis_iterator_ng.h, kis_base_accessor.h, swap/** (chunk allocator, memory window,
+         LZF and legacy compressors, swapped data store, tile data swapper),
+         3rdparty/lock_free_map/**)
+      qt/krita/libs/pigment/**                   71 files, LGPL-2.1-or-later
+        (KoColorSpace, KoCompositeOp + KoCompositeOpRegistry, KoColorModelStandardIds,
+         KoColorConversions, Ko*ColorSpaceTraits, colorspaces/KoRgbU8ColorSpace,
+         colorspaces/KoSimpleColorSpace*, compositeops/**, colorprofiles/KoDummyColorProfile,
+         KoLut.h/lut.h and conversion headers kept for Block 7)
+      qt/krita/libs/global/**                    9 files, LGPL-2.1-or-later
+        (KoID.h/.cpp, KoGenericRegistry.h, KisLazyStorage.h, KisMpl.h, KisRegion.h,
+         KisStaticInitializer.h, KisCppQuirks.h, kis_lockless_stack.h)
+    Our own shims (not Krita code):
+      qt/krita/include/kritapigment_export.h        empty KRITAPIGMENT_EXPORT
+      qt/krita/include/config-hash-table-implementation.h
+      qt/krita/include/config-memory-leak-tracker.h
+    Our files next to it (VibeToon code):
+      qt/src/TileSurface.{h,cpp}                 KisTiledDataManager + KoRgbU8ColorSpace +
+                                                 KoCompositeOpOver: dab stamping on tiles
+      qt/src/CanvasHostWidget.{h,cpp}            stroke dabs are moved into the tile layer
+      qt/tests/krita_block6_test.cpp             ctest target KritaTilesAndPigment
+
+    Modified files (each change marked "[Блок 6, наше отклонение от upstream]": 16 stubbed
+    functions in KoColorSpace.cpp (conversions/icc/proofing, Block 7), conversion-registry and
+    icc-engine includes removed, standard composite op set and dither ops removed from
+    KoRgbU8ColorSpace.cpp (OVER is registered by vt::TileSurface), include patches in
+    kis_iterator_ng.h and tiles3/kis_base_iterator.h, kis_image_config.h rewritten as our
+    memory/swap limits adapter.
+
+    License consequence: vibetoon-qt.exe contains GPL code and is distributed under
+    GPL-3.0-or-later; sources are in this repository.

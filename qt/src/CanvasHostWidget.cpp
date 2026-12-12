@@ -88,6 +88,7 @@ void CanvasHostWidget::beginStrokeAt(const QPointF& pos) {
     m_strokeStrategy = new vt::PaintStrokeStrategy(&m_stepper, &m_dabs, &m_strokeResult, pos, m_speed.elapsedMs());
     m_currentStroke = m_strokeQueue.startStroke(m_strokeStrategy);
     m_strokeQueue.processQueue();
+    paintNewDabsIntoTiles();
     refreshSpeedStatus(false);
     update();
 }
@@ -99,6 +100,7 @@ void CanvasHostWidget::extendStrokeTo(const QPointF& pos) {
     if (m_strokeStrategy) {
         m_strokeQueue.addJob(m_currentStroke, m_strokeStrategy->createDabData(pos, m_speed.elapsedMs()));
         m_strokeQueue.processQueue();
+        paintNewDabsIntoTiles();
     }
     refreshSpeedStatus(false);
     update();
@@ -113,6 +115,7 @@ void CanvasHostWidget::finishStrokeAt(const QPointF& pos) {
         m_strokeQueue.addJob(m_currentStroke, m_strokeStrategy->createDabData(pos, m_speed.elapsedMs()));
         m_strokeQueue.endStroke(m_currentStroke);
         m_strokeQueue.processQueue();
+        paintNewDabsIntoTiles();
         // Штрих завершён и убран из очереди — стратегию уже удалил KisStroke.
         m_strokeStrategy = nullptr;
     }
@@ -126,6 +129,9 @@ bool CanvasHostWidget::cancelCurrentStroke() {
     if (!m_strokeQueue.hasOpenedStrokes()) return false;
     const bool cancelled = m_strokeQueue.cancelStroke(m_currentStroke);
     m_strokeQueue.processQueue();
+    // Блок 6: канцел-джоб снял оттиски штриха из списка — слой тайлов перерисовываем
+    // с нуля по оставшимся оттискам (Krita в такой ситуации откатывает memento тайлов).
+    rebuildTilesFromDabs();
     // Отменённый штрих закрыт и убран из очереди: стратегия удалена вместе с ним.
     m_strokeStrategy = nullptr;
     refreshSpeedStatus(false);
@@ -141,6 +147,24 @@ void CanvasHostWidget::keyPressEvent(QKeyEvent* event) {
         return;
     }
     QWidget::keyPressEvent(event);
+}
+
+void CanvasHostWidget::paintNewDabsIntoTiles() {
+    // Оттиски считает движок Krita (KisDistanceInformation + paintLine), а ставим их в
+    // тайловый слой мы: в Krita это делает KisPainter поверх KisPaintDevice, которых
+    // в порте пока нет (Блок 7). Радиус — половина диаметра маски кисти с учётом давления.
+    for (; m_tiledDabs < m_dabs.size(); ++m_tiledDabs) {
+        const vt::KritaDab& dab = m_dabs.at(m_tiledDabs);
+        const qreal diameter = qMax(dab.size.x(), dab.size.y());
+        if (diameter <= 0.0) continue;
+        m_surface.stampDab(dab.pos, diameter / 2.0, QColor(20, 20, 24, 255), qBound<qreal>(0.05, dab.pressure, 1.0));
+    }
+}
+
+void CanvasHostWidget::rebuildTilesFromDabs() {
+    m_surface.clearAll();
+    m_tiledDabs = 0;
+    paintNewDabsIntoTiles();
 }
 
 void CanvasHostWidget::refreshSpeedStatus(bool finished) {
