@@ -1,5 +1,6 @@
 #include "CanvasHostWidget.h"
 
+#include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QTimer>
@@ -64,6 +65,51 @@ void CanvasHostWidget::onClientResized(int width, int height) {
         }
         requestFullFrame();
     });
+}
+
+void CanvasHostWidget::mousePressEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton) {
+        QWidget::mousePressEvent(event);
+        return;
+    }
+    // Начало штриха: измеритель Krita начинает копить окно сглаживания с этой точки.
+    m_speed.begin();
+    m_speed.addPoint(event->position());
+    refreshSpeedStatus(false);
+    event->accept();
+}
+
+void CanvasHostWidget::mouseMoveEvent(QMouseEvent* event) {
+    if ((event->buttons() & Qt::LeftButton) == 0) {
+        QWidget::mouseMoveEvent(event);
+        return;
+    }
+    m_speed.addPoint(event->position());
+    refreshSpeedStatus(false);
+    event->accept();
+}
+
+void CanvasHostWidget::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton && m_speed.hasSample()) {
+        m_speed.addPoint(event->position());
+        refreshSpeedStatus(true);
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
+}
+
+void CanvasHostWidget::refreshSpeedStatus(bool finished) {
+    // Единицы — как у Krita: пиксели на миллисекунду (1 px/мс = 1000 px/с).
+    const qreal current = m_speed.current();
+    const qreal average = m_speed.average();
+    const qreal peak = m_speed.max();
+    const QString text = QStringLiteral("Скорость штриха (Krita): %1 px/мс, средняя %2, максимум %3%4")
+                             .arg(current, 0, 'f', 2)
+                             .arg(average, 0, 'f', 2)
+                             .arg(peak, 0, 'f', 2)
+                             .arg(finished ? QStringLiteral(" — штрих завершён") : QString());
+    setStatusText(text);
 }
 
 void CanvasHostWidget::resizeEvent(QResizeEvent* event) {

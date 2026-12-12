@@ -13,6 +13,23 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
 
+# --- Блок 1 прямого переноса Krita (см. docs/qt/krita-blocks.md) -------------------------
+# Здесь лежат файлы Krita, скопированные из официального репозитория KDE/krita как есть
+# (GPL-2.0-or-later / GPL-3.0-or-later, см. THIRD_PARTY_NOTICES.txt), и наши заголовки-
+# заглушки, которые в Krita генерирует CMake (kritaglobal_export.h, kritaimage_export.h,
+# KoConfig.h), плюс замена libs/global/kis_assert.cpp без Gui и локализации KDE.
+# Структура каталогов повторяет дерево Krita: следующий блок можно сравнивать с upstream.
+set(KRITA_BLOCK1_SOURCES
+    krita/libs/image/brushengine/KisStrokeSpeedMeasurer.cpp
+    krita/glue/kis_assert_stub.cpp
+)
+set(KRITA_BLOCK1_INCLUDE_DIRS
+    krita/include
+    krita/libs/global
+    krita/libs/image
+    krita/libs/image/brushengine
+)
+
 add_executable(vibetoon-qt WIN32
     src/main.cpp
     src/MainWindow.cpp
@@ -29,8 +46,12 @@ add_executable(vibetoon-qt WIN32
     src/ShortcutMatcher.h
     src/StrokeSampler.cpp
     src/StrokeSampler.h
+    src/StrokeSpeed.cpp
+    src/StrokeSpeed.h
+    ${KRITA_BLOCK1_SOURCES}
 )
 
+target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK1_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
 
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
@@ -54,9 +75,25 @@ add_executable(vibetoon-qt-stroke-tests
     src/StrokeSampler.cpp
     src/StrokeSampler.h
 )
-foreach(test_target vibetoon-qt-tests vibetoon-qt-input-tests vibetoon-qt-stroke-tests)
+# Тест Блока 1: родной слой Krita (спейсинг/тайминг/измеритель скорости) + наша обёртка.
+# Отдельный исполняемый файл: падение одного теста не скрывает остальные.
+add_executable(vibetoon-qt-krita-tests
+    tests/krita_block1_test.cpp
+    src/StrokeSampler.cpp
+    src/StrokeSampler.h
+    src/StrokeSpeed.cpp
+    src/StrokeSpeed.h
+    ${KRITA_BLOCK1_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita-tests PRIVATE ${KRITA_BLOCK1_INCLUDE_DIRS})
+foreach(test_target vibetoon-qt-tests vibetoon-qt-input-tests vibetoon-qt-stroke-tests vibetoon-qt-krita-tests)
     target_include_directories(${test_target} PRIVATE src)
     target_link_libraries(${test_target} PRIVATE Qt6::Core)
+    # Скопированный из Krita kis_global.h работает с шаблонами, а windows.h (через Qt)
+    # приносит макросы min/max — от них защищаемся так же, как основной target.
+    if(WIN32)
+        target_compile_definitions(${test_target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    endif()
     if(MSVC)
         target_compile_options(${test_target} PRIVATE /W4 /permissive- /utf-8)
     else()
@@ -66,6 +103,9 @@ endforeach()
 add_test(NAME ShortcutMap COMMAND vibetoon-qt-tests)
 add_test(NAME ShortcutMatcher COMMAND vibetoon-qt-input-tests)
 add_test(NAME StrokeSampler COMMAND vibetoon-qt-stroke-tests)
+add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
+# Спейсинг прогоняется через тип Krita, поэтому тесту нужны её заголовки.
+target_include_directories(vibetoon-qt-stroke-tests PRIVATE ${KRITA_BLOCK1_INCLUDE_DIRS})
 
 if(MSVC)
     target_compile_options(vibetoon-qt PRIVATE /W4 /permissive- /utf-8)

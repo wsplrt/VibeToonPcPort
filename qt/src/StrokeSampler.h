@@ -18,8 +18,13 @@ struct DabSample {
  *
  * Образец — `KisPaintOpUtils` из Krita (`libs/image/brushengine/kis_paintop_utils.cpp`,
  * GPL-2.0-or-later): `effectiveSpacing()`, `calcAutoSpacing()` и `splitDabsIntoRects()`.
- * Код Krita не копировался: перенесены формулы и порядок вычислений, реализация написана
- * под наши типы (`QPointF`/`QRect`, радиус в пикселях слоя) и наши ограничения.
+ * До Блока 1 это были только формулы и порядок вычислений, переписанные под наши типы.
+ *
+ * С Блока 1 часть работы делает родной код Krita: шаг `dabSpacingForRadius()` считается
+ * через `KisSpacingInformation` (скопирован из `libs/image/kis_spacing_information.h`,
+ * GPL-3.0-or-later), а скорость штриха — через `KisStrokeSpeedMeasurer`
+ * (`libs/image/brushengine/`, GPL-2.0-or-later). Перечень скопированных файлов и наши
+ * отклонения от upstream — `docs/qt/krita-blocks.md` и `THIRD_PARTY_NOTICES.txt`.
  *
  * Зачем это в Qt-слое: холст Qt будет получать события реже, чем рисует Krita (`QTabletEvent`
  * приходит пачками), и шаг «по расстоянию» без интерполяции даёт разрывы мазка на быстром

@@ -1,5 +1,7 @@
 #include "StrokeSampler.h"
 
+#include "KisSpacingInformation.h"
+
 #include <QtMath>
 
 #include <algorithm>
@@ -33,8 +35,16 @@ qreal dabSpacingForRadius(qreal radius, qreal spacingCoeff, qreal minSpacing) {
     if (!std::isfinite(radius) || radius <= 0.0) return floorStep;
     const qreal coeff = std::isfinite(spacingCoeff) ? std::clamp(spacingCoeff, qreal(0.02), qreal(0.5)) : 0.10;
     const qreal byDiameter = 2.0 * radius * coeff;
+    // С Блока 1 шаг живёт в родном типе Krita: `KisSpacingInformation` — ровно то, что
+    // получает каждый paintop Krita в `KisPaintInformation` (libs/image/kis_spacing_information.h).
+    // Изотропный конструктор даёт одинаковый шаг по осям, `distanceSpacing()` — его и берём.
+    // Смысл в том, что дальше (Блоки 2–3) по этой же структуре пойдут анизотропия,
+    // поворот оттиска и `coordinateSystemFlipped`, и наш шаг станет одним из режимов Krita,
+    // а не отдельной формулой рядом с движком.
+    const KisSpacingInformation spacing(byDiameter);
+    const qreal fromKrita = spacing.isIsotropic() ? spacing.distanceSpacing().x() : spacing.scalarApprox();
     // Верхняя граница — радиус: шаг больше радиуса означал бы разрыв мазка.
-    return std::clamp(byDiameter, floorStep, std::max(floorStep, radius));
+    return std::clamp(fromKrita, floorStep, std::max(floorStep, radius));
 }
 
 QVector<DabSample> dabsAlongSegment(const DabSample& from, const DabSample& to, qreal spacing, int maxDabs) {

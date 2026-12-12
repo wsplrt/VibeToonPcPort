@@ -110,3 +110,55 @@ This inventory is incomplete and is not a release-ready licensing audit.
     GPL-2.0-or-later/GPLv3 code cannot be copied into this project: the VibeToon
     Joint License 1.0 and the LGPLv3 Qt arrangement are not GPL-compatible. Any future
     verbatim reuse requires an explicit licensing decision that has not been made.
+
+13. Krita - COPIED SOURCE FILES (Block 1, round 24)
+    Upstream: https://github.com/KDE/krita (official hosting: https://invent.kde.org/graphics/krita)
+    Upstream revision: master @ 3e209ff68cdfbfda7826d52fdd0a02d711d628ce (2026-12-12)
+    Copyright: the Krita developers (SPDX-FileCopyrightText lines are preserved in each file).
+    The files below are copied VERBATIM (only the include-guard-level deviations listed at
+    the end of this item were added). They are compiled only into the separate Qt
+    executable vibetoon-qt.exe; the Kotlin/Compose application and the native D3D11
+    renderer do not include them.
+    Full per-file table, rationale and deviation log: docs/qt/krita-blocks.md;
+    licensing rules: docs/qt/license-and-qt.md section 7.
+
+    a) qt/krita/libs/global/kis_global.h
+       Upstream: libs/global/kis_global.h      License: GPL-2.0-or-later
+    b) qt/krita/libs/global/kis_assert.h
+       Upstream: libs/global/kis_assert.h      License: GPL-2.0-or-later
+    c) qt/krita/libs/image/kis_spacing_information.h
+       Upstream: libs/image/kis_spacing_information.h   License: GPL-3.0-or-later
+    d) qt/krita/libs/image/kis_timing_information.h
+       Upstream: libs/image/kis_timing_information.h    License: GPL-3.0-or-later
+    e) qt/krita/libs/image/brushengine/KisStrokeSpeedMeasurer.h
+       Upstream: libs/image/brushengine/KisStrokeSpeedMeasurer.h  License: GPL-2.0-or-later
+    f) qt/krita/libs/image/brushengine/KisStrokeSpeedMeasurer.cpp
+       Upstream: libs/image/brushengine/KisStrokeSpeedMeasurer.cpp  License: GPL-2.0-or-later
+
+    OUR OWN files placed next to the copied ones (NOT Krita code, written for this project):
+       qt/krita/include/kritaglobal_export.h   - stub of the CMake-generated export header
+       qt/krita/include/kritaimage_export.h    - stub of the CMake-generated export header
+       qt/krita/include/KoConfig.h             - minimal replacement of KoConfig.h.cmake
+       qt/krita/glue/kis_assert_stub.cpp       - replacement of libs/global/kis_assert.cpp
+                                                 (upstream version needs QMessageBox,
+                                                 KLocalizedString and KisUsageLogger)
+       qt/src/StrokeSpeed.{h,cpp}              - timer/state wrapper around
+                                                 KisStrokeSpeedMeasurer
+
+    Deviations from upstream (all marked inside the files with
+    "[Блок 1, наше отклонение от upstream]"):
+       * kis_global.h: added #include <QRectF> and <QSize> (Krita gets them via its PCH);
+       * kis_spacing_information.h: added #include <QPointF> and <QVector2D> (PCH);
+       * kis_timing_information.h: added #include <QtGlobal> (qreal) (PCH);
+       * KisStrokeSpeedMeasurer.h: added #include <QVector> (PCH).
+    No logic, naming or behaviour was changed.
+
+    License consequence: vibetoon-qt.exe (the Qt port built from qt/) is distributed
+    under GPL-3.0-or-later because it contains the files above. Its source is this
+    repository, so the GPL source-availability obligation is satisfied. The rest of the
+    project (desktop/, app/src/main/cpp/) contains no Krita code and stays under the
+    VibeToon Joint License 1.0.
+
+    Note: item 12 above describes the earlier (superseded) policy of studying Krita
+    without copying. It remains as a record of the previous decision; this item 13 is
+    the current one.

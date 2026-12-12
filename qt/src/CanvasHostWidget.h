@@ -3,6 +3,8 @@
 #include <QElapsedTimer>
 #include <QWidget>
 
+#include "StrokeSpeed.h"
+
 /**
  * Хост холста: дочерняя нативная поверхность, в которую Блок 3 подключит
  * swap chain Direct3D 11 / DXGI (как сейчас делает AWT-холст в Kotlin-версии).
@@ -31,6 +33,9 @@ public:
 
     void setStatusText(const QString& text);
 
+    /** Скорость последнего штриха (px/мс) — считается родным измерителем Krita. */
+    qreal strokeSpeed() const { return m_speed.current(); }
+
 signals:
     /** Размер устоялся — можно пересоздавать буферы (Блок 3: ResizeBuffers + attach). */
     void settledSizeChanged(int width, int height);
@@ -48,6 +53,9 @@ public slots:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
 
 private:
     static constexpr int kSettleMillis = 120;
@@ -58,4 +66,8 @@ private:
     int m_pendingWidth = 0;
     int m_pendingHeight = 0;
     QString m_status;
+    /** Блок 1: скорость штриха меряет KisStrokeSpeedMeasurer из Krita. */
+    vt::StrokeSpeed m_speed;
+    /** Обновить подпись внизу холста по текущим измерениям. */
+    void refreshSpeedStatus(bool finished);
 };
