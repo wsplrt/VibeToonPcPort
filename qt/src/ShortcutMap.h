@@ -72,6 +72,8 @@ public:
     const ShortcutAction* action(const QString& id) const;
     QVector<KeyChord> chords(const QString& id) const;
     bool isCustomized(const QString& id) const;
+    /** Есть ли хоть одна привязка с этой клавишей (нужно матчеру для автоповтора). */
+    bool hasBindingForKey(int vk) const;
 
     /**
      * Назначает комбинации действию. true — у кого-то комбинация отобрана.

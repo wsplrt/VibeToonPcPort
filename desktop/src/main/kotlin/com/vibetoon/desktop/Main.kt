@@ -1263,6 +1263,9 @@ fun main(args: Array<String>) {
                         newProjectOpen = false
                         showAbout = false
                         if (textFocus.clear()) VtLog.i("keys", "ввод сброшен: окно потеряло фокус")
+                        // Зажатое перо при переключении окна: отпускание не придёт, поэтому
+                        // штрих завершается самим (паттерн Krita lostFocusEvent).
+                        preview?.finishActiveStrokeOnFocusLoss()
                         pieMenu.hide()
                         pieOverlay?.hide()
                         pieRotateTimer.stop()

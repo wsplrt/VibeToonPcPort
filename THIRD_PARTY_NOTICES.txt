@@ -88,3 +88,25 @@ This inventory is incomplete and is not a release-ready licensing audit.
    Source: https://www.qt.io/ , исходники: https://code.qt.io/cgit/qt/
    License text to be shipped with the Qt build: LICENSE.LGPLv3 (см. docs/qt/license-and-qt.md).
    Коммерческая сборка Qt (GPLv3-модули) в проекте не применяется.
+
+12. Krita (https://invent.kde.org/graphics/krita, зеркало https://github.com/KDE/krita)
+    Copyright the Krita developers. License of the studied sources: GPL-2.0-or-later
+    (SPDX headers in libs/**); the project as a whole is commonly distributed under
+    GPLv3-or-later.
+    Status: REFERENCE ONLY. No Krita source code, headers, resources or assets are
+    copied into this repository. Studied for architectural patterns and formulas only:
+      * libs/ui/input/kis_shortcut_matcher.{h,cpp} - input state machine
+        (pressed-key set, auto-repeat suppression, Ready/Running long actions,
+        reinitialize/handlePolledKeys, lost-focus handling, keyboard suppression);
+      * libs/ui/input/kis_input_manager.cpp - focus/capture loss handling;
+      * libs/image/brushengine/kis_paintop_utils.{h,cpp} - dab spacing
+        (including the auto-spacing formula coeff * sqrt(size)) and splitting of
+        dab rectangles into update patches;
+      * libs/ui/canvas/kis_canvas2.cpp - idea of partial canvas updates.
+    Our implementations are independent: qt/src/ShortcutMatcher.{h,cpp},
+    qt/src/StrokeSampler.{h,cpp}, desktop/src/main/kotlin/com/vibetoon/desktop/
+    PointerReleasePolicy.kt, and the existing native DirtyTracker. See
+    docs/qt/krita-patterns.md for the per-pattern mapping.
+    GPL-2.0-or-later/GPLv3 code cannot be copied into this project: the VibeToon
+    Joint License 1.0 and the LGPLv3 Qt arrangement are not GPL-compatible. Any future
+    verbatim reuse requires an explicit licensing decision that has not been made.

@@ -25,6 +25,10 @@ add_executable(vibetoon-qt WIN32
     src/CommandBus.h
     src/ShortcutMap.cpp
     src/ShortcutMap.h
+    src/ShortcutMatcher.cpp
+    src/ShortcutMatcher.h
+    src/StrokeSampler.cpp
+    src/StrokeSampler.h
 )
 
 target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
@@ -32,15 +36,36 @@ target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
 # Так C++-часть не остаётся «написанной, но никогда не собранной».
 enable_testing()
-add_executable(vibetoon-qt-tests tests/shortcut_map_test.cpp src/ShortcutMap.cpp src/ShortcutMap.h)
-target_include_directories(vibetoon-qt-tests PRIVATE src)
-target_link_libraries(vibetoon-qt-tests PRIVATE Qt6::Core)
-if(MSVC)
-    target_compile_options(vibetoon-qt-tests PRIVATE /W4 /permissive- /utf-8)
-else()
-    target_compile_options(vibetoon-qt-tests PRIVATE -Wall -Wextra)
-endif()
+# Отдельный исполняемый файл на каждую группу: падение одного не скрывает остальные.
+add_executable(vibetoon-qt-tests
+    tests/shortcut_map_test.cpp
+    src/ShortcutMap.cpp
+    src/ShortcutMap.h
+)
+add_executable(vibetoon-qt-input-tests
+    tests/shortcut_matcher_test.cpp
+    src/ShortcutMap.cpp
+    src/ShortcutMap.h
+    src/ShortcutMatcher.cpp
+    src/ShortcutMatcher.h
+)
+add_executable(vibetoon-qt-stroke-tests
+    tests/stroke_sampler_test.cpp
+    src/StrokeSampler.cpp
+    src/StrokeSampler.h
+)
+foreach(test_target vibetoon-qt-tests vibetoon-qt-input-tests vibetoon-qt-stroke-tests)
+    target_include_directories(${test_target} PRIVATE src)
+    target_link_libraries(${test_target} PRIVATE Qt6::Core)
+    if(MSVC)
+        target_compile_options(${test_target} PRIVATE /W4 /permissive- /utf-8)
+    else()
+        target_compile_options(${test_target} PRIVATE -Wall -Wextra)
+    endif()
+endforeach()
 add_test(NAME ShortcutMap COMMAND vibetoon-qt-tests)
+add_test(NAME ShortcutMatcher COMMAND vibetoon-qt-input-tests)
+add_test(NAME StrokeSampler COMMAND vibetoon-qt-stroke-tests)
 
 if(MSVC)
     target_compile_options(vibetoon-qt PRIVATE /W4 /permissive- /utf-8)

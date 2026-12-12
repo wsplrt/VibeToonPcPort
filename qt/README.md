@@ -36,7 +36,13 @@ cmake --build build-qt --config Release
 * `ShortcutMap` (Блок 4) — реестр горячих клавиш: 23 действия, контексты
   `Global/Canvas/Timeline`, общий с Compose-версией профиль `~/.vibetoon/shortcuts.json`,
   атомарное сохранение, отбор комбинации у прежнего владельца и её возврат при сбросе.
-  Подробности — `docs/windows/shortcut-system.md`.
+  Подробности — `docs/windows/shortcut-system.md`;
+* `ShortcutMatcher` (образец — `KisShortcutMatcher` из Krita): состояние ввода —
+  зажатые клавиши, автоповтор, Ready/Running для жестов (Space+ЛКМ = панорама),
+  закрытие действий при потере фокуса, починка рассинхрона модификаторов;
+* `StrokeSampler` (образец — `KisPaintOpUtils` из Krita): эффективный шаг оттисков,
+  равномерные оттиски между событиями, грязные прямоугольники патчами 128…512 px.
+  Что именно взято и как адаптировано — `docs/qt/krita-patterns.md`.
 
 ## Проверка
 

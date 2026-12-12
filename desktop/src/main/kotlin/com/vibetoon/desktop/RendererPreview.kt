@@ -1433,6 +1433,26 @@ class RendererPreview(
     }
 
     /**
+     * Окно потеряло фокус при зажатом пере: завершаем штрих обычным UP.
+     *
+     * Паттерн Krita (`KisShortcutMatcher::lostFocusEvent` → `forceEndRunningShortcut`):
+     * отпускание кнопки уже не придёт (фокус у другого окна), поэтому штрих нужно закрыть
+     * самим — и закрыть как обычное завершение, чтобы нарисованное осталось в истории.
+     *
+     * @return true, если был активный штрих и он завершён.
+     */
+    internal fun finishActiveStrokeOnFocusLoss(): Boolean {
+        check(SwingUtilities.isEventDispatchThread()) { "штрих завершается только на EDT" }
+        if (closed) return false
+        if (focusLossStrokeAction(mouseDown, finishingStroke) != FocusLossStrokeAction.FINISH) return false
+        mouseDown = false
+        finishingStroke = true
+        queueInput(PenPhase.UP, lastPointX, lastPointY)
+        VtLog.i("stroke", "окно потеряло фокус: штрих завершён как обычный UP (заливка/история сохранены)")
+        return true
+    }
+
+    /**
      * EDT: сэмпл кладётся в кольцевую очередь, и только если дренаж ещё не запущен —
      * ставится одна задача воркера. Раньше на каждый сэмпл создавались задача, лямбда,
      * объект [PenEvent] и отдельный `invokeLater`; на 1000 Гц это была основная причина лага.

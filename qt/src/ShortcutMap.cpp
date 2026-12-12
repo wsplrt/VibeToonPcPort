@@ -232,6 +232,15 @@ QVector<KeyChord> ShortcutMap::chords(const QString& id) const {
 
 bool ShortcutMap::isCustomized(const QString& id) const { return m_overrides.contains(id); }
 
+bool ShortcutMap::hasBindingForKey(int vk) const {
+    for (const auto& entry : m_actions) {
+        for (const auto& chord : chords(entry.id)) {
+            if (chord.key == vk) return true;
+        }
+    }
+    return false;
+}
+
 bool ShortcutMap::assign(const QString& id, const QVector<KeyChord>& bindings) {
     if (!action(id)) return false;
     QVector<KeyChord> unique;

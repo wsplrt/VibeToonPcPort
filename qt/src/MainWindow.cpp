@@ -7,8 +7,10 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QFocusEvent>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QStatusBar>
@@ -21,6 +23,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     m_commands = new CommandBus(this);
     m_canvas = new CanvasHostWidget(this);
     setCentralWidget(m_canvas);
+    m_canvas->installEventFilter(this);
 
     // Жест перемещения/ресайза приходит из Win32-сообщений (WM_ENTERSIZEMOVE/..): так же,
     // как это делает GLFW. Фильтр ставится на приложение и не глотает сообщения.
@@ -45,6 +48,25 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     statusBar()->showMessage(
         QStringLiteral("Горячие клавиши: %1; применено привязок %2").arg(m_shortcuts.summary()).arg(applied), 6000);
 
+    // Матчер ввода (образец — KisShortcutMatcher из Krita): сам решает, когда событие
+    // превращается в действие, а когда — в долгий жест. Окно только исполняет команды.
+    m_matcher.onAction = [this](const QString& id) { runAction(id); };
+    m_matcher.onStrokeStart = [this](const QString& id) {
+        statusBar()->showMessage(QStringLiteral("Жест: %1").arg(id), 0);
+    };
+    m_matcher.onStrokeEnd = [this](const QString& id) {
+        statusBar()->showMessage(QStringLiteral("Жест завершён: %1").arg(id), 1500);
+    };
+    // Space + ЛКМ — панорама холста: тот же жест, что описан в схеме управления Compose-версии.
+    vt::StrokeShortcut pan;
+    pan.id = QStringLiteral("canvas.pan");
+    pan.vk = 32;  // VK_SPACE
+    pan.button = Qt::LeftButton;
+    pan.priority = 10;
+    m_matcher.addStrokeShortcut(pan);
+    // Фокус нужен окну для клавиатуры: без него keyPressEvent не приходит.
+    setFocusPolicy(Qt::StrongFocus);
+
     buildMenus();
     buildStatusBar();
 }
@@ -63,36 +85,82 @@ bool MainWindow::runAction(const QString& id) {
     return false;
 }
 
+bool MainWindow::textInputActive() const {
+    QWidget* focus = QApplication::focusWidget();
+    return qobject_cast<QLineEdit*>(focus) != nullptr || qobject_cast<QTextEdit*>(focus) != nullptr;
+}
+
 void MainWindow::keyPressEvent(QKeyEvent* event) {
-    // Удержание клавиши не должно повторять действие (кисть бы «дрожала», а зум улетал).
-    if (event->isAutoRepeat()) {
-        QMainWindow::keyPressEvent(event);
-        return;
-    }
     const int vk = vt::qtKeyToVk(event->key());
     if (vk == 0) {
         QMainWindow::keyPressEvent(event);
         return;
     }
-    vt::KeyChord chord;
-    chord.key = vk;
-    chord.ctrl = event->modifiers().testFlag(Qt::ControlModifier);
-    chord.shift = event->modifiers().testFlag(Qt::ShiftModifier);
-    chord.alt = event->modifiers().testFlag(Qt::AltModifier);
-
-    // Ввод текста и модальные диалоги отсекают буквенные хоткеи — так же, как в Compose-версии.
-    QWidget* focus = QApplication::focusWidget();
-    const bool inTextField = qobject_cast<QLineEdit*>(focus) != nullptr || qobject_cast<QTextEdit*>(focus) != nullptr;
-    const bool popupOpen = QApplication::activeModalWidget() != nullptr;
-    const QString action = m_shortcuts.actionFor(chord, inTextField, popupOpen, /*timelineActive=*/true);
-    if (action.isEmpty()) {
+    // Состояние ввода сообщаем матчеру на каждом событии: фокус может смениться без
+    // нашего участия (клик в поле, закрытие диалога), и тогда буквенные действия молчат.
+    m_matcher.setTextInputActive(textInputActive());
+    // Модификаторы в событии — независимая проверка: если наше состояние разошлось с тем,
+    // что реально зажато (потерянное отпускание на Windows), состояние чинится опросом.
+    if (!m_matcher.modifiersInSync(event->modifiers())) {
+        qInfo("keys: рассинхрон модификаторов, состояние восстановлено по событию");
+        m_matcher.reinitializeModifiers(event->modifiers());
+    }
+    const bool consumed = m_matcher.keyPressed(vk, event->isAutoRepeat());
+    if (!consumed) {
         QMainWindow::keyPressEvent(event);
         return;
     }
-    if (!runAction(action)) {
-        qInfo("keys: %s → %s нажат, но не выполнен", qUtf8Printable(chord.token()), qUtf8Printable(action));
-    }
     event->accept();
+}
+
+void MainWindow::keyReleaseEvent(QKeyEvent* event) {
+    const int vk = vt::qtKeyToVk(event->key());
+    if (vk != 0 && m_matcher.keyReleased(vk)) {
+        event->accept();
+        return;
+    }
+    QMainWindow::keyReleaseEvent(event);
+}
+
+void MainWindow::mousePressEvent(QMouseEvent* event) {
+    if (m_matcher.buttonPressed(event->button())) {
+        event->accept();
+        return;
+    }
+    QMainWindow::mousePressEvent(event);
+}
+
+void MainWindow::mouseReleaseEvent(QMouseEvent* event) {
+    if (m_matcher.buttonReleased(event->button())) {
+        event->accept();
+        return;
+    }
+    QMainWindow::mouseReleaseEvent(event);
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
+    // Холст — отдельный виджет: мышиные события до окна не доходят, поэтому жест
+    // (Space+ЛКМ = панорама) слушаем на самом холсте. Клавиши по-прежнему идут через окно.
+    if (watched == m_canvas) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            if (m_matcher.buttonPressed(static_cast<QMouseEvent*>(event)->button())) return true;
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            if (m_matcher.buttonReleased(static_cast<QMouseEvent*>(event)->button())) return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::focusOutEvent(QFocusEvent* event) {
+    // Krita (KisShortcutMatcher::lostFocusEvent): потеря фокуса завершает долгое действие
+    // и очищает состояние, иначе штрих «висит» на отпускании, которое уже не придёт.
+    m_matcher.lostFocus();
+    QMainWindow::focusOutEvent(event);
+}
+
+void MainWindow::focusInEvent(QFocusEvent* event) {
+    m_matcher.reinitialize();
+    QMainWindow::focusInEvent(event);
 }
 
 void MainWindow::buildMenus() {

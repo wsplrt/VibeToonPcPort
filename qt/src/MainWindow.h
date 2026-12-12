@@ -3,6 +3,7 @@
 #include <QMainWindow>
 
 #include "ShortcutMap.h"
+#include "ShortcutMatcher.h"
 
 class QKeyEvent;
 class CanvasHostWidget;
@@ -23,7 +24,13 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void focusOutEvent(QFocusEvent* event) override;
+    void focusInEvent(QFocusEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 private:
@@ -31,9 +38,13 @@ private:
     void buildStatusBar();
     /** Выполняет действие реестра; false — действие есть, но оболочка его пока не умеет. */
     bool runAction(const QString& id);
+    /** Идёт ли ввод в текстовом поле — буквенные действия там молчат. */
+    bool textInputActive() const;
 
     /** Реестр горячих клавиш: один источник правды для меню, жестов и профиля JSON. */
     vt::ShortcutMap m_shortcuts;
+    /** Состояние ввода: нажатые клавиши, модификаторы, долгие действия (Ready/Running). */
+    vt::ShortcutMatcher m_matcher{&m_shortcuts};
     CanvasHostWidget* m_canvas = nullptr;
     CommandBus* m_commands = nullptr;
     WindowSessionFilter* m_sessionFilter = nullptr;
