@@ -28,23 +28,30 @@ gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
 
 ## Текущий релиз
 
-`build-48952612071` — раунд 23: разбор трёх багов из лога и перенос приёмов Krita для ввода,
-истории и презентации кадра.
+`build-48957872957` — раунд 24: причина `0x887A0001`, «жёлтый» холст, просадки FPS и
+Krita-блок 1 (прямой перенос исходников Krita).
 
-* Отмена/повтор: команда либо выполняется сразу, либо ждёт готовности документа и выполняется
-  сама (`DeferredHistoryDispatch`); превью берётся из одного актуального указателя, поэтому
-  пирог-меню, потеря фокуса и AWT-обработчики больше не держат `null` из первого состава.
-* Штрих: шаг оттисков = доля диаметра, но не больше радиуса; компенсация перекрытия считается
-  точно (`a = 1-(1-A)^(1/n)`), поэтому мазок не полупрозрачный и не «из точечек».
-* FPS/курсор: свап-чейн с `ALLOW_TEARING`, в серии кадров `Present(0)` — пропущенный vblank
-  больше не удваивает интервал (60 → 30 FPS); прицел кисти применяется рабочим потоком.
-* Лог: файл — UTF-8 + BOM, консоль — в своей кодировке с ASCII-заменами типографики.
+* `0x887A0001` (`DXGI_ERROR_INVALID_CALL`) — `ResizeBuffers` вызывался с флагами `0`, а DXGI
+  требует передавать тот же `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING`, с которым создана цепочка.
+  После первого ресайза окна (в том числе при захвате/записи) флаг снимался, и каждый
+  `Present(0, DXGI_PRESENT_ALLOW_TEARING)` становился невалидным вызовом. Теперь цепочка без
+  флагов, `ResizeBuffers` получает сохранённые флаги, серия кадров — `Present(0)` без tearing.
+* «Жёлтый» холст — показ кадра без копии в back buffer (`FLIP_DISCARD`): на экран попадала
+  неинициализированная текстура. Теперь кадр не презентуется, пока копия не удалась.
+* FPS 3,5 / 7,5 / 2,2 кадр/с — следствие отключения прямого вывода (каждый кадр через
+  readback 4800×7000). Со восстановленным `present` readback не включается.
+* Krita-блок 1: из KDE/krita (`master` @ `3e209ff`) скопированы `kis_global.h`, `kis_assert.h`,
+  `kis_pointer_utils.h`, `kis_spacing_information.h`, `kis_timing_information.h`,
+  `KisStrokeSpeedMeasurer.{h,cpp}`. Шаг оттисков считается через родной
+  `KisSpacingInformation`, скорость штриха меряет `KisStrokeSpeedMeasurer` (видно внизу
+  холста Qt), `KisTimingInformation` подключён под следующий блок. Перечень, отклонения и
+  план блоков 2–8 — `docs/qt/krita-blocks.md`, лицензия — `docs/qt/license-and-qt.md` §7.
 
 Прямая ссылка на файл:
-<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48952612071/VibeToonPreview-portable-windows-x64.zip>
+<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48957872957/VibeToonPreview-portable-windows-x64.zip>
 
-Предыдущий релиз — `build-48949697602` (паттерны Krita: матчер ввода, шаг оттисков и грязные
-патчи, завершение штриха при потере фокуса). До него — `build-48947957377` (Блок 6: стабилизация ввода и Qt в CI). Ввод текста
+Предыдущий релиз — `build-48952612071` (раунд 23: неблокирующая презентация, точная коррекция
+оттисков, отложенные Undo/Redo, кодировка лога). До него — `build-48947957377` (Блок 6: стабилизация ввода и Qt в CI). Ввод текста
 учитывается по идентификаторам полей (потеря фокуса одним полем больше не гасит набор в
 другом — буквенные хоткеи не срабатывают вместо текста в окне нового проекта). Qt-каркас
 теперь собирается и тестируется в CI (`Qt skeleton build`), там же найден и исправлен
@@ -69,6 +76,7 @@ gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
 
 | Релиз | Прогон | Содержимое |
 | --- | --- | --- |
+| [`build-48957872957`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48957872957) | [48957872957](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48957872957) | `VibeToonPreview-portable-windows-x64.zip` — 87 560 433 байт (раунд 24: причина `0x887A0001` — `ResizeBuffers` сбрасывал флаг tearing; без «жёлтого» холста; Krita-блок 1 — спейсинг и скорость штриха на родном коде Krita; коммиты `814d6a6`, `185e680`, `51f4afb`, `c1c696b`) |
 | [`build-48949697602`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48949697602) | [48949697602](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48949697602) | `VibeToonPreview-portable-windows-x64.zip` — 87 544 871 байт (паттерны Krita: `ShortcutMatcher`, `StrokeSampler`, завершение штриха при потере фокуса; Qt-тесты `ShortcutMap`/`ShortcutMatcher`/`StrokeSampler` в CI; коммиты `5731917`, `f543974`, `a68eef2`) |
 | [`build-48947957377`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48947957377) | [48947957377](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48947957377) | `VibeToonPreview-portable-windows-x64.zip` — 87 542 256 байт (Блок 6: учёт ввода по идентификаторам полей, Qt-каркас в CI с C++-тестами, `docs/qt/readiness.md`, коммиты `0267496`, `095c363`, `9ff7a85`) |
 | [`build-48946187285`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48946187285) | [48946187285](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48946187285) | `VibeToonPreview-portable-windows-x64.zip` — 87 537 225 байт (Блок 5: `.vtbrush` с BOM/CRLF, атомарная запись, имена устройств Win32, инвариант компактной строки QR, хвост стабилизатора, коммиты `64c5af2`, `5a1560b`) |
