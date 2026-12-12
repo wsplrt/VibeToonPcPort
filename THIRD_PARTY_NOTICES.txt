@@ -335,3 +335,90 @@ This inventory is incomplete and is not a release-ready licensing audit.
     code and is distributed under GPL-3.0-or-later, sources are in this repository.
     The two LGPL-2.0-or-later files (kundo2magicstring.*) are used inside a GPL
     binary, which LGPL-2.0-or-later permits; relinking is not restricted by us.
+
+17) Krita — Блок 5: матчер ввода `KisShortcutMatcher` (round 28)
+    Upstream: KDE/krita (https://invent.kde.org/graphics/krita, зеркало
+    https://github.com/KDE/krita), branch master, commit
+    3e209ff68cdfbfda7826d52fdd0a02d711d628ce (2026-12-12).
+    License of every copied file: GPL-2.0-or-later.
+
+    Copied files (paths preserved under qt/krita/):
+       libs/ui/input/kis_shortcut_matcher.{h,cpp}
+       libs/ui/input/kis_abstract_shortcut.{h,cpp}
+       libs/ui/input/kis_single_action_shortcut.{h,cpp}
+       libs/ui/input/kis_stroke_shortcut.{h,cpp}
+       libs/ui/input/kis_shortcut_configuration.{h,cpp}
+       libs/ui/input/KisInputActionGroup.{h,cpp}
+       libs/ui/input/kis_abstract_input_action.{h,cpp}
+       libs/ui/input/kis_touch_shortcut.{h,cpp}
+       libs/ui/input/kis_native_gesture_shortcut.{h,cpp}
+       libs/ui/input/KisTouchpadScrollShortcut.{h,cpp}
+       libs/ui/input/KisTouchHoldEventsPostponer.{h,cpp}
+
+    What it is: the input matcher that turns key/button/touch events into commands and
+    long-running gestures (Idle -> Ready -> Running), with modifier tracking, autorepeat
+    handling, lost-focus recovery, polled-key resynchronization, touch/native gestures
+    and the shortcut configuration model (serialize/unserialize).
+
+    NOT copied (deliberately, see docs/qt/krita-blocks.md §5):
+       libs/ui/input/kis_input_manager.{h,cpp}, kis_input_manager_p.cpp — require
+         KActionCollection, KoResourcePaths, KisToolProxy and KisCanvas2 (kritaui);
+       libs/ui/input/kis_extended_modifiers_mapper.{h,cpp} — include closure 61 files
+         (kis_config.h -> pigment, KisApplication.h, qtsingleapplication.h) and used
+         only by KisInputManager.
+
+    Deviations from upstream (marked inside the files with
+    "[Блок 5, наше отклонение от upstream]"):
+       * kis_shortcut_matcher.cpp: removed the unused includes "kis_config.h" and
+         "kis_extended_modifiers_mapper.h" (the first pulls pigment), <KoPointerEvent.h>
+         (used only under QT_VERSION < 6) and the Qt private-header block
+         (<QtGui/private/qeventpoint_p.h>) that was needed solely for QMutableEventPoint.
+       * generateFakeTouchEndEvent(): the Qt6 branch no longer re-states touch points as
+         Released (that needs QMutableEventPoint from Qt private headers); the TouchEnd
+         event now carries the last known points unchanged.
+       * kis_abstract_input_action.cpp: removed <input/kis_input_manager.h> and
+         <kis_canvas2.h>; eventPos()/eventPosF() rewritten from Qt5 API
+         (QMouseEvent::pos(), QTabletEvent::pos()/posF(), QTouchEvent::touchPoints()) to
+         Qt6 API (position(), QEventPoint::position(), points()); the NativeGesture
+         branch uses QNativeGestureEvent::position() instead of mapping global
+         coordinates through KisCanvas2.
+       * kis_touch_shortcut.cpp: removed "kis_config.h"; isAvailable() no longer reads
+         KisConfig::disableTouchOnCanvas() (no settings storage in the port yet).
+       * kis_shortcut_configuration.cpp: <KLocalizedString> replaced by our
+         klocalizedstring.h shim; BOOST_PP_REPEAT_FROM_TO(4, 25, ...) expanded explicitly
+         for ExtraButton4..24, so boost/preprocessor is not needed.
+       * KisTouchHoldEventsPostponer.cpp: removed <KoPointerEvent.h> (Qt6 uses
+         QEvent::clone()).
+       * explicit standard headers (<algorithm>, <iterator>, <optional>, <functional>,
+         <memory>, <cmath>, <limits>, <numeric>) added in four files: upstream relies on
+         Krita's precompiled header, MSVC does not. The same reason applies to explicit Qt
+         includes: <QScopedPointer> and <QtAlgorithms> (qDeleteAll) in
+         kis_shortcut_matcher.cpp, <QtAlgorithms> in KisTouchHoldEventsPostponer.cpp,
+         <QKeySequence> in kis_single_action_shortcut.h, <QString> in
+         kis_abstract_input_action.h.
+
+    Our files next to the copied ones (NOT Krita code, written by this project):
+       qt/src/CommandAction.{h,cpp}        KisAbstractInputAction subclass that forwards
+                                          to shell callbacks; the router marks it as
+                                          "gesture" or "single action", so begin() with a
+                                          null event still starts a stroke
+       qt/src/InputRouter.{h,cpp}         builds KisSingleActionShortcut from
+                                          vt::ShortcutMap, registers KisStrokeShortcut
+                                          gestures, normalizes Qt events, fixes modifier
+                                          desync, ends gestures on focus loss
+       qt/src/MainWindow.{h,cpp}          runs matcher decisions (runAction, PAINT and
+                                          canvas.pan gestures, Esc = CANCEL_TOOL cancels
+                                          the open stroke, ActivationChange ends gestures)
+       qt/src/CanvasHostWidget.{h,cpp}    beginStrokeAt/extendStrokeTo/finishStrokeAt are
+                                          called by the matcher, not by mouse handlers
+       qt/tests/krita_block5_test.cpp     ctest target KritaShortcutMatcher
+
+    Removed in this block (our code): qt/src/ShortcutMatcher.{h,cpp} and
+    qt/tests/shortcut_matcher_test.cpp — replaced by the real Krita matcher; their
+    scenarios moved into the Block 5 test.
+
+    Our shim header (generated by CMake in Krita):
+       qt/krita/include/kritaui_export.h   empty KRITAUI_EXPORT
+
+    License consequence: unchanged — vibetoon-qt.exe contains GPL code and is
+    distributed under GPL-3.0-or-later, sources are in this repository.

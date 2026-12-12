@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QPointF>
 #include <QWidget>
 
 #include "PaintStrokeStrategy.h"
@@ -58,6 +59,17 @@ public:
     vt::StrokeQueue& strokeQueue() { return m_strokeQueue; }
     const vt::StrokeQueue& strokeQueue() const { return m_strokeQueue; }
 
+    /**
+     * Блок 5: штрих запускает не сам холст, а матчер ввода Krita (`KisShortcutMatcher`):
+     * рисование — долгий жест «кнопка мыши без модификаторов» (в Krita это
+     * `KisToolInvocationAction`), панорама — жест «Space + ЛКМ». Матчер решает, что жест
+     * начался, и зовёт эти методы; события мыши до виджета в этом случае не доходят.
+     */
+    void beginStrokeAt(const QPointF& pos);
+    void extendStrokeTo(const QPointF& pos);
+    void finishStrokeAt(const QPointF& pos);
+    bool strokeRunning() const { return m_strokeStrategy != nullptr; }
+
 signals:
     /** Размер устоялся — можно пересоздавать буферы (Блок 3: ResizeBuffers + attach). */
     void settledSizeChanged(int width, int height);
@@ -75,9 +87,6 @@ public slots:
 protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
-    void mousePressEvent(QMouseEvent* event) override;
-    void mouseMoveEvent(QMouseEvent* event) override;
-    void mouseReleaseEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
 
 private:

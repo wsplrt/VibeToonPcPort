@@ -1,9 +1,10 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QPointF>
 
+#include "InputRouter.h"
 #include "ShortcutMap.h"
-#include "ShortcutMatcher.h"
 
 class QKeyEvent;
 class CanvasHostWidget;
@@ -20,6 +21,11 @@ class WindowSessionFilter;
  *
  * Блок 3 добавляет панель настроек кисти: шаг оттисков и аэрозольный интервал больше не
  * константы в коде, а результат настроек, которые считает родной код Krita.
+ *
+ * Блок 5 заменяет самодельный матчер ввода на настоящий `KisShortcutMatcher` из Krita
+ * (через наш мост `vt::InputRouter`): он решает, когда нажатие превращается в команду, а
+ * когда — в долгий жест (штрих кистью, панорама), и держит состояние клавиш, кнопок и
+ * фокуса. Окно только исполняет то, что он решил.
  */
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -35,6 +41,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void focusOutEvent(QFocusEvent* event) override;
     void focusInEvent(QFocusEvent* event) override;
+    void changeEvent(QEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 private:
@@ -45,10 +52,22 @@ private:
     /** Идёт ли ввод в текстовом поле — буквенные действия там молчат. */
     bool textInputActive() const;
 
+    /** Позиция события в координатах холста (мышь/перо/палец). */
+    QPointF eventPosition(QEvent* event) const;
+    /** Жест начался / продолжается / закончился — решение принял матчер. */
+    void gestureStarted(const QString& id, QEvent* event);
+    void gestureUpdated(const QString& id, QEvent* event);
+    void gestureFinished(const QString& id, QEvent* event);
+    /** Курсор «готов начать жест» / обычный. */
+    void setGestureCursor(const QString& id, bool active);
+
     /** Реестр горячих клавиш: один источник правды для меню, жестов и профиля JSON. */
     vt::ShortcutMap m_shortcuts;
-    /** Состояние ввода: нажатые клавиши, модификаторы, долгие действия (Ready/Running). */
-    vt::ShortcutMatcher m_matcher{&m_shortcuts};
+    /**
+     * Блок 5: ввод через `KisShortcutMatcher` Krita. Объявлен после реестра, потому что
+     * строит привязки из него.
+     */
+    vt::InputRouter m_input{&m_shortcuts};
     CanvasHostWidget* m_canvas = nullptr;
     /** Блок 3: настройки кисти (размер, шаг, изотропность, аэрозоль) — драйвер спейсинга. */
     vt::BrushSettingsPanel* m_brushPanel = nullptr;

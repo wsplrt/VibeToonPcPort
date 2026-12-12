@@ -184,9 +184,36 @@ pigment — Блок 6); в `KisLodPreferences.h` добавлена строк�
 дереве: `qt/krita/include/kritacommand_export.h`; `qt/krita/include/klocalizedstring.h` расширен
 функциями `i18np()`/`i18ncp()`, которых требует `kundo2magicstring.h`.
 
+**Блок 5 (раунд 28), состав:** двадцать два файла Krita из `libs/ui/input/` —
+`kis_shortcut_matcher.{h,cpp}`, `kis_abstract_shortcut.{h,cpp}`,
+`kis_single_action_shortcut.{h,cpp}`, `kis_stroke_shortcut.{h,cpp}`,
+`kis_shortcut_configuration.{h,cpp}`, `KisInputActionGroup.{h,cpp}`,
+`kis_abstract_input_action.{h,cpp}`, `kis_touch_shortcut.{h,cpp}`,
+`kis_native_gesture_shortcut.{h,cpp}`, `KisTouchpadScrollShortcut.{h,cpp}`,
+`KisTouchHoldEventsPostponer.{h,cpp}` — все **GPL-2.0-or-later** (матчер ввода: состояния
+Idle → Ready → Running, модификаторы, автоповтор, потеря фокуса, тач/native-жесты, модель
+привязки `KisShortcutConfiguration`). Upstream тот же — `master`, коммит
+`3e209ff68cdfbfda7826d52fdd0a02d711d628ce`. Отклонения (все помечены в файлах):
+убраны неиспользуемые include `kis_config.h`/`kis_extended_modifiers_mapper.h`/`KoPointerEvent.h`
+и блок приватных заголовков Qt (`QMutableEventPoint` — состояние точек `TouchEnd` больше не
+переписывается); `kis_abstract_input_action.cpp` переведён с Qt5-API позиций на Qt6
+(`position()`, `QEventPoint::position()`, `points()`) без `KisCanvas2`/`KisInputManager`;
+`kis_touch_shortcut.cpp` не спрашивает `KisConfig::disableTouchOnCanvas()`;
+`kis_shortcut_configuration.cpp` использует наш `klocalizedstring.h` и явный список кнопок
+вместо `boost/preprocessor`; добавлены явные стандартные заголовки (без PCH Krita).
+**`kis_input_manager.{h,cpp}` и `kis_extended_modifiers_mapper.{h,cpp}` не копировались** — их
+замыкание 60+ файлов (`kritaui`, `KisApplication`, `kis_config.h` → pigment); роль первого у нас
+играет `qt/src/InputRouter.{h,cpp}`. Наши файлы рядом: `qt/src/CommandAction.{h,cpp}`,
+`qt/src/InputRouter.{h,cpp}`, обновлённые `qt/src/MainWindow.*` и `qt/src/CanvasHostWidget.*`,
+тест `qt/tests/krita_block5_test.cpp`. Наша заглушка: `qt/krita/include/kritaui_export.h`
+(пустой `KRITAUI_EXPORT`). Удалены наши прежние `qt/src/ShortcutMatcher.{h,cpp}` и
+`qt/tests/shortcut_matcher_test.cpp` — их заменил настоящий матчер Krita. Подробности —
+`docs/qt/krita-blocks.md` §5.
+
 **Что это даёт проекту.** Шаг оттисков и скорость штриха в Qt-порте считает родной код Krita
 (`KisSpacingInformation`, `KisStrokeSpeedMeasurer`), а не наша формула рядом с ним. Жест пера
 идёт через очередь штрихов с типами Krita: штрих можно корректно завершить и отменить
-(cancel-джоб снимает оттиски именно этого штриха). Порядок следующих блоков (5 — ввод,
-6 — тайлы и pigment вместе с `KisStrokesQueue`/`KisUpdaterContext`, 7 — стабилизатор и кривые,
-8 — DXGI-холст) — `docs/qt/krita-blocks.md`.
+(cancel-джоб снимает оттиски именно этого штриха). Ввод и сочетания клавиш разбирает родной
+матчер Krita: он же решает, что нажатие — это команда, а что — долгий жест (штрих, панорама).
+Порядок следующих блоков (6 — тайлы и pigment вместе с `KisStrokesQueue`/`KisUpdaterContext`,
+7 — стабилизатор и кривые, 8 — DXGI-холст) — `docs/qt/krita-blocks.md`.

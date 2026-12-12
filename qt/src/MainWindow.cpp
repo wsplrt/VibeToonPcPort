@@ -8,18 +8,24 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCursor>
+#include <QEvent>
 #include <QFocusEvent>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QMouseEvent>
 #include <QLineEdit>
 #include <QMenuBar>
+#include <QMouseEvent>
 #include <QStatusBar>
+#include <QTabletEvent>
 #include <QTextEdit>
+#include <QTouchEvent>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("VibeToon (Qt-порт) — Блоки 1–4: холст, движок оттисков, настройки кисти, очередь штрихов"));
+    setWindowTitle(QStringLiteral("VibeToon (Qt-порт) — Блоки 1–5: холст, движок оттисков, настройки кисти, очередь штрихов, "
+                                 "матчер ввода Krita"));
     resize(1280, 820);
 
     m_commands = new CommandBus(this);
@@ -66,22 +72,39 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     statusBar()->showMessage(
         QStringLiteral("Горячие клавиши: %1; применено привязок %2").arg(m_shortcuts.summary()).arg(applied), 6000);
 
-    // Матчер ввода (образец — KisShortcutMatcher из Krita): сам решает, когда событие
-    // превращается в действие, а когда — в долгий жест. Окно только исполняет команды.
-    m_matcher.onAction = [this](const QString& id) { runAction(id); };
-    m_matcher.onStrokeStart = [this](const QString& id) {
-        statusBar()->showMessage(QStringLiteral("Жест: %1").arg(id), 0);
-    };
-    m_matcher.onStrokeEnd = [this](const QString& id) {
-        statusBar()->showMessage(QStringLiteral("Жест завершён: %1").arg(id), 1500);
-    };
+    // Блок 5: ввод считает настоящий `KisShortcutMatcher` из Krita (наш мост — InputRouter).
+    // Привязки клавиш он получает из реестра выше (профиль общий с Compose-версией), а
+    // долгие жесты объявляются здесь — ровно как профиль ввода Krita объявляет
+    // KisStrokeShortcut: клавиша-модификатор + кнопка.
+    m_input.onAction = [this](const QString& id) { runAction(id); };
+    m_input.onGestureReady = [this](const QString& id) { setGestureCursor(id, true); };
+    m_input.onGestureDeactivated = [this](const QString& id) { setGestureCursor(id, false); };
+    m_input.onGestureStart = [this](const QString& id, QEvent* event) { gestureStarted(id, event); };
+    m_input.onGestureUpdate = [this](const QString& id, QEvent* event) { gestureUpdated(id, event); };
+    m_input.onGestureEnd = [this](const QString& id, QEvent* event) { gestureFinished(id, event); };
+
+    // Рисование: ЛКМ без модификаторов (в Krita это KisToolInvocationAction — тоже долгий жест).
+    vt::InputRouter::StrokeBinding paint;
+    paint.id = QStringLiteral("PAINT");
+    paint.title = QStringLiteral("Рисование");
+    paint.button = Qt::LeftButton;
+    paint.priority = 0;
+
     // Space + ЛКМ — панорама холста: тот же жест, что описан в схеме управления Compose-версии.
-    vt::StrokeShortcut pan;
+    // Приоритет выше рисования: при зажатом Space кнопка мыши начинает панораму, а не штрих.
+    vt::InputRouter::StrokeBinding pan;
     pan.id = QStringLiteral("canvas.pan");
+    pan.title = QStringLiteral("Панорама холста");
     pan.vk = 32;  // VK_SPACE
     pan.button = Qt::LeftButton;
     pan.priority = 10;
-    m_matcher.addStrokeShortcut(pan);
+
+    // Временной шкалы в оболочке пока нет: Space должен принадлежать панораме, а не
+    // PLAY_TOGGLE (это команда контекста Timeline в профиле).
+    m_input.setTimelineActive(false);
+    m_input.setStrokeShortcuts({paint, pan});
+    statusBar()->showMessage(QStringLiteral("Матчер ввода Krita: %1").arg(m_input.summary()), 6000);
+
     // Фокус нужен окну для клавиатуры: без него keyPressEvent не приходит.
     setFocusPolicy(Qt::StrongFocus);
 
@@ -92,6 +115,16 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 bool MainWindow::runAction(const QString& id) {
     // Пока это каркас: часть действий уходит в шину команд, остальные честно не выполняются
     // (и об этом сообщается в строке состояния), а не «молча ничего не делают».
+    if (id == QLatin1String("CANCEL_TOOL")) {
+        // Блок 5: Esc приходит от матчера как команда профиля (CANCEL_TOOL, контекст «холст»)
+        // и отменяет открытый штрих через очередь Блок 4 — ровно как в Krita, где Esc
+        // останавливает текущий штрих инструмента.
+        const bool cancelled = m_canvas && m_canvas->cancelCurrentStroke();
+        statusBar()->showMessage(cancelled ? QStringLiteral("Штрих отменён: оттиски этого штриха сняты")
+                                           : QStringLiteral("Отменять нечего: открытого штриха нет"),
+                                 2500);
+        return true;
+    }
     if (id == QLatin1String("UNDO")) { m_commands->trigger(QStringLiteral("undo")); return true; }
     if (id == QLatin1String("REDO")) { m_commands->trigger(QStringLiteral("redo")); return true; }
     if (id == QLatin1String("RESET_VIEW")) { m_commands->trigger(QStringLiteral("view.reset")); return true; }
@@ -109,38 +142,22 @@ bool MainWindow::textInputActive() const {
 }
 
 void MainWindow::keyPressEvent(QKeyEvent* event) {
-    // Блок 4: Esc отменяет открытый штрих, даже если фокус ушёл с холста (панель кисти).
-    // Сам холст обрабатывает Esc у себя — здесь страховка для остальных виджетов окна.
-    if (event->key() == Qt::Key_Escape && m_canvas && m_canvas->cancelCurrentStroke()) {
-        statusBar()->showMessage(QStringLiteral("Штрих отменён: оттиски этого штриха сняты"), 2500);
+    // Esc (отмена штриха) сюда тоже приходит через матчер: в профиле это команда
+    // CANCEL_TOOL контекста «холст», и её исполняет runAction() — как в Krita, где Esc
+    // останавливает текущий штрих инструмента. Холст держит свой обработчик Esc только
+    // как страховку на случай подавленных действий.
+    // Состояние ввода сообщаем матчеру на каждом событии: фокус может смениться без
+    // нашего участия (клик в поле, закрытие диалога), и тогда буквенные действия молчат.
+    m_input.setTextInputActive(textInputActive());
+    if (m_input.keyPress(event)) {
         event->accept();
         return;
     }
-    const int vk = vt::qtKeyToVk(event->key());
-    if (vk == 0) {
-        QMainWindow::keyPressEvent(event);
-        return;
-    }
-    // Состояние ввода сообщаем матчеру на каждом событии: фокус может смениться без
-    // нашего участия (клик в поле, закрытие диалога), и тогда буквенные действия молчат.
-    m_matcher.setTextInputActive(textInputActive());
-    // Модификаторы в событии — независимая проверка: если наше состояние разошлось с тем,
-    // что реально зажато (потерянное отпускание на Windows), состояние чинится опросом.
-    if (!m_matcher.modifiersInSync(event->modifiers())) {
-        qInfo("keys: рассинхрон модификаторов, состояние восстановлено по событию");
-        m_matcher.reinitializeModifiers(event->modifiers());
-    }
-    const bool consumed = m_matcher.keyPressed(vk, event->isAutoRepeat());
-    if (!consumed) {
-        QMainWindow::keyPressEvent(event);
-        return;
-    }
-    event->accept();
+    QMainWindow::keyPressEvent(event);
 }
 
 void MainWindow::keyReleaseEvent(QKeyEvent* event) {
-    const int vk = vt::qtKeyToVk(event->key());
-    if (vk != 0 && m_matcher.keyReleased(vk)) {
+    if (m_input.keyRelease(event)) {
         event->accept();
         return;
     }
@@ -148,7 +165,7 @@ void MainWindow::keyReleaseEvent(QKeyEvent* event) {
 }
 
 void MainWindow::mousePressEvent(QMouseEvent* event) {
-    if (m_matcher.buttonPressed(event->button())) {
+    if (m_input.mousePress(event)) {
         event->accept();
         return;
     }
@@ -156,7 +173,7 @@ void MainWindow::mousePressEvent(QMouseEvent* event) {
 }
 
 void MainWindow::mouseReleaseEvent(QMouseEvent* event) {
-    if (m_matcher.buttonReleased(event->button())) {
+    if (m_input.mouseRelease(event)) {
         event->accept();
         return;
     }
@@ -164,13 +181,38 @@ void MainWindow::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
-    // Холст — отдельный виджет: мышиные события до окна не доходят, поэтому жест
-    // (Space+ЛКМ = панорама) слушаем на самом холсте. Клавиши по-прежнему идут через окно.
+    // Холст — отдельный виджет: его события не доходят до окна, поэтому матчер получает их
+    // здесь, ДО обработчиков самого холста (как префильтр KisInputManager в Krita).
+    // Поглощённое событие до холста не доходит: именно поэтому Space+ЛКМ перестаёт рисовать.
     if (watched == m_canvas) {
-        if (event->type() == QEvent::MouseButtonPress) {
-            if (m_matcher.buttonPressed(static_cast<QMouseEvent*>(event)->button())) return true;
-        } else if (event->type() == QEvent::MouseButtonRelease) {
-            if (m_matcher.buttonReleased(static_cast<QMouseEvent*>(event)->button())) return true;
+        switch (event->type()) {
+        case QEvent::KeyPress:
+            m_input.setTextInputActive(textInputActive());
+            if (m_input.keyPress(static_cast<QKeyEvent*>(event))) return true;
+            break;
+        case QEvent::KeyRelease:
+            if (m_input.keyRelease(static_cast<QKeyEvent*>(event))) return true;
+            break;
+        case QEvent::MouseButtonPress:
+            if (m_input.mousePress(static_cast<QMouseEvent*>(event))) return true;
+            break;
+        case QEvent::MouseButtonRelease:
+            if (m_input.mouseRelease(static_cast<QMouseEvent*>(event))) return true;
+            break;
+        case QEvent::MouseMove:
+            if (m_input.pointerMoved(event)) return true;
+            break;
+        case QEvent::Wheel:
+            if (m_input.wheel(static_cast<QWheelEvent*>(event))) return true;
+            break;
+        case QEvent::Enter:
+            m_input.entered();
+            break;
+        case QEvent::Leave:
+            m_input.left();
+            break;
+        default:
+            break;
         }
     }
     return QMainWindow::eventFilter(watched, event);
@@ -179,13 +221,111 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
 void MainWindow::focusOutEvent(QFocusEvent* event) {
     // Krita (KisShortcutMatcher::lostFocusEvent): потеря фокуса завершает долгое действие
     // и очищает состояние, иначе штрих «висит» на отпускании, которое уже не придёт.
-    m_matcher.lostFocus();
+    m_input.lostFocus(m_canvas ? m_canvas->mapFromGlobal(QCursor::pos()) : QPointF());
     QMainWindow::focusOutEvent(event);
 }
 
 void MainWindow::focusInEvent(QFocusEvent* event) {
-    m_matcher.reinitialize();
+    // Krita (KisShortcutMatcher::reinitialize): за время без фокуса часть событий могла не
+    // дойти, поэтому состояние собирается заново и готовые действия пересчитываются.
+    m_input.gainedFocus();
     QMainWindow::focusInEvent(event);
+}
+
+void MainWindow::changeEvent(QEvent* event) {
+    // Окно перестало быть активным (Alt+Tab, клик в другое окно): это тот же случай, что
+    // потеря фокуса — отпускание кнопки уже не придёт, и жест нужно завершить.
+    if (event->type() == QEvent::ActivationChange && !isActiveWindow()) {
+        m_input.lostFocus(m_canvas ? m_canvas->mapFromGlobal(QCursor::pos()) : QPointF());
+    }
+    QMainWindow::changeEvent(event);
+}
+
+QPointF MainWindow::eventPosition(QEvent* event) const {
+    if (!event) return QPointF();
+
+    switch (event->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::MouseButtonRelease:
+    case QEvent::MouseMove:
+        return static_cast<QMouseEvent*>(event)->position();
+    case QEvent::TabletPress:
+    case QEvent::TabletMove:
+    case QEvent::TabletRelease:
+        return static_cast<QTabletEvent*>(event)->position();
+    case QEvent::TouchBegin:
+    case QEvent::TouchUpdate:
+    case QEvent::TouchEnd: {
+        const auto* touch = static_cast<QTouchEvent*>(event);
+        return touch->points().isEmpty() ? QPointF() : touch->points().constFirst().position();
+    }
+    default:
+        return QPointF();
+    }
+}
+
+void MainWindow::gestureStarted(const QString& id, QEvent* event) {
+    const QPointF pos = eventPosition(event);
+
+    if (id == QLatin1String("PAINT")) {
+        // Матчер решил, что это штрих: холст ставит init-джоб в очередь штрихов (Блок 4).
+        if (m_canvas) m_canvas->beginStrokeAt(pos);
+        return;
+    }
+    if (id == QLatin1String("canvas.pan")) {
+        if (m_canvas) {
+            m_canvas->setCursor(Qt::ClosedHandCursor);
+            m_canvas->setStatusText(QStringLiteral("панорама: %1, %2").arg(pos.x()).arg(pos.y()));
+        }
+        statusBar()->showMessage(QStringLiteral("Жест: панорама холста (Space + ЛКМ)"), 0);
+        return;
+    }
+    statusBar()->showMessage(QStringLiteral("Жест: %1").arg(id), 0);
+}
+
+void MainWindow::gestureUpdated(const QString& id, QEvent* event) {
+    const QPointF pos = eventPosition(event);
+
+    if (id == QLatin1String("PAINT")) {
+        if (m_canvas) m_canvas->extendStrokeTo(pos);
+        return;
+    }
+    if (id == QLatin1String("canvas.pan")) {
+        if (m_canvas) m_canvas->setStatusText(QStringLiteral("панорама: %1, %2").arg(pos.x()).arg(pos.y()));
+        return;
+    }
+}
+
+void MainWindow::gestureFinished(const QString& id, QEvent* event) {
+    const QPointF pos = eventPosition(event);
+
+    if (id == QLatin1String("PAINT")) {
+        // Отпускание кнопки закрывает штрих finish-джобом: очередь пуста, зависших нет.
+        if (m_canvas) m_canvas->finishStrokeAt(pos);
+        return;
+    }
+    if (id == QLatin1String("canvas.pan")) {
+        if (m_canvas) {
+            m_canvas->unsetCursor();
+            m_canvas->setStatusText(QString());
+        }
+        statusBar()->showMessage(QStringLiteral("Панорама завершена"), 1500);
+        return;
+    }
+    statusBar()->showMessage(QStringLiteral("Жест завершён: %1").arg(id), 1500);
+}
+
+void MainWindow::setGestureCursor(const QString& id, bool active) {
+    if (!m_canvas) return;
+    if (id != QLatin1String("canvas.pan")) return;
+    // Состояние Ready у матчера: модификаторы нажаты, кнопка ещё нет. Krita в этот момент
+    // показывает курсор будущего действия — здесь это «открытая рука».
+    if (active) {
+        m_canvas->setCursor(Qt::OpenHandCursor);
+    } else {
+        m_canvas->unsetCursor();
+    }
 }
 
 void MainWindow::buildMenus() {
@@ -215,7 +355,7 @@ void MainWindow::buildMenus() {
 }
 
 void MainWindow::buildStatusBar() {
-    auto* hint = new QLabel(QStringLiteral("Блок 1: окно и хост каркаса; документ и рендер — в Блоках 2–3"), this);
+    auto* hint = new QLabel(QStringLiteral("Блок 5: ввод и сочетания клавиш — KisShortcutMatcher из Krita"), this);
     statusBar()->addWidget(hint);
     connect(m_canvas, &CanvasHostWidget::gestureChanged, this, [this](bool active) {
         m_canvas->setStatusText(active ? QStringLiteral("жест: только последний кадр")

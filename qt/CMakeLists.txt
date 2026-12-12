@@ -102,6 +102,29 @@ set(KRITA_BLOCK4_SOURCES
 # krita/libs/command — ради kundo2magicstring.h: его подключает kis_stroke_strategy.h по имени.
 set(KRITA_BLOCK4_INCLUDE_DIRS ${KRITA_BLOCK3_INCLUDE_DIRS} krita/libs/command)
 
+# --- Блок 5: матчер ввода (KisShortcutMatcher) --------------------------------------------
+# Взято из libs/ui/input как есть: kis_shortcut_matcher.{h,cpp}, kis_abstract_shortcut.*,
+# kis_single_action_shortcut.*, kis_stroke_shortcut.*, kis_touch_shortcut.*,
+# kis_native_gesture_shortcut.*, KisTouchpadScrollShortcut.*, KisTouchHoldEventsPostponer.*,
+# kis_shortcut_configuration.*, KisInputActionGroup.* и kis_abstract_input_action.*.
+# Не взяты (см. docs/qt/krita-blocks.md §5): kis_input_manager.* (60+ файлов UI),
+# kis_extended_modifiers_mapper.* (нужен только KisInputManager) и kis_config.h (pigment).
+# Каталоги: libs/ui — ради `#include <input/kis_touch_shortcut.h>`, libs/ui/input — остальное.
+set(KRITA_BLOCK5_SOURCES
+    krita/libs/ui/input/KisInputActionGroup.cpp
+    krita/libs/ui/input/kis_abstract_input_action.cpp
+    krita/libs/ui/input/kis_abstract_shortcut.cpp
+    krita/libs/ui/input/kis_single_action_shortcut.cpp
+    krita/libs/ui/input/kis_stroke_shortcut.cpp
+    krita/libs/ui/input/kis_shortcut_configuration.cpp
+    krita/libs/ui/input/kis_touch_shortcut.cpp
+    krita/libs/ui/input/kis_native_gesture_shortcut.cpp
+    krita/libs/ui/input/KisTouchpadScrollShortcut.cpp
+    krita/libs/ui/input/KisTouchHoldEventsPostponer.cpp
+    krita/libs/ui/input/kis_shortcut_matcher.cpp
+)
+set(KRITA_BLOCK5_INCLUDE_DIRS ${KRITA_BLOCK4_INCLUDE_DIRS} krita/libs/ui krita/libs/ui/input)
+
 
 add_executable(vibetoon-qt WIN32
     src/main.cpp
@@ -115,8 +138,10 @@ add_executable(vibetoon-qt WIN32
     src/CommandBus.h
     src/ShortcutMap.cpp
     src/ShortcutMap.h
-    src/ShortcutMatcher.cpp
-    src/ShortcutMatcher.h
+    src/InputRouter.cpp
+    src/InputRouter.h
+    src/CommandAction.cpp
+    src/CommandAction.h
     src/StrokeSampler.cpp
     src/StrokeSampler.h
     src/StrokeSpeed.cpp
@@ -135,9 +160,10 @@ add_executable(vibetoon-qt WIN32
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK3_SOURCES}
     ${KRITA_BLOCK4_SOURCES}
+    ${KRITA_BLOCK5_SOURCES}
 )
 
-target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK4_INCLUDE_DIRS})
+target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK5_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
 
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
@@ -148,13 +174,6 @@ add_executable(vibetoon-qt-tests
     tests/shortcut_map_test.cpp
     src/ShortcutMap.cpp
     src/ShortcutMap.h
-)
-add_executable(vibetoon-qt-input-tests
-    tests/shortcut_matcher_test.cpp
-    src/ShortcutMap.cpp
-    src/ShortcutMap.h
-    src/ShortcutMatcher.cpp
-    src/ShortcutMatcher.h
 )
 add_executable(vibetoon-qt-stroke-tests
     tests/stroke_sampler_test.cpp
@@ -189,7 +208,7 @@ target_link_libraries(vibetoon-qt-krita2-tests PRIVATE Qt6::Core Qt6::Gui Qt6::W
 target_include_directories(vibetoon-qt-krita-tests PRIVATE ${KRITA_BLOCK1_INCLUDE_DIRS})
 # QVector2D (нужен kis_spacing_information.h) живёт в QtGui, а не в QtCore.
 target_link_libraries(vibetoon-qt-krita-tests PRIVATE Qt6::Gui)
-foreach(test_target vibetoon-qt-tests vibetoon-qt-input-tests vibetoon-qt-stroke-tests vibetoon-qt-krita-tests)
+foreach(test_target vibetoon-qt-tests vibetoon-qt-stroke-tests vibetoon-qt-krita-tests)
     target_include_directories(${test_target} PRIVATE src)
     target_link_libraries(${test_target} PRIVATE Qt6::Core)
     # Скопированный из Krita kis_global.h работает с шаблонами, а windows.h (через Qt)
@@ -204,7 +223,6 @@ foreach(test_target vibetoon-qt-tests vibetoon-qt-input-tests vibetoon-qt-stroke
     endif()
 endforeach()
 add_test(NAME ShortcutMap COMMAND vibetoon-qt-tests)
-add_test(NAME ShortcutMatcher COMMAND vibetoon-qt-input-tests)
 add_test(NAME StrokeSampler COMMAND vibetoon-qt-stroke-tests)
 # Тест Блока 3: спейсинг/аэрозоль из настроек кисти (родные effectiveSpacing/effectiveTiming).
 add_executable(vibetoon-qt-krita3-tests
@@ -242,6 +260,28 @@ add_executable(vibetoon-qt-krita4-tests
 target_include_directories(vibetoon-qt-krita4-tests PRIVATE src ${KRITA_BLOCK4_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita4-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
 add_test(NAME KritaStrokesQueue COMMAND vibetoon-qt-krita4-tests)
+
+# Тест Блока 5: матчер ввода Krita (`KisShortcutMatcher`) и наш мост `vt::InputRouter`.
+# Половина проверок — на upstream-типах (KisSingleActionShortcut, KisShortcutConfiguration),
+# вторая — на поведении оболочки: команды реестра, автоповтор, рассинхрон модификаторов,
+# жесты Idle/Ready/Running, потеря фокуса, текстовое поле и попап.
+add_executable(vibetoon-qt-krita5-tests
+    tests/krita_block5_test.cpp
+    src/InputRouter.cpp
+    src/InputRouter.h
+    src/CommandAction.cpp
+    src/CommandAction.h
+    src/ShortcutMap.cpp
+    src/ShortcutMap.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_BLOCK4_SOURCES}
+    ${KRITA_BLOCK5_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita5-tests PRIVATE src ${KRITA_BLOCK5_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita5-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
+add_test(NAME KritaShortcutMatcher COMMAND vibetoon-qt-krita5-tests)
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)

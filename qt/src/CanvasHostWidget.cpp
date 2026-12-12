@@ -78,62 +78,46 @@ void CanvasHostWidget::onClientResized(int width, int height) {
     });
 }
 
-void CanvasHostWidget::mousePressEvent(QMouseEvent* event) {
-    if (event->button() != Qt::LeftButton) {
-        QWidget::mousePressEvent(event);
-        return;
-    }
+void CanvasHostWidget::beginStrokeAt(const QPointF& pos) {
     // Страховка от потерянного отпускания кнопки: незакрытый штрих стоял бы стеной перед новым.
     if (m_strokeQueue.hasOpenedStrokes()) cancelCurrentStroke();
     // Блок 4: жест пера — это штрих в очереди (как KisStrokesFacade::startStroke() в Krita).
     // Стратегия ставит init-джоб, очередь выполняет его сразу: оттиск в точке касания.
     m_speed.begin();
-    m_speed.addPoint(event->position());
-    m_strokeStrategy = new vt::PaintStrokeStrategy(&m_stepper, &m_dabs, &m_strokeResult, event->position(),
-                                                   m_speed.elapsedMs());
+    m_speed.addPoint(pos);
+    m_strokeStrategy = new vt::PaintStrokeStrategy(&m_stepper, &m_dabs, &m_strokeResult, pos, m_speed.elapsedMs());
     m_currentStroke = m_strokeQueue.startStroke(m_strokeStrategy);
     m_strokeQueue.processQueue();
     refreshSpeedStatus(false);
     update();
-    event->accept();
 }
 
-void CanvasHostWidget::mouseMoveEvent(QMouseEvent* event) {
-    if ((event->buttons() & Qt::LeftButton) == 0) {
-        QWidget::mouseMoveEvent(event);
-        return;
-    }
-    m_speed.addPoint(event->position());
+void CanvasHostWidget::extendStrokeTo(const QPointF& pos) {
+    m_speed.addPoint(pos);
     // Одно событие пера — один dab-джоб: очередь решает, когда его выполнить.
+    // Если штрих уже отменён (Esc), стратегии нет и событие просто обновляет подпись.
     if (m_strokeStrategy) {
-        m_strokeQueue.addJob(m_currentStroke,
-                             m_strokeStrategy->createDabData(event->position(), m_speed.elapsedMs()));
+        m_strokeQueue.addJob(m_currentStroke, m_strokeStrategy->createDabData(pos, m_speed.elapsedMs()));
         m_strokeQueue.processQueue();
     }
     refreshSpeedStatus(false);
     update();
-    event->accept();
 }
 
-void CanvasHostWidget::mouseReleaseEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton && m_speed.hasSample()) {
-        m_speed.addPoint(event->position());
-        // Закрываем штрих: последний dab-джоб, затем finish. После processQueue() очередь
-        // пуста — это и есть «штрих корректно завершён, зависших состояний нет».
-        if (m_strokeStrategy) {
-            m_strokeQueue.addJob(m_currentStroke,
-                                 m_strokeStrategy->createDabData(event->position(), m_speed.elapsedMs()));
-            m_strokeQueue.endStroke(m_currentStroke);
-            m_strokeQueue.processQueue();
-            // Штрих завершён и убран из очереди — стратегию уже удалил KisStroke.
-            m_strokeStrategy = nullptr;
-        }
-        refreshSpeedStatus(true);
-        update();
-        event->accept();
-        return;
+void CanvasHostWidget::finishStrokeAt(const QPointF& pos) {
+    if (!m_speed.hasSample()) return;
+    m_speed.addPoint(pos);
+    // Закрываем штрих: последний dab-джоб, затем finish. После processQueue() очередь
+    // пуста — это и есть «штрих корректно завершён, зависших состояний нет».
+    if (m_strokeStrategy) {
+        m_strokeQueue.addJob(m_currentStroke, m_strokeStrategy->createDabData(pos, m_speed.elapsedMs()));
+        m_strokeQueue.endStroke(m_currentStroke);
+        m_strokeQueue.processQueue();
+        // Штрих завершён и убран из очереди — стратегию уже удалил KisStroke.
+        m_strokeStrategy = nullptr;
     }
-    QWidget::mouseReleaseEvent(event);
+    refreshSpeedStatus(true);
+    update();
 }
 
 bool CanvasHostWidget::cancelCurrentStroke() {

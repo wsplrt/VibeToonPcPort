@@ -6,6 +6,14 @@
 
 ## Лицензионная рамка (проверено, не «на глаз»)
 
+> **Примечание (раунд 24 и позже).** С раунда 24 правило изменилось: авторы проекта разрешили
+> **прямое копирование** исходников Krita в `qt/krita/**` при полном лицензионном учёте
+> (`docs/qt/license-and-qt.md` §7, `THIRD_PARTY_NOTICES.txt` пункты 13–17,
+> `docs/qt/krita-blocks.md`). Поэтому абзацы ниже описывают историю решения, а таблица
+> «что взято по образцу» относится к коду, который копией Krita **не** является: Compose-версия
+> (`desktop/`), нативный рендерер (`app/src/main/cpp/`) и те части `qt/`, где реализации Krita
+> ещё нет. Где Krita скопирована, там в таблице так и написано.
+
 * Krita распространяется под **GPL-2.0-or-later** (в файлах `libs/**` стоит SPDX-заголовок
   `GPL-2.0-or-later`; проект целиком часто описывают как GPLv3 или новее).
 * Наш проект — **VibeToon Joint License 1.0** (см. `LICENSE`, `docs/qt/license-and-qt.md`):
@@ -26,7 +34,7 @@
 
 | Krita | Наш файл | Что перенесено |
 | --- | --- | --- |
-| `libs/ui/input/kis_shortcut_matcher.{h,cpp}` — `KisShortcutMatcher` | `qt/src/ShortcutMatcher.{h,cpp}` | модель состояний `Idle → Ready → Running` для долгих действий, набор зажатых клавиш как источник истины для модификаторов, подавление автоповтора, `reinitialize()/reinitializeButtons()`, `handlePolledKeys()`, `sanityCheckModifiersCorrectness()`, `lostFocusEvent()`, `suppressAllKeyboardActions()` |
+| `libs/ui/input/kis_shortcut_matcher.{h,cpp}` — `KisShortcutMatcher` | **скопирован** в Блоке 5: `qt/krita/libs/ui/input/kis_shortcut_matcher.*`; оболочка — `qt/src/InputRouter.{h,cpp}`, `qt/src/CommandAction.{h,cpp}` | модель состояний `Idle → Ready → Running` для долгих действий, набор зажатых клавиш как источник истины для модификаторов, автоповтор, `reinitialize()/reinitializeButtons()`, `handlePolledKeys()`, `sanityCheckModifiersCorrectness()`, `lostFocusEvent()`, `suppressAllActions()/suppressAllKeyboardActions()` — теперь на самом коде Krita (до Блока 5 это была наша реализация `qt/src/ShortcutMatcher.*`, она удалена) |
 | `libs/ui/input/kis_input_manager.cpp` — обработка фокуса/захвата | `qt/src/MainWindow.cpp` (`focusIn/focusOut`, фильтр событий холста), `desktop/.../PointerReleasePolicy.kt`, `RendererPreview.finishActiveStrokeOnFocusLoss()`, нативный `app/src/main/cpp/desktop/WinPointer.cpp` | «потерянное отпускание» закрывает активное действие, а не оставляет его висеть |
 | `libs/image/brushengine/kis_paintop_utils.{h,cpp}` — `effectiveSpacing`, `calcAutoSpacing`, `splitDabsIntoRects` | `qt/src/StrokeSampler.{h,cpp}` | шаг оттисков как доля диаметра с авто-режимом `coeff*sqrt(diameter)`, проверка `lod`, равномерные оттиски между событиями, грязные прямоугольники патчами 128…512 px с шагом 64 и отбрасыванием патчей без оттисков |
 | `libs/ui/canvas/kis_canvas2.cpp`, `KisUpdateScheduler` | `app/src/main/cpp/render/core/ComposeCore.*` (наш `DirtyTracker`), `qt/src/StrokeSampler.cpp` | идея частичного обновления: обновляем только зоны, где были оттиски; полный кадр — только когда изменилось всё |
@@ -98,8 +106,10 @@
 
 ## Проверки
 
-* `qt/tests/shortcut_matcher_test.cpp` — нажатия/отпускания, автоповтор, Ready→Running,
-  потеря фокуса, рассинхрон модификаторов, подавление действий, ввод текста.
+* `qt/tests/krita_block5_test.cpp` (ctest `KritaShortcutMatcher`) — комбинации и модификаторы,
+  автоповтор, Ready→Running, потеря фокуса, рассинхрон модификаторов, подавление действий,
+  ввод текста и попапы; проверяет **скопированный** матчер Krita через наш `InputRouter`
+  (прежний `shortcut_matcher_test.cpp` удалён вместе с нашей реализацией матчера).
 * `qt/tests/stroke_sampler_test.cpp` — шаг оттисков (включая авто-режим и `lod`),
   интерполяция давления/радиуса, отказ на абсурдных входах, патчи грязных прямоугольников,
   **непрерывность мазка** (шаг ≤ радиуса на всех толщинах — та же формула, что в нативном

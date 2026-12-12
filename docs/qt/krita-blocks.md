@@ -3,7 +3,7 @@
 Документ фиксирует **что именно и откуда скопировано** из официального репозитория Krita,
 чем это подключено в наш Qt-каркас, какие сделаны отклонения и что запланировано дальше.
 Лицензионная часть — `docs/qt/license-and-qt.md` (§7), уведомление — `THIRD_PARTY_NOTICES.txt`
-(пункты 13–16).
+(пункты 13–17).
 
 ## 0. Правила блока
 
@@ -495,17 +495,233 @@ Esc / меню            ► StrokeQueue::cancelStroke(id) → cancel-джоб 
 * слияние штрихов по приоритетам и `KisStrokeStrategy::requestsOtherStrokesToEnd()` — там же,
   где появится второй поток.
 
-## 5. План следующих блоков
+## 5. Блок 5 — ввод и сочетания клавиш: `KisShortcutMatcher` (раунд 28)
+
+### Замыкание: что измерено и что из него взято
+
+Как и в Блоках 3–4, сначала измерение. Обход `#include` по дереву `KDE/krita` (`master`,
+`3e209ff68cdfbfda7826d52fdd0a02d711d628ce`), только `libs/ui/input/`:
+
+| файл-кандидат | файлов в замыкании (`.h` / `.cpp`) | из них pigment | вердикт |
+| --- | --- | --- | --- |
+| `kis_shortcut_matcher.h` | 4 / — | 0 | **берём** |
+| `kis_shortcut_matcher.cpp` | — / **60** | 27 (через `kis_config.h`) | **берём с правками** (см. отклонения 1–2) |
+| `kis_abstract_shortcut.{h,cpp}` | 1 / 3 | 0 | берём |
+| `kis_single_action_shortcut.{h,cpp}` | 2 / 5 | 0 | берём |
+| `kis_stroke_shortcut.{h,cpp}` | 2 / 4 | 0 | берём |
+| `kis_shortcut_configuration.{h,cpp}` | 0 / 1 | 0 | берём (правка boost, отклонение 5) |
+| `KisInputActionGroup.{h,cpp}` | 0 / 1 | 0 | берём |
+| `kis_abstract_input_action.{h,cpp}` | 1 / 5 | 0 | берём с правками (отклонение 3) |
+| `kis_touch_shortcut.{h,cpp}` | 3 / **53** | 27 (через `kis_config.h`) | берём с правкой (отклонение 4) |
+| `kis_native_gesture_shortcut.{h,cpp}` | 2 / 3 | 0 | берём |
+| `KisTouchpadScrollShortcut.{h,cpp}` | 2 / 3 | 0 | берём |
+| `KisTouchHoldEventsPostponer.{h,cpp}` | 0 / 7 | 0 | берём (правка include, отклонение 6) |
+| `kis_extended_modifiers_mapper.{h,cpp}` | 0 / **61** | 27 (`kis_config.h`, `KisApplication.h`, `qtsingleapplication.h`) | **не берём** |
+| `kis_input_manager.{h,cpp}` + `_p` | — | — | **не берём** |
+
+Почему отброшены два последних:
+
+* `kis_extended_modifiers_mapper.*` нужен **только** `KisInputManager` (проверено: `kis_input_manager.cpp`
+  строки 78, 85, 410, 421, 425, 456 и `kis_input_manager_p.cpp` 528, 534; в матчере — ни одного
+  упоминания). Матчер получает модификаторы из события, поэтому опрос настоящей клавиатуры
+  (вместе с `qtsingleapplication.h` и `KisApplication.h`) в блоке не нужен.
+* `kis_input_manager.*` — это `KActionCollection`, `KoResourcePaths`, `KisToolProxy`, `KisCanvas2`
+  и весь `kritaui`. Его роль у нас играет `vt::InputRouter` (см. ниже), а не копия класса.
+
+Что ещё отброшено по ходу разбора:
+
+* `<KoPointerEvent.h>` (flake-заголовок Krita) — в матчере все его вызовы
+  (`KoPointerEvent::copyQtPointerEvent`) стоят под `QT_VERSION < 6`; в Qt6 используется
+  `event->clone()`, который есть у `QEvent` публично;
+* `QMutableEventPoint` / `<QtGui/private/qeventpoint_p.h>` — приватные заголовки Qt. В upstream
+  они нужны, чтобы в `generateFakeTouchEndEvent()` пометить точки события как `Released`;
+  приватные заголовки не входят в публичный контракт Qt, поэтому точки переносятся как есть
+  (потребителю — `end()` действия — нужны только координаты);
+* `boost/preprocessor` — в `kis_shortcut_configuration.cpp` он перебирает кнопки `ExtraButton4..24`;
+  тот же список раскрыт явно, новая внешняя зависимость не появилась (boost в проекте уже есть
+  из Блока 2, но расширять его ради одного списка незачем).
+
+Итог: **22 файла** (11 пар `.h`+`.cpp`), все — GPL-2.0-or-later.
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+| файл Krita | SPDX | зачем |
+| --- | --- | --- |
+| `libs/ui/input/kis_shortcut_matcher.h` | GPL-2.0-or-later | `KisShortcutMatcher`: состояния Idle → Ready → Running, клавиши/кнопки/жесты, `lostFocusEvent`, `handlePolledKeys`, `sanityCheckModifiersCorrectness` |
+| `libs/ui/input/kis_shortcut_matcher.cpp` | GPL-2.0-or-later | реализация (~1600 строк): одиночные действия, долгие жесты, колесо, тач, native gesture, тачпад |
+| `libs/ui/input/kis_abstract_shortcut.{h,cpp}` | GPL-2.0-or-later | база привязки: действие + индекс, `compareKeys()`, `isAvailable(mask)` |
+| `libs/ui/input/kis_single_action_shortcut.{h,cpp}` | GPL-2.0-or-later | «атомарное» действие: клавиша/колесо + модификаторы, `match()`, `conflictsWith(QKeySequence)`, приоритет |
+| `libs/ui/input/kis_stroke_shortcut.{h,cpp}` | GPL-2.0-or-later | долгий жест: клавиши + кнопка, `matchReady()`/`matchBegin()`, `fakeEndEvent()` для потери фокуса |
+| `libs/ui/input/kis_shortcut_configuration.{h,cpp}` | GPL-2.0-or-later | модель привязки профиля ввода: тип, режим, клавиши, кнопки, колесо, жесты, `serialize()`/`unserialize()`, тексты для UI |
+| `libs/ui/input/KisInputActionGroup.{h,cpp}` | GPL-2.0-or-later | группы действий (`ViewTransform`/`Modifying`/`ToolInvocation`) и маска доступных групп |
+| `libs/ui/input/kis_abstract_input_action.{h,cpp}` | GPL-2.0-or-later | базовое действие матчера: `activate/begin/inputEvent/end`, приоритет, группа, `eventPos()`/`eventPosF()` |
+| `libs/ui/input/kis_touch_shortcut.{h,cpp}` | GPL-2.0-or-later | тач-жесты (tap/drag/hold) — часть замыкания `.cpp` матчера |
+| `libs/ui/input/kis_native_gesture_shortcut.{h,cpp}` | GPL-2.0-or-later | жесты трекпада (`PinchGesture`, `SmartZoomGesture`) |
+| `libs/ui/input/KisTouchpadScrollShortcut.{h,cpp}` | GPL-2.0-or-later | двумерная прокрутка трекпада |
+| `libs/ui/input/KisTouchHoldEventsPostponer.{h,cpp}` | GPL-2.0-or-later | задержка событий тача до срабатывания «удержания» |
+
+Наш заголовок-заглушка (в Krita генерируется CMake):
+
+* `qt/krita/include/kritaui_export.h` — пустой `KRITAUI_EXPORT`. Нужен всем файлам блока
+  (`kis_abstract_shortcut.h`, `kis_shortcut_configuration.h`, `kis_abstract_input_action.h`,
+  `kis_shortcut_matcher.h`, `KisTouchHoldEventsPostponer.h`).
+
+### Наши файлы рядом (НЕ код Krita)
+
+| файл | что делает |
+| --- | --- |
+| `qt/src/CommandAction.{h,cpp}` | `vt::CommandAction` — наследник `KisAbstractInputAction`, который вместо логики зовёт колбэки оболочки. Одно действие на команду реестра, индексы — привязки этой команды. Тип срабатывания задаёт мост: клавиатурная привязка помечает действие как одиночное, жест (`KisStrokeShortcut`) — как долгое. Внутри это ровно документированное поведение `KisAbstractInputAction`: `begin(nullptr)` + `end()` — одиночное действие, `begin(event)`…`inputEvent`…`end` — долгий жест. Признак хранится явно (а не выводится из `event == nullptr`), иначе нулевое событие из теста/диагностики превращало бы начало штриха в одиночную команду |
+| `qt/src/InputRouter.{h,cpp}` | `vt::InputRouter` — мост «наш реестр ↔ матчер Krita» (роль `KisInputManager`, но без UI-зависимостей): строит `KisSingleActionShortcut` из `ShortcutMap`, регистрирует `KisStrokeShortcut` для жестов, нормализует события Qt, чинит рассинхрон модификаторов, завершает жест при потере фокуса |
+| `qt/src/MainWindow.{h,cpp}` | исполняет решения матчера: `onAction` → `runAction()` (включая `CANCEL_TOOL` = Esc → отмена штриха через очередь Блока 4), жесты `PAINT`/`canvas.pan` → холст; фильтр событий холста отдаёт мышь/клавиши матчеру **до** обработчиков виджета; `changeEvent(ActivationChange)` завершает жест при Alt+Tab |
+| `qt/src/CanvasHostWidget.{h,cpp}` | штрих больше не начинается в `mousePressEvent`: матчер решает, что это жест, и зовёт `beginStrokeAt()`/`extendStrokeTo()`/`finishStrokeAt()`; старые обработчики мыши удалены (событие до виджета просто не доходит) |
+| `qt/tests/krita_block5_test.cpp` | тест `ctest -R KritaShortcutMatcher` — 11 групп проверок (см. ниже) |
+
+Удалено в этом блоке:
+
+* `qt/src/ShortcutMatcher.{h,cpp}` — наша прежняя (Блок 2) реализация тех же идей; её заменил
+  настоящий матчер Krita;
+* `qt/tests/shortcut_matcher_test.cpp` и цель `vibetoon-qt-input-tests` — её сценарии
+  (модификаторы, автоповтор, потеря фокуса, текстовое поле) перенесены в
+  `krita_block5_test.cpp` и проверяются уже на коде Krita. Число тестов не изменилось: 7.
+
+### Отклонения от upstream (по файлам)
+
+1. **`kis_shortcut_matcher.cpp` — убраны include.** `"kis_config.h"` и
+   `"kis_extended_modifiers_mapper.h"` в этом файле не используются ни разу (проверено grep), а
+   первый тянет pigment; `<KoPointerEvent.h>` нужен только под `QT_VERSION < 6`; блок
+   `<QtGui/private/qeventpoint_p.h>` + `<QWindow>` убран вместе с `QMutableEventPoint` (пункт 2).
+2. **`generateFakeTouchEndEvent()` (там же).** В Qt6-ветке upstream удаляет отпущенные точки и
+   помечает остальные как `Released` через `QMutableEventPoint`. Мы отдаём `QTouchEvent::TouchEnd`
+   с последними известными точками без правки их состояния: приватные заголовки Qt в сборку не
+   входят. Для `end()` действия разницы нет — используются только координаты.
+3. **`kis_abstract_input_action.cpp` — Qt6-позиции и никакого `KisCanvas2`.**
+   `eventPos()`/`eventPosF()` upstream всё ещё на Qt5-API (`QMouseEvent::pos()`,
+   `QTabletEvent::pos()/posF()`, `QTouchEvent::touchPoints().at(0).pos()`), что в Qt6 не
+   компилируется. Переписано на `position()`, `QEventPoint::position()`, `points()`. Ветка
+   `NativeGesture` больше не ходит в `canvas()->canvasWidget()->mapFromGlobal()` (это обход бага
+   Qt на macOS и требует `KisCanvas2`, то есть весь `kritaui`) — берётся `position()` события;
+   поэтому убраны `<input/kis_input_manager.h>` и `<kis_canvas2.h>`.
+4. **`kis_touch_shortcut.cpp` — без `kis_config.h`.** `isAvailable()` больше не спрашивает
+   `KisConfig(true).disableTouchOnCanvas()` (настройки и её хранилища в порте ещё нет):
+   сенсорный ввод разрешён, как в настройках Krita по умолчанию.
+5. **`kis_shortcut_configuration.cpp` — без KDE Frameworks и boost.** `<KLocalizedString>` заменён
+   на наш `klocalizedstring.h` (sig-compatible shim, см. Блок 4), а
+   `BOOST_PP_REPEAT_FROM_TO(4, 25, EXTRA_BUTTON, _)` раскрыт явными вызовами
+   `EXTRA_BUTTON(4)…EXTRA_BUTTON(24)` — ни boost-preprocessor, ни его заголовки не нужны.
+6. **`KisTouchHoldEventsPostponer.cpp` — без `<KoPointerEvent.h>`.** Единственный вызов
+   `KoPointerEvent::copyQtPointerEvent()` лежит под `QT_VERSION < 6`, в Qt6 работает
+   `event->clone()`.
+7. **Явные стандартные заголовки** (`<algorithm>`, `<iterator>`, `<optional>`, `<functional>`,
+   `<memory>`, `<cmath>`, `<limits>`, `<numeric>`) добавлены в `kis_shortcut_matcher.cpp`,
+   `kis_single_action_shortcut.cpp`, `kis_touch_shortcut.cpp`, `KisTouchHoldEventsPostponer.cpp`:
+   upstream полагается на транзитивные include из PCH Krita, а MSVC на отдельном файле этого не
+   прощает. По той же причине добавлены явные Qt-заголовки: `<QScopedPointer>` и
+   `<QtAlgorithms>` (там `qDeleteAll()`) в `kis_shortcut_matcher.cpp`, `<QtAlgorithms>` в
+   `KisTouchHoldEventsPostponer.cpp`, `<QKeySequence>` в `kis_single_action_shortcut.h` (заголовок
+   объявляет `conflictsWith(const QKeySequence&)`), `<QString>` в `kis_abstract_input_action.h`
+   (`QHash<QString, int>` в возвращаемых типах).
+8. **Потеря фокуса (`vt::InputRouter::lostFocus`).** Кроме `lostFocusEvent()` вызывается
+   `reinitialize()`: Krita ограничивается завершением жеста и полагается на опрос модификаторов,
+   а у нас рисование — жест «ЛКМ при пустом наборе клавиш», поэтому отпущенный без фокуса `Space`
+   навсегда заблокировал бы кисть.
+9. **Автоповтор.** `autoRepeatedKeyPressed()` вызывается (состояние клавиш обновляется корректно —
+   без двойного попадания клавиши в набор), но с временно подавленными клавиатурными действиями:
+   удержание `B` не перебирает инструменты, удержание `Ctrl+Z` не отменяет всё подряд. В Krita
+   автоповтор действие повторяет; поведение Блока 2 сохранено осознанно.
+10. **Текстовое поле.** В Krita `suppressAllKeyboardActions(true)` глушит все клавиши; у нас
+    привязки пересобираются по правилам реестра, поэтому исключения профиля (`worksInText`:
+    отмена, повтор, сохранение) продолжают работать, а буквенные команды холста — нет.
+11. **Рассинхрон модификаторов.** Krita опрашивает настоящую клавиатуру
+    (`KisExtendedModifiersMapper::queryExtendedModifiers()`); мы сверяем состояние с модификаторами
+    из самого события и при расхождении зовём `handlePolledKeys()` — те же
+    `sanityCheckModifiersCorrectness()` + `fixShortcutMatcherModifiersState()`, но без UI-зависимостей.
+12. **Рисование — тоже долгий жест, но без `KisToolInvocationAction`.** В Krita кисть вызывается
+    действием инструмента из `KisToolProxy` (это `kritaui`, Блоки 6–8). У нас ту же роль играет
+    `KisStrokeShortcut` без модификаторов + `vt::CommandAction`, который зовёт
+    `CanvasHostWidget::beginStrokeAt()`; очередь штрихов при этом та же, что в Блоке 4.
+13. **`KisAbstractInputAction::inputManager()` всегда `nullptr`.** Копия `kis_input_manager.h` не
+    входит в блок, поэтому `setInputManager()` никто не вызывает. Ни один скопированный файл этим
+    указателем больше не пользуется (см. отклонение 3).
+14. **`ShortcutMap::vkToQtKey` — добавлен код 107** (`VK_ADD`, цифровой `+`). Матчер Krita работает
+    с `Qt::Key`, а не с кодами AWT, поэтому без перевода привязка «Приблизить» на цифровом плюсе
+    молча выпадала бы (в Блоке 2 она работала: там сравнивались сами VK-коды).
+
+### Как матчер встроен в `qt/`
+
+Поток одного события (фильтр стоит на холсте, поэтому событие приходит **до** обработчиков виджета):
+
+```
+QKeyEvent/QMouseEvent на холсте
+        │  MainWindow::eventFilter()
+        ▼
+vt::InputRouter  ── клавиши/кнопки/движение ──►  KisShortcutMatcher (Krita)
+        │                                               │
+        │  одиночное действие: begin(nullptr)+end()     │  жест: activate → begin →
+        │                                               │        inputEvent* → end
+        ▼                                               ▼
+vt::CommandAction (наследник KisAbstractInputAction) — колбэки
+        ▼
+MainWindow::runAction(id)               MainWindow::gestureStarted/Updated/Finished
+        ▼                                               ▼
+CommandBus (undo/redo/…)                 CanvasHostWidget → vt::StrokeQueue (Блок 4)
+```
+
+* Состояния жеста — ровно как в Krita: **Idle → Ready → Running**. `Ready` — модификаторы нажаты,
+  кнопка нет (для панорамы курсор становится «открытой рукой»); `Running` — кнопка нажата, события
+  движения идут в `inputEvent()`, отпускание — в `end()`.
+* Пока курсор не зашёл на холст, долгие жесты не взводятся (`actionsSuppressed()` в матчере —
+  это `!cursorEntered`), поэтому фильтр зовёт `enterEvent()`/`leaveEvent()` на `QEvent::Enter`/`Leave`.
+* Приоритет решает конфликт «Space + ЛКМ» и «ЛКМ»: у панорамы `KisStrokeShortcut::priority()` выше
+  (один модификатор = `0xFFFF`), поэтому при зажатом Space кнопка начинает панораму, а не штрих.
+* Esc — это команда профиля `CANCEL_TOOL` (контекст «холст»): она приходит от матчера и через
+  `runAction()` отменяет открытый штрих в очереди Блока 4. `CanvasHostWidget::keyPressEvent` держит
+  Esc только как страховку на случай подавленных действий.
+* Контексты реестра (`Global`/`Canvas`/`Timeline`), попап и текстовое поле **не** дублируются в
+  мосте: `rebuild()` спрашивает у `ShortcutMap::actionFor()`, кому сейчас принадлежит каждая
+  комбинация, и отдаёт матчеру только то, что реестр действительно отдал этому действию.
+* Пересборка привязок (`clearShortcuts()` + заново) происходит только при смене состояния
+  интерфейса (профиль, текстовое поле, попап, контекст) — не на каждое событие.
+
+### Тест (`ctest -R KritaShortcutMatcher`)
+
+`qt/tests/krita_block5_test.cpp`, GUI не нужен (матчер работает с `Qt::Key`/`Qt::MouseButton`;
+в тесте события `nullptr`, а тип действия знает `CommandAction`, поэтому штрих не превращается
+в одиночную команду). 11 групп:
+
+1. `KisSingleActionShortcut` (upstream-тип): точный набор модификаторов, `conflictsWith(QKeySequence)`,
+   формула приоритета;
+2. привязки строятся из реестра: `Ctrl+Z` → `UNDO`, `B` → `TOOL_BRUSH`, `Z` → `TOOL_ZOOM`,
+   `Esc` → `CANCEL_TOOL`;
+3. модификаторы входят в комбинацию: `Ctrl+Shift+Z` → `REDO`, `Ctrl+B` не «кисть»;
+4. автоповтор поглощается и **не** повторяет действие;
+5. рассинхрон модификаторов (потерянное отпускание `Ctrl`) чинится по следующему событию;
+6. долгие жесты Idle → Ready → Running: `Space` даёт Ready, `ЛКМ` начинает панораму, отпускание
+   завершает; `Space` остаётся зажатым — жест снова готов (`keepReadyShortcut`);
+7. `ЛКМ` без модификаторов — штрих (`PAINT`);
+8. потеря фокуса принудительно завершает идущий жест и очищает клавиши;
+9. текстовое поле: буквенные команды холста молчат, `worksInText`-исключения (`Ctrl+S`, `Ctrl+Z`)
+   работают;
+10. попап: остаются только глобальные действия; подавление действий (`suppressAllActions`) глушит всё;
+11. `KisShortcutConfiguration`: `serialize()` → `unserialize()` → `operator==`, `keysToText`,
+    `buttonsToText`, `wheelToText`.
+
+### Что осталось за блоком
+
+* `KisInputManager` и `KisInputProfile` (профиль ввода Krita как источник привязок) — не нужны, пока
+  профиль один и он наш (`~/.vibetoon/shortcuts.json`);
+* привязки к колёсику (`WheelUp/Down/Left/Right`) — появятся вместе с масштабом холста (Блок 8);
+  матчер их уже умеет, в профиле пока нет ни одной;
+* тач-жесты и native gesture: типы скопированы и собираются, но события `QTouchEvent` /
+  `QNativeGestureEvent` холст пока не отдаёт в матчер (в Krita это делает `KisInputManager`);
+* `KoPointerEvent`, `KisExtendedModifiersMapper`, «Shift+Alt+Meta hell» — не нужны без `kritaui`;
+* `KisToolInvocationAction`/`KisToolProxy` (действие «текущий инструмент» из Krita) — Блоки 6–8,
+  когда появится `KisCanvas2`.
+
+## 6. План следующих блоков
 
 Порядок выбран так, чтобы каждый блок был **собираемым и проверяемым** без библиотек
 Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подсистемы, у которых зависимости —
 только Qt и уже скопированный слой.
-
-### Блок 5 — ввод и горячие клавиши (`KisShortcutMatcher`)
-
-* `libs/ui/input/kis_shortcut_matcher.{h,cpp}`, `libs/ui/input/kis_input_manager.cpp`.
-* Сейчас `qt/src/ShortcutMatcher` — наша реализация тех же идей. Блок заменяет её родным
-  кодом; препятствие — `KActionCollection`/`KoResourcePaths` из `kritaui`.
 
 ### Блок 6 — тайлы и пиксели (`kis_tile`, `kis_tiled_data_manager`)
 
@@ -527,7 +743,7 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 * Возврат к нашей задаче: `CanvasHostWidget` получает swap chain (как `DesktopRenderHost`)
   и выводит тайлы Krita через `presentFrame`. Здесь же — `docs/qt/readiness.md`.
 
-## 6. Границы лицензии
+## 7. Границы лицензии
 
 * Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
   исполняемый файл `vibetoon-qt.exe` (Qt-порт). Kotlin/Compose-приложение (`desktop/`) и
@@ -536,4 +752,4 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 * `vibetoon-qt.exe` распространяется под **GPL-3.0-or-later**; исходники — этот репозиторий,
   поэтому требование GPL о предоставлении исходников выполнено.
 * При добавлении каждого следующего блока обновляются: этот документ (таблица файлов и
-  отклонений), `THIRD_PARTY_NOTICES.txt` (пункт 16) и `docs/qt/license-and-qt.md` (§7).
+  отклонений), `THIRD_PARTY_NOTICES.txt` (пункт 17) и `docs/qt/license-and-qt.md` (§7).

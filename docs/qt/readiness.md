@@ -20,7 +20,7 @@
 | 2 | `KisDistanceInformation` + `KisPaintInformation` + `paintLine()` + поддержка (30 файлов) | сделан (раунд 25): оттиски на холсте ставит родной движок Krita, ctest `KritaStrokeEngine` |
 | 3 | `kis_paintop_utils.cpp` (`effectiveSpacing`/`effectiveTiming`) + `vt::BrushPreset`/`BrushSettingsPanel` | сделан (раунд 26): шаг и аэрозоль считаются из настроек кисти родной математикой Krita, ctest `KritaBrushSpacing`; сам `KisSpacingOption` ждёт pigment/kritaui (Блоки 6–7) |
 | 4 | типы штриха Krita (`KisStroke`, `KisStrokeJob`, `KisStrokeStrategy`, `Kundo2MagicString`) + наша `vt::StrokeQueue` | сделан (раунд 27): жест пера идёт через очередь штрихов, отмена снимает оттиски штриха, ctest `KritaStrokesQueue`; сама `KisStrokesQueue` с `KisUpdaterContext` ждёт Блока 6 (тайлы/pigment) |
-| 5 | `KisShortcutMatcher` (ввод) | план |
+| 5 | `KisShortcutMatcher` (ввод) + `KisAbstractInputAction`, `KisShortcutConfiguration`, тач/native-жесты; наш мост `vt::InputRouter` | сделан (раунд 28): комбинации, автоповтор, жесты Idle/Ready/Running, фокус, текстовые поля/попапы — на коде Krita, ctest `KritaShortcutMatcher`; `KisInputManager`/`KisExtendedModifiersMapper` ждут `kritaui` |
 | 6 | тайлы `kis_tile` + `pigment` | план |
 | 7 | стабилизатор и кривые | план |
 | 8 | DXGI-холст в `CanvasHostWidget` | план |
@@ -47,13 +47,14 @@
 | жест перемещения/ресайза (`WM_ENTERSIZEMOVE`) | да | да (`WindowSessionFilter`) |
 | шина команд с очередью «превью ещё не создано» | да | да (`CommandBus`) |
 | горячие клавиши: контексты, профиль JSON, конфликты | да | да (`ShortcutMap`, общий `shortcuts.json`) |
+| разбор ввода: модификаторы, автоповтор, жесты, фокус | да | да (`KisShortcutMatcher` Krita + `InputRouter`) |
 | инструменты (кисть/маркер/ластик/…) | да | только команда `tool.*` в шине, кисти нет |
 | документ, слои, история | да | **нет** |
 | холст, композит, камера | да (нативно) | **нет** |
 | кисти `.vtbrush`, конструктор, QR | да | **нет** |
 | экспорт PNG/ZIP/GIF/MOV | да | **нет** |
 
-То есть Qt сейчас — это окно и клавиатура. Всё остальное — предмет следующих работ, и
+То есть Qt сейчас — это окно, клавиатура и ввод (матчер Krita). Всё остальное — предмет следующих работ, и
 называть это «портом» пока нельзя.
 
 ## CI
@@ -64,7 +65,8 @@
   портативного архива. Именно этот прогон кладёт zip в релиз.
 * `Qt skeleton build` (новый) — ставит Qt 6.7.2 (MSVC 2019 x64), конфигурирует `qt/`,
   собирает `vibetoon-qt` и `vibetoon-qt-tests`, запускает тесты реестра горячих клавиш и
-  `ctest`. Раньше `qt/**` не компилировался нигде: код писался «в стол».
+  `ctest` (7 тестов, включая тесты Krita-блоков 1–5). Раньше `qt/**` не компилировался
+  нигде: код писался «в стол».
 * `Publish build to repository` — публикация портативного архива в Releases по
   `.github/publish-build.json`.
 
