@@ -615,8 +615,9 @@ Esc / меню            ► StrokeQueue::cancelStroke(id) → cancel-джоб 
    `<memory>`, `<cmath>`, `<limits>`, `<numeric>`) добавлены в `kis_shortcut_matcher.cpp`,
    `kis_single_action_shortcut.cpp`, `kis_touch_shortcut.cpp`, `KisTouchHoldEventsPostponer.cpp`:
    upstream полагается на транзитивные include из PCH Krita, а MSVC на отдельном файле этого не
-   прощает. По той же причине добавлены явные Qt-заголовки: `<QScopedPointer>` и
-   `<QtAlgorithms>` (там `qDeleteAll()`) в `kis_shortcut_matcher.cpp`, `<QtAlgorithms>` в
+   прощает. По той же причине добавлены явные Qt-заголовки: `<QScopedPointer>`,
+   `<QtAlgorithms>` (там `qDeleteAll()`) и `kis_debug.h` (`dbgInputMatcher`) в
+   `kis_shortcut_matcher.cpp`, `<QtAlgorithms>` в
    `KisTouchHoldEventsPostponer.cpp`, `<QKeySequence>` в `kis_single_action_shortcut.h` (заголовок
    объявляет `conflictsWith(const QKeySequence&)`), `<QString>` в `kis_abstract_input_action.h`
    (`QHash<QString, int>` в возвращаемых типах).

@@ -392,8 +392,9 @@ This inventory is incomplete and is not a release-ready licensing audit.
        * explicit standard headers (<algorithm>, <iterator>, <optional>, <functional>,
          <memory>, <cmath>, <limits>, <numeric>) added in four files: upstream relies on
          Krita's precompiled header, MSVC does not. The same reason applies to explicit Qt
-         includes: <QScopedPointer> and <QtAlgorithms> (qDeleteAll) in
-         kis_shortcut_matcher.cpp, <QtAlgorithms> in KisTouchHoldEventsPostponer.cpp,
+         includes: <QScopedPointer>, <QtAlgorithms> (qDeleteAll) and "kis_debug.h"
+         (dbgInputMatcher) in kis_shortcut_matcher.cpp, <QtAlgorithms> in
+         KisTouchHoldEventsPostponer.cpp,
          <QKeySequence> in kis_single_action_shortcut.h, <QString> in
          kis_abstract_input_action.h.
 

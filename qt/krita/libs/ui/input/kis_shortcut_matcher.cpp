@@ -24,6 +24,9 @@
 #include <optional>
 
 #include "kis_assert.h"
+// [Блок 5, наше отклонение от upstream] dbgInputMatcher объявлен в kis_debug.h; в Krita
+// заголовок приходит из PCH.
+#include "kis_debug.h"
 #include "kis_abstract_input_action.h"
 #include "kis_stroke_shortcut.h"
 #include "kis_touch_shortcut.h"
@@ -60,6 +63,9 @@ inline QString debugShortcutName(const KisAbstractShortcut *shortcut)
                         << "maxTps:" << m_d->maxTouchPoints << "drag:" << m_d->isTouchDragDetected;                   \
     }
 
+
+namespace
+{
 
 /**
  * [Блок 5, наше отклонение от upstream] Upstream в Qt6-ветке меняет состояние точек через
