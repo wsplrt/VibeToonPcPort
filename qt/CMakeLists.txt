@@ -37,12 +37,25 @@ set(KRITA_BLOCK1_INCLUDE_DIRS
 # Оба ставятся через vcpkg в CI (см. .github/workflows/qt-build.yml); GSL выключен через
 # config-gsl.h — это штатный режим сборки Krita без GSL.
 find_path(BOOST_INCLUDE_DIR boost/optional.hpp)
-find_path(EIGEN3_INCLUDE_DIR Eigen/Dense)
 if(NOT BOOST_INCLUDE_DIR)
-    message(FATAL_ERROR "Не найден boost (boost/optional.hpp). Установите boost (vcpkg или системный менеджер).")
+    message(FATAL_ERROR "Не найден boost (boost/optional.hpp). Установите boost (vcpkg: boost-utility, "
+                        "boost-optional, boost-random, boost-accumulators; или системный менеджер).")
 endif()
-if(NOT EIGEN3_INCLUDE_DIR)
-    message(FATAL_ERROR "Не найден Eigen3 (Eigen/Dense). Установите eigen3 (vcpkg или системный менеджер).")
+
+# Eigen3 ищем штатным find_package: vcpkg ставит его конфиг и цель Eigen3::Eigen (заголовки
+# лежат в include/eigen3, поэтому простой find_path(Eigen/Dense) их не находит). Если конфига
+# нет (системный eigen3 в Linux), падаем на поиск каталога с учётом типичного суффикса.
+find_package(Eigen3 CONFIG QUIET)
+if(TARGET Eigen3::Eigen)
+    set(VT_EIGEN_TARGET Eigen3::Eigen)
+else()
+    find_path(EIGEN3_INCLUDE_DIR Eigen/Dense PATH_SUFFIXES eigen3)
+    if(NOT EIGEN3_INCLUDE_DIR)
+        message(FATAL_ERROR "Не найден Eigen3 (Eigen/Dense). Установите eigen3 (vcpkg или системный менеджер).")
+    endif()
+    add_library(vt-eigen INTERFACE)
+    target_include_directories(vt-eigen INTERFACE ${EIGEN3_INCLUDE_DIR})
+    set(VT_EIGEN_TARGET vt-eigen)
 endif()
 
 set(KRITA_BLOCK2_SOURCES
@@ -56,7 +69,7 @@ set(KRITA_BLOCK2_SOURCES
     krita/libs/image/brushengine/kis_paint_information.cc
     krita/libs/image/brushengine/KisPerStrokeRandomSource.cpp
 )
-set(KRITA_BLOCK2_INCLUDE_DIRS ${KRITA_BLOCK1_INCLUDE_DIRS} ${BOOST_INCLUDE_DIR} ${EIGEN3_INCLUDE_DIR})
+set(KRITA_BLOCK2_INCLUDE_DIRS ${KRITA_BLOCK1_INCLUDE_DIRS} ${BOOST_INCLUDE_DIR})
 
 add_executable(vibetoon-qt WIN32
     src/main.cpp
@@ -83,7 +96,7 @@ add_executable(vibetoon-qt WIN32
 )
 
 target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK2_INCLUDE_DIRS})
-target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml)
+target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
 
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
 # Так C++-часть не остаётся «написанной, но никогда не собранной».
@@ -127,7 +140,7 @@ add_executable(vibetoon-qt-krita2-tests
 target_include_directories(vibetoon-qt-krita2-tests PRIVATE src ${KRITA_BLOCK2_INCLUDE_DIRS})
 # Widgets нужен из-за KisPortingUtils.h (там QWidget/QScreen для DPI): его подключает
 # kis_dom_utils.h, а тот — XML-сериализация Krita.
-target_link_libraries(vibetoon-qt-krita2-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml)
+target_link_libraries(vibetoon-qt-krita2-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
 target_include_directories(vibetoon-qt-krita-tests PRIVATE ${KRITA_BLOCK1_INCLUDE_DIRS})
 # QVector2D (нужен kis_spacing_information.h) живёт в QtGui, а не в QtCore.
 target_link_libraries(vibetoon-qt-krita-tests PRIVATE Qt6::Gui)
