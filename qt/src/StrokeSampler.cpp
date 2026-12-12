@@ -19,8 +19,8 @@ qreal effectiveSpacing(qreal diameter, qreal spacingCoeff, qreal scale, bool aut
     qreal spacing = 0.0;
     if (autoSpacing) {
         // calcAutoSpacing: для больших оттисков шаг растёт как корень, для мелких — линейно.
-        const qreal auto = base < 1.0 ? base : qSqrt(base);
-        spacing = auto * (std::isfinite(autoCoeff) ? std::max<qreal>(0.0, autoCoeff) : 0.0);
+        const qreal autoStep = base < 1.0 ? base : qSqrt(base);
+        spacing = autoStep * (std::isfinite(autoCoeff) ? std::max<qreal>(0.0, autoCoeff) : 0.0);
     } else {
         spacing = base * coeff;
     }
