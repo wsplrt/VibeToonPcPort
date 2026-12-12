@@ -28,19 +28,19 @@ gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
 
 ## Текущий релиз
 
-`build-48941593223` — Блок 2 порта на C++/Qt: история кадров без копий пикселей (отмена
-работает на 4800x7000 / 79 слоёв), повтор не затирает новые правки, слой занимает один
-буфер (134 МиБ вместо 268), бюджет пикселей поднимается `-Dvibetoon.pixelBudgetMiB`,
-отказы загрузки слоёв и выбор истории видны в логе.
+`build-48943606704` — Блок 3 порта на C++/Qt: панорамирование, зум, поворот и смена фона
+не пересобирают композит слоёв (один полноэкранный проход вместо пересборки 79 слоёв);
+в строке «кадры/с» появилось `только-вывод=N(камера)`.
 
 Прямая ссылка на файл:
-<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48941593223/VibeToonPreview-portable-windows-x64.zip>
+<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48943606704/VibeToonPreview-portable-windows-x64.zip>
 
-Предыдущий релиз — `build-48939900761` (Блок 1: отложенные Ctrl+Z/Y, UTF-8 логов,
-разбор кадра в строке «кадры/с», каркас `qt/`):
+Предыдущий релиз — `build-48941593223` (Блок 2: история кадров без копий пикселей, один
+буфер на слой, поднимаемый бюджет):
 
 | Релиз | Прогон | Содержимое |
 | --- | --- | --- |
+| [`build-48943606704`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48943606704) | [48943606704](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48943606704) | `VibeToonPreview-portable-windows-x64.zip` — 87 528 992 байт (Блок 3: камера и фон не пересобирают композит, счётчик «только-вывод», проверки в D3D11 smoke, коммиты `0b3ddc9`, `8b3f2b3`) |
 | [`build-48941593223`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48941593223) | [48941593223](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48941593223) | `VibeToonPreview-portable-windows-x64.zip` — 87 528 759 байт (Блок 2: снимки таймлайна без копий пикселей, единая очередь отмены, один буфер на слой, поднимаемый бюджет, коммиты `de58e52`, `161841c`) |
 | [`build-48939900761`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48939900761) | [48939900761](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48939900761) | `VibeToonPreview-portable-windows-x64.zip` — 87 526 173 байт (Блок 1: отложенные Ctrl+Z/Y, UTF-8 логов и `/utf-8` нативной сборки, разбор кадра в строке «кадры/с», каркас `qt/`, коммит `7dc4516`) |
 | [`build-48936742868`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48936742868) | [48936742868](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48936742868) | `VibeToonPreview-portable-windows-x64.zip` — 87 519 924 байт (очередь команд Ctrl+Z, резервный вход отмены, сторож залипшего штриха, коммит `c1c30f1`) |
