@@ -10,6 +10,7 @@ on:
       - '.github/workflows/qt-build.yml'
 permissions:
   contents: read
+  checks: write
 jobs:
   build:
     runs-on: windows-2022
@@ -24,37 +25,51 @@ jobs:
           arch: win64_msvc2019_64
           cache: true
 
-      - name: Configure
+      # Всё в одном шаге с записью в лог: логи прогонов недоступны через API, единственный
+      # рабочий канал разбора ошибок — check-run с хвостом вывода (как в Sprint 1).
+      - name: Build and test
+        id: build
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cmake -S qt -B out/qt -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
-          if ($LASTEXITCODE -ne 0) { throw "configure failed: $LASTEXITCODE" }
+          $log = Join-Path $env:RUNNER_TEMP 'qt-result.txt'
+          function Note([string] $text) { Write-Host $text; Add-Content -Path $log -Value $text -Encoding utf8 }
+          function Run([string] $label, [scriptblock] $command) {
+            Note "`n=== $label ==="
+            $ErrorActionPreference = 'Continue'
+            & $command 2>&1 | ForEach-Object { "$_" | Tee-Object -FilePath $log -Append }
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            Note "EXIT $label = $code"
+            if ($code -ne 0) { throw "$label failed with exit code $code" }
+          }
+          Set-Content $log 'Qt skeleton build' -Encoding utf8
+          try {
+            Note "Qt root: $env:QT_ROOT_DIR"
+            Run 'cmake configure' { cmake -S qt -B out/qt -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" }
+            Run 'cmake build' { cmake --build out/qt --config Release }
+            $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
+            $exe = Join-Path $env:GITHUB_WORKSPACE 'out/qt/Release/vibetoon-qt-tests.exe'
+            if (!(Test-Path -LiteralPath $exe)) { throw "тестовый исполняемый файл не собран: $exe" }
+            Run 'shortcut map tests' { & $exe }
+            Run 'ctest' { ctest --test-dir out/qt -C Release --output-on-failure --no-tests=error }
+            Note 'RESULT: Qt-каркас собран, тесты реестра горячих клавиш пройдены.'
+            Note 'В релиз Qt-сборка не входит: в ней нет документа, холста, кистей и экспорта, а лицензионный вопрос открыт (docs/qt/readiness.md).'
+          } catch { Note "RESULT: NOT PASSED: $($_.Exception.Message)"; throw }
 
-      - name: Build
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          cmake --build out/qt --config Release
-          if ($LASTEXITCODE -ne 0) { throw "build failed: $LASTEXITCODE" }
-
-      - name: Shortcut map tests
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
-          $exe = Join-Path $env:GITHUB_WORKSPACE 'out/qt/Release/vibetoon-qt-tests.exe'
-          if (!(Test-Path -LiteralPath $exe)) { throw "тестовый исполняемый файл не собран: $exe" }
-          & $exe
-          if ($LASTEXITCODE -ne 0) { throw "тесты реестра горячих клавиш не пройдены: $LASTEXITCODE" }
-          ctest --test-dir out/qt -C Release --output-on-failure --no-tests=error
-          if ($LASTEXITCODE -ne 0) { throw "ctest failed: $LASTEXITCODE" }
-
-      - name: Note missing pieces
+      - name: Publish detailed result
         if: always()
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
         run: |
-          Write-Host 'Qt-каркас собирается и проверяется, но в переносимый релиз не входит:'
-          Write-Host '  * документ, слои и рендер в Qt ещё не подключены (Блоки 2–3 сделаны в Compose-ветке);'
-          Write-Host '  * лицензионный вопрос Qt LGPLv3 против Joint License не закрыт (docs/qt/license-and-qt.md);'
-          Write-Host '  * окно Qt — каркас: холст, панели и меню действий пока живут в Compose-сборке.'
+          $log = Join-Path $env:RUNNER_TEMP 'qt-result.txt'
+          $text = if (Test-Path $log) { Get-Content $log -Raw } else { 'No build log was produced.' }
+          if ($text.Length -gt 40000) { $text = "[Earlier output truncated]`n" + $text.Substring($text.Length - 40000) }
+          $conclusion = if ($env:BUILD_OUTCOME -eq 'success') { 'success' } else { 'failure' }
+          $body = @{ name = 'Qt skeleton detailed result'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = $conclusion; output = @{ title = "Qt skeleton build: $conclusion"; summary = "``````text`n$text`n``````" } } | ConvertTo-Json -Depth 6 -Compress
+          $bodyFile = Join-Path $env:RUNNER_TEMP 'qt-check.json'
+          [IO.File]::WriteAllText($bodyFile, $body, [Text.UTF8Encoding]::new($false))
+          gh api --method POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input $bodyFile
+          if ($LASTEXITCODE -ne 0) { throw 'Check-run publication failed' }
