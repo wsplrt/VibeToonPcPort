@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "BrushSettingsPanel.h"
 #include "CanvasHostWidget.h"
 #include "CommandBus.h"
 #include "WindowSessionFilter.h"
@@ -15,14 +16,31 @@
 #include <QMenuBar>
 #include <QStatusBar>
 #include <QTextEdit>
+#include <QVBoxLayout>
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("VibeToon (Qt-порт) — каркас Блока 1"));
+    setWindowTitle(QStringLiteral("VibeToon (Qt-порт) — Блоки 1–3: холст, движок оттисков, настройки кисти"));
     resize(1280, 820);
 
     m_commands = new CommandBus(this);
     m_canvas = new CanvasHostWidget(this);
-    setCentralWidget(m_canvas);
+    m_brushPanel = new vt::BrushSettingsPanel(this);
+
+    // Панель кисти над холстом: настройки сразу уходят в движок оттисков (Блок 3).
+    auto* central = new QWidget(this);
+    auto* centralLayout = new QVBoxLayout(central);
+    centralLayout->setContentsMargins(0, 0, 0, 0);
+    centralLayout->setSpacing(0);
+    centralLayout->addWidget(m_brushPanel);
+    centralLayout->addWidget(m_canvas, 1);
+    setCentralWidget(central);
+
+    m_canvas->setBrushPreset(m_brushPanel->preset());
+    connect(m_brushPanel, &vt::BrushSettingsPanel::presetChanged, m_canvas, &CanvasHostWidget::setBrushPreset);
+    connect(m_brushPanel, &vt::BrushSettingsPanel::statusMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 4000);
+    });
+
     m_canvas->installEventFilter(this);
 
     // Жест перемещения/ресайза приходит из Win32-сообщений (WM_ENTERSIZEMOVE/..): так же,

@@ -72,6 +72,19 @@ set(KRITA_BLOCK2_SOURCES
 )
 set(KRITA_BLOCK2_INCLUDE_DIRS ${KRITA_BLOCK1_INCLUDE_DIRS} ${BOOST_INCLUDE_DIR})
 
+# --- Блок 3: спейсинг и аэрозоль из настроек кисти ---------------------------------------
+# Из Krita взят kis_paintop_utils.cpp: effectiveSpacing() считает KisSpacingInformation по
+# размеру оттиска и доле шага (изотропно/анизотропно, авто-спейсинг, поворот эллипса),
+# effectiveTiming() — KisTimingInformation для аэрозоля. Своей арифметики шага у нас нет.
+# Наш слой (не Krita): BrushPreset — настройки кисти + вызовы этих функций, XML-пресет;
+# BrushSettingsPanel — виджет настроек. Настоящие KisSpacingOption/KisSpacingOptionData
+# требуют pigment и kritaui (Блоки 6–7) — здесь взята их семантика, см. docs/qt/krita-blocks.md.
+set(KRITA_BLOCK3_SOURCES
+    krita/libs/image/brushengine/kis_paintop_utils.cpp
+)
+set(KRITA_BLOCK3_INCLUDE_DIRS ${KRITA_BLOCK2_INCLUDE_DIRS})
+
+
 add_executable(vibetoon-qt WIN32
     src/main.cpp
     src/MainWindow.cpp
@@ -92,8 +105,13 @@ add_executable(vibetoon-qt WIN32
     src/StrokeSpeed.h
     src/StrokeStepper.cpp
     src/StrokeStepper.h
+    src/BrushPreset.cpp
+    src/BrushPreset.h
+    src/BrushSettingsPanel.cpp
+    src/BrushSettingsPanel.h
     ${KRITA_BLOCK1_SOURCES}
     ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK3_SOURCES}
 )
 
 target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK2_INCLUDE_DIRS})
@@ -135,8 +153,11 @@ add_executable(vibetoon-qt-krita2-tests
     tests/krita_block2_test.cpp
     src/StrokeStepper.cpp
     src/StrokeStepper.h
+    src/BrushPreset.cpp
+    src/BrushPreset.h
     ${KRITA_BLOCK1_SOURCES}
     ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK3_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita2-tests PRIVATE src ${KRITA_BLOCK2_INCLUDE_DIRS})
 # Widgets нужен из-за KisPortingUtils.h (там QWidget/QScreen для DPI): его подключает
@@ -162,6 +183,21 @@ endforeach()
 add_test(NAME ShortcutMap COMMAND vibetoon-qt-tests)
 add_test(NAME ShortcutMatcher COMMAND vibetoon-qt-input-tests)
 add_test(NAME StrokeSampler COMMAND vibetoon-qt-stroke-tests)
+# Тест Блока 3: спейсинг/аэрозоль из настроек кисти (родные effectiveSpacing/effectiveTiming).
+add_executable(vibetoon-qt-krita3-tests
+    tests/krita_block3_test.cpp
+    src/StrokeStepper.cpp
+    src/StrokeStepper.h
+    src/BrushPreset.cpp
+    src/BrushPreset.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK3_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita3-tests PRIVATE src ${KRITA_BLOCK3_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita3-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
+add_test(NAME KritaBrushSpacing COMMAND vibetoon-qt-krita3-tests)
+
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)
 # Спейсинг прогоняется через тип Krita, поэтому тесту нужны её заголовки.

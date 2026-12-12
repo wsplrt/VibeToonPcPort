@@ -3,6 +3,7 @@
 #include <QPointF>
 #include <QVector>
 
+#include "BrushPreset.h"
 #include "kis_distance_information.h"
 #include "kis_paint_information.h"
 #include "kis_spacing_information.h"
@@ -15,6 +16,8 @@ struct KritaDab {
     QPointF pos;
     qreal pressure = 1.0;
     qreal time = 0.0;
+    /** Размер оттиска в пикселях с учётом давления (Блок 3: настройки кисти). */
+    QPointF size;
 };
 
 /**
@@ -27,13 +30,14 @@ struct KritaDab {
  *   * `updateTimingImpl(const KisPaintInformation&)` — вернуть применённый тайминг;
  *   * `updateSpacing(...)`, `updateTiming(...)` — обновить интервалы «между кадрами» пресета.
  *
- * Здесь «кисть» ничего не закрашивает: она записывает позиции оттисков, поэтому весь шаг
- * по расстоянию считает код Krita — тот же, что в обычной кисти Krita с включённым
- * distance-spacing. Наш слой только складывает результат в список.
+ * Блок 3: спейсинг и тайминг больше не константы — их считает `vt::BrushPreset` по настройкам
+ * кисти через родные `KisPaintOpUtils::effectiveSpacing()`/`effectiveTiming()`. Поэтому
+ * `updateSpacing()` реально пересчитывает шаг (например, при изменении давления), а не просто
+ * повторяет прежнее значение.
  */
 class KritaDabSink {
 public:
-    KritaDabSink(qreal spacing, const KisTimingInformation& timing);
+    explicit KritaDabSink(const BrushPreset* preset = nullptr);
 
     KisSpacingInformation paintAt(const KisPaintInformation& info);
     KisTimingInformation updateTimingImpl(const KisPaintInformation& info);
@@ -44,13 +48,10 @@ public:
     const QVector<KritaDab>& dabs() const { return m_dabs; }
     void clear() { m_dabs.clear(); }
 
-    void setSpacing(qreal spacing);
-    qreal spacing() const { return m_spacing; }
+    void setPreset(const BrushPreset* preset) { m_preset = preset; }
 
 private:
-    qreal m_spacing;
-    KisSpacingInformation m_spacingInfo;
-    KisTimingInformation m_timingInfo;
+    const BrushPreset* m_preset = nullptr;
     QVector<KritaDab> m_dabs;
 };
 
@@ -61,22 +62,33 @@ private:
  * `KisPaintOpUtils::paintLine()` проходит отрезок до нового события и сам решает, где
  * поставить оттиски (изотропный или анизотропный спейсинг, поворот, накопленное расстояние,
  * интервальный/аэрозольный тайминг). Наш код не дублирует эту арифметику: он только
- * передаёт точки и время.
+ * передаёт точки, время и настройки кисти.
  *
- * Значения давления/наклона/времени передаются в `KisPaintInformation` — тот самый объект,
- * который Krita отдаёт кистям, поэтому дальше (Блоки 3–7) к нему можно подключать кривые
- * «давление/скорость/наклон» без переделки.
+ * Блок 3: шаг и интервал берутся из `vt::BrushPreset` (размер оттиска, доля шага, изотропность,
+ * авто-спейсинг, аэрограф), а не из жёсткой константы. `KisSpacingInformation` пересчитывается
+ * на каждом оттиске, поэтому давление может менять шаг без перезапуска штриха.
  */
 class StrokeStepper {
 public:
     /**
-     * @param dabSpacing шаг оттисков в пикселях (в Krita — `KisSpacingInformation`).
-     * @param timingIntervalMs интервал интервального спейсинга (аэрограф); по умолчанию
-     *        `LONG_TIME` — выключен, как у обычной кисти.
+     * Старый конструктор Блока 2: постоянный шаг в пикселях. Внутри превращается в пресет
+     * «кисть 1 px, шаг = dabSpacing, изотропный», т.е. поведение Блока 2 сохраняется.
      */
     explicit StrokeStepper(qreal dabSpacing, qreal timingIntervalMs = LONG_TIME);
 
+    /** Конструктор Блока 3: все настройки кисти — из пресета. */
+    explicit StrokeStepper(const BrushPreset& preset);
+
+    const BrushPreset& preset() const { return m_preset; }
+
+    /** Применить новые настройки кисти (в том числе посреди штриха). */
+    void applyPreset(const BrushPreset& preset);
+
+    /** Оставить прежнее имя для совместимости: постоянный шаг в пикселях. */
     void setSpacing(qreal dabSpacing);
+
+    /** Текущий шаг по расстоянию при полном давлении, px. */
+    qreal spacing() const { return m_preset.nominalSpacing(); }
 
     /** Начать штрих: точка касания сразу даёт оттиск (как в Krita). */
     QVector<KritaDab> begin(const QPointF& pos, qreal timeMs, qreal pressure = 1.0);
@@ -84,16 +96,16 @@ public:
     /** Продолжить штрих до новой точки; возвращает только новые оттиски. */
     QVector<KritaDab> stepTo(const QPointF& pos, qreal timeMs, qreal pressure = 1.0);
 
-    qreal spacing() const { return m_sink.spacing(); }
     int totalDabs() const { return m_totalDabs; }
     const KisDistanceInformation& distanceInfo() const { return m_distance; }
 
 private:
+    void resetDistanceInformation(const KisPaintInformation& info);
+
+    BrushPreset m_preset;
     KritaDabSink m_sink;
     KisDistanceInformation m_distance;
     KisPaintInformation m_last;
-    KisTimingInformation m_timing;
-    qreal m_timingIntervalMs;
     int m_totalDabs = 0;
 };
 

@@ -40,6 +40,10 @@ public:
     /** Сколько оттисков поставил движок Krita в текущем/последнем штрихе. */
     int dabCount() const { return m_dabs.size(); }
 
+    /** Настройки кисти (Блок 3): шаг и аэрозольный интервал считаются из них. */
+    void setBrushPreset(const vt::BrushPreset& preset);
+    const vt::BrushPreset& brushPreset() const { return m_stepper.preset(); }
+
 signals:
     /** Размер устоялся — можно пересоздавать буферы (Блок 3: ResizeBuffers + attach). */
     void settledSizeChanged(int width, int height);
@@ -72,8 +76,9 @@ private:
     QString m_status;
     /** Блок 1: скорость штриха меряет KisStrokeSpeedMeasurer из Krita. */
     vt::StrokeSpeed m_speed;
-    /** Блок 2: шаг оттисков считает KisDistanceInformation + paintLine из Krita. */
-    vt::StrokeStepper m_stepper{12.0};
+    /** Блоки 2–3: шаг оттисков считает KisDistanceInformation + paintLine из Krita,
+     *  а сами шаг и интервал берутся из настроек кисти (vt::BrushPreset). */
+    vt::StrokeStepper m_stepper;
     QVector<vt::KritaDab> m_dabs;
     /** Обновить подпись внизу холста по текущим измерениям. */
     void refreshSpeedStatus(bool finished);

@@ -5,7 +5,9 @@
 #include <QResizeEvent>
 #include <QTimer>
 
-CanvasHostWidget::CanvasHostWidget(QWidget* parent) : QWidget(parent) {
+CanvasHostWidget::CanvasHostWidget(QWidget* parent)
+    : QWidget(parent)
+    , m_stepper(vt::BrushPreset::defaultPreset()) {
     // Нативная поверхность: Блок 3 отдаст winId() в DXGI как HWND для дочернего swap chain.
     setAttribute(Qt::WA_NativeWindow, true);
     setAttribute(Qt::WA_OpaquePaintEvent, true);
@@ -28,6 +30,14 @@ void CanvasHostWidget::requestFullFrame() {
 void CanvasHostWidget::presentCached() {
     // В Блоке 3: Present() последнего back buffer без пересборки сцены.
     repaint();
+}
+
+void CanvasHostWidget::setBrushPreset(const vt::BrushPreset& preset) {
+    // Пресет применяется сразу: шаг и тайминг пересчитывает vt::BrushPreset родными функциями
+    // Krita, движок (KisDistanceInformation) получает новые KisSpacingInformation/KisTimingInformation.
+    m_stepper.applyPreset(preset);
+    refreshSpeedStatus(false);
+    update();
 }
 
 void CanvasHostWidget::setStatusText(const QString& text) {
@@ -111,10 +121,19 @@ void CanvasHostWidget::refreshSpeedStatus(bool finished) {
     const qreal current = m_speed.current();
     const qreal average = m_speed.average();
     const qreal peak = m_speed.max();
-    const QString text = QStringLiteral("Оттисков: %0 (шаг %1 px, движок Krita) · скорость %2 px/мс, "
-                                        "средняя %3, максимум %4%5")
+    const vt::BrushSpacingSettings& brush = m_stepper.preset().settings();
+    QString mode = brush.isotropicSpacing ? QStringLiteral("изотропный") : QStringLiteral("анизотропный");
+    if (brush.autoSpacingActive) mode += QStringLiteral(", авто");
+    if (!brush.distanceSpacingEnabled) mode += QStringLiteral(", без шага по расстоянию");
+    if (brush.timingEnabled) {
+        mode += QStringLiteral(", аэрозоль %1 мс").arg(brush.timingIntervalMs, 0, 'f', 0);
+    }
+    const QString text = QStringLiteral("Оттисков: %0 · размер %1 px · шаг %2 px (%3) · скорость %4 px/мс, "
+                                        "средняя %5, максимум %6%7")
                              .arg(m_dabs.size())
-                             .arg(m_stepper.spacing(), 0, 'f', 1)
+                             .arg(brush.dabWidth, 0, 'f', 1)
+                             .arg(m_stepper.spacing(), 0, 'f', 2)
+                             .arg(mode)
                              .arg(current, 0, 'f', 2)
                              .arg(average, 0, 'f', 2)
                              .arg(peak, 0, 'f', 2)
@@ -140,9 +159,13 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor(0x6E, 0x9A, 0xD0, 160));
+        // Размер каждого оттиска — из настроек кисти с учётом давления (Блок 3), поэтому
+        // на холсте видно, что шаг и размер действительно меняются настройками.
+        const QPointF fallback(m_stepper.preset().settings().dabWidth,
+                               m_stepper.preset().settings().dabHeight);
         for (const vt::KritaDab& dab : m_dabs) {
-            const qreal radius = 2.0 + 4.0 * dab.pressure;
-            painter.drawEllipse(dab.pos, radius, radius);
+            const QPointF size = dab.size.isNull() ? fallback : dab.size;
+            painter.drawEllipse(dab.pos, size.x() * 0.5, size.y() * 0.5);
         }
     }
     painter.setPen(QColor(0x9A, 0x9A, 0x9A));

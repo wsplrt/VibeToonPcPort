@@ -7,6 +7,7 @@
 
 class QKeyEvent;
 class CanvasHostWidget;
+namespace vt { class BrushSettingsPanel; }
 class CommandBus;
 class WindowSessionFilter;
 
@@ -16,6 +17,9 @@ class WindowSessionFilter;
  * Задача блока — каркас окна и хоста без лагов при ресайзе/перетаскивании, а не весь
  * редактор: документ, слои и рендер подключаются в Блоках 2–3. Здесь же живёт шина
  * команд, чтобы «Отменить»/«Повторить» не зависели от того, готов ли уже холст.
+ *
+ * Блок 3 добавляет панель настроек кисти: шаг оттисков и аэрозольный интервал больше не
+ * константы в коде, а результат настроек, которые считает родной код Krita.
  */
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -46,6 +50,8 @@ private:
     /** Состояние ввода: нажатые клавиши, модификаторы, долгие действия (Ready/Running). */
     vt::ShortcutMatcher m_matcher{&m_shortcuts};
     CanvasHostWidget* m_canvas = nullptr;
+    /** Блок 3: настройки кисти (размер, шаг, изотропность, аэрозоль) — драйвер спейсинга. */
+    vt::BrushSettingsPanel* m_brushPanel = nullptr;
     CommandBus* m_commands = nullptr;
     WindowSessionFilter* m_sessionFilter = nullptr;
 };
