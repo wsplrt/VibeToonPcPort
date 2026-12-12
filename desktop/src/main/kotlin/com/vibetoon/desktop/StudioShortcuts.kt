@@ -82,6 +82,9 @@ internal fun ShortcutsOverlay(
     val chordsByAction = androidx.compose.runtime.remember(revision) {
         ActionId.entries.associateWith { registry.chords(it) }
     }
+    // Перекрытые комбинации: одно нажатие умеет запускать только одно действие, поэтому
+    // проигравший хоткей мёртв. Показываем это прямо в окне, а не оставляем «просто не работает».
+    val shadowed = androidx.compose.runtime.remember(revision) { registry.shadowed() }
     Box(Modifier.fillMaxSize().background(Color(0xA6000000)), contentAlignment = Alignment.Center) {
         Column(
             Modifier.width(640.dp)
@@ -98,6 +101,26 @@ internal fun ShortcutsOverlay(
                 color = StudioPalette.TextDim,
                 modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
             )
+            if (shadowed.isNotEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0x33FF6B4A))
+                        .padding(8.dp),
+                ) {
+                    Text(
+                        "Перекрытые комбинации (${shadowed.size}): второе действие не сработает",
+                        fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text,
+                    )
+                    for ((chord, winner, loser) in shadowed.take(4)) {
+                        Text(
+                            "${chord.display()}: ${winner.title} перекрывает ${loser.title}",
+                            fontSize = 10.sp, color = StudioPalette.TextDim,
+                        )
+                    }
+                }
+            }
             Column(Modifier.height(360.dp).verticalScroll(rememberScrollState())) {
                 for (context in ShortcutContext.entries) {
                     Text(

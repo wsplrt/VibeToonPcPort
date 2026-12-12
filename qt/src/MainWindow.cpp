@@ -7,9 +7,12 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QStatusBar>
+#include <QTextEdit>
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle(QStringLiteral("VibeToon (Qt-порт) — каркас Блока 1"));
@@ -35,18 +38,73 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         statusBar()->showMessage(QStringLiteral("Отложенная команда «%1» выполнена").arg(name), 3000);
     });
 
+    // Профиль горячих клавиш общий с Compose-версией (`~/.vibetoon/shortcuts.json`):
+    // оболочки должны понимать один и тот же JSON, иначе перенастройка «теряется» при смене окна.
+    const QString profilePath = vt::ShortcutMap::defaultProfilePath();
+    const int applied = m_shortcuts.load(profilePath);
+    statusBar()->showMessage(
+        QStringLiteral("Горячие клавиши: %1; применено привязок %2").arg(m_shortcuts.summary()).arg(applied), 6000);
+
     buildMenus();
     buildStatusBar();
 }
 
+bool MainWindow::runAction(const QString& id) {
+    // Пока это каркас: часть действий уходит в шину команд, остальные честно не выполняются
+    // (и об этом сообщается в строке состояния), а не «молча ничего не делают».
+    if (id == QLatin1String("UNDO")) { m_commands->trigger(QStringLiteral("undo")); return true; }
+    if (id == QLatin1String("REDO")) { m_commands->trigger(QStringLiteral("redo")); return true; }
+    if (id == QLatin1String("RESET_VIEW")) { m_commands->trigger(QStringLiteral("view.reset")); return true; }
+    if (id.startsWith(QLatin1String("TOOL_"))) {
+        m_commands->trigger(QStringLiteral("tool.") + id.mid(5).toLower());
+        return true;
+    }
+    statusBar()->showMessage(QStringLiteral("Действие «%1» ещё не подключено в Qt-оболочке").arg(id), 3000);
+    return false;
+}
+
+void MainWindow::keyPressEvent(QKeyEvent* event) {
+    // Удержание клавиши не должно повторять действие (кисть бы «дрожала», а зум улетал).
+    if (event->isAutoRepeat()) {
+        QMainWindow::keyPressEvent(event);
+        return;
+    }
+    const int vk = vt::qtKeyToVk(event->key());
+    if (vk == 0) {
+        QMainWindow::keyPressEvent(event);
+        return;
+    }
+    vt::KeyChord chord;
+    chord.key = vk;
+    chord.ctrl = event->modifiers().testFlag(Qt::ControlModifier);
+    chord.shift = event->modifiers().testFlag(Qt::ShiftModifier);
+    chord.alt = event->modifiers().testFlag(Qt::AltModifier);
+
+    // Ввод текста и модальные диалоги отсекают буквенные хоткеи — так же, как в Compose-версии.
+    QWidget* focus = QApplication::focusWidget();
+    const bool inTextField = qobject_cast<QLineEdit*>(focus) != nullptr || qobject_cast<QTextEdit*>(focus) != nullptr;
+    const bool popupOpen = QApplication::activeModalWidget() != nullptr;
+    const QString action = m_shortcuts.actionFor(chord, inTextField, popupOpen, /*timelineActive=*/true);
+    if (action.isEmpty()) {
+        QMainWindow::keyPressEvent(event);
+        return;
+    }
+    if (!runAction(action)) {
+        qInfo("keys: %s → %s нажат, но не выполнен", qUtf8Printable(chord.token()), qUtf8Printable(action));
+    }
+    event->accept();
+}
+
 void MainWindow::buildMenus() {
+    // ВАЖНО: пункты меню намеренно не получают `setShortcut`.
+    // Горячие клавиши разбирает только реестр (ShortcutMap), иначе Ctrl+Z срабатывал бы
+    // мимо профиля: переназначенная комбинация продолжала бы работать по старой схеме,
+    // а одна и та же клавиша могла бы выполнить действие дважды.
     auto* edit = menuBar()->addMenu(QStringLiteral("Правка"));
     auto* undo = edit->addAction(QStringLiteral("Отменить"));
-    undo->setShortcut(QKeySequence::Undo);
     connect(undo, &QAction::triggered, this, [this] { m_commands->trigger(QStringLiteral("undo")); });
 
     auto* redo = edit->addAction(QStringLiteral("Повторить"));
-    redo->setShortcuts({QKeySequence(QStringLiteral("Ctrl+Shift+Z")), QKeySequence(QStringLiteral("Ctrl+Y"))});
     connect(redo, &QAction::triggered, this, [this] { m_commands->trigger(QStringLiteral("redo")); });
 
     auto* view = menuBar()->addMenu(QStringLiteral("Вид"));

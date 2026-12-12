@@ -139,6 +139,13 @@ internal enum class ActionId(
 internal class ShortcutRegistry(private val profilePath: Path? = defaultProfilePath()) {
     private val overrides = LinkedHashMap<ActionId, List<KeyChord>>()
 
+    /**
+     * Что у кого отобрали при переназначении: действие → комбинации, снятые с него.
+     * Нужно, чтобы «Сброс» возвращал хоткей прежнему владельцу, а не оставлял действие
+     * без клавиши навсегда (раньше после сброса Space не возвращался к воспроизведению).
+     */
+    private val removedBy = LinkedHashMap<ActionId, MutableList<KeyChord>>()
+
     fun chords(action: ActionId): List<KeyChord> = overrides[action] ?: action.default
 
     fun isCustomized(action: ActionId): Boolean = overrides.containsKey(action)
@@ -149,6 +156,7 @@ internal class ShortcutRegistry(private val profilePath: Path? = defaultProfileP
         if (chords.isEmpty()) overrides[action] = emptyList() else overrides[action] = chords.distinct()
         // Одна комбинация не может принадлежать двум действиям: у нового владельца
         // отбираем конфликтующий chord, иначе маршрутизация станет неоднозначной.
+        // Отбор не молчит: иначе у пользователя «пропадал» хоткей другого действия без следа.
         val taken = overrides[action].orEmpty().toSet()
         for (other in ActionId.entries) {
             if (other == action) continue
@@ -156,6 +164,13 @@ internal class ShortcutRegistry(private val profilePath: Path? = defaultProfileP
             if (current.none { it in taken }) continue
             val cleaned = current.filterNot { it in taken }
             overrides[other] = cleaned
+            removedBy.getOrPut(other) { mutableListOf() }.addAll(current.filter { it in taken })
+            val stolen = current.filter { it in taken }.joinToString(", ") { it.display() }
+            VtLog.i(
+                "keys",
+                "привязка ${action.name} (${action.title}) забрала $stolen у ${other.name} " +
+                    if (cleaned.isEmpty()) "— у действия не осталось клавиши" else "— осталось ${cleaned.size}",
+            )
         }
     }
 
@@ -167,12 +182,32 @@ internal class ShortcutRegistry(private val profilePath: Path? = defaultProfileP
         assign(action, current)
     }
 
+    /** Возвращает действие к комбинациям по умолчанию и отдаёт назад отобранные у других. */
     fun reset(action: ActionId) {
         overrides.remove(action)
+        restoreTakenChords()
     }
 
     fun resetAll() {
         overrides.clear()
+        removedBy.clear()
+    }
+
+    /**
+     * Возвращает комбинации их прежним владельцам, если они всё ещё свободны.
+     * Вызывается после сброса: без этого «Сброс» у переназначенного действия оставлял
+     * другое действие вообще без клавиши.
+     */
+    private fun restoreTakenChords() {
+        if (removedBy.isEmpty()) return
+        val pending = removedBy.entries.toList()
+        removedBy.clear()
+        for ((owner, chordsRemoved) in pending) {
+            val free = chordsRemoved.filter { chord -> ActionId.entries.none { it != owner && chords(it).contains(chord) } }
+            if (free.isEmpty()) continue
+            val merged = (chords(owner) + free).distinct()
+            if (merged == owner.default) overrides.remove(owner) else overrides[owner] = merged
+        }
     }
 
     /** Действие для комбинации. [active] — контексты, доступные прямо сейчас. */
@@ -212,17 +247,45 @@ internal class ShortcutRegistry(private val profilePath: Path? = defaultProfileP
         return action
     }
 
-    /** Пары действий, у которых совпала комбинация (в норме пусто: [assign] их разводит). */
-    fun conflicts(): List<Pair<ActionId, ActionId>> {
+    /**
+     * Комбинации, которые достались двум действиям.
+     *
+     * [actionFor] возвращает только одно действие на комбинацию, поэтому второе фактически
+     * недостижимо — и это надо показывать, а не молча терять. Дубли внутри и между контекстами
+     * равнозначны: приоритет контекста решает, кто выиграет, но проигравший хоткей мёртв.
+     */
+    fun conflicts(): List<Pair<ActionId, ActionId>> = shadowed().map { it.second to it.third }
+
+    /**
+     * Кто перекрывает кого: (комбинация, выигравшее действие, недостижимое действие).
+     * В норме список пуст: [assign] разводит конфликты при переназначении и загрузке профиля.
+     */
+    fun shadowed(): List<Triple<KeyChord, ActionId, ActionId>> {
         val seen = HashMap<KeyChord, ActionId>()
-        val result = mutableListOf<Pair<ActionId, ActionId>>()
+        val result = mutableListOf<Triple<KeyChord, ActionId, ActionId>>()
         for (action in ActionId.entries) {
             for (chord in chords(action)) {
                 val owner = seen.putIfAbsent(chord, action)
-                if (owner != null && owner.context == action.context) result += owner to action
+                if (owner != null && owner != action) result += Triple(chord, owner, action)
             }
         }
         return result
+    }
+
+    /** Короткая строка состояния профиля для лога и окна горячих клавиш. */
+    fun profileSummary(): String {
+        val conflicts = shadowed()
+        val custom = overrides.size
+        val disabled = ActionId.entries.count { chords(it).isEmpty() }
+        val text = "профиль: действий ${ActionId.entries.size}, перенастроено $custom"
+        return buildString {
+            append(text)
+            if (disabled > 0) append(", без клавиши $disabled")
+            if (conflicts.isNotEmpty()) {
+                append(", конфликтов ${conflicts.size}: ")
+                append(conflicts.joinToString("; ") { "${it.first.display()} → ${it.second.name}/${it.third.name}" })
+            }
+        }
     }
 
     // ---- профиль ---------------------------------------------------------
@@ -245,26 +308,57 @@ internal class ShortcutRegistry(private val profilePath: Path? = defaultProfileP
         }
     }
 
-    /** Загружает профиль; возвращает число применённых привязок. Мусор игнорируется. */
+    /**
+     * Загружает профиль; возвращает число применённых привязок.
+     *
+     * Мусор игнорируется, но **не стирает** текущие привязки: раньше здесь сразу шёл
+     * `overrides.clear()`, и обрезанный/пустой файл профиля (например, после падения
+     * посреди записи) превращал все хоткеи в «не работают», а пользователь видел только
+     * «загружено 0». Теперь профиль применяется только если из текста реально разобрано
+     * хотя бы одно действие, и каждая привязка проходит через [assign] — так конфликты
+     * разводятся по тем же правилам, что и при ручном переназначении.
+     */
     fun loadJson(text: String): Int {
-        overrides.clear()
-        var applied = 0
         val actionPattern = Regex("\"([A-Za-z_]+)\"\\s*:\\s*\\[([^\\]]*)\\]")
+        val parsed = LinkedHashMap<ActionId, List<KeyChord>>()
         for (match in actionPattern.findAll(text)) {
             val action = ActionId.byName(match.groupValues[1]) ?: continue
             val tokens = Regex("\"([^\"]*)\"").findAll(match.groupValues[2]).map { it.groupValues[1] }
-            val chords = tokens.mapNotNull { KeyChord.parse(it) }.toList()
-            overrides[action] = chords
-            applied++
+            parsed[action] = tokens.mapNotNull { KeyChord.parse(it) }.toList()
         }
-        return applied
+        if (parsed.isEmpty()) {
+            VtLog.w("keys", "профиль горячих клавиш пуст или не разобран — оставляю текущие привязки")
+            return 0
+        }
+        overrides.clear()
+        for ((action, chords) in parsed) assign(action, chords)
+        VtLog.i("keys", "профиль загружен: ${parsed.size} привязок; ${profileSummary()}")
+        return parsed.size
     }
 
+    /**
+     * Сохраняет профиль атомарно: сначала временный файл, затем переименование.
+     *
+     * Прямая запись поверх профиля опасна: если приложение упадёт посреди записи, останется
+     * обрезанный JSON, и после перезапуска пользователь получит «все хоткеи слетели».
+     */
     fun save(): Boolean {
         val path = profilePath ?: return false
         return runCatching {
             path.parent?.let { Files.createDirectories(it) }
-            Files.writeString(path, toJson())
+            val temp = path.resolveSibling(path.fileName.toString() + ".tmp")
+            Files.writeString(temp, toJson())
+            runCatching {
+                Files.move(
+                    temp, path,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                )
+            }.recoverCatching {
+                // Некоторые файловые системы не умеют ATOMIC_MOVE поверх существующего файла.
+                Files.move(temp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }.getOrThrow()
+            VtLog.i("keys", "профиль горячих клавиш сохранён: ${profileSummary()}")
             true
         }.onFailure { VtLog.w("keys", "профиль горячих клавиш не сохранён: ${it.message}") }
             .getOrDefault(false)

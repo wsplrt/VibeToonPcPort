@@ -23,6 +23,8 @@ add_executable(vibetoon-qt WIN32
     src/WindowSessionFilter.h
     src/CommandBus.cpp
     src/CommandBus.h
+    src/ShortcutMap.cpp
+    src/ShortcutMap.h
 )
 
 target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)

@@ -704,6 +704,10 @@ fun main(args: Array<String>) {
             ShortcutRegistry().also { reg ->
                 val applied = reg.load()
                 VtLog.i("keys", "профиль горячих клавиш: применено привязок $applied")
+                // Полная сводка профиля в логе: видно, сколько действий перенастроено и какие
+                // комбинации перекрыты. Без этого «хоткей не работает» не отличить от
+                // «комбинацию забрало другое действие».
+                VtLog.i("keys", reg.profileSummary())
             }
         }
         var hotkeyRevision by remember { mutableStateOf(0) }
@@ -1122,6 +1126,10 @@ fun main(args: Array<String>) {
             if (resolved != null) {
                 VtLog.i("keys", "${chord.token()} → ${resolved.name} (${chord.display()})")
                 if (runAction(resolved)) return true
+                // Действие найдено, но не выполнено (нет превью/документа/контекста).
+                // Раньше нажатие просто уходило в резервную таблицу и там иногда срабатывало
+                // вторым путём — теперь отказ виден в логе и не размывается.
+                VtLog.w("keys", "${resolved.name} нажат, но не выполнен (нет контекста/документа)")
             } else if (event.isControlDown || event.isAltDown) {
                 // Видимая причина «ctrl+клавиша не работает»: клавиша дошла, но привязки нет.
                 VtLog.w("keys", "нет действия для ${chord.token()} (${chord.display()}), текст=$textEditing")

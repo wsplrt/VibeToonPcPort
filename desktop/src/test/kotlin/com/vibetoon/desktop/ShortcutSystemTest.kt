@@ -169,6 +169,89 @@ internal class ShortcutSystemTest {
         assertTrue(text.endsWith("Z"))
     }
 
+    /**
+     * Переназначение забирает комбинацию у прежнего владельца и разводит конфликт, а не
+     * оставляет два действия на одно нажатие (второе было бы недостижимо и выглядело бы
+     * как «хоткей не работает»).
+     */
+    @Test
+    fun reassignmentTakesTheChordFromThePreviousOwner() {
+        val registry = ShortcutRegistry(profilePath = null)
+        val space = chord(KeyEvent.VK_SPACE)
+        assertEquals(ActionId.PLAY_TOGGLE, registry.resolve(space))
+
+        registry.assign(ActionId.UNDO, listOf(space))
+        assertEquals(ActionId.UNDO, registry.resolve(space))
+        assertTrue(registry.chords(ActionId.PLAY_TOGGLE).isEmpty(), "у прежнего владельца клавиша забрана")
+        assertTrue(registry.shadowed().isEmpty(), "конфликта быть не должно: комбинация одна")
+
+        // Сброс возвращает действие по умолчанию, а не «пусто».
+        registry.reset(ActionId.UNDO)
+        assertEquals(ActionId.PLAY_TOGGLE, registry.resolve(space))
+        assertEquals(ActionId.UNDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true)))
+    }
+
+    /**
+     * Профиль, где две строки просят одну комбинацию, не должен оставить два действия на одно
+     * нажатие: загрузка идёт через `assign`, победитель известен, проигравший лишается клавиши.
+     */
+    @Test
+    fun profileWithDuplicateChordsResolvesToOneOwner() {
+        val registry = ShortcutRegistry(profilePath = null)
+        val applied = registry.loadJson(
+            "{ \"bindings\": { \"TOOL_ERASER\": [\"ctrl+90\"], \"TOOL_BRUSH\": [\"ctrl+90\", \"66\"] } }",
+        )
+        assertEquals(2, applied)
+        assertEquals(ActionId.TOOL_BRUSH, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true)))
+        assertTrue(registry.chords(ActionId.TOOL_ERASER).isEmpty())
+        assertTrue(registry.chords(ActionId.TOOL_BRUSH).contains(chord(KeyEvent.VK_B)))
+        assertTrue(registry.shadowed().isEmpty())
+    }
+
+    /**
+     * Пустой/недописанный профиль (например, обрезанный при падении) не должен обнулять
+     * привязки: раньше `loadJson` начинал с `overrides.clear()`, и все хоткеи «слетали».
+     */
+    @Test
+    fun emptyOrBrokenProfileKeepsCurrentBindings() {
+        val registry = ShortcutRegistry(profilePath = null)
+        assertEquals(0, registry.loadJson("{ \"bindings\": { } }"))
+        assertEquals(ActionId.UNDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true)))
+        assertEquals(0, registry.loadJson(""))
+        assertEquals(0, registry.loadJson("{ \"bindings\": { \"NOT_AN_ACTION\": [\"ctrl+90\"] } }"))
+        assertEquals(ActionId.REDO, registry.resolve(chord(KeyEvent.VK_Y, ctrl = true)))
+    }
+
+    /** Сохранение атомарное: временный файл не остаётся, JSON читается обратно. */
+    @Test
+    fun saveIsAtomicAndLeavesNoTempFile() {
+        val dir = Files.createTempDirectory("vt-shortcuts-atomic")
+        val file = dir.resolve("shortcuts.json")
+        val registry = ShortcutRegistry(profilePath = file)
+        registry.assign(ActionId.HELP, listOf(chord(KeyEvent.VK_F2)))
+        assertTrue(registry.save())
+        assertTrue(Files.exists(file))
+        assertTrue(Files.list(dir).use { stream -> stream.noneMatch { it.fileName.toString().endsWith(".tmp") } })
+        val restored = ShortcutRegistry(profilePath = file)
+        assertEquals(1, restored.load())
+        assertEquals(ActionId.HELP, restored.resolve(chord(KeyEvent.VK_F2)))
+        dir.toFile().deleteRecursively()
+    }
+
+    /** Сводка профиля попадает в лог: видно число действий, перенастроек и конфликтов. */
+    @Test
+    fun profileSummaryDescribesTheMap() {
+        val registry = ShortcutRegistry(profilePath = null)
+        val plain = registry.profileSummary()
+        assertTrue(plain.contains("действий ${ActionId.entries.size}"), plain)
+        assertTrue(plain.contains("перенастроено 0"), plain)
+
+        registry.assign(ActionId.TOOL_MARKER, emptyList())
+        val customized = registry.profileSummary()
+        assertTrue(customized.contains("перенастроено 1"), customized)
+        assertTrue(customized.contains("без клавиши 1"), customized)
+    }
+
     @Test
     fun everyActionHasAContextAndUniqueDefaultChord() {
         for (action in ActionId.entries) {

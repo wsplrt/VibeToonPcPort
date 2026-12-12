@@ -2,6 +2,9 @@
 
 #include <QMainWindow>
 
+#include "ShortcutMap.h"
+
+class QKeyEvent;
 class CanvasHostWidget;
 class CommandBus;
 class WindowSessionFilter;
@@ -20,12 +23,17 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
 
 protected:
+    void keyPressEvent(QKeyEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 private:
     void buildMenus();
     void buildStatusBar();
+    /** Выполняет действие реестра; false — действие есть, но оболочка его пока не умеет. */
+    bool runAction(const QString& id);
 
+    /** Реестр горячих клавиш: один источник правды для меню, жестов и профиля JSON. */
+    vt::ShortcutMap m_shortcuts;
     CanvasHostWidget* m_canvas = nullptr;
     CommandBus* m_commands = nullptr;
     WindowSessionFilter* m_sessionFilter = nullptr;
