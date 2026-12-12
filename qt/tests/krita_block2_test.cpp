@@ -20,6 +20,7 @@
 #include "kis_distance_information.h"
 #include "kis_paint_information.h"
 #include "kis_spacing_information.h"
+#include "kis_paintop_utils.h"
 #include "kis_timing_information.h"
 
 namespace {
@@ -80,9 +81,13 @@ void testPaintInformation() {
 // KisDistanceInformation: движок решает, где поставить следующий оттиск
 // ---------------------------------------------------------------------------------------
 void testDistanceInformation() {
+    // getSpacingInterval() в Krita — это интервал, через который paintop пересчитывает спейсинг
+    // (задаётся конструктором), а сам шаг оттисков лежит в currentSpacing().
     KisDistanceInformation distance(LONG_TIME, LONG_TIME, 0);
     distance.updateSpacing(KisSpacingInformation(10.0));
-    checkNear(distance.getSpacingInterval(), 10.0, "интервал спейсинга берётся из KisSpacingInformation");
+    check(distance.currentSpacing().isDistanceSpacingEnabled(), "спейсинг по расстоянию включён");
+    checkNear(distance.currentSpacing().distanceSpacing().x(), 10.0, "шаг оттисков берётся из KisSpacingInformation");
+    checkNear(distance.getSpacingInterval(), LONG_TIME, "интервал обновления спейсинга — из конструктора");
     check(!distance.isStarted(), "до первого оттиска штрих не начат");
     check(!distance.hasLastPaintInformation(), "до первого оттиска нет данных о пере");
 }
@@ -193,29 +198,27 @@ void testStepperSmallSpacing() {
 }
 
 void testDistanceInfoRegistration() {
-    // Прямая проверка движка: paintAt регистрирует оттиск и накапливает расстояние.
+    // Прямая проверка движка: paintLine() сам двигает KisDistanceInformation и регистрирует
+    // оттиски через registerPaintedDab() — ровно как в настоящей кисти Krita.
     CountingOp op;
     KisDistanceInformation distance(LONG_TIME, LONG_TIME, 0);
     distance.updateSpacing(KisSpacingInformation(10.0));
 
-    KisPaintInformation start(QPointF(0, 0), 1.0);
+    const KisPaintInformation start(QPointF(0, 0), 1.0);
     start.paintAt(op, &distance);
     check(distance.isStarted(), "после paintAt штрих считается начатым");
     check(op.dabs.size() == 1, "paintAt вызвал кисть один раз");
     check(distance.hasLastPaintInformation(), "движок запомнил последнюю информацию о пере");
 
-    KisPaintInformation next(QPointF(35, 0), 1.0);
-    qreal t = 0.0;
-    int steps = 0;
-    while ((t = distance.getNextPointPosition(start.pos(), next.pos(), 0.0, 35.0)) >= 0.0) {
-        KisPaintInformation dab = KisPaintInformation::mix(t, start, next);
-        dab.paintAt(op, &distance);
-        if (++steps > 100) break;   // защита от бесконечного цикла: движок не должен зацикливаться
+    const KisPaintInformation next(QPointF(35, 0), 1.0);
+    KisPaintOpUtils::paintLine(op, start, next, &distance, false, 0.0);
+
+    check(op.dabs.size() == 4, "35 px при шаге 10 → три оттиска плюс начальный");
+    if (op.dabs.size() == 4) {
+        checkNear(op.dabs[1].x(), 10.0, "первый шаг — 10 px", 0.5);
+        checkNear(op.dabs[2].x(), 20.0, "второй шаг — 20 px", 0.5);
+        checkNear(op.dabs[3].x(), 30.0, "третий шаг — 30 px", 0.5);
     }
-    check(steps == 3, "35 px при шаге 10 → три оттиска (10, 20, 30)");
-    check(op.dabs.size() == 4, "всего четыре оттиска включая начальный");
-    checkNear(op.dabs[1].x(), 10.0, "первый шаг — 10 px", 0.5);
-    checkNear(op.dabs[3].x(), 30.0, "третий шаг — 30 px", 0.5);
 }
 
 void testTimingInformationInStepper() {

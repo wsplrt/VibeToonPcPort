@@ -26,6 +26,16 @@ KisPaintInformation makeInfo(const QPointF& pos, qreal timeMs, qreal pressure) {
                                kNoTangentialPressure, kDefaultPerspective, timeMs, kUnknownSpeed);
 }
 
+// Интервальный (аэрозольный) спейсинг: объект должен быть «включённым», иначе
+// KisDistanceInformation::registerPaintedDab() перезапишет им текущий тайминг и оттиски
+// по времени перестанут появляться (см. KisPaintInformation::paintAt).
+KisTimingInformation makeTiming(qreal timingIntervalMs) {
+    if (std::isfinite(timingIntervalMs) && timingIntervalMs > 0.0 && timingIntervalMs < LONG_TIME) {
+        return KisTimingInformation(timingIntervalMs);
+    }
+    return KisTimingInformation();
+}
+
 KisSpacingInformation makeSpacing(qreal spacing) {
     const qreal safe = (std::isfinite(spacing) && spacing > 0.0) ? spacing : 0.5;
     return KisSpacingInformation(safe);
@@ -72,13 +82,10 @@ void KritaDabSink::updateTiming(const KisPaintInformation& info, KisDistanceInfo
 }
 
 StrokeStepper::StrokeStepper(qreal dabSpacing, qreal timingIntervalMs)
-    : m_sink(dabSpacing, KisTimingInformation())
+    : m_sink(dabSpacing, makeTiming(timingIntervalMs))
     , m_distance(LONG_TIME, LONG_TIME, 0)
-    , m_timing()
+    , m_timing(makeTiming(timingIntervalMs))
     , m_timingIntervalMs(timingIntervalMs) {
-    if (std::isfinite(timingIntervalMs) && timingIntervalMs > 0.0 && timingIntervalMs < LONG_TIME) {
-        m_timing = KisTimingInformation(timingIntervalMs);
-    }
     m_distance.updateSpacing(makeSpacing(dabSpacing));
     m_distance.updateTiming(m_timing);
 }
