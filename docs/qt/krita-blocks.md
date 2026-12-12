@@ -35,6 +35,7 @@ Upstream для всех блоков: зеркало <https://github.com/KDE/kr
 | --- | --- | --- | --- |
 | `qt/krita/libs/global/kis_global.h` | `libs/global/kis_global.h` | GPL-2.0-or-later | базовые типы и хелперы Krita (`kisDistance`, `pow2`, `kisBoundFast`, …) — их использует измеритель скорости |
 | `qt/krita/libs/global/kis_assert.h` | `libs/global/kis_assert.h` | GPL-2.0-or-later | `KIS_ASSERT*`/`KIS_SAFE_ASSERT_RECOVER*`: на них завязаны проверки внутри Krita-кода |
+| `qt/krita/libs/global/kis_pointer_utils.h` | `libs/global/kis_pointer_utils.h` | GPL-2.0-or-later | `kis_global.h` подключает его в конце (`kis_dynamic_cast_2`, `kis_shared_ptr`): без файла слой не собирается |
 | `qt/krita/libs/image/kis_spacing_information.h` | `libs/image/kis_spacing_information.h` | GPL-3.0-or-later | спейсинг оттисков в родном типе Krita (изотропный/анизотропный, поворот, отражение) |
 | `qt/krita/libs/image/kis_timing_information.h` | `libs/image/kis_timing_information.h` | GPL-3.0-or-later | интервальный (airbrush) спейсинг и константа `LONG_TIME` |
 | `qt/krita/libs/image/brushengine/KisStrokeSpeedMeasurer.h` | `libs/image/brushengine/KisStrokeSpeedMeasurer.h` | GPL-2.0-or-later | измерение скорости штриха (px/мс, окно сглаживания) |

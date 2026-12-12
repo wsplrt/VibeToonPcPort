@@ -126,6 +126,9 @@ This inventory is incomplete and is not a release-ready licensing audit.
        Upstream: libs/global/kis_global.h      License: GPL-2.0-or-later
     b) qt/krita/libs/global/kis_assert.h
        Upstream: libs/global/kis_assert.h      License: GPL-2.0-or-later
+    b2) qt/krita/libs/global/kis_pointer_utils.h
+       Upstream: libs/global/kis_pointer_utils.h   License: GPL-2.0-or-later
+       (included from the end of kis_global.h in upstream; no local deviations)
     c) qt/krita/libs/image/kis_spacing_information.h
        Upstream: libs/image/kis_spacing_information.h   License: GPL-3.0-or-later
     d) qt/krita/libs/image/kis_timing_information.h

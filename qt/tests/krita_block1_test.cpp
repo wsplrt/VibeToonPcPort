@@ -7,9 +7,9 @@
 //   * наш слой: dabSpacingForRadius считает шаг через KisSpacingInformation,
 //     vt::StrokeSpeed — тонкая обёртка над измерителем Krita.
 
-#include "KisSpacingInformation.h"
+#include "kis_spacing_information.h"
 #include "KisStrokeSpeedMeasurer.h"
-#include "KisTimingInformation.h"
+#include "kis_timing_information.h"
 #include "StrokeSampler.h"
 #include "StrokeSpeed.h"
 

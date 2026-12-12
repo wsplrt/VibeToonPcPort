@@ -1,6 +1,6 @@
 #include "StrokeSampler.h"
 
-#include "KisSpacingInformation.h"
+#include "kis_spacing_information.h"
 
 #include <QtMath>
 

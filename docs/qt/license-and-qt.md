@@ -122,6 +122,7 @@ GPL-3.0-or-later для `vibetoon-qt.exe` — требование самой GP
    уведомлении как таковые, чтобы не приписывать их Krita.
 
 **Блок 1 (раунд 24), состав:** `libs/global/kis_global.h`, `libs/global/kis_assert.h`,
+`libs/global/kis_pointer_utils.h`,
 `libs/image/kis_spacing_information.h`, `libs/image/kis_timing_information.h`,
 `libs/image/brushengine/KisStrokeSpeedMeasurer.{h,cpp}` — лицензии GPL-2.0-or-later
 (`kis_global.h`, `kis_assert.h`, `KisStrokeSpeedMeasurer.*`) и GPL-3.0-or-later
