@@ -319,7 +319,8 @@ bool KoColorSpace::convertPixelsTo(const quint8 * src,
                                    KoColorConversionTransformation::ConversionFlags conversionFlags) const
 {
     // [Блок 6] см. createColorConverter(): преобразование между пространствами — Блок 7.
-    Q_UNUSED(src) Q_UNUSED(dst) Q_UNUSED(nPixels) Q_UNUSED(dstColorSpace)
+    // [Блок 6] см. createColorConverter(): преобразование между пространствами — Блок 7.
+    Q_UNUSED(src) Q_UNUSED(dst) Q_UNUSED(numPixels) Q_UNUSED(dstColorSpace)
     Q_UNUSED(renderingIntent) Q_UNUSED(conversionFlags)
     return false;
 }
@@ -337,9 +338,8 @@ bool KoColorSpace::proofPixelsTo(const quint8 *src,
                                  quint32 numPixels,
                                  KoColorConversionTransformation *proofingTransform) const
 {
-    Q_UNUSED(src) Q_UNUSED(dst) Q_UNUSED(nPixels) Q_UNUSED(dstColorSpace) Q_UNUSED(proofingSpace)
-    Q_UNUSED(renderingIntent) Q_UNUSED(proofingIntent) Q_UNUSED(bpcFirstTransform) Q_UNUSED(gamutWarning)
-    Q_UNUSED(displayConversionFlags)
+    // [Блок 6] Proofing требует icc-движка (KoColorSpaceEngine) и lcms2 — Блок 7.
+    Q_UNUSED(src) Q_UNUSED(dst) Q_UNUSED(numPixels) Q_UNUSED(proofingTransform)
     return false;
 }
 
@@ -694,7 +694,7 @@ QImage KoColorSpace::convertToQImage(const quint8 *data, qint32 width, qint32 he
 
 {
     // [Блок 6] Требует реестра (rgb8) и профиля отображения — Блок 7/8.
-    Q_UNUSED(data) Q_UNUSED(width) Q_UNUSED(height) Q_UNUSED(profile) Q_UNUSED(renderingIntent)
+    Q_UNUSED(data) Q_UNUSED(width) Q_UNUSED(height) Q_UNUSED(dstProfile) Q_UNUSED(renderingIntent)
     Q_UNUSED(conversionFlags)
     return QImage();
 }
