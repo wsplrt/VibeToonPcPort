@@ -143,7 +143,7 @@ Upstream: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce` (т�
 | Файл | Что это |
 | --- | --- |
 | `qt/krita/include/config-debug.h` | замена сгенерированного `config-debug.h`: `HAVE_BACKTRACE 0` (нет `execinfo.h`/`cxxabi.h` в MSVC) |
-| `qt/krita/include/config-gsl.h` | замена сгенерированного `config-gsl.h`: GSL выключен — штатный режим сборки Krita без GSL |
+| `qt/krita/include/config-gsl.h` | замена сгенерированного `config-gsl.h`: GSL выключен (ветка подгонки на Eigen); в Krita этот макрос определяет CMake при найденной GNU Scientific Library |
 | `qt/krita/include/config-memory-leak-tracker.h` | замена сгенерированного заголовка: трекер утечек выключен |
 | `qt/krita/include/klocalizedstring.h` | замена KDE `KLocalizedString`: `i18n`/`i18nc` возвращают формат Krita и подставляют аргументы через `QString::arg` (без переводов KDE) |
 | `qt/src/StrokeStepper.{h,cpp}` | наш слой: `vt::KritaDabSink` (приёмник оттисков) и `vt::StrokeStepper` (обёртка над `KisPaintOpUtils::paintLine()`) |
@@ -169,9 +169,15 @@ Upstream: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce` (т�
 1. `kis_paintop.h` скопирован, хотя в нашей сборке не используется напрямую: единственное
    включение — в `kis_paint_information.cc` (в Krita там объявлен `KisPaintOp`). Оставлен как
    есть, чтобы не править upstream-файл.
-2. Правок в логике, именах и поведении скопированных файлов **нет**. Все отличия окружения
-   вынесены в наши заглушки (`config-*.h`, `klocalizedstring.h`) — это ровно те файлы, которые
-   в Krita генерирует CMake или предоставляют KDE Frameworks.
+2. `KisBezierUtils.cpp` — **единственная правка кода**, помечена в файле
+   `[Блок 2, наше отклонение от upstream]`: три шаблона-помощника (`my_f`, `my_fdf`, `my_df`)
+   в upstream не обёрнуты в `#ifdef HAVE_GSL`, хотя используют типы `gsl_vector` из
+   `<gsl/gsl_multimin.h>`, который подключается только под `HAVE_GSL`. Без GSL файл не
+   собирается **и в самом Krita**. Мы закрыли эти шаблоны тем же макросом (вызываются они
+   исключительно из GSL-ветки), тела функций не менялись; без GSL работает ветка на Eigen.
+3. Правок в логике, именах и поведении скопированных файлов больше **нет**. Остальные отличия
+   окружения вынесены в наши заглушки (`config-*.h`, `klocalizedstring.h`) — это ровно те
+   файлы, которые в Krita генерирует CMake или предоставляют KDE Frameworks.
 
 ### Тест (`ctest -R KritaStrokeEngine`)
 

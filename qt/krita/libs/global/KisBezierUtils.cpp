@@ -722,6 +722,14 @@ public:
 
 };
 
+// [Блок 2, наше отклонение от upstream]
+// В upstream эти три шаблона (my_f/my_fdf/my_df) не обёрнуты в #ifdef HAVE_GSL, хотя
+// типы gsl_vector/gsl_vector_get() приходят только из <gsl/gsl_multimin.h>, который
+// подключается под #ifdef HAVE_GSL. Без GSL файл поэтому не собирается. Сами шаблоны
+// вызываются исключительно из GSL-ветки calculateLocalPosImpl(), поэтому закрываем их
+// тем же макросом — код внутри не меняется, ветка без GSL использует Eigen.
+#ifdef HAVE_GSL
+
 template <class PatchMethod>
 double my_f(const gsl_vector * x, void *paramsPtr)
 {
@@ -775,6 +783,8 @@ void my_df (const gsl_vector *x, void *paramsPtr,
                    2 * (S.y() - params->dstPoint.y()) * dV.y());
 }
 }
+
+#endif /* HAVE_GSL: [Блок 2, наше отклонение от upstream] */
 
 template <class PatchMethod>
 QPointF calculateLocalPosImpl(const std::array<QPointF, 12> &points, const QPointF &globalPoint)

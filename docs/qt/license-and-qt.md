@@ -139,7 +139,9 @@ GPL-3.0-or-later для `vibetoon-qt.exe` — требование самой GP
 `kis_types.h`. Лицензии: **GPL-2.0-or-later** — все перечисленные, кроме
 `kis_memory_leak_tracker.h` (**LGPL-2.1-or-later**) и уже учтённых в Блоке 1
 `kis_spacing_information.h`/`kis_timing_information.h` (**GPL-3.0-or-later**). Upstream — тот же
-`master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`. Наши файлы рядом:
+`master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`. Одно отклонение от upstream:
+в `KisBezierUtils.cpp` три GSL-помощника обёрнуты в `#ifdef HAVE_GSL` (в upstream они не
+обёрнуты и без GSL файл не собирается; тела функций не менялись). Наши файлы рядом:
 `qt/krita/include/{config-debug.h,config-gsl.h,config-memory-leak-tracker.h,klocalizedstring.h}`,
 `qt/src/StrokeStepper.{h,cpp}`.
 
