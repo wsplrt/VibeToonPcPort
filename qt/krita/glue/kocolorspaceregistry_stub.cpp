@@ -18,6 +18,10 @@
 #include "KoColorSpaceRegistry.h"
 #include "KoAlphaMaskApplicatorBase.h"
 #include "KoAlphaMaskApplicatorFactory.h"
+#include "KoColorTransformation.h"
+#include "KoFallBackColorTransformation.h"
+
+#include <QVariant>
 
 #include <QDebug>
 
@@ -59,4 +63,58 @@ KoAlphaMaskApplicatorBase *KoAlphaMaskApplicatorFactory::create(KoID depthId, in
     Q_UNUSED(numChannels)
     Q_UNUSED(alphaPos)
     return nullptr;
+}
+
+// Третья заглушка: `KoFallBackColorTransformation` (обёртка «преобразование цвета + конверсия
+// пространства»). Её создаёт только `KoColorSpaceAbstract::createDarkenAdjustment()` —
+// затемнение кистью, то есть paintop'ы Блока 7; сама обёртка требует кеша конверсий
+// (`KoColorConversionCache`), реестра и icc-движка. В Блоке 6 объект не создаётся, поэтому
+// все члены определены здесь: конструкторы громко падают (qFatal), а методы-заглушки
+// ничего не делают. Так линковка честная, а случайное использование не проходит молча.
+struct KoFallBackColorTransformation::Private {
+};
+
+KoFallBackColorTransformation::KoFallBackColorTransformation(const KoColorSpace *cs,
+                                                             const KoColorSpace *fallBackCS,
+                                                             KoColorTransformation *transfo)
+    : KoColorTransformation()
+    , d(nullptr) {
+    Q_UNUSED(cs)
+    Q_UNUSED(fallBackCS)
+    delete transfo;
+    qFatal("KoFallBackColorTransformation: конверсии цвета и icc-движок появятся в Блоке 7");
+}
+
+KoFallBackColorTransformation::KoFallBackColorTransformation(
+    KoColorConversionTransformation *csToFallBack,
+    KoColorConversionTransformation *fallBackToCs,
+    KoColorTransformation *transfo)
+    : KoColorTransformation()
+    , d(nullptr) {
+    Q_UNUSED(csToFallBack)
+    Q_UNUSED(fallBackToCs)
+    delete transfo;
+    qFatal("KoFallBackColorTransformation: конверсии цвета и icc-движок появятся в Блоке 7");
+}
+
+KoFallBackColorTransformation::~KoFallBackColorTransformation() = default;
+
+void KoFallBackColorTransformation::transform(const quint8 *src, quint8 *dst, qint32 nPixels) const {
+    Q_UNUSED(src)
+    Q_UNUSED(dst)
+    Q_UNUSED(nPixels)
+}
+
+QList<QString> KoFallBackColorTransformation::parameters() const {
+    return {};
+}
+
+int KoFallBackColorTransformation::parameterId(const QString &name) const {
+    Q_UNUSED(name)
+    return -1;
+}
+
+void KoFallBackColorTransformation::setParameter(int id, const QVariant &parameter) {
+    Q_UNUSED(id)
+    Q_UNUSED(parameter)
 }
