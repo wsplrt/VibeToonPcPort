@@ -20,6 +20,32 @@
 #include <initializer_list>
 #include <type_traits>
 
+// [Блок 6] Настоящий KLocalizedString (ki18n) — класс отложенного перевода: строка хранится
+// вместе с контекстом и аргументами, а переводится в момент toString(). Скопированный
+// libs/global/KoID.{h,cpp} использует его как поле имени ресурса (`boost::optional<
+// KLocalizedString>` + KisLazyStorage), поэтому здесь нужен именно тип с toString()/isEmpty(),
+// а не только свободные i18n(). Переводов у нас нет: строка возвращается как есть.
+class KLocalizedString {
+public:
+    KLocalizedString() = default;
+    KLocalizedString(const QString &text) : m_text(text) {}
+    KLocalizedString(const char *text) : m_text(QString::fromUtf8(text)) {}
+
+    bool isEmpty() const { return m_text.isEmpty(); }
+    QString toString() const { return m_text; }
+    QString toString(const QString &arg1) const { return m_text.arg(arg1); }
+    QString toString(const QString &arg1, const QString &arg2) const { return m_text.arg(arg1, arg2); }
+
+    /** Цепочка аргументов KDE: subs(arg).subs(arg2) — у нас просто подстановка через arg(). */
+    KLocalizedString &subs(const QString &arg) {
+        m_text = m_text.arg(arg);
+        return *this;
+    }
+
+private:
+    QString m_text;
+};
+
 inline QString i18n(const char *text) {
     return QString::fromUtf8(text);
 }

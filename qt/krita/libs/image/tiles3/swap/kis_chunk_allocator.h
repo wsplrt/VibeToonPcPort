@@ -7,7 +7,12 @@
 #ifndef __KIS_CHUNK_LIST_H
 #define __KIS_CHUNK_LIST_H
 
-#include <QLinkedList>
+// [Блок 6, наше отклонение от upstream] В Krita здесь `#include <QLinkedList>`. В Qt 6
+// QLinkedList удалён, поэтому список чанков — QList: те же операции (begin/end/insert/erase),
+// которыми пользуется kis_chunk_allocator.cpp. Отличие только в том, что итераторы QList
+// не гарантируют стабильность при вставке — но аллокатор перевыставляет m_iterator после
+// каждой вставки, поэтому поведение то же.
+#include <QList>
 #include "kritaimage_export.h"
 
 #define MiB (1ULL << 20)
@@ -43,7 +48,7 @@
 
 class KisChunkData;
 
-typedef QLinkedList<KisChunkData> KisChunkDataList;
+typedef QList<KisChunkData> KisChunkDataList;  // [Блок 6, наше отклонение от upstream] было QLinkedList
 typedef KisChunkDataList::iterator KisChunkDataListIterator;
 
 class KRITAIMAGE_EXPORT KisChunkData
