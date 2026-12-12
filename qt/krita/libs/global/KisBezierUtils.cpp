@@ -783,7 +783,6 @@ void my_df (const gsl_vector *x, void *paramsPtr,
                    2 * (S.y() - params->dstPoint.y()) * dV.y());
 }
 }
-
 #endif /* HAVE_GSL: [Блок 2, наше отклонение от upstream] */
 
 template <class PatchMethod>
