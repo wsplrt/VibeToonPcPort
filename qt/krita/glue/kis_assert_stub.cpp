@@ -31,6 +31,13 @@ void kis_assert_recoverable(const char* assertion, const char* file, int line) {
     qWarning("%s", compose("recoverable", assertion, nullptr, file, line).c_str());
 }
 
+// "safe" вариант Krita отличает от обычного тем, что не уходит в отладочный диалог
+// (его используют в коде, где срабатывание возможно на данных пользователя, а не из-за
+// ошибки программиста). Логируем и продолжаем.
+void kis_safe_assert_recoverable(const char* assertion, const char* file, int line) {
+    qWarning("%s", compose("safe-recoverable", assertion, nullptr, file, line).c_str());
+}
+
 void kis_assert_exception(const char* assertion, const char* file, int line) {
     throw std::runtime_error(compose("exception", assertion, nullptr, file, line));
 }

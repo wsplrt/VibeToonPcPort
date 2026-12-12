@@ -86,6 +86,8 @@ add_executable(vibetoon-qt-krita-tests
     ${KRITA_BLOCK1_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita-tests PRIVATE ${KRITA_BLOCK1_INCLUDE_DIRS})
+# QVector2D (нужен kis_spacing_information.h) живёт в QtGui, а не в QtCore.
+target_link_libraries(vibetoon-qt-krita-tests PRIVATE Qt6::Gui)
 foreach(test_target vibetoon-qt-tests vibetoon-qt-input-tests vibetoon-qt-stroke-tests vibetoon-qt-krita-tests)
     target_include_directories(${test_target} PRIVATE src)
     target_link_libraries(${test_target} PRIVATE Qt6::Core)
@@ -106,6 +108,8 @@ add_test(NAME StrokeSampler COMMAND vibetoon-qt-stroke-tests)
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 # Спейсинг прогоняется через тип Krita, поэтому тесту нужны её заголовки.
 target_include_directories(vibetoon-qt-stroke-tests PRIVATE ${KRITA_BLOCK1_INCLUDE_DIRS})
+# QVector2D из kis_spacing_information.h — тип QtGui; спейсинг без него не собрать.
+target_link_libraries(vibetoon-qt-stroke-tests PRIVATE Qt6::Gui)
 
 if(MSVC)
     target_compile_options(vibetoon-qt PRIVATE /W4 /permissive- /utf-8)
