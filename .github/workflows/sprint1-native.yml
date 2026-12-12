@@ -68,7 +68,7 @@ jobs:
             Run 'stroke undo budget policy' { ctest --test-dir out/native -C Release -R '^PaintUndoBudget$' --output-on-failure --no-tests=error }
             Run 'pointer normalization policy' { ctest --test-dir out/native -C Release -R '^PointerPolicy$' --output-on-failure --no-tests=error }
             Run 'desktop stroke sampler policy' { ctest --test-dir out/native -C Release -R '^DesktopStrokeSampler$' --output-on-failure --no-tests=error }
-          Run 'present policy' { ctest --test-dir out/native -C Release -R '^PresentPolicy$' --output-on-failure --no-tests=error }
+            Run 'present policy' { ctest --test-dir out/native -C Release -R '^PresentPolicy$' --output-on-failure --no-tests=error }
             # Портативное ядро композиции и очередь загрузок проверяются без GPU.
             Run 'compose core policy' { ctest --test-dir out/native -C Release -R '^ComposeCore$' --output-on-failure --no-tests=error }
             # Устройство D3D11 (WARP на раннере), текстуры слоёв, мазок, композиция, калька, readback.
