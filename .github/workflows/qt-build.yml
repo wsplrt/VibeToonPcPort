@@ -46,8 +46,8 @@ jobs:
           Set-Content $log 'Qt skeleton build' -Encoding utf8
           try {
             Note "Qt root: $env:QT_ROOT_DIR"
-            # Krita-блок 2 требует те же внешние библиотеки, что и сам Krita: boost (optional,
-            # operators, random, accumulators) и Eigen3 (подгонка кривых в kis_algebra_2d).
+            # Krita-блок 2 требует те же внешние библиотеки, что и сам Krita: boost (utility/operators,
+            # optional, random, accumulators) и Eigen3 (подгонка кривых в kis_algebra_2d).
             # Ставим их через vcpkg прямо здесь: вывод попадает в лог, который публикуется
             # check-run'ом, поэтому причину сбоя видно (логи прогонов через API недоступны).
             $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
@@ -66,7 +66,7 @@ jobs:
             # Из временного каталога работает классический режим с явным списком пакетов.
             Push-Location $env:RUNNER_TEMP
             try {
-              Run 'install boost and eigen' { & (Join-Path $vcpkgRoot 'vcpkg.exe') install boost-optional boost-operators boost-random boost-accumulators eigen3 --triplet x64-windows --x-install-root $vcpkgInstalled --clean-after-build *>&1 | Tee-Object -FilePath $vcpkgLog }
+              Run 'install boost and eigen' { & (Join-Path $vcpkgRoot 'vcpkg.exe') install boost-utility boost-optional boost-random boost-accumulators eigen3 --triplet x64-windows --x-install-root $vcpkgInstalled --clean-after-build *>&1 | Tee-Object -FilePath $vcpkgLog }
             } finally {
               Pop-Location
             }
