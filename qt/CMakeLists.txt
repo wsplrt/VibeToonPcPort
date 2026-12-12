@@ -148,6 +148,7 @@ set(KRITA_BLOCK5_INCLUDE_DIRS ${KRITA_BLOCK4_INCLUDE_DIRS} krita/libs/ui krita/l
 # SIMD) и дайзеринг. В KoColorSpace.cpp эти функции заглушены — см. комментарии там.
 set(KRITA_BLOCK6_SOURCES
     krita/libs/global/KoID.cpp
+    krita/libs/global/KisRegion.cpp
     krita/libs/image/tiles3/KisTiledExtentManager.cpp
     krita/libs/image/tiles3/kis_tile.cc
     krita/libs/image/tiles3/kis_tile_data.cc
@@ -170,6 +171,16 @@ set(KRITA_BLOCK6_SOURCES
     krita/libs/pigment/KoColorConversions.cpp
     krita/libs/pigment/KoColorModelStandardIds.cpp
     krita/libs/pigment/colorspaces/KoRgbU8ColorSpace.cpp
+    krita/libs/pigment/DebugPigment.cpp
+    krita/libs/pigment/KoColorProfile.cpp
+    krita/libs/pigment/KoColorSpaceMaths.cpp
+    krita/libs/pigment/KoColorTransformation.cpp
+    krita/libs/pigment/KoFallBackColorTransformation.cpp
+    krita/libs/pigment/KoAlphaMaskApplicatorBase.cpp
+    krita/libs/pigment/KoAlphaMaskApplicatorFactory.cpp
+    krita/libs/pigment/KoAlphaMaskApplicatorFactoryImpl.cpp
+    krita/libs/pigment/colorprofiles/KoDummyColorProfile.cpp
+    glue/kocolorspaceregistry_stub.cpp
 )
 set(KRITA_BLOCK6_INCLUDE_DIRS
     ${KRITA_BLOCK5_INCLUDE_DIRS}

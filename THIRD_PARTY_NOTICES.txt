@@ -447,6 +447,9 @@ This inventory is incomplete and is not a release-ready licensing audit.
       qt/krita/include/config-hash-table-implementation.h
       qt/krita/include/config-memory-leak-tracker.h
     Our files next to it (VibeToon code):
+      qt/krita/glue/kocolorspaceregistry_stub.cpp  loud stub for KoColorSpaceRegistry
+                                                 (only referenced from pigment vtables,
+                                                  the real registry arrives in Block 7)
       qt/src/TileSurface.{h,cpp}                 KisTiledDataManager + KoRgbU8ColorSpace +
                                                  KoCompositeOpOver: dab stamping on tiles
       qt/src/CanvasHostWidget.{h,cpp}            stroke dabs are moved into the tile layer

@@ -854,6 +854,11 @@ CommandBus (undo/redo/…)                 CanvasHostWidget → vt::StrokeQueue 
 
 ### Как это подключено
 
+* `qt/krita/glue/kocolorspaceregistry_stub.cpp` (наш файл) — заглушка реестра цветовых
+  пространств: виртуальные методы шаблонов pigment (`createDarkenAdjustment()`,
+  `fromRgbA16()`) в vtable RGBA8 требуют `KoColorSpaceRegistry::instance()/lab16()/rgb16()`,
+  а сам реестр — Блок 7. Заглушка не работает «молча»: любой вызов печатает сообщение и
+  падает (`qFatal`). Эти пути в Блоке 6 не вызываются.
 * `qt/src/TileSurface.{h,cpp}` (наш файл) — тайловый слой холста: `KisTiledDataManager`
   (pixelSize 4, прозрачный default-пиксель), `KoRgbU8ColorSpace` + `KoCompositeOpOver`
   в том же объекте пространства. `stampDab()` режет оттиск на патчи размером с тайл 64×64,
