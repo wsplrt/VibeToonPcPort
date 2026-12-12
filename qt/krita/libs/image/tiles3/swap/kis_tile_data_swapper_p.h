@@ -56,10 +56,12 @@ public:
         m_hardLimit = m_hardLimitThreshold - (m_hardLimitThreshold / 8);
 
 
-        // [Блок 6, наше отклонение от upstream] Явное quint64(0) вместо 0: в Qt 6 qBound
-        // не выводит общий тип для смешанных signed/unsigned аргументов, а лимиты
-        // (см. наш kis_image_config.h) — quint64.
-        m_softLimitThreshold = qBound(quint64(0), MiB_TO_METRIC(config.tilesSoftLimit()), m_hardLimitThreshold);
+        // [Блок 6, наше отклонение от upstream] MiB_TO_METRIC() возвращает целое беззнакового
+        // типа, а поля KisStoreLimits — qint32 (как в Krita); qBound в Qt 6 не выводит общий
+        // тип из смешанных signed/unsigned аргументов, поэтому приводим границы к int явно.
+        m_softLimitThreshold = qBound(0,
+                                      static_cast<int>(MiB_TO_METRIC(config.tilesSoftLimit())),
+                                      static_cast<int>(m_hardLimitThreshold));
         m_softLimit = m_softLimitThreshold - m_softLimitThreshold / 8;
     }
 

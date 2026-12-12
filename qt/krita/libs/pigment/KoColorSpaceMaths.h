@@ -233,6 +233,12 @@ public:
         return (dst_compositetype(a) - floor(dst_compositetype(a)/((b != (KoColorSpaceMathsTraits<_T>::zeroValue - traits::epsilon) ? b : KoColorSpaceMathsTraits<_T>::zeroValue)  + traits::epsilon))*(b + traits::epsilon));
     }
 
+// [Блок 6, наше отклонение от upstream] xor/and/or — это альтернативные записи операторов
+// C++ (^, &&, ||), а MSVC с /permissive- (наш режим сборки) считает их ключевыми словами,
+// поэтому такие имена функций там не компилируются. В порте эти три функции не вызываются
+// ни одним скопированным файлом (побитовые режимы наложения придут с paintop'ами в Блоке 7
+// вместе с KoCompositeOpArithmetic), поэтому на MSVC они не определяются.
+#ifndef _MSC_VER
     inline static dst_compositetype xor(_T a, _Tdst b) {
         return (int (a *  std::numeric_limits<int>::max() - traits::epsilon) ^ int (b *  std::numeric_limits<int>::max() - traits::epsilon));
     }
@@ -244,6 +250,7 @@ public:
     inline static dst_compositetype or(_T a, _Tdst b) {
         return (int (a *  std::numeric_limits<int>::max()  - traits::epsilon) | int (b *  std::numeric_limits<int>::max()  - traits::epsilon));
     }
+#endif
 
     /**
      * Inversion : unitValue - a
@@ -752,6 +759,9 @@ namespace Arithmetic
     inline typename KoColorSpaceMathsTraits<T>::compositetype
     div(T a, T b) { return KoColorSpaceMaths<T>::divide(a, b); }
 
+// [Блок 6, наше отклонение от upstream] См. комментарий у KoColorSpaceMaths<T>::xor():
+// на MSVC имена xor/and/or — ключевые слова, а вызывающих в порте нет.
+#ifndef _MSC_VER
     template<class T>
     inline typename KoColorSpaceMathsTraits<T>::compositetype
     xor(T a, T b) { return KoColorSpaceMaths<T>::xor(a, b); }
@@ -763,6 +773,7 @@ namespace Arithmetic
     template<class T>
     inline typename KoColorSpaceMathsTraits<T>::compositetype
     or(T a, T b) { return KoColorSpaceMaths<T>::or(a, b); }
+#endif
 
     template<class T>
     inline T clamp(typename KoColorSpaceMathsTraits<T>::compositetype a) {
