@@ -28,7 +28,18 @@ gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
 
 ## Текущий релиз
 
-`build-48946187285` — Блок 5 порта на C++/Qt: кисти и пресеты. `.vtbrush`, сохранённый
+`build-48947957377` — Блок 6 порта на C++/Qt: стабилизация, тесты, сборка. Ввод текста
+учитывается по идентификаторам полей (потеря фокуса одним полем больше не гасит набор в
+другом — буквенные хоткеи не срабатывают вместо текста в окне нового проекта). Qt-каркас
+теперь собирается и тестируется в CI (`Qt skeleton build`), там же найден и исправлен
+`C2064` в `ShortcutMap::assign`. Документ готовности — `docs/qt/readiness.md`: переключение
+пока невозможно (в Qt нет документа, слоёв, холста, кистей и экспорта; лицензионный вопрос
+открыт).
+
+Прямая ссылка на файл:
+<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48947957377/VibeToonPreview-portable-windows-x64.zip>
+
+Предыдущий релиз — `build-48946187285` (Блок 5: кисти и пресеты). `.vtbrush`, сохранённый
 Блокнотом (BOM + CRLF), открывается; запись пресета атомарная; имена файлов учитывают
 запрет Win32 на `CON`/`NUL`/`COM1`; QR-канал приведён к инварианту
 `decodeCompact(encodeCompact(p)) == p.quantizedForShare()` (диаметр — десятые доли,
@@ -42,6 +53,7 @@ gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
 
 | Релиз | Прогон | Содержимое |
 | --- | --- | --- |
+| [`build-48947957377`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48947957377) | [48947957377](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48947957377) | `VibeToonPreview-portable-windows-x64.zip` — 87 542 256 байт (Блок 6: учёт ввода по идентификаторам полей, Qt-каркас в CI с C++-тестами, `docs/qt/readiness.md`, коммиты `0267496`, `095c363`, `9ff7a85`) |
 | [`build-48946187285`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48946187285) | [48946187285](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48946187285) | `VibeToonPreview-portable-windows-x64.zip` — 87 537 225 байт (Блок 5: `.vtbrush` с BOM/CRLF, атомарная запись, имена устройств Win32, инвариант компактной строки QR, хвост стабилизатора, коммиты `64c5af2`, `5a1560b`) |
 | [`build-48944973270`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48944973270) | [48944973270](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48944973270) | `VibeToonPreview-portable-windows-x64.zip` — 87 533 932 байт (Блок 4: отбор и возврат комбинаций, безопасная загрузка и атомарное сохранение профиля, блок «перекрытые комбинации», Qt `ShortcutMap`, коммиты `b8d219a`, `5b892f7`) |
 | [`build-48943606704`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48943606704) | [48943606704](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48943606704) | `VibeToonPreview-portable-windows-x64.zip` — 87 528 992 байт (Блок 3: камера и фон не пересобирают композит, счётчик «только-вывод», проверки в D3D11 smoke, коммиты `0b3ddc9`, `8b3f2b3`) |
