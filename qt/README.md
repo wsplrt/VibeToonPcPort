@@ -1,4 +1,4 @@
-# VibeToon — каркас Qt-порта (Блоки 1–2)
+# VibeToon — каркас Qt-порта (Блоки 1–3)
 
 Отдельный проект, **не входящий** в текущую сборку (Gradle + CMake в `app/src/main/cpp`)
 и в текущий portable-релиз. Существующий Kotlin-редактор продолжает работать как раньше;
@@ -23,9 +23,16 @@
 boost (utility/optional/random/accumulators) и Eigen3 — в CI они ставятся через vcpkg,
 локально достаточно любых заголовков, которые найдёт CMake.
 
-Состав блоков, отклонения от upstream и план блоков 3–8 — `docs/qt/krita-blocks.md`;
+Блок 3: `kis_paintop_utils.cpp` (`effectiveSpacing()`/`effectiveTiming()`) — шаг оттисков и
+аэрозольный интервал считаются **из настроек кисти** родной математикой Krita. Наш слой —
+`src/BrushPreset.*` (размер, шаг %, изотропность, авто-спейсинг, аэрозоль, давление, XML-пресет)
+и панель `src/BrushSettingsPanel.*` над холстом. Настройки применяются на лету, в том числе
+посреди штриха (`StrokeStepper::applyPreset()`); аэрозольный тайминг при регистрации оттисков
+не затирается.
+
+Состав блоков, отклонения от upstream и план блоков 4–8 — `docs/qt/krita-blocks.md`;
 лицензионные правила — `docs/qt/license-and-qt.md` §7, перечень файлов —
-`THIRD_PARTY_NOTICES.txt` пункты 13–14.
+`THIRD_PARTY_NOTICES.txt` пункты 13–15.
 
 ## Лицензия
 

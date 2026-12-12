@@ -150,6 +150,17 @@ GPL-3.0-or-later для `vibetoon-qt.exe` — требование самой GP
 (Mozilla Public License 2.0) не копируются в репозиторий, а ставятся сборочным окружением;
 их уведомления внесены в `THIRD_PARTY_NOTICES.txt` (пункт 14) как зависимости сборки.
 
+**Блок 3 (раунд 26), состав:** один файл Krita —
+`libs/image/brushengine/kis_paintop_utils.cpp` (**GPL-2.0-or-later**): `effectiveSpacing()`
+(шаг оттисков из размера кисти и доли шага) и `effectiveTiming()` (аэрозольный интервал).
+Upstream тот же — `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`. Отклонение:
+удалены `splitAndFilterDabRect()`/`splitDabsIntoRects()` (нужны тайлы и pigment — Блок 6),
+помечено в файле. Наши файлы рядом: `qt/src/BrushPreset.{h,cpp}` (настройки кисти и вызовы
+этих функций), `qt/src/BrushSettingsPanel.{h,cpp}` (панель настроек), обновлённый
+`qt/src/StrokeStepper.{h,cpp}`. `KisSpacingOption`/`KisSpacingOptionData` **не копировались**:
+их цепочка требует `pigment` и `kritaui` (Блоки 6–7), взята их семантика — подробности в
+`docs/qt/krita-blocks.md` §3.
+
 **Что это даёт проекту.** Шаг оттисков и скорость штриха в Qt-порте считает родной код Krita
 (`KisSpacingInformation`, `KisStrokeSpeedMeasurer`), а не наша формула рядом с ним. Порядок
 следующих блоков (2 — `KisDistanceInformation`, 3 — пресет/спейсинг, 4 — очередь штрихов,

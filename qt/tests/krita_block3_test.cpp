@@ -342,7 +342,7 @@ void testSpacingUpdatesMidStroke() {
     ignoreSpacing.distanceSpacingEnabled = false;
     ignoreSpacing.timingEnabled = true;
     ignoreSpacing.timingIntervalMs = 20.0;
-    vt::StrokeStepper timedStepper(vt::BrushPreset(ignoreSpacing));
+    vt::StrokeStepper timedStepper{vt::BrushPreset(ignoreSpacing)};
     QVector<vt::KritaDab> timedDabs = timedStepper.begin(QPointF(0, 0), 0.0, 1.0);
     for (qreal x = 1.0; x <= 100.0; x += 1.0) {
         timedDabs += timedStepper.stepTo(QPointF(x, 0), x, 1.0);
@@ -358,7 +358,7 @@ void testAnisotropicStepping() {
     s.dabHeight = 10.0;
     s.spacingValue = 0.25;
     s.isotropicSpacing = false;
-    vt::StrokeStepper stepper(vt::BrushPreset(s));
+    vt::StrokeStepper stepper{vt::BrushPreset(s)};
 
     QVector<vt::KritaDab> horizontal = stepper.begin(QPointF(0, 0), 0.0, 1.0);
     for (qreal x = 1.0; x <= 100.0; x += 1.0) {

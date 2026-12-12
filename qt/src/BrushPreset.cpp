@@ -181,16 +181,17 @@ bool BrushPreset::fromXml(const QString& xml) {
         }
         sawRoot = true;
         const QXmlStreamAttributes attrs = reader.attributes();
+        // QXmlStreamAttributes::value(name) отдаёт само значение атрибута (QStringView),
+        // отсутствующий атрибут — пустую строку; этого достаточно для разбора с запасными
+        // значениями.
         auto real = [&attrs](const char* name, qreal fallback) {
-            const QXmlStreamAttribute attr = attrs.value(QString::fromLatin1(name));
             bool ok = false;
-            const qreal value = attr.value().toString().toDouble(&ok);
+            const qreal value = attrs.value(QString::fromLatin1(name)).toString().toDouble(&ok);
             return ok ? value : fallback;
         };
         auto boolean = [&attrs](const char* name, bool fallback) {
-            const QXmlStreamAttribute attr = attrs.value(QString::fromLatin1(name));
-            if (attr.isNull()) return fallback;
-            const QString text = attr.value().toString();
+            const QString text = attrs.value(QString::fromLatin1(name)).toString();
+            if (text.isEmpty()) return fallback;
             if (text == QStringLiteral("1") || text.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0) {
                 return true;
             }

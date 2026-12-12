@@ -224,19 +224,107 @@ LGPL-2.1-or-later; плюс два файла Блока 1 под GPL-3.0-or-lat
 `find_package(Eigen3 CONFIG)` (или каталог `.../eigen3`) для Eigen; при отсутствии —
 понятная ошибка конфигурации.
 
-## 3. План следующих блоков
+## 3. Блок 3 — спейсинг и аэрозоль из настроек кисти (раунд 26)
+
+Задача блока: шаг оттисков перестаёт быть константой в коде и становится результатом
+настроек кисти, посчитанным **родной математикой Krita**.
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+Upstream: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`.
+
+| Файл в проекте | Upstream | SPDX | Зачем |
+| --- | --- | --- | --- |
+| `qt/krita/libs/image/brushengine/kis_paintop_utils.cpp` | `libs/image/brushengine/kis_paintop_utils.cpp` | GPL-2.0-or-later | `effectiveSpacing()` (шаг по размеру оттиска и доле шага: изотропно/анизотропно, авто-спейсинг, поворот и отражение осей, `extraScale`) и `effectiveTiming()` (аэрозольный интервал) |
+
+Заголовок `kis_paintop_utils.h` (в нём `calcAutoSpacing()`, `paintFan()`, `paintLine()`) уже
+скопирован в Блоке 2 — здесь он используется как есть.
+
+### Отклонения от upstream
+
+1. **`kis_paintop_utils.cpp`: удалены `splitAndFilterDabRect()` и `splitDabsIntoRects()`**, помечено
+   в файле `[Блок 3, наше отклонение от upstream]`. Эти функции режут оттиски на патчи для
+   тайлового рендера и требуют `KritaUtils` (`krita_utils.cpp` → pigment/`KoColorSpaceRegistry`)
+   и `KisRenderedDab` (тайлы). Это Блок 6 — вместе с ним функции вернутся как есть.
+   Соответственно убраны include `"krita_utils.h"` и `<KisRenderedDab.h>`.
+2. `effectiveSpacing()` и `effectiveTiming()` перенесены **без единой правки**.
+
+### Наши файлы рядом (НЕ код Krita)
+
+| Файл | Что это |
+| --- | --- |
+| `qt/src/BrushPreset.{h,cpp}` | настройки кисти в терминах Krita (`Spacing/Value`, `Spacing/Isotropic`, `PaintOpSettings/updateSpacingBetweenDabs`, авто-спейсинг, аэрозоль, связь размера с давлением) + вызовы родных `effectiveSpacing()`/`effectiveTiming()` + XML-пресет (`.vtbrush`) |
+| `qt/src/BrushSettingsPanel.{h,cpp}` | панель настроек над холстом: размер, шаг в %, изотропность, авто-спейсинг, аэрозоль и его интервал, связь размера с давлением, сохранение/загрузка пресета |
+| `qt/src/StrokeStepper.{h,cpp}` | обновлён: шаг и тайминг берутся из пресета, `applyPreset()` работает посреди штриха |
+
+### Почему `KisSpacingOption` не скопирован целиком
+
+`KisSpacingOption` — наследник `KisCurveOption` (кривые давления/скорости) — в свою очередь
+наследник `KisPaintOpOption` (`libs/ui`, виджеты, `KoResourcePaths`), а `KisSpacingOptionData`
+тянет `KisCurveOptionData` → `KisSensorData`/`KisDynamicSensor` и `KisPaintopSettings`
+(pigment). Проверенное include-замыкание — **76–80 файлов с `KoColorSpaceRegistry`, `KoColor`
+и `kis_paintop_option.h`**, то есть Блоки 6 (`pigment`) и 7 (кривые) по нашему же плану.
+Поэтому в этом блоке взята **семантика** этих классов:
+
+* поля и их смысл — из `KisSpacingOptionData` (`Spacing/Isotropic`, `SPACING_USE_UPDATES` =
+  `PaintOpSettings/updateSpacingBetweenDabs`) и `KisSpacingOption` (`apply()`,
+  `isotropicSpacing()`, `usingSpacingUpdates()`);
+* расчёт шага — родной `KisPaintOpUtils::effectiveSpacing()`, то есть ровно та же арифметика,
+  что у настоящего paintop;
+* изображение давления на шаг повторяет Krita: в `KisPaintOpPluginUtils::effectiveSpacing()`
+  значение кривой спейсинга уходит в `extraScale`, а шаг считается от размера оттиска —
+  у нас размер оттиска меняется давлением (кривая размера появится в Блоке 7).
+
+При переносе `KisSpacingOption`/`KisPaintOpOption` (Блоки 6–7) `vt::BrushPreset` станет тонкой
+обёрткой над ними; поля уже названы так же, чтобы миграция была механической.
+
+### Как это работает
+
+```
+BrushSettingsPanel (размер, шаг %, изотропность, авто, аэрозоль)
+   └─ vt::BrushPreset  ──effectiveSpacing()/effectiveTiming()──►  KisSpacingInformation
+        │                                                         KisTimingInformation
+        └─ vt::StrokeStepper::applyPreset()
+             ├─ KisDistanceInformation::updateSpacing()/updateTiming()
+             └─ KisPaintOpUtils::paintLine()
+                  └─ KritaDabSink::paintAt()      → KisSpacingInformation для оттиска
+                     KritaDabSink::updateTimingImpl() → KisTimingInformation для оттиска
+```
+
+Ключевое отличие от Блока 2: `KritaDabSink` больше не возвращает «выключенный» тайминг, поэтому
+`registerPaintedDab()` не затирает аэрозольный интервал (это была настоящая ошибка Блока 2 — теперь
+на неё есть отдельная проверка в тесте).
+
+### Тест (`ctest -R KritaBrushSpacing`)
+
+`qt/tests/krita_block3_test.cpp`:
+
+* родной `effectiveSpacing()`: изотропно (20 px × 10 % = 2 px, большая ось для 40×10),
+  анизотропно (20×10 × 20 % → 4×2, поворот и отражение сохраняются), `extraScale`,
+  выключенный distance-spacing, авто-спейсинг (`sqrt(36) = 6`, коэффициент, игнор `Spacing/Value`);
+* родной `effectiveTiming()`: выключен → `LONG_TIME`, интервал из настроек, `rateExtraScale`,
+  нулевой `rateExtraScale` → оттиски по времени не идут;
+* `vt::BrushPreset`: размер → шаг (20 px → 2 px, 40 px → 4 px), доля шага, анизотропия,
+  давление (100 px при 0 давления → 30 px и шаг 3 px), давление не влияет при выключенной связи,
+  аэрозоль из настроек, авто-спейсинг, XML round-trip и отказ от чужого/битого XML;
+* движок: 100 px при шаге 2 px → ~50 оттисков, при шаге 8 px → ~13; зазор не больше шага;
+  смена пресета посреди штриха; живучесть `KisTimingInformation` после серии оттисков
+  (регрессия Блока 2); `ignoreSpacing` аэрографа (шаг по расстоянию выключен — ~6 оттисков
+  по времени вместо 50 по расстоянию); анизотропный штрих (по X реже, чем по Y).
+
+### Что осталось за блоком
+
+* `KisSpacingOption`/`KisSpacingOptionData`/`KisPaintOpOption`, кривые (давление, скорость,
+  наклон) — Блоки 6–7;
+* `KisAirbrushOptionData`/`KisRateOption` (аэрозоль как объект настроек) — там же;
+* полная совместимость с `.kpp`-пресетами Krita: сейчас читается наш `.vtbrush` (имена полей
+  совпадают по смыслу с Krita), сам `.kpp` приходит вместе с `KisPaintOpPreset` в Блоках 4–6.
+
+## 4. План следующих блоков
 
 Порядок выбран так, чтобы каждый блок был **собираемым и проверяемым** без библиотек
 Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подсистемы, у которых зависимости —
 только Qt и уже скопированный слой.
-
-### Блок 3 — пресет кисти и спейсинг из настроек (`KisSpacingOption`)
-
-* `plugins/paintops/libpaintop/KisSpacingOptionData.{h,cpp}`, `KisSpacingOption.{h,cpp}`,
-  `libs/image/brushengine/kis_paintop_utils.{h,cpp}`.
-* Препятствия: `KoResource`, `KisPaintOpOption`, `KisPropertiesConfiguration` (XML-настройки).
-  Возможно, сначала придётся копировать `libs/global/kis_properties_configuration`-подобный
-  слой — это уточняется на входе в блок.
 
 ### Блок 4 — очередь штрихов (`KisStrokesQueue`)
 
@@ -267,7 +355,7 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 * Возврат к нашей задаче: `CanvasHostWidget` получает swap chain (как `DesktopRenderHost`)
   и выводит тайлы Krita через `presentFrame`. Здесь же — `docs/qt/readiness.md`.
 
-## 4. Границы лицензии
+## 5. Границы лицензии
 
 * Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
   исполняемый файл `vibetoon-qt.exe` (Qt-порт). Kotlin/Compose-приложение (`desktop/`) и

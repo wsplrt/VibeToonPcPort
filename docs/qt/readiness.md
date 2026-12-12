@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | 1 | `kis_global.h`, `kis_assert.h`, `KisSpacingInformation`, `KisTimingInformation`, `KisStrokeSpeedMeasurer` | сделан (раунд 24): шаг оттисков и скорость штриха считает код Krita, ctest `KritaLayer` |
 | 2 | `KisDistanceInformation` + `KisPaintInformation` + `paintLine()` + поддержка (30 файлов) | сделан (раунд 25): оттиски на холсте ставит родной движок Krita, ctest `KritaStrokeEngine` |
-| 3 | `KisSpacingOption` (спейсинг из пресета) | план |
+| 3 | `kis_paintop_utils.cpp` (`effectiveSpacing`/`effectiveTiming`) + `vt::BrushPreset`/`BrushSettingsPanel` | сделан (раунд 26): шаг и аэрозоль считаются из настроек кисти родной математикой Krita, ctest `KritaBrushSpacing`; сам `KisSpacingOption` ждёт pigment/kritaui (Блоки 6–7) |
 | 4 | `KisStrokesQueue` (очередь штрихов) | план |
 | 5 | `KisShortcutMatcher` (ввод) | план |
 | 6 | тайлы `kis_tile` + `pigment` | план |

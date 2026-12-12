@@ -228,3 +228,42 @@ This inventory is incomplete and is not a release-ready licensing audit.
 
     License consequence: unchanged from item 13 — vibetoon-qt.exe contains GPL code and is
     distributed under GPL-3.0-or-later, sources are in this repository.
+
+15) Krita — Блок 3: спейсинг и аэрозоль из настроек кисти (round 26)
+
+    Source: KDE/krita, https://github.com/KDE/krita (official hosting:
+    https://invent.kde.org/graphics/krita), branch master,
+    commit 3e209ff68cdfbfda7826d52fdd0a02d711d628ce.
+
+    Copied file (original path and SPDX header preserved), under qt/krita/:
+
+       libs/image/brushengine/kis_paintop_utils.cpp     GPL-2.0-or-later
+           effectiveSpacing() — KisSpacingInformation from dab size and spacing
+           fraction (isotropic/anisotropic, auto spacing, rotation, flipped axes,
+           extra scale); effectiveTiming() — KisTimingInformation for airbrush.
+
+    Deviation from upstream (marked inside the file with
+    "[Блок 3, наше отклонение от upstream]"):
+       * splitAndFilterDabRect() and splitDabsIntoRects() were removed together with
+         the includes of "krita_utils.h" and <KisRenderedDab.h>. They split dab
+         rectangles into patches for the tiled renderer and need pigment/tiles
+         (Block 6). They will return unchanged with the tiles.
+       * effectiveSpacing() and effectiveTiming() are copied verbatim.
+
+    Our files next to it (NOT Krita code, written by this project):
+       qt/src/BrushPreset.{h,cpp}          brush settings in Krita terms
+                                           (Spacing/Value, Spacing/Isotropic,
+                                           PaintOpSettings/updateSpacingBetweenDabs,
+                                           auto spacing, airbrush, pressure->size)
+                                           + XML preset (.vtbrush)
+       qt/src/BrushSettingsPanel.{h,cpp}   settings panel above the canvas
+       qt/src/StrokeStepper.{h,cpp}        updated: spacing/timing come from the preset
+
+    Not copied on purpose: KisSpacingOption, KisSpacingOptionData, KisCurveOption,
+    KisPaintOpOption. Their include closure (76-80 files) already needs pigment and
+    kritaui, i.e. Blocks 6-7 of this project. Their semantics and property names were
+    reproduced in vt::BrushPreset; the spacing math itself is the Krita code above.
+    See docs/qt/krita-blocks.md §3.
+
+    License consequence: unchanged from items 13-14 — vibetoon-qt.exe contains GPL code
+    and is distributed under GPL-3.0-or-later, sources are in this repository.
