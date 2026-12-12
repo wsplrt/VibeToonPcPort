@@ -177,8 +177,6 @@ set(KRITA_BLOCK6_SOURCES
     krita/libs/pigment/KoColorTransformation.cpp
     krita/libs/pigment/KoFallBackColorTransformation.cpp
     krita/libs/pigment/KoAlphaMaskApplicatorBase.cpp
-    krita/libs/pigment/KoAlphaMaskApplicatorFactory.cpp
-    krita/libs/pigment/KoAlphaMaskApplicatorFactoryImpl.cpp
     krita/libs/pigment/colorprofiles/KoDummyColorProfile.cpp
     krita/glue/kocolorspaceregistry_stub.cpp
 )

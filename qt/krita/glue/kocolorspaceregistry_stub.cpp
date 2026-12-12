@@ -16,6 +16,8 @@
 // Наш тайловый слой (vt::TileSurface) работает только с RGBA8 и операцией OVER.
 #include "KoColorSpace.h"
 #include "KoColorSpaceRegistry.h"
+#include "KoAlphaMaskApplicatorBase.h"
+#include "KoAlphaMaskApplicatorFactory.h"
 
 #include <QDebug>
 
@@ -43,4 +45,18 @@ const KoColorSpace *KoColorSpaceRegistry::rgb16(const QString &profileName) {
 const KoColorSpace *KoColorSpaceRegistry::lab16(const QString &profileName) {
     Q_UNUSED(profileName)
     registryNotAvailable("lab16");
+}
+
+// Вторая заглушка того же рода: фабрика alpha-mask-применителей. Конструктор шаблона
+// KoColorSpaceAbstract (а значит и наш RGBA8) просит её у KoID глубины, а реализация фабрики
+// в Krita — многопроцессорная (SSE2/AVX2, генерируемый CMake-заголовок
+// KoMultiArchBuildSupport.h). В Блоке 6 маска альфы не рисуется, поэтому фабрика возвращает
+// nullptr; когда придёт alphaMask()/paintop'ы (Блок 7), здесь появится простая реализация
+// на цикле, как KoAlphaMaskApplicatorBase.
+KoAlphaMaskApplicatorBase *KoAlphaMaskApplicatorFactory::create(KoID depthId, int numChannels,
+                                                              int alphaPos) {
+    Q_UNUSED(depthId)
+    Q_UNUSED(numChannels)
+    Q_UNUSED(alphaPos)
+    return nullptr;
 }
