@@ -28,8 +28,18 @@ gh workflow run publish-build.yml --ref arena/58f256bc-vibetoonpcport \
 
 ## Текущий релиз
 
+`build-48939900761` — Блок 1 порта на C++/Qt: отложенные Ctrl+Z/Y вместо «превью ещё не
+создано», явный UTF-8 логов и `/utf-8` нативной сборки, разбор кадра в строке «кадры/с»,
+каркас Qt-окна (`qt/`, в релиз не входит).
+
+Прямая ссылка на файл:
+<https://github.com/wsplrt/VibeToonPcPort/releases/download/build-48939900761/VibeToonPreview-portable-windows-x64.zip>
+
+Предыдущий релиз — `build-48936742868` (надёжная отмена штриха, карта эталонных паттернов):
+
 | Релиз | Прогон | Содержимое |
 | --- | --- | --- |
+| [`build-48939900761`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48939900761) | [48939900761](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48939900761) | `VibeToonPreview-portable-windows-x64.zip` — 87 526 173 байт (Блок 1: отложенные Ctrl+Z/Y, UTF-8 логов и `/utf-8` нативной сборки, разбор кадра в строке «кадры/с», каркас `qt/`, коммит `7dc4516`) |
 | [`build-48936742868`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48936742868) | [48936742868](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48936742868) | `VibeToonPreview-portable-windows-x64.zip` — 87 519 924 байт (очередь команд Ctrl+Z, резервный вход отмены, сторож залипшего штриха, коммит `c1c30f1`) |
 | [`build-48934178390`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48934178390) | [48934178390](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48934178390) | `VibeToonPreview-portable-windows-x64.zip` — 87 514 287 байт (очередь Ctrl+Z, прямой вывод после ресайза, коммит `80844cd`) |
 | [`build-48867875119`](https://github.com/wsplrt/VibeToonPcPort/releases/tag/build-48867875119) | [48867875119](https://github.com/wsplrt/VibeToonPcPort/actions/runs/48867875119) | `VibeToonPreview-portable-windows-x64.zip` — 87 513 046 байт (старт проекта без лагов и без мусора на холсте, коммит `43be65e`) |
