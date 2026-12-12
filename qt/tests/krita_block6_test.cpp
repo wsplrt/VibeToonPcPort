@@ -96,7 +96,10 @@ int main(int argc, char** argv) {
 
     // --- 2. Композитная операция pigment: OVER ------------------------------------------
     check(cs->compositeOp(COMPOSITE_OVER) != nullptr, "пространство знает операцию OVER");
-    check(cs->compositeOp(QStringLiteral("no-such-op")) == nullptr, "неизвестной операции нет");
+    // Поведение Krita: на неизвестный идентификатор `compositeOp()` пишет предупреждение
+    // в лог и возвращает OVER, а не nullptr (см. KoColorSpace::compositeOp).
+    check(cs->compositeOp(QStringLiteral("no-such-op")) == cs->compositeOp(COMPOSITE_OVER),
+          "неизвестная операция заменяется на OVER (как в Krita)");
 
     {
         // Приёмник — прозрачный, источник — непрозрачный красный с маской 50%.

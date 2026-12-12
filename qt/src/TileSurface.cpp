@@ -29,9 +29,21 @@ QVector<QRect> splitRectIntoPatches(const QRect& rect, const QSize& patchSize) {
     QVector<QRect> patches;
     if (rect.isEmpty() || patchSize.isEmpty()) return patches;
 
-    for (int y = rect.top(); y <= rect.bottom(); y += patchSize.height()) {
-        for (int x = rect.left(); x <= rect.right(); x += patchSize.width()) {
-            patches.append(QRect(x, y, patchSize.width(), patchSize.height()).intersected(rect));
+    // Сетка патчей привязана к началу координат (как у Krita): иначе патч, начатый от угла
+    // прямоугольника, не совпал бы с границей тайла и «нарезки по тайлам» не было бы.
+    const int patchWidth = patchSize.width();
+    const int patchHeight = patchSize.height();
+    const auto floorTo = [](int value, int step) {
+        const int remainder = value % step;
+        return value - (remainder < 0 ? remainder + step : remainder);
+    };
+
+    const int startX = floorTo(rect.left(), patchWidth);
+    const int startY = floorTo(rect.top(), patchHeight);
+
+    for (int y = startY; y <= rect.bottom(); y += patchHeight) {
+        for (int x = startX; x <= rect.right(); x += patchWidth) {
+            patches.append(QRect(x, y, patchWidth, patchHeight).intersected(rect));
         }
     }
     return patches;
