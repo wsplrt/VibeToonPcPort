@@ -204,7 +204,7 @@ void testDistanceInfoRegistration() {
     KisDistanceInformation distance(LONG_TIME, LONG_TIME, 0);
     distance.updateSpacing(KisSpacingInformation(10.0));
 
-    const KisPaintInformation start(QPointF(0, 0), 1.0);
+    KisPaintInformation start(QPointF(0, 0), 1.0);   // paintAt() не константный
     start.paintAt(op, &distance);
     check(distance.isStarted(), "после paintAt штрих считается начатым");
     check(op.dabs.size() == 1, "paintAt вызвал кисть один раз");
