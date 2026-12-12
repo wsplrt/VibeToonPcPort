@@ -26,7 +26,12 @@ class KisTileDataStore;
 
 typedef KisLocklessStack<KisTileData*> KisTileDataCache;
 
-typedef QLinkedList<KisTileData*> KisTileDataList;
+// [Блок 6, наше отклонение от upstream] В Krita это `QLinkedList<KisTileData*>` (include
+// приходит из swap/kis_chunk_allocator.h). В Qt 6 QLinkedList нет, поэтому список — QList:
+// KisTileDataStore использует append/takeFirst/first/removeOne/count и итераторы, которые
+// у QList есть. Порядок и число элементов те же, отличается только гарантия стабильности
+// итераторов (нам она не нужна).
+typedef QList<KisTileData*> KisTileDataList;
 typedef KisTileDataList::iterator KisTileDataListIterator;
 typedef KisTileDataList::const_iterator KisTileDataListConstIterator;
 
