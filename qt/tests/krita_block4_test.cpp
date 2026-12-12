@@ -43,6 +43,15 @@ void check(bool ok, const char* what) {
     }
 }
 
+/** Сравнение журналов: при расхождении печатает фактический порядок (иначе не видно, что не так). */
+void checkText(const QString& actual, const QString& expected, const char* what) {
+    if (actual != expected) {
+        std::printf("FAIL: %s\n  получено: \"%s\"\n  ожидалось: \"%s\"\n", what,
+                    actual.toUtf8().constData(), expected.toUtf8().constData());
+        ++g_failures;
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Вспомогательные типы: штрих, который пишет журнал вместо рисования.
 // ---------------------------------------------------------------------------------------
@@ -157,8 +166,8 @@ void testJobOrderWithinStroke() {
 
     const int executed = queue.runAll();
     check(executed == 5, "выполнены init + 3 dab + finish");
-    check(joined(log) == QStringLiteral("A:init A:dab1 A:dab2 A:dab3 A:finish"),
-          "порядок джобов: init → dab… → finish");
+    checkText(joined(log), QStringLiteral("A:init A:dab1 A:dab2 A:dab3 A:finish"),
+              "порядок джобов: init → dab… → finish");
     check(queue.executedJobs() == 5, "счётчик выполненных джобов совпадает");
     check(queue.isEmpty(), "после завершения очередь пуста");
     check(queue.sizeMetric() == 0, "метрика нагрузки пустой очереди = 0");
@@ -188,8 +197,8 @@ void testStrokesAreFifo() {
     queue.endStroke(idA);
     queue.runAll();
 
-    check(joined(log) == QStringLiteral("A:init A:dab1 A:dab2 A:finish B:init B:dab1 B:finish"),
-          "штрихи выполняются в порядке открытия, каждый — целиком");
+    checkText(joined(log), QStringLiteral("A:init A:dab1 A:dab2 A:finish B:init B:dab1 B:finish"),
+              "штрихи выполняются в порядке открытия, каждый — целиком");
     check(queue.isEmpty() && !queue.hasOpenedStrokes(), "очередь пуста, открытых штрихов нет");
 }
 
@@ -206,19 +215,19 @@ void testOpenStrokeHoldsQueue() {
     const KisStrokeId idA = queue.startStroke(a);
     queue.addJob(idA, a->dabData(1));
     check(queue.processQueue(), "джоб открытого штриха выполняется");
-    check(joined(log) == QStringLiteral("A:dab1"), "выполнен только джоб A");
+    checkText(joined(log), QStringLiteral("A:dab1"), "выполнен только джоб A");
 
     const KisStrokeId idB = queue.startStroke(b);
     queue.addJob(idB, b->dabData(1));
     queue.endStroke(idB);
 
     check(!queue.processQueue(), "пока A открыт, джобы B не выполняются");
-    check(joined(log) == QStringLiteral("A:dab1"), "журнал не изменился: B ждёт A");
+    checkText(joined(log), QStringLiteral("A:dab1"), "журнал не изменился: B ждёт A");
 
     queue.endStroke(idA);
     queue.runAll();
-    check(joined(log) == QStringLiteral("A:dab1 A:finish B:init B:dab1 B:finish"),
-          "после закрытия A очередь доделывает A и только потом B");
+    checkText(joined(log), QStringLiteral("A:dab1 A:finish B:init B:dab1 B:finish"),
+              "после закрытия A очередь доделывает A и только потом B");
     check(queue.isEmpty(), "зависших штрихов не осталось");
 }
 
@@ -265,9 +274,10 @@ void testCancelRunningStroke() {
     const QStringList expected = QStringList() << QStringLiteral("A:init") << QStringLiteral("A:dab1")
                                                << QStringLiteral("A:cancel") << QStringLiteral("B:init")
                                                << QStringLiteral("B:dab1");
-    check(joined(log) == expected.join(QStringLiteral(" ")),
-          "после отмены A выполняется cancel, а B идёт следом");
-    check(queue.isEmpty(), "отменённый штрих убран из очереди");
+    checkText(joined(log), expected.join(QStringLiteral(" ")),
+              "после отмены A выполняется cancel, а B идёт следом");
+    // A убран из очереди, но B в ней остался — очередь не пуста.
+    check(queue.strokeCount() == 1, "отменённый штрих убран из очереди, B остался");
     check(queue.openedStrokes() == 1, "B всё ещё открыт");
     queue.cancelStroke(idB);
     queue.runAll();
@@ -299,7 +309,7 @@ void testInvalidIds() {
 
     queue.addJob(id, new LogJobData(QStringLiteral("late")));
     queue.runAll();
-    check(joined(log) == QStringLiteral("A:init A:finish"), "поздний addJob() игнорируется");
+    checkText(joined(log), QStringLiteral("A:init A:finish"), "поздний addJob() игнорируется");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -321,7 +331,7 @@ void testDoubleEndAndLateAdd() {
 
     queue.addJob(id, nullptr);
     queue.runAll();
-    check(joined(log) == QStringLiteral("A:init A:finish"), "закрытый штрих не получает новых джобов");
+    checkText(joined(log), QStringLiteral("A:init A:finish"), "закрытый штрих не получает новых джобов");
     check(queue.executedJobs() == 2, "выполнены только init и finish");
 }
 
@@ -346,8 +356,8 @@ void testTryCancelCurrentStrokeAsync() {
     check(!queue.tryCancelCurrentStrokeAsync(), "повторная отмена: отменять уже нечего");
 
     queue.runAll();
-    check(joined(log) == QStringLiteral("A:init A:cancel"),
-          "из закрытого штриха выполняется cancel, а незавершённая работа отброшена");
+    checkText(joined(log), QStringLiteral("A:init A:cancel"),
+              "из закрытого штриха выполняется cancel, а незавершённая работа отброшена");
     check(queue.isEmpty(), "очередь пуста после отмены");
 }
 
@@ -370,7 +380,7 @@ void testTryUndoLastStroke() {
     check(queue.tryUndoLastStrokeAsync() == UNDO_OK, "последний закрытый штрих отменяется");
     check(queue.tryUndoLastStrokeAsync() == UNDO_FAIL, "повторный undo не находит, что отменять");
     queue.runAll();
-    check(joined(log) == QStringLiteral("A:init A:cancel"), "отменённый штрих выполнил только cancel");
+    checkText(joined(log), QStringLiteral("A:init A:cancel"), "отменённый штрих выполнил только cancel");
 
     // Открытый штрих отменой undo не трогаем: он принадлежит пользователю.
     const KisStrokeId idB = queue.startStroke(b);
@@ -430,8 +440,8 @@ void testMutatedJobs() {
     queue.endStroke(id);
     queue.runAll();
 
-    check(joined(log) == QStringLiteral("A:init A:dab1 A:mutated A:dab2 A:finish"),
-          "подзадача выполняется до следующего «своего» джоба (как в KisStrokesQueue)");
+    checkText(joined(log), QStringLiteral("A:init A:dab1 A:mutated A:dab2 A:finish"),
+              "подзадача выполняется до следующего «своего» джоба (как в KisStrokesQueue)");
     check(queue.isEmpty(), "очередь пуста: подзадачи не застряли");
 }
 
@@ -529,7 +539,7 @@ void testDestroyWithOpenStroke() {
         queue->addJob(id, a->dabData(1));
         // Штрих не закрыт — очередь уничтожается как есть.
     }
-    check(joined(log) == QStringLiteral("A:init"), "незакрытый штрих не выполнял dab-джоб");
+    checkText(joined(log), QStringLiteral("A:init"), "незакрытый штрих не выполнял dab-джоб");
 }
 
 }  // namespace
