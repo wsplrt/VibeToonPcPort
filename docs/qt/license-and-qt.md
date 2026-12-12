@@ -129,11 +129,11 @@ GPL-3.0-or-later для `vibetoon-qt.exe` — требование самой GP
 (`kis_spacing_information.h`, `kis_timing_information.h`). Upstream: KDE/krita `master`,
 коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`.
 
-**Блок 2 (раунд 25), состав:** 30 файлов — `libs/image/kis_distance_information.{h,cpp}`,
+**Блок 2 (раунд 25), состав:** 31 файл — `libs/image/kis_distance_information.{h,cpp}`,
 `libs/image/brushengine/kis_paint_information.{h,cc}`, `kis_paintop.h`, `kis_paintop_utils.h`,
 `KisPerStrokeRandomSource.{h,cpp}`, `libs/global/kis_algebra_2d.{h,cpp}`,
 `KisBezierUtils.{h,cpp}`, `KisBezierPatch.{h,cpp}`, `kis_dom_utils.{h,cpp}`, `kis_debug.{h,cpp}`,
-`kis_random_source.{h,cpp}`, `kis_shared.h`, `kis_shared_ptr.h`, `kis_pinned_shared_ptr.h`,
+`kis_random_source.{h,cpp}`, `kis_shared.{h,cpp}`, `kis_shared_ptr.h`, `kis_pinned_shared_ptr.h`,
 `kis_lod_transform_base.h`, `kis_memory_leak_tracker.h`, `krita_container_utils.h`,
 `KisPortingUtils.h`, `libs/image/kis_lod_transform.h`, `kis_restricted_shared_ptr.h`,
 `kis_types.h`. Лицензии: **GPL-2.0-or-later** — все перечисленные, кроме

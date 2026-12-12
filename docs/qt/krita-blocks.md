@@ -125,6 +125,7 @@ Upstream: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce` (т�
 | `qt/krita/libs/global/kis_random_source.h` | `libs/global/kis_random_source.h` | GPL-2.0-or-later | базовый генератор случайных чисел кисти |
 | `qt/krita/libs/global/kis_random_source.cpp` | `libs/global/kis_random_source.cpp` | GPL-2.0-or-later | реализация на `boost::random` |
 | `qt/krita/libs/global/kis_shared.h` | `libs/global/kis_shared.h` | GPL-2.0-or-later | `KisShared`: счётчик ссылок, который используют типы движка |
+| `qt/krita/libs/global/kis_shared.cpp` | `libs/global/kis_shared.cpp` | GPL-2.0-or-later | реализация `KisShared`/`KisWeakSharedPtr` (счётчик слабых ссылок): без неё редактор не линкуется — символы нужны `KisRandomSource` |
 | `qt/krita/libs/global/kis_shared_ptr.h` | `libs/global/kis_shared_ptr.h` | GPL-2.0-or-later | `KisSharedPtr`/`KisWeakSharedPtr` |
 | `qt/krita/libs/global/kis_pinned_shared_ptr.h` | `libs/global/kis_pinned_shared_ptr.h` | GPL-2.0-or-later | `KisPinnedSharedPtr` (подключает `kis_types.h`) |
 | `qt/krita/libs/image/kis_restricted_shared_ptr.h` | `libs/image/kis_restricted_shared_ptr.h` | GPL-2.0-or-later | `KisRestrictedSharedPtr` (тоже из `kis_types.h`) |
@@ -135,8 +136,9 @@ Upstream: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce` (т�
 | `qt/krita/libs/global/krita_container_utils.h` | `libs/global/krita_container_utils.h` | GPL-2.0-or-later | утилиты контейнеров (`KIS_DECLARE_...`), нужны `KisBezierPatch` |
 | `qt/krita/libs/global/KisPortingUtils.h` | `libs/global/KisPortingUtils.h` | GPL-2.0-or-later | DPI/QScreen-хелперы (подключает `kis_dom_utils.h`) |
 
-Всего 30 файлов (28 под GPL-2.0-or-later, 1 под LGPL-2.1-or-later, плюс уже учтённые в Блоке 1
-два файла под GPL-3.0-or-later, которые блок использует).
+Всего 31 файл: 30 под GPL-2.0-or-later и один (`kis_memory_leak_tracker.h`) под
+LGPL-2.1-or-later; плюс два файла Блока 1 под GPL-3.0-or-later (`kis_spacing_information.h`,
+`kis_timing_information.h`), которые блок использует.
 
 ### Наши файлы рядом (НЕ код Krita)
 

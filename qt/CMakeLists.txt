@@ -65,6 +65,7 @@ set(KRITA_BLOCK2_SOURCES
     krita/libs/global/kis_dom_utils.cpp
     krita/libs/global/kis_debug.cpp
     krita/libs/global/kis_random_source.cpp
+    krita/libs/global/kis_shared.cpp
     krita/libs/image/kis_distance_information.cpp
     krita/libs/image/brushengine/kis_paint_information.cc
     krita/libs/image/brushengine/KisPerStrokeRandomSource.cpp

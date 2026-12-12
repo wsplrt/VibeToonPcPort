@@ -197,6 +197,7 @@ This inventory is incomplete and is not a release-ready licensing audit.
        libs/global/kis_random_source.h                  GPL-2.0-or-later
        libs/global/kis_random_source.cpp                GPL-2.0-or-later
        libs/global/kis_shared.h                         GPL-2.0-or-later
+       libs/global/kis_shared.cpp                       GPL-2.0-or-later
        libs/global/kis_shared_ptr.h                     GPL-2.0-or-later
        libs/global/kis_pinned_shared_ptr.h              GPL-2.0-or-later
        libs/global/kis_lod_transform_base.h             GPL-2.0-or-later
