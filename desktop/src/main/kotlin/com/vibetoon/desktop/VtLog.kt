@@ -182,39 +182,37 @@ internal object VtLog {
         return text.toByteArray(Charsets.UTF_8)
     }
 
-    companion object {
-        /** BOM UTF-8: по нему Windows-инструменты (PowerShell 5.1, часть редакторов) узнают UTF-8. */
-        internal val FILE_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+    /** BOM UTF-8: по нему Windows-инструменты (PowerShell 5.1, часть редакторов) узнают UTF-8. */
+    internal val FILE_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
-        /**
-         * ASCII-аналоги символов, которых нет в консольных кодировках Windows.
-         * Ключ — код символа, значение — то, что безопасно печатать в любой кодировке.
-         */
-        private val ASCII_ALIASES: Map<Int, String> = mapOf(
-            0x2014 to "-",    // —
-            0x2013 to "-",    // –
-            0x2015 to "-",    // ―
-            0x2212 to "-",    // −
-            0x00AB to "\"",   // «
-            0x00BB to "\"",   // »
-            0x201C to "\"",   // “
-            0x201D to "\"",   // ”
-            0x201E to "\"",   // „
-            0x2026 to "...",  // …
-            0x2192 to "->",   // →
-            0x2190 to "<-",   // ←
-            0x2265 to ">=",   // ≥
-            0x2264 to "<=",   // ≤
-            0x00D7 to "x",    // ×
-            0x00B7 to ".",    // ·
-            0x2022 to "*",    // •
-            0x2713 to "ok",   // ✓
-            0x2717 to "x",    // ✗
-            0x26A0 to "!",    // ⚠
-            0x00B1 to "+/-",  // ±
-            0x00A0 to " ",    // неразрывный пробел
-        )
-    }
+    /**
+     * ASCII-аналоги символов, которых нет в консольных кодировках Windows.
+     * Ключ — код символа, значение — то, что безопасно печатать в любой кодировке.
+     */
+    private val ASCII_ALIASES: Map<Int, String> = mapOf(
+        0x2014 to "-",    // —
+        0x2013 to "-",    // –
+        0x2015 to "-",    // ―
+        0x2212 to "-",    // −
+        0x00AB to "\"",   // «
+        0x00BB to "\"",   // »
+        0x201C to "\"",   // “
+        0x201D to "\"",   // ”
+        0x201E to "\"",   // „
+        0x2026 to "...",  // …
+        0x2192 to "->",   // →
+        0x2190 to "<-",   // ←
+        0x2265 to ">=",   // ≥
+        0x2264 to "<=",   // ≤
+        0x00D7 to "x",    // ×
+        0x00B7 to ".",    // ·
+        0x2022 to "*",    // •
+        0x2713 to "ok",   // ✓
+        0x2717 to "x",    // ✗
+        0x26A0 to "!",    // ⚠
+        0x00B1 to "+/-",  // ±
+        0x00A0 to " ",    // неразрывный пробел
+    )
 
     private fun stackTrace(error: Throwable): String {
         val writer = StringWriter()
