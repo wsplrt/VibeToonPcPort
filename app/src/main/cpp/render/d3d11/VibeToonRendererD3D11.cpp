@@ -1,5 +1,7 @@
 #include "render/d3d11/VibeToonRendererD3D11.h"
 
+#include "render/d3d11/PresentPolicy.h"
+
 #if defined(_WIN32)
 
 #include <algorithm>
@@ -11,6 +13,10 @@
 #include <unordered_map>
 
 namespace vt::d3d11 {
+
+// Правила Present (см. render/d3d11/PresentPolicy.h) — без D3D11-зависимостей.
+namespace present = ::vt::render::present;
+
 namespace {
 
 // Серия кадров: если предыдущий Present был меньше 40 мс назад, идёт активный ввод
@@ -18,10 +24,6 @@ namespace {
 // vblank удваивает интервал и холст держится на ~30 FPS вместо частоты монитора.
 constexpr long long kInteractivePresentWindowNs = 40000000LL;
 
-// Значения DXGI-флагов заданы числами: в разных SDK они лежат в enum'ах под разными
-// `#if NTDDI_VERSION`, и обращение к имени ломало сборку на части toolchain'ов.
-constexpr UINT kSwapChainFlagAllowTearing = 0x00000400u;   // DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
-constexpr UINT kPresentFlagAllowTearing = 0x00000200u;     // DXGI_PRESENT_ALLOW_TEARING
 
 long long steadyNowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -1048,8 +1050,10 @@ bool RendererD3D11::resize(int width, int height, std::string& error) {
         HRESULT hr = E_FAIL;
         for (int attempt = 0; attempt < 2; ++attempt) {
             releaseBackBufferRefs();
+            // Флаги обязаны совпадать с флагами создания: иначе DXGI меняет их молча
+            // (именно на этом сломался ALLOW_TEARING в раунде 23).
             hr = swapChain_->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height),
-                                           DXGI_FORMAT_UNKNOWN, 0);
+                                           DXGI_FORMAT_UNKNOWN, swapChainFlags_);
             if (SUCCEEDED(hr)) break;
         }
         if (FAILED(hr)) {
@@ -2300,28 +2304,29 @@ bool RendererD3D11::createSwapChainForWindow(void* hwnd, std::string& error) {
     desc.Scaling = DXGI_SCALING_STRETCH;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-    // ALLOW_TEARING нужен, чтобы во время рисования отдавать кадр без ожидания vblank.
-    // При FLIP-модели и двух буферах `Present(1)` пропускает vblank, если кадр не успел —
-    // интервал удваивается и холст «намертво» уходит на ~30 FPS (ровно это и было в отчёте
-    // по FPS). Флаг действует только вместе с `Present(0, DXGI_PRESENT_ALLOW_TEARING)`,
-    // а такое сочетание требует BufferCount >= 2 — оно выполнено.
-    desc.Flags = kSwapChainFlagAllowTearing;
+    // Флаги не запрашиваем (в частности, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING).
+    //
+    // Почему: в раунде 23 для «неблокирующего» кадра был включён ALLOW_TEARING, и это дало
+    // постоянный `Present` → HRESULT 0x887A0001 (DXGI_ERROR_INVALID_CALL). Причина не в
+    // самом флаге, а в том, что каждый `ResizeBuffers(..., 0)` ОЧИЩАЕТ флаги swap chain —
+    // после первого же ресайза окна (в том числе при захвате/записи окна, где размер
+    // клиентской области меняется) кадр уходил в `Present(0, ALLOW_TEARING)` по цепочке
+    // БЕЗ этого флага, что DXGI считает недопустимым вызовом. Дальше Kotlin отключал
+    // прямой вывод, включался readback, и FPS падал до 2–7 кадр/с.
+    //
+    // Неблокирующий кадр достигается без tearing: `Present(0, 0)` на FLIP-модели с
+    // `SetMaximumFrameLatency(1)` не ждёт vblank и не требует никаких флагов.
+    desc.Flags = 0;
+    // Если когда-нибудь снова понадобится ALLOW_TEARING: тот же флаг обязан передаваться
+    // и в каждый ResizeBuffers, иначе Present с этим флагом станет невалидным.
+    swapChainFlags_ = 0;
 
     hr = factory->CreateSwapChainForHwnd(device_.Get(), static_cast<HWND>(hwnd), &desc, nullptr, nullptr, &swapChain_);
-    if (FAILED(hr) && desc.Flags != 0) {
-        // Старый драйвер/система без поддержки tearing: приложению важнее запуститься,
-        // поэтому повторяем без флага (тогда останется обычный Present с vblank).
-        desc.Flags = 0;
-        hr = factory->CreateSwapChainForHwnd(device_.Get(), static_cast<HWND>(hwnd), &desc, nullptr, nullptr, &swapChain_);
-    }
     if (FAILED(hr)) {
         error = "swap chain: CreateSwapChainForHwnd " + hresultText(hr);
         swapChain_.Reset();
         return false;
     }
-    DXGI_SWAP_CHAIN_DESC1 actual{};
-    tearingSupported_ = SUCCEEDED(swapChain_->GetDesc1(&actual)) &&
-                        (actual.Flags & kSwapChainFlagAllowTearing) != 0;
     lastPresentNs_ = 0;
     // Alt+Enter не должен переводить студийное окно в полноэкранный режим.
     factory->MakeWindowAssociation(static_cast<HWND>(hwnd), DXGI_MWA_NO_ALT_ENTER);
@@ -2438,6 +2443,7 @@ bool RendererD3D11::presentStretchedFrame(std::string& error) {
     // прошлые кадры и старые кольца курсора (рассыпанные кружки). Пока размеры совпадают,
     // копируем текущий кадр и перерисовываем кольцо — но без ResizeBuffers, окно может
     // быть ещё не того размера, и DXGI растягивает картинку сам.
+    bool copied = false;
     if (frame_ && frameRtv_ && context_) {
         ComPtr<ID3D11Texture2D> backBuffer;
         if (SUCCEEDED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&backBuffer)))) {
@@ -2449,6 +2455,7 @@ bool RendererD3D11::presentStretchedFrame(std::string& error) {
                 ComPtr<ID3D11RenderTargetView> backRtv;
                 if (SUCCEEDED(device_->CreateRenderTargetView(backBuffer.Get(), nullptr, &backRtv))) {
                     context_->CopyResource(backBuffer.Get(), frame_.Get());
+                    copied = true;
                     backWidth_ = viewportWidth_;
                     backHeight_ = viewportHeight_;
                     if (ring_.visible) {
@@ -2464,9 +2471,15 @@ bool RendererD3D11::presentStretchedFrame(std::string& error) {
             backBuffer.Reset();
         }
     }
+    // Present без копии кадра показывал содержимое back buffer'а, которое мы не заполняли:
+    // на экране был «сплошной жёлтый холст» (цвет неинициализированной текстуры на части
+    // драйверов). Пропускаем показ совсем — следующий полный кадр придёт со своего размера.
+    if (!present::allowsPresent(copied)) return true;
     // 0 в первом аргументе — не ждать vblank: во время drag важно отдать кадр как можно раньше.
-    const UINT stretchFlags = tearingSupported_ ? kPresentFlagAllowTearing : 0u;
-    const HRESULT hr = swapChain_->Present(0, stretchFlags);
+    // Флагов Present нет намеренно: `DXGI_PRESENT_ALLOW_TEARING` после ресайза становится
+    // невалидным вызовом (см. createSwapChainForWindow).
+    const HRESULT hr = swapChain_->Present(present::syncInterval(true),
+                                           present::flags());
     lastPresentNs_ = steadyNowNs();
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         // Префикс D3D11_DEVICE_LOST: — контракт с Kotlin: по нему кадр считается потерей
@@ -2513,7 +2526,8 @@ bool RendererD3D11::presentFrameInternal(std::string& error, int depth) {
         backBuffer.Reset();
         releaseBackBufferRefs();
         const HRESULT fixed = swapChain_->ResizeBuffers(0, static_cast<UINT>(viewportWidth_),
-                                                       static_cast<UINT>(viewportHeight_), DXGI_FORMAT_UNKNOWN, 0);
+                                                       static_cast<UINT>(viewportHeight_), DXGI_FORMAT_UNKNOWN,
+                                                       swapChainFlags_);
         if (FAILED(fixed)) {
             error = "Present: ResizeBuffers " + hresultText(fixed);
             return false;
@@ -2542,11 +2556,19 @@ bool RendererD3D11::presentFrameInternal(std::string& error, int depth) {
     // Во время серии кадров (рисование, кольцо курсора) Present не ждёт vblank:
     // ожидание блокировало единственный рабочий поток — из-за него же копилась очередь
     // ввода, штрих рвался на «точечки», а кольцо курсора отставало от пера.
+    // Флаги Present всегда 0: неблокирующий кадр даёт сам syncInterval=0, а
+    // DXGI_PRESENT_ALLOW_TEARING делал вызов невалидным после первого ResizeBuffers.
     const long long nowNs = steadyNowNs();
-    const bool interactive = lastPresentNs_ != 0 && nowNs - lastPresentNs_ < kInteractivePresentWindowNs;
-    const UINT syncInterval = (tearingSupported_ && interactive) ? 0u : 1u;
-    const UINT presentFlags = syncInterval == 0 ? kPresentFlagAllowTearing : 0u;
-    const HRESULT presented = swapChain_->Present(syncInterval, presentFlags);
+    const bool interactive = present::interactivePresent(
+        lastPresentNs_ != 0, nowNs - lastPresentNs_, kInteractivePresentWindowNs);
+    const UINT syncInterval = present::syncInterval(interactive);
+    HRESULT presented = swapChain_->Present(syncInterval, present::flags());
+    if (present::isInvalidCall(static_cast<std::int32_t>(presented)) && syncInterval == 0) {
+        // 0x887A0001: повторяем с обычным ожиданием vblank — один раз и с записью в лог,
+        // чтобы такой вызов не превращался в бесконечную ошибку и отключение прямого вывода.
+        std::fprintf(stderr, "[present] syncInterval=0 отвергнут DXGI (0x887A0001); повтор с vblank\n");
+        presented = swapChain_->Present(1, present::flags());
+    }
     lastPresentNs_ = steadyNowNs();
     if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET) {
         // См. выше: только с этим префиксом Kotlin понимает, что нужен recovery устройства.

@@ -63,6 +63,11 @@ if(WIN32)
     target_include_directories(DesktopStrokeSamplerTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(DesktopStrokeSamplerTest PRIVATE /UNDEBUG)
     add_test(NAME DesktopStrokeSampler COMMAND DesktopStrokeSamplerTest)
+    # Регрессия 0x887A0001 / «жёлтого» холста: правила Present без D3D11-зависимостей.
+    add_executable(PresentPolicyTest ../../test/cpp/PresentPolicyTest.cpp)
+    target_include_directories(PresentPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(PresentPolicyTest PRIVATE /UNDEBUG)
+    add_test(NAME PresentPolicy COMMAND PresentPolicyTest)
     # Isolated SDK file adapter smoke: sparse I/O, not a PSD parser test.
     set(PSD_SDK_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/psd_sdk/src)
     add_executable(Win32FileTest ../../test/cpp/Win32FileTest.cpp psd/Win32File.cpp

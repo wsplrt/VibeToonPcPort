@@ -424,9 +424,11 @@ private:
         float width = 1.0f;
     } ring_;
     ComPtr<IDXGISwapChain1> swapChain_;
-    // Swap chain создан с DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING: во время активного ввода
-    // кадры отдаются без ожидания vblank (см. presentFrameInternal в .cpp).
-    bool tearingSupported_ = false;
+    // Флаги, с которыми создана цепочка (сейчас 0 — без DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
+    // см. createSwapChainForWindow в .cpp). Каждый ResizeBuffers обязан получать те же
+    // флаги: иначе DXGI молча меняет набор, и Present с флагом tearing становится
+    // невалидным вызовом 0x887A0001 — это и был баг раунда 23.
+    UINT swapChainFlags_ = 0;
     // Время последнего Present в наносекундах (steady_clock): по нему отличаем «серию
     // кадров при рисовании» от одиночной перерисовки, которой нужен ровный vsync.
     long long lastPresentNs_ = 0;
