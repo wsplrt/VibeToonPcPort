@@ -301,6 +301,10 @@ add_executable(vibetoon-qt WIN32
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
     src/TileSurface.cpp
+    src/CanvasView.cpp
+    src/CanvasView.h
+    src/CanvasPipeline.cpp
+    src/CanvasPipeline.h
 )
 
 target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
@@ -480,6 +484,39 @@ add_executable(vibetoon-qt-krita8-tests
 target_include_directories(vibetoon-qt-krita8-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita8-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
 add_test(NAME KritaIccAndGamut COMMAND vibetoon-qt-krita8-tests)
+
+# Сквозной тест холста (раунд 32): ввод штриха → очередь штрихов Krita (Блок 4) → оттиски
+# движка шага (Блоки 2–3) → тайловый слой `KisTiledDataManager` (Блок 6) → кадр для экрана
+# (`TileSurface::toImage`, формат ARGB32 = байты RGBA8 Krita) → отмена текущего штриха и
+# undo последнего завершённого. Плюс наш `vt::CanvasView`: зум под курсором и панорама.
+# GUI не нужен: конвейер и вид — чистые классы, окно только вызывает их из обработчиков.
+add_executable(vibetoon-qt-canvas-tests
+    tests/canvas_pipeline_test.cpp
+    src/CanvasPipeline.cpp
+    src/CanvasPipeline.h
+    src/CanvasView.cpp
+    src/CanvasView.h
+    src/TileSurface.cpp
+    src/TileSurface.h
+    src/StrokeQueue.cpp
+    src/StrokeQueue.h
+    src/PaintStrokeStrategy.cpp
+    src/PaintStrokeStrategy.h
+    src/StrokeStepper.cpp
+    src/StrokeStepper.h
+    src/BrushPreset.cpp
+    src/BrushPreset.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_BLOCK4_SOURCES}
+    ${KRITA_BLOCK6_SOURCES}
+    ${KRITA_BLOCK7_SOURCES}
+    ${KRITA_BLOCK8_SOURCES}
+)
+target_include_directories(vibetoon-qt-canvas-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-canvas-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
+add_test(NAME KritaCanvasPipeline COMMAND vibetoon-qt-canvas-tests)
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)

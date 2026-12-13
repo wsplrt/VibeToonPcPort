@@ -1,16 +1,16 @@
 #include "CanvasHostWidget.h"
 
-#include "KoColor.h"
-
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QTimer>
+#include <QWheelEvent>
+
+#include <QtMath>
 
 CanvasHostWidget::CanvasHostWidget(QWidget* parent)
-    : QWidget(parent)
-    , m_stepper(vt::BrushPreset::defaultPreset()) {
+    : QWidget(parent) {
     // Нативная поверхность: Блок 3 отдаст winId() в DXGI как HWND для дочернего swap chain.
     setAttribute(Qt::WA_NativeWindow, true);
     setAttribute(Qt::WA_OpaquePaintEvent, true);
@@ -18,11 +18,12 @@ CanvasHostWidget::CanvasHostWidget(QWidget* parent)
     setMinimumSize(320, 200);
     setFocusPolicy(Qt::StrongFocus);
     m_lastResize.start();
+    m_view.setViewportSize(size());
 }
 
 void CanvasHostWidget::requestFullFrame() {
-    // Во время жеста полный кадр не считаем: Windows крутит модальный цикл, кадр всё равно
-    // не успеет — вместо этого повторно выводим готовый (DXGI растянет его сам).
+    // Во время жеста перемещения/ресайза полный кадр не считаем: Windows крутит модальный
+    // цикл, кадр всё равно не успеет — вместо этого повторно выводим готовый.
     if (m_gestureActive) {
         presentCached();
         return;
@@ -38,7 +39,7 @@ void CanvasHostWidget::presentCached() {
 void CanvasHostWidget::setBrushPreset(const vt::BrushPreset& preset) {
     // Пресет применяется сразу: шаг и тайминг пересчитывает vt::BrushPreset родными функциями
     // Krita, движок (KisDistanceInformation) получает новые KisSpacingInformation/KisTimingInformation.
-    m_stepper.applyPreset(preset);
+    m_pipeline.setBrushPreset(preset);
     refreshSpeedStatus(false);
     update();
 }
@@ -80,65 +81,104 @@ void CanvasHostWidget::onClientResized(int width, int height) {
     });
 }
 
-void CanvasHostWidget::beginStrokeAt(const QPointF& pos) {
-    // Страховка от потерянного отпускания кнопки: незакрытый штрих стоял бы стеной перед новым.
-    if (m_strokeQueue.hasOpenedStrokes()) cancelCurrentStroke();
-    // Блок 4: жест пера — это штрих в очереди (как KisStrokesFacade::startStroke() в Krita).
-    // Стратегия ставит init-джоб, очередь выполняет его сразу: оттиск в точке касания.
+// --- ввод: экранные координаты виджета → координаты холста ---------------------------
+
+void CanvasHostWidget::beginStrokeAt(const QPointF& screenPos) {
+    // Экранная точка переводится в канву по текущему зуму/панораме: штрих попадает
+    // в то место холста, которое видит пользователь.
+    const QPointF canvasPos = m_view.screenToCanvas(screenPos);
     m_speed.begin();
-    m_speed.addPoint(pos);
-    m_strokeStrategy = new vt::PaintStrokeStrategy(&m_stepper, &m_dabs, &m_strokeResult, pos, m_speed.elapsedMs());
-    m_currentStroke = m_strokeQueue.startStroke(m_strokeStrategy);
-    m_strokeQueue.processQueue();
-    paintNewDabsIntoTiles();
+    m_speed.addPoint(canvasPos);
+    // Блок 4: жест пера — штрих в очереди (KisStrokesFacade::startStroke() в Krita).
+    m_pipeline.beginStroke(canvasPos);
     refreshSpeedStatus(false);
-    update();
+    updateFromPipeline();
 }
 
-void CanvasHostWidget::extendStrokeTo(const QPointF& pos) {
-    m_speed.addPoint(pos);
+void CanvasHostWidget::extendStrokeTo(const QPointF& screenPos) {
+    const QPointF canvasPos = m_view.screenToCanvas(screenPos);
+    m_speed.addPoint(canvasPos);
     // Одно событие пера — один dab-джоб: очередь решает, когда его выполнить.
-    // Если штрих уже отменён (Esc), стратегии нет и событие просто обновляет подпись.
-    if (m_strokeStrategy) {
-        m_strokeQueue.addJob(m_currentStroke, m_strokeStrategy->createDabData(pos, m_speed.elapsedMs()));
-        m_strokeQueue.processQueue();
-        paintNewDabsIntoTiles();
+    if (m_pipeline.strokeRunning()) {
+        m_pipeline.extendStrokeTo(canvasPos);
+        refreshSpeedStatus(false);
+        updateFromPipeline();
     }
-    refreshSpeedStatus(false);
-    update();
 }
 
-void CanvasHostWidget::finishStrokeAt(const QPointF& pos) {
+void CanvasHostWidget::finishStrokeAt(const QPointF& screenPos) {
     if (!m_speed.hasSample()) return;
-    m_speed.addPoint(pos);
-    // Закрываем штрих: последний dab-джоб, затем finish. После processQueue() очередь
-    // пуста — это и есть «штрих корректно завершён, зависших состояний нет».
-    if (m_strokeStrategy) {
-        m_strokeQueue.addJob(m_currentStroke, m_strokeStrategy->createDabData(pos, m_speed.elapsedMs()));
-        m_strokeQueue.endStroke(m_currentStroke);
-        m_strokeQueue.processQueue();
-        paintNewDabsIntoTiles();
-        // Штрих завершён и убран из очереди — стратегию уже удалил KisStroke.
-        m_strokeStrategy = nullptr;
+    const QPointF canvasPos = m_view.screenToCanvas(screenPos);
+    m_speed.addPoint(canvasPos);
+    // Отпускание кнопки закрывает штрих finish-джобом: очередь пуста, зависших нет.
+    if (m_pipeline.strokeRunning()) {
+        m_pipeline.finishStroke(canvasPos);
+        refreshSpeedStatus(true);
+        updateFromPipeline();
     }
-    refreshSpeedStatus(true);
-    update();
 }
 
 bool CanvasHostWidget::cancelCurrentStroke() {
-    // Отмена — штатная операция очереди: канцел-джоб откатывает оттиски именно этого штриха.
-    // Если штриха нет (уже завершён и убран из очереди) — честно говорим «нечего отменять».
-    if (!m_strokeQueue.hasOpenedStrokes()) return false;
-    const bool cancelled = m_strokeQueue.cancelStroke(m_currentStroke);
-    m_strokeQueue.processQueue();
-    // Блок 6: канцел-джоб снял оттиски штриха из списка — слой тайлов перерисовываем
-    // с нуля по оставшимся оттискам (Krita в такой ситуации откатывает memento тайлов).
-    rebuildTilesFromDabs();
-    // Отменённый штрих закрыт и убран из очереди: стратегия удалена вместе с ним.
-    m_strokeStrategy = nullptr;
+    // Отмена — штатная операция очереди: канцел-джоб откатывает оттиски именно этого штриха,
+    // после чего слой перерисовывается по оставшимся оттискам.
+    const bool cancelled = m_pipeline.cancelStroke();
+    if (cancelled) {
+        refreshSpeedStatus(false);
+        updateFromPipeline();
+    }
+    return cancelled;
+}
+
+bool CanvasHostWidget::undoLastStroke() {
+    const bool undone = m_pipeline.undoLastStroke();
+    if (undone) {
+        refreshSpeedStatus(false);
+        updateFromPipeline();
+    }
+    return undone;
+}
+
+void CanvasHostWidget::setPaintColor(const QColor& color) {
+    // Цвет уходит в `KoColor` пространства слоя (конверсия pigment/ICC, Блоки 7–8).
+    m_pipeline.setPaintColor(color);
     refreshSpeedStatus(false);
     update();
-    return cancelled;
+}
+
+bool CanvasHostWidget::setBlendMode(const QString& id) {
+    const bool ok = m_pipeline.setBlendMode(id);
+    if (ok) {
+        refreshSpeedStatus(false);
+        update();
+    }
+    return ok;
+}
+
+// --- вид: зум и панорама -------------------------------------------------------------
+
+void CanvasHostWidget::panBy(const QPointF& screenDelta) {
+    m_view.panBy(screenDelta);
+    update();  // сдвиг вида двигает всё изображение, частичной перерисовки тут нет
+}
+
+void CanvasHostWidget::setZoom(qreal zoom) {
+    m_view.setViewportSize(size());
+    m_view.setZoom(zoom);
+    emit viewChanged(m_view.zoom());
+    update();
+}
+
+void CanvasHostWidget::zoomAt(const QPointF& screenAnchor, int wheelSteps) {
+    m_view.setViewportSize(size());
+    if (!m_view.zoomStep(screenAnchor, wheelSteps)) return;
+    emit viewChanged(m_view.zoom());
+    update();
+}
+
+void CanvasHostWidget::resetView() {
+    m_view.reset();
+    emit viewChanged(m_view.zoom());
+    update();
 }
 
 void CanvasHostWidget::keyPressEvent(QKeyEvent* event) {
@@ -151,28 +191,33 @@ void CanvasHostWidget::keyPressEvent(QKeyEvent* event) {
     QWidget::keyPressEvent(event);
 }
 
-void CanvasHostWidget::paintNewDabsIntoTiles() {
-    // Оттиски считает движок Krita (KisDistanceInformation + paintLine), а ставим их в
-    // тайловый слой мы: в Krita это делает KisPainter поверх KisPaintDevice, которых
-    // в порте пока нет (Блок 7). Радиус — половина диаметра маски кисти с учётом давления.
-    // Цвет кисти — `KoColor` (Блок 7): значение цвета pigment Krita, привязанное к
-    // пространству слоя. Если позже появится выбор цвета в другом пространстве (Lab, RGB16),
-    // конверсию сделает `vt::TileSurface::stampDab()` системой конверсий Krita.
-    const KoColor paintColor(QColor(20, 20, 24, 255), m_surface.colorSpace());
-
-    for (; m_tiledDabs < m_dabs.size(); ++m_tiledDabs) {
-        const vt::KritaDab& dab = m_dabs.at(m_tiledDabs);
-        const qreal diameter = qMax(dab.size.x(), dab.size.y());
-        if (diameter <= 0.0) continue;
-        m_surface.stampDab(dab.pos, diameter / 2.0, paintColor,
-                           qBound<qreal>(0.05, dab.pressure, 1.0));
+void CanvasHostWidget::wheelEvent(QWheelEvent* event) {
+    // Колесо — зум вокруг курсора: точка холста под курсором не «убегает».
+    const int steps = event->angleDelta().y() / 120;
+    if (steps != 0) {
+        zoomAt(event->position(), steps);
+        event->accept();
+        return;
     }
+    QWidget::wheelEvent(event);
 }
 
-void CanvasHostWidget::rebuildTilesFromDabs() {
-    m_surface.clearAll();
-    m_tiledDabs = 0;
-    paintNewDabsIntoTiles();
+// --- кадр ----------------------------------------------------------------------------
+
+void CanvasHostWidget::updateFromPipeline() {
+    const QRect dirty = m_pipeline.takeDirtyRect();
+    if (dirty.isNull()) {
+        update();
+        return;
+    }
+    // Быстрый путь после оттиска: перерисовываем не весь холст, а прямоугольник оттисков,
+    // переведённый в экранные координаты (как `KisCanvas2::updateCanvas()` в Krita).
+    const QRect screenRect = m_view.screenRectForCanvasRect(dirty).intersected(rect());
+    if (screenRect.isEmpty()) {
+        update();
+        return;
+    }
+    update(screenRect);
 }
 
 void CanvasHostWidget::refreshSpeedStatus(bool finished) {
@@ -180,7 +225,7 @@ void CanvasHostWidget::refreshSpeedStatus(bool finished) {
     const qreal current = m_speed.current();
     const qreal average = m_speed.average();
     const qreal peak = m_speed.max();
-    const vt::BrushSpacingSettings& brush = m_stepper.preset().settings();
+    const vt::BrushSpacingSettings& brush = m_pipeline.brushPreset().settings();
     QString mode = brush.isotropicSpacing ? QStringLiteral("изотропный") : QStringLiteral("анизотропный");
     if (brush.autoSpacingActive) mode += QStringLiteral(", авто");
     if (!brush.distanceSpacingEnabled) mode += QStringLiteral(", без шага по расстоянию");
@@ -189,63 +234,79 @@ void CanvasHostWidget::refreshSpeedStatus(bool finished) {
     }
     const QString text = QStringLiteral("Оттисков: %0 · размер %1 px · шаг %2 px (%3) · скорость %4 px/мс, "
                                         "средняя %5, максимум %6%7")
-                             .arg(m_dabs.size())
+                             .arg(m_pipeline.dabCount())
                              .arg(brush.dabWidth, 0, 'f', 1)
-                             .arg(m_stepper.spacing(), 0, 'f', 2)
+                             .arg(m_pipeline.spacing(), 0, 'f', 2)
                              .arg(mode)
                              .arg(current, 0, 'f', 2)
                              .arg(average, 0, 'f', 2)
                              .arg(peak, 0, 'f', 2)
                              .arg(finished ? QStringLiteral(" — штрих завершён") : QString());
     // Блок 4: видно, что жест идёт через очередь штрихов, а не напрямую в движок.
-    QString queueText = QStringLiteral(" · очередь: джобов %1, открытых штрихов %2")
-                            .arg(m_strokeQueue.executedJobs())
-                            .arg(m_strokeQueue.openedStrokes());
-    if (!m_strokeQueue.isEmpty()) {
+    const vt::StrokeQueue& queue = m_pipeline.queue();
+    QString queueText = QStringLiteral(" · очередь: джобов %1, открытых штрихов %2, отменяемых %3")
+                            .arg(queue.executedJobs())
+                            .arg(queue.openedStrokes())
+                            .arg(m_pipeline.undoableStrokes());
+    if (!queue.isEmpty()) {
         queueText += QStringLiteral(" (штрихов %1, нагрузка %2)")
-                         .arg(m_strokeQueue.strokeCount())
-                         .arg(m_strokeQueue.sizeMetric());
+                         .arg(queue.strokeCount())
+                         .arg(queue.sizeMetric());
     }
-    // Отмена видна и после того, как штрих убран из очереди: итог живёт в m_strokeResult.
-    if (m_strokeResult.cancelledDabs > 0) {
-        queueText += QStringLiteral(" · отменено оттисков: %1").arg(m_strokeResult.cancelledDabs);
+    // Отмена видна и после того, как штрих убран из очереди: итог живёт в результате штриха.
+    if (m_pipeline.lastResult().cancelledDabs > 0) {
+        queueText += QStringLiteral(" · отменено оттисков: %1").arg(m_pipeline.lastResult().cancelledDabs);
     }
+    queueText += QStringLiteral(" · цвет %1, режим %2")
+                     .arg(m_pipeline.paintColor().name(QColor::HexRgb))
+                     .arg(m_pipeline.blendMode());
     setStatusText(text + queueText);
 }
 
 void CanvasHostWidget::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    m_view.setViewportSize(event->size());
     onClientResized(event->size().width(), event->size().height());
 }
 
 void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event)
     QPainter painter(this);
-    // Заглушка холста до Блока 3: тёмная «бумага» и состояние хоста. Когда сюда придёт
-    // DXGI-вывод, эта отрисовка останется только как аварийный фон.
+    // Фон вокруг холста: тёмная «подложка», как рабочее поле в Krita.
     painter.fillRect(rect(), QColor(0x17, 0x1A, 0x1F));
-    // Оттиски, которые поставил движок шага Krita (KisDistanceInformation + paintLine).
-    // Настоящая кисть Krita закрашивает ими слои; здесь они показывают, что шаг действительно
-    // считается родным кодом, а не нашей интерполяцией.
-    if (!m_dabs.isEmpty()) {
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(0x6E, 0x9A, 0xD0, 160));
-        // Размер каждого оттиска — из настроек кисти с учётом давления (Блок 3), поэтому
-        // на холсте видно, что шаг и размер действительно меняются настройками.
-        const QPointF fallback(m_stepper.preset().settings().dabWidth,
-                               m_stepper.preset().settings().dabHeight);
-        for (const vt::KritaDab& dab : m_dabs) {
-            const QPointF size = dab.size.isNull() ? fallback : dab.size;
-            painter.drawEllipse(dab.pos, size.x() * 0.5, size.y() * 0.5);
-        }
+
+    // Кадр берётся из тайлового слоя Krita: `KisTiledDataManager` → `TileSurface::toImage()`.
+    // Раньше здесь рисовался список оттисков эллипсами — то есть на экране не было тех
+    // пикселей, что лежат в тайлах. Теперь экран показывает именно слой.
+    const QRect visible = m_view.visibleCanvasRect();
+    const QRectF paper = m_view.canvasRectOnScreen(QRectF(visible));
+    painter.fillRect(paper, QColor(0xF4, 0xF1, 0xEA));  // «бумага» под прозрачными пикселями
+
+    const QImage frame = m_pipeline.renderImage(visible);
+    if (!frame.isNull()) {
+        // При уменьшении сглаживаем, при увеличении — нет: пиксели видны, как в Krita.
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, m_view.zoom() < 1.0);
+        painter.drawImage(paper, frame);
     }
+
+    // Граница нарисованной области (extent тайлов) — видно, где кончается слой.
+    const QRect extent = m_pipeline.surface().extent();
+    if (!extent.isEmpty()) {
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        painter.setPen(QColor(0x4A, 0x50, 0x5A));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(m_view.canvasRectOnScreen(QRectF(extent)).adjusted(0, 0, -1, -1));
+    }
+
     painter.setPen(QColor(0x9A, 0x9A, 0x9A));
     const QString text = m_gestureActive ? QStringLiteral("Холст: жест перемещения/ресайза — только последний кадр")
-                                         : QStringLiteral("Холст: готов к подключению D3D11 (Блок 3)");
+                                         : QStringLiteral("Холст: тайлы KisTiledDataManager → экран");
     painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignTop | Qt::TextWordWrap, text);
     if (!m_status.isEmpty()) {
         painter.setPen(QColor(0x6E, 0x8A, 0xB0));
         painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignBottom | Qt::TextWordWrap, m_status);
     }
+    painter.setPen(QColor(0x8A, 0x8A, 0x8A));
+    painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignBottom | Qt::AlignRight,
+                     QStringLiteral("зум %1 %").arg(m_view.zoom() * 100.0, 0, 'f', 0));
 }

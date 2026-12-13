@@ -8,16 +8,22 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QColorDialog>
+#include <QComboBox>
 #include <QCursor>
 #include <QEvent>
 #include <QFocusEvent>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QHBoxLayout>
+#include <QIcon>
 #include <QMenuBar>
 #include <QMouseEvent>
+#include <QPixmap>
 #include <QStatusBar>
 #include <QTabletEvent>
+#include <QToolButton>
 #include <QTextEdit>
 #include <QTouchEvent>
 #include <QVBoxLayout>
@@ -38,6 +44,57 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     centralLayout->setContentsMargins(0, 0, 0, 0);
     centralLayout->setSpacing(0);
     centralLayout->addWidget(m_brushPanel);
+
+    // Раунд 32: цвет кисти и режим наложения стали настраиваемыми. Раньше цвет оттисков
+    // был зашит в `CanvasHostWidget` константой, а режим всегда был OVER.
+    auto* styleRow = new QWidget(central);
+    auto* styleLayout = new QHBoxLayout(styleRow);
+    styleLayout->setContentsMargins(8, 4, 8, 4);
+    auto* colorButton = new QToolButton(styleRow);
+    colorButton->setText(QStringLiteral("Цвет кисти"));
+    colorButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    const auto applySwatch = [colorButton](const QColor& color) {
+        QPixmap swatch(16, 16);
+        swatch.fill(color);
+        colorButton->setIcon(QIcon(swatch));
+    };
+    applySwatch(m_canvas->paintColor());
+    connect(colorButton, &QToolButton::clicked, this, [this, applySwatch] {
+        const QColor chosen = QColorDialog::getColor(m_canvas->paintColor(), this,
+                                                     QStringLiteral("Цвет кисти"));
+        if (!chosen.isValid()) return;
+        // Цвет уходит в `KoColor` пространства слоя — конверсию делает pigment/ICC.
+        m_canvas->setPaintColor(chosen);
+        applySwatch(chosen);
+        statusBar()->showMessage(QStringLiteral("Цвет кисти: %1 (KoColor, конверсия Krita)")
+                                     .arg(chosen.name(QColor::HexRgb)), 3000);
+    });
+    styleLayout->addWidget(colorButton);
+
+    auto* blendBox = new QComboBox(styleRow);
+    blendBox->addItems(m_canvas->availableBlendModes());
+    blendBox->setCurrentText(m_canvas->blendMode());
+    blendBox->setToolTip(QStringLiteral("Режим наложения оттисков (композитные операции Krita)"));
+    connect(blendBox, &QComboBox::currentTextChanged, this, [this](const QString& id) {
+        if (m_canvas->setBlendMode(id)) {
+            statusBar()->showMessage(QStringLiteral("Режим наложения: %1").arg(id), 3000);
+        }
+    });
+    styleLayout->addWidget(blendBox);
+
+    auto* resetView = new QToolButton(styleRow);
+    resetView->setText(QStringLiteral("Сбросить вид"));
+    connect(resetView, &QToolButton::clicked, this, [this] { m_canvas->resetView(); });
+    styleLayout->addWidget(resetView);
+
+    auto* zoomLabel = new QLabel(QStringLiteral("зум 100 %"), styleRow);
+    connect(m_canvas, &CanvasHostWidget::viewChanged, this, [zoomLabel](qreal zoom) {
+        zoomLabel->setText(QStringLiteral("зум %1 %").arg(zoom * 100.0, 0, 'f', 0));
+    });
+    styleLayout->addWidget(zoomLabel);
+    styleLayout->addStretch(1);
+    centralLayout->addWidget(styleRow);
+
     centralLayout->addWidget(m_canvas, 1);
     setCentralWidget(central);
 
@@ -125,9 +182,25 @@ bool MainWindow::runAction(const QString& id) {
                                  2500);
         return true;
     }
-    if (id == QLatin1String("UNDO")) { m_commands->trigger(QStringLiteral("undo")); return true; }
+    if (id == QLatin1String("UNDO")) {
+        // Раунд 32: отмена штриха уровня холста. Полного стека undo (KUndo2Command +
+        // memento тайлов) в порте пока нет, поэтому «Отменить» снимает последний
+        // завершённый штрих, а если его нет — команда уходит в шину (и откладывается).
+        if (m_canvas && m_canvas->undoLastStroke()) {
+            statusBar()->showMessage(QStringLiteral("Отменён последний штрих (осталось отменяемых: %1)")
+                                         .arg(m_canvas->undoableStrokes()),
+                                     3000);
+            return true;
+        }
+        m_commands->trigger(QStringLiteral("undo"));
+        return true;
+    }
     if (id == QLatin1String("REDO")) { m_commands->trigger(QStringLiteral("redo")); return true; }
-    if (id == QLatin1String("RESET_VIEW")) { m_commands->trigger(QStringLiteral("view.reset")); return true; }
+    if (id == QLatin1String("RESET_VIEW")) {
+        if (m_canvas) m_canvas->resetView();
+        m_commands->trigger(QStringLiteral("view.reset"));
+        return true;
+    }
     if (id.startsWith(QLatin1String("TOOL_"))) {
         m_commands->trigger(QStringLiteral("tool.") + id.mid(5).toLower());
         return true;
@@ -276,6 +349,9 @@ void MainWindow::gestureStarted(const QString& id, QEvent* event) {
     if (id == QLatin1String("canvas.pan")) {
         if (m_canvas) {
             m_canvas->setCursor(Qt::ClosedHandCursor);
+            // Раунд 32: панорама больше не «пишет текст в статус», а сдвигает вид холста.
+            m_panActive = true;
+            m_panLastPos = pos;
             m_canvas->setStatusText(QStringLiteral("панорама: %1, %2").arg(pos.x()).arg(pos.y()));
         }
         statusBar()->showMessage(QStringLiteral("Жест: панорама холста (Space + ЛКМ)"), 0);
@@ -292,7 +368,17 @@ void MainWindow::gestureUpdated(const QString& id, QEvent* event) {
         return;
     }
     if (id == QLatin1String("canvas.pan")) {
-        if (m_canvas) m_canvas->setStatusText(QStringLiteral("панорама: %1, %2").arg(pos.x()).arg(pos.y()));
+        if (m_canvas && m_panActive) {
+            const QPointF delta = pos - m_panLastPos;
+            m_panLastPos = pos;
+            if (!delta.isNull()) m_canvas->panBy(delta);
+        }
+        if (m_canvas) {
+            m_canvas->setStatusText(QStringLiteral("панорама: %1, %2 · зум %3 %")
+                                        .arg(pos.x())
+                                        .arg(pos.y())
+                                        .arg(m_canvas->zoom() * 100.0, 0, 'f', 0));
+        }
         return;
     }
 }
@@ -306,6 +392,7 @@ void MainWindow::gestureFinished(const QString& id, QEvent* event) {
         return;
     }
     if (id == QLatin1String("canvas.pan")) {
+        m_panActive = false;
         if (m_canvas) {
             m_canvas->unsetCursor();
             m_canvas->setStatusText(QString());
@@ -335,10 +422,10 @@ void MainWindow::buildMenus() {
     // а одна и та же клавиша могла бы выполнить действие дважды.
     auto* edit = menuBar()->addMenu(QStringLiteral("Правка"));
     auto* undo = edit->addAction(QStringLiteral("Отменить"));
-    connect(undo, &QAction::triggered, this, [this] { m_commands->trigger(QStringLiteral("undo")); });
+    connect(undo, &QAction::triggered, this, [this] { runAction(QStringLiteral("UNDO")); });
 
     auto* redo = edit->addAction(QStringLiteral("Повторить"));
-    connect(redo, &QAction::triggered, this, [this] { m_commands->trigger(QStringLiteral("redo")); });
+    connect(redo, &QAction::triggered, this, [this] { runAction(QStringLiteral("REDO")); });
 
     // Блок 4: отмена штриха — операция очереди штрихов, а не стека undo (тот появится
     // вместе с документом). Поэтому она отдельным пунктом, а не вместо «Отменить».
@@ -351,7 +438,7 @@ void MainWindow::buildMenus() {
     });
 
     auto* view = menuBar()->addMenu(QStringLiteral("Вид"));
-    view->addAction(QStringLiteral("Сбросить вид"), this, [this] { m_commands->trigger(QStringLiteral("view.reset")); });
+    view->addAction(QStringLiteral("Сбросить вид"), this, [this] { runAction(QStringLiteral("RESET_VIEW")); });
 }
 
 void MainWindow::buildStatusBar() {

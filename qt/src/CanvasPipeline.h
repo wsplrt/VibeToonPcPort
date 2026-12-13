@@ -1,0 +1,156 @@
+// НАШ файл (не из Krita).
+//
+// Сквозное ядро холста без GUI: очередь штрихов Krita (Блок 4) → оттиски движка шага
+// (Блоки 2–3) → тайловый слой (Блок 6) → кадр для вывода на экран (`TileSurface::toImage`).
+// Плюс отмена штриха и отмена последнего завершённого штриха (`undoLastStroke`).
+//
+// Зачем отдельный класс: раньше эта логика была размазана по `CanvasHostWidget` и её нельзя
+// было проверить в ctest без создания окна. Теперь виджет — тонкая обвязка (ввод, масштаб,
+// `paintEvent`), а весь путь «ввод → пиксели → кадр» живёт здесь и покрыт тестом
+// `KritaCanvasPipeline`.
+//
+// В Krita это делает связка `KisStrokesQueue` + `KisPainter` + `KisPaintDevice` + `KisCanvas2`;
+// каждый кусок — огромный слой (ноды, paintop'ы, проекция, memento), поэтому здесь только
+// те части, что уже перенесены блоками 2–8.
+#pragma once
+
+#include <QColor>
+#include <QImage>
+#include <QPair>
+#include <QPointF>
+#include <QRect>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+#include <memory>
+
+#include "KoColor.h"
+
+#include "BrushPreset.h"
+#include "PaintStrokeStrategy.h"
+#include "StrokeQueue.h"
+#include "StrokeStepper.h"
+#include "TileSurface.h"
+
+namespace vt {
+
+/**
+ * Сквозной путь холста: штрих → оттиски → тайлы → кадр, с отменой.
+ *
+ * Конвейер не знает про Qt-виджеты и цикл событий: все шаги выполняются синхронно, ровно
+ * так же, как `CanvasHostWidget` зовёт их из обработчиков ввода.
+ */
+class CanvasPipeline {
+public:
+    CanvasPipeline();
+    ~CanvasPipeline();
+
+    CanvasPipeline(const CanvasPipeline&) = delete;
+    CanvasPipeline& operator=(const CanvasPipeline&) = delete;
+
+    // --- ввод (штрих) ---------------------------------------------------------------
+    /** Начать штрих в точке канвы: init-джоб выполняется сразу, первый оттиск — в тайлах. */
+    void beginStroke(const QPointF& canvasPos);
+    /** Продолжить штрих: одно событие пера — один dab-джоб. */
+    void extendStrokeTo(const QPointF& canvasPos);
+    /** Завершить штрих: finish-джоб, очередь пуста, оттиски остаются на холсте. */
+    void finishStroke(const QPointF& canvasPos);
+
+    /**
+     * Отменить текущий (незавершённый) штрих — Esc: cancel-джоб снимает оттиски именно
+     * этого штриха, слой перерисовывается по оставшимся оттискам.
+     * @return false, если отменять нечего (штрих уже завершён).
+     */
+    bool cancelStroke();
+
+    /**
+     * Отменить последний **завершённый** штрих (Undo на уровне штрихов).
+     *
+     * Krita делает это через стек undo (`KUndo2Command` + memento тайлов); у нас стека
+     * пока нет, поэтому конвейер помнит диапазоны оттисков каждого штриха и снимает
+     * последний диапазон из `m_dabs`, после чего перерисовывает слой.
+     *
+     * @return false, если отменять нечего (нет завершённых штрихов).
+     */
+    bool undoLastStroke();
+
+    bool strokeRunning() const { return m_strategy != nullptr; }
+    bool hasOpenedStroke() const { return m_queue.hasOpenedStrokes(); }
+
+    // --- стиль кисти ---------------------------------------------------------------
+    /** Цвет оттисков. Внутри хранится `KoColor` в пространстве слоя (LCMS-конверсия, Блок 8). */
+    void setPaintColor(const QColor& color);
+    QColor paintColor() const { return m_paintColorRgba; }
+
+    /** Режим наложения оттисков (`over` по умолчанию, `multiply`, `screen`, …). */
+    bool setBlendMode(const QString& id);
+    QString blendMode() const { return m_surface.compositeOpId(); }
+    /** Режимы, которые реально зарегистрированы у пространства слоя. */
+    QStringList availableBlendModes() const;
+
+    void setBrushPreset(const BrushPreset& preset);
+    const BrushPreset& brushPreset() const { return m_stepper.preset(); }
+    /** Текущий шаг оттисков, px (родной расчёт Krita по настройкам кисти). */
+    qreal spacing() const { return m_stepper.spacing(); }
+
+    // --- вывод на экран ------------------------------------------------------------
+    /** Кадр: прямоугольник канвы как изображение (прозрачный вне нарисованного). */
+    QImage renderImage(const QRect& canvasRect) const;
+
+    /**
+     * Накопленная «грязь» — область канвы, которую надо перерисовать (оттиски с прошлого
+     * кадра, отмена, undo). `takeDirtyRect()` отдаёт её и очищает накопитель.
+     */
+    QRect takeDirtyRect();
+    QRect dirtyRect() const { return m_dirty; }
+    /** Пометить весь слой грязным (смена цвета/режима, сброс вида). */
+    void markAllDirty();
+
+    // --- состояние -----------------------------------------------------------------
+    TileSurface& surface() { return m_surface; }
+    const TileSurface& surface() const { return m_surface; }
+
+    int dabCount() const { return int(m_dabs.size()); }
+    /** Сколько оттисков уже перенесено в тайлы (остальные появятся на следующем шаге). */
+    int tiledDabs() const { return m_tiledDabs; }
+    /** Завершённых штрихов, которые можно отменить. */
+    int undoableStrokes() const { return int(m_strokeRanges.size()); }
+    int completedStrokes() const { return m_completedStrokes; }
+    const PaintStrokeResult& lastResult() const { return m_result; }
+    const StrokeQueue& queue() const { return m_queue; }
+
+    /** Сводка для строки состояния: оттиски, очередь, отмены. */
+    QString statusText() const;
+
+private:
+    /** Поставить в тайлы все оттиски, которых там ещё нет; копит грязь. */
+    void paintNewDabsIntoTiles();
+    /** Перерисовать слой с нуля по текущему списку оттисков (отмена/undo). */
+    void rebuildTilesFromDabs();
+    /** Снять с тайлов область последних оттисков — грязь для частичной перерисовки. */
+    void markDirtyForDab(const KritaDab& dab);
+
+    StrokeQueue m_queue;
+    StrokeStepper m_stepper;
+    QVector<KritaDab> m_dabs;
+    PaintStrokeResult m_result;
+    PaintStrokeStrategy* m_strategy = nullptr;
+    KisStrokeId m_stroke;
+    /** Индекс первого оттиска текущего штриха — с него начинается диапазон undo. */
+    int m_currentStrokeFirstDab = 0;
+    /** Диапазоны [начало, конец) оттисков каждого завершённого штриха — для undoLastStroke(). */
+    QVector<QPair<int, int>> m_strokeRanges;
+    int m_completedStrokes = 0;
+
+    TileSurface m_surface;
+    /** Цвет оттисков в RGBA — то, что показывает интерфейс. */
+    QColor m_paintColorRgba{20, 20, 24, 255};
+    /** Тот же цвет как значение pigment в пространстве слоя (Блок 7). */
+    KoColor m_paintColor;
+
+    int m_tiledDabs = 0;
+    QRect m_dirty;
+};
+
+}  // namespace vt

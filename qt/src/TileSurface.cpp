@@ -81,7 +81,8 @@ namespace vt {
 struct TileSurface::Private {
     // Пространство принадлежит реестру Krita — слой его не удаляет и не меняет.
     const KoColorSpace* colorSpace = nullptr;
-    const KoCompositeOp* overOp = nullptr;
+    const KoCompositeOp* op = nullptr;
+    QString opId = QStringLiteral("over");
     KisTiledDataManager* manager = nullptr;
     int lastPatches = 0;
     int totalPatches = 0;
@@ -94,8 +95,8 @@ TileSurface::TileSurface()
     // операция OVER у пространства уже зарегистрирована (vtAddBasicCompositeOps).
     d->colorSpace = KoColorSpaceRegistry::instance()->rgb8();
     Q_ASSERT(d->colorSpace);
-    d->overOp = d->colorSpace->compositeOp(COMPOSITE_OVER);
-    Q_ASSERT(d->overOp);
+    d->op = d->colorSpace->compositeOp(COMPOSITE_OVER);
+    Q_ASSERT(d->op);
 
     // Тайлы Krita: менеджер данных хранит пиксели в тайлах 64×64 с copy-on-write.
     const quint8 transparent[4] = {0, 0, 0, 0};
@@ -155,14 +156,14 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color
     opacity = qBound<qreal>(0.0, opacity, 1.0);
     if (opacity <= 0.0) return 0;
 
-    const int diameter = static_cast<int>(std::ceil(radius)) * 2 + 1;
-    const QRect dabRect(static_cast<int>(std::floor(pos.x())) - diameter / 2,
-                        static_cast<int>(std::floor(pos.y())) - diameter / 2, diameter, diameter);
+    // Тот же прямоугольник, что отдаёт TileSurface::dabRect(): по нему холст знает,
+    // какую область экрана перерисовать после оттиска.
+    const QRect dabBounds = TileSurface::dabRect(pos, radius);
 
     // Оттиск режется на патчи размером с тайл — ровно как Krita режет работу по патчам
     // (kis_paintop_utils: splitAndFilterDabRect), чтобы работать с одним тайлом за раз.
     const QVector<QRect> patches =
-        splitRectIntoPatches(dabRect, QSize(KisTileData::WIDTH, KisTileData::HEIGHT));
+        splitRectIntoPatches(dabBounds, QSize(KisTileData::WIDTH, KisTileData::HEIGHT));
 
     // Цвет приходит из любого пространства Krita (Блок 7): приводим его к пространству
     // слоя. Для совпадающего пространства это копирование пикселя; иначе сначала
@@ -210,7 +211,7 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color
             }
         }
 
-        d->overOp->composite(reinterpret_cast<quint8*>(dst.data()), stride,
+        d->op->composite(reinterpret_cast<quint8*>(dst.data()), stride,
                              reinterpret_cast<const quint8*>(src.constData()), stride,
                              reinterpret_cast<const quint8*>(mask.constData()), width,
                              height, width,
@@ -226,7 +227,50 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color
     return touched;
 }
 
+QRect TileSurface::dabRect(const QPointF& pos, qreal radius) {
+    if (radius <= 0.0) radius = 1.0;
+    const int diameter = static_cast<int>(std::ceil(radius)) * 2 + 1;
+    return QRect(static_cast<int>(std::floor(pos.x())) - diameter / 2,
+                 static_cast<int>(std::floor(pos.y())) - diameter / 2, diameter, diameter);
+}
+
+QImage TileSurface::toImage(const QRect& canvasRect) const {
+    QImage image(canvasRect.size(), QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    const QRect clipped = canvasRect.intersected(d->manager->extent());
+    if (clipped.isEmpty()) return image;
+
+    const int width = clipped.width();
+    const int height = clipped.height();
+    const int stride = width * 4;
+    QByteArray bytes(stride * height, 0);
+    d->manager->readBytes(reinterpret_cast<quint8*>(bytes.data()), clipped.x(), clipped.y(),
+                          width, height, stride);
+
+    const int offsetX = clipped.x() - canvasRect.x();
+    const int offsetY = clipped.y() - canvasRect.y();
+    for (int row = 0; row < height; ++row) {
+        std::memcpy(image.scanLine(offsetY + row) + offsetX * 4,
+                    bytes.constData() + row * stride, static_cast<size_t>(stride));
+    }
+    return image;
+}
+
+bool TileSurface::setCompositeOp(const QString& id) {
+    const KoCompositeOp* op = d->colorSpace->compositeOp(id);
+    if (!op) return false;
+    d->op = op;
+    d->opId = id;
+    return true;
+}
+
+QString TileSurface::compositeOpId() const {
+    return d->opId;
+}
+
 QColor TileSurface::pixelAt(int x, int y) const {
+    // Вне extent() тайлов нет: `readBytes` туда не пишет, поэтому отвечаем прозрачным.
+    if (!d->manager->extent().contains(x, y)) return QColor(0, 0, 0, 0);
     quint8 pixel[4] = {0, 0, 0, 0};
     d->manager->readBytes(pixel, x, y, 1, 1, 4);
 

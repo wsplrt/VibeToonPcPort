@@ -73,4 +73,7 @@ private:
     vt::BrushSettingsPanel* m_brushPanel = nullptr;
     CommandBus* m_commands = nullptr;
     WindowSessionFilter* m_sessionFilter = nullptr;
+    /** Панорама (Space + ЛКМ): предыдущая экранная точка жеста. */
+    QPointF m_panLastPos;
+    bool m_panActive = false;
 };

@@ -18,6 +18,7 @@
 #pragma once
 
 #include <QColor>
+#include <QImage>
 #include <QPointF>
 #include <QRect>
 #include <QString>
@@ -83,6 +84,26 @@ public:
 
     /** Пиксель слоя (для тестов и строки состояния). */
     QColor pixelAt(int x, int y) const;
+
+    /**
+     * Кадр для вывода на экран: прямоугольник холста `canvasRect` как изображение.
+     * Пиксели читаются из тайлов Krita (`KisTiledDataManager::readBytes`), всё за
+     * пределами `extent()` остаётся прозрачным. Формат — `QImage::Format_ARGB32`:
+     * у RGBA8 Krita байты идут в порядке B, G, R, A, а это и есть раскладка ARGB32
+     * на little-endian (Windows x64), поэтому изображение копируется без пересчёта каналов.
+     */
+    QImage toImage(const QRect& canvasRect) const;
+
+    /**
+     * Режим наложения оттисков. С Блока 8 пространство слоя знает весь generic-набор
+     * Krita (`COMPOSITE_MULT`, `COMPOSITE_SCREEN`, …). Неизвестный id — false,
+     * режим остаётся прежним.
+     */
+    bool setCompositeOp(const QString& id);
+    QString compositeOpId() const;
+
+    /** Прямоугольник оттиска в координатах холста — по нему холст перерисовывает только грязь. */
+    static QRect dabRect(const QPointF& pos, qreal radius);
 
     /** Краткая сводка: тайлы, патчи, размер. */
     QString summary() const;

@@ -270,6 +270,12 @@ Upstream тот же: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711
 `qt/krita/glue/vt_standard_composite_ops.h` (OVER/ERASE и Alpha Darken без SIMD-фабрики),
 `qt/krita/glue/koalphamaskapplicatorfactory_stub.cpp` (заглушка SIMD-фабрики масок). Все три
 несут SPDX `GPL-2.0-or-later`. Отклонения по файлам перечислены в `docs/qt/krita-blocks.md` §7.
+
+**Раунд 32** (сквозная проверка холста) новых файлов Krita не добавляет: `qt/src/CanvasPipeline.*`,
+`qt/src/CanvasView.*` и `qt/tests/canvas_pipeline_test.cpp` — наш код под `GPL-3.0-or-later`
+(он входит только в `vibetoon-qt.exe`), поэтому `THIRD_PARTY_NOTICES.txt` не меняется.
+Скопированные файлы Krita, использованные этим кодом, перечислены в §7 и в
+`docs/qt/krita-blocks.md` §9 (таблица «Найденные разрывы»).
 Не копировались (Блок 8): icc-движок lcms2, `KoColorProfileStorage`, `KoPluginLoader`
 и плагины пространств, SIMD-операции (xsimd/`KoMultiArchBuildSupport.h`), дайзеринг,
 гистограммы. Лицензионное следствие не изменилось: `vibetoon-qt.exe` — GPL-3.0-or-later,
