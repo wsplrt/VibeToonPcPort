@@ -102,6 +102,10 @@ public:
     QString blendMode() const { return m_pipeline.blendMode(); }
     QStringList availableBlendModes() const { return m_pipeline.availableBlendModes(); }
 
+    /** Дайзеринг Krita (Блок 9): для 16-битных цветов при переводе в 8 бит. */
+    void setDitheringEnabled(bool enabled);
+    bool ditheringEnabled() const { return m_pipeline.ditheringEnabled(); }
+
     // --- отмена и вид ----------------------------------------------------------------
     /** Отменить последний завершённый штрих (Undo). @return false, если отменять нечего. */
     bool undoLastStroke();

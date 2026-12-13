@@ -25,6 +25,8 @@
 
 #include <memory>
 
+#include "vt_dither.h"
+
 class KoColor;
 class KoColorSpace;
 class KisTiledDataManager;
@@ -56,6 +58,18 @@ public:
 
     /** Область, в которой лежат непустые тайлы (`KisTiledDataManager::extent()`). */
     QRect extent() const;
+
+    /**
+     * Дайзеринг Krita (Блок 9). Включается для оттисков, цвет которых пришёл из
+     * 16-битного пространства: перевод в 8 бит идёт dither-операцией Krita
+     * (`KisDitherOpImpl`, Bayer или blue noise), а не простым округлением — иначе
+     * на плавных переходах 8-битного холста видны полосы. Для 8-битных источников
+     * дайзеринг ничего не меняет (значения уже точно представимы).
+     */
+    void setDitheringEnabled(bool enabled);
+    bool ditheringEnabled() const;
+    void setDitherKind(vt::DitherKind kind);
+    vt::DitherKind ditherKind() const;
 
     /** Сколько тайлов сейчас выделено под слой (всего и «грязных»). */
     int tileCount() const;

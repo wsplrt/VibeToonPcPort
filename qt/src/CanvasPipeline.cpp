@@ -109,6 +109,14 @@ void CanvasPipeline::setBrushPreset(const BrushPreset& preset) {
     m_stepper.applyPreset(preset);
 }
 
+void CanvasPipeline::setDitheringEnabled(bool enabled) {
+    m_surface.setDitheringEnabled(enabled);
+}
+
+bool CanvasPipeline::ditheringEnabled() const {
+    return m_surface.ditheringEnabled();
+}
+
 QImage CanvasPipeline::renderImage(const QRect& canvasRect) const {
     return m_surface.toImage(canvasRect);
 }

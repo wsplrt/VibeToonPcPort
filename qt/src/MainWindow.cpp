@@ -7,6 +7,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
@@ -81,6 +82,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         }
     });
     styleLayout->addWidget(blendBox);
+
+    // Блок 9: дайзеринг Krita для 16-битных цветов (полосы на градиентах).
+    auto* ditherBox = new QCheckBox(QStringLiteral("Дайзеринг"), styleRow);
+    ditherBox->setToolTip(QStringLiteral("Дайзеринг Krita при переводе 16-битных цветов в 8 бит"));
+    connect(ditherBox, &QCheckBox::toggled, this, [this](bool on) {
+        m_canvas->setDitheringEnabled(on);
+        statusBar()->showMessage(on ? QStringLiteral("Дайзеринг Krita включён (Bayer)")
+                                    : QStringLiteral("Дайзеринг выключен"),
+                                 3000);
+    });
+    styleLayout->addWidget(ditherBox);
 
     auto* resetView = new QToolButton(styleRow);
     resetView->setText(QStringLiteral("Сбросить вид"));

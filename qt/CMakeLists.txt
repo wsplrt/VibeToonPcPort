@@ -257,6 +257,20 @@ set(KRITA_BLOCK8_SOURCES
     krita/glue/vt_icc.cpp
     krita/glue/vt_xyz_f32_colorspace.cpp
 )
+
+# --- Блок 9: ICC-профили из файлов, дайзеринг, GRAYA/U8 --------------------------------
+# Из Krita скопировано настоящее хранилище профилей `libs/pigment/KoColorProfileStorage`
+# (GPL-2.0-or-later): оно пришло на смену нашей заглушке KoColorProfileStorageLite.h из
+# Блока 7. Дайзеринг использует уже скопированные `KisDitherMaths.h`/`KisDitherOpImpl.h`/
+# `dithering/KisRgbDitherOpFactory.h` (GPL-2.0-or-later) — новых файлов Krita не нужно,
+# вся связка наша. GRAYA/U8 собран на шаблонах pigment (`KoSimpleColorSpace` +
+# `KoGrayU8Traits`), потому что пространств GRAY/CMYK/YCbCr в снимке 3e209ff6 нет.
+set(KRITA_BLOCK9_SOURCES
+    krita/libs/pigment/KoColorProfileStorage.cpp
+    krita/glue/vt_icc_profile.cpp
+    krita/glue/vt_dither.cpp
+    krita/glue/vt_gray_u8_colorspace.cpp
+)
 set(KRITA_BLOCK8_INCLUDE_DIRS
     ${KRITA_BLOCK7_INCLUDE_DIRS}
 )
@@ -300,6 +314,7 @@ add_executable(vibetoon-qt WIN32
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
     src/TileSurface.cpp
     src/CanvasView.cpp
     src/CanvasView.h
@@ -442,6 +457,7 @@ add_executable(vibetoon-qt-krita6-tests
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita6-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita6-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
@@ -461,6 +477,7 @@ add_executable(vibetoon-qt-krita7-tests
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita7-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita7-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
@@ -480,6 +497,7 @@ add_executable(vibetoon-qt-krita8-tests
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita8-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita8-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
@@ -513,10 +531,34 @@ add_executable(vibetoon-qt-canvas-tests
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
 )
 target_include_directories(vibetoon-qt-canvas-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-canvas-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
 add_test(NAME KritaCanvasPipeline COMMAND vibetoon-qt-canvas-tests)
+
+# Тест Блока 9: ICC-профили из файлов, дайзеринг Krita и GRAYA/U8.
+# Проверяется: настоящее хранилище профилей Krita вместо заглушки Блока 7; чтение ICC
+# из памяти и из файла (lcms2), регистрация в реестре и `rgb8(profile)`; граничные
+# случаи (пустые данные, мусор, короткий файл, отсутствующий файл); маска и операции
+# дайзеринга Krita (`addStandardDitherOps`), применение в `TileSurface::stampDab`
+# для 16-битного цвета (2+ значения в строке, ±1, среднее сохраняется) и неизменность
+# 8-битного источника; GRAYA/U8 (регистрация, каналы, Rec.709, конверсии RGBA8/LABA16,
+# альфа, оттиск серым KoColor, композит OVER, clone).
+add_executable(vibetoon-qt-krita9-tests
+    tests/krita_block9_test.cpp
+    src/TileSurface.cpp
+    src/TileSurface.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK6_SOURCES}
+    ${KRITA_BLOCK7_SOURCES}
+    ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita9-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita9-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
+add_test(NAME KritaIccDitherAndGray COMMAND vibetoon-qt-krita9-tests)
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)

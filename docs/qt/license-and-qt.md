@@ -271,6 +271,16 @@ Upstream тот же: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711
 `qt/krita/glue/koalphamaskapplicatorfactory_stub.cpp` (заглушка SIMD-фабрики масок). Все три
 несут SPDX `GPL-2.0-or-later`. Отклонения по файлам перечислены в `docs/qt/krita-blocks.md` §7.
 
+**Блок 9 (раунд 33)** добавляет один файл Krita: `libs/pigment/KoColorProfileStorage.{h,cpp}`
+(GPL-2.0-or-later, 2017 Dmitry Kazakov) — настоящее хранилище цветовых профилей вместо нашей
+заглушки `KoColorProfileStorageLite.h` из Блока 7 (заглушка удалена). Остальное — наш код под
+`GPL-2.0-or-later`: `qt/krita/glue/vt_icc_profile.{h,cpp}` (чтение `.icc/.icm` на lcms2),
+`qt/krita/glue/vt_dither.{h,cpp}` (связка dither-операций Krita), 
+`qt/krita/glue/vt_gray_u8_colorspace.{h,cpp}` (GRAYA/U8 на шаблонах pigment) и
+`qt/tests/krita_block9_test.cpp`. Подробности — `docs/qt/krita-blocks.md` §10,
+пункты 20–22 в `THIRD_PARTY_NOTICES.txt`. Ничего из `plugins/color/lcms2engine`
+(там в снимке только CMakeLists.txt) не копировалось.
+
 **Раунд 32** (сквозная проверка холста) новых файлов Krita не добавляет: `qt/src/CanvasPipeline.*`,
 `qt/src/CanvasView.*` и `qt/tests/canvas_pipeline_test.cpp` — наш код под `GPL-3.0-or-later`
 (он входит только в `vibetoon-qt.exe`), поэтому `THIRD_PARTY_NOTICES.txt` не меняется.

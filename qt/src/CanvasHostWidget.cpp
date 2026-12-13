@@ -145,6 +145,12 @@ void CanvasHostWidget::setPaintColor(const QColor& color) {
     update();
 }
 
+void CanvasHostWidget::setDitheringEnabled(bool enabled) {
+    m_pipeline.setDitheringEnabled(enabled);
+    refreshSpeedStatus(false);
+    update();
+}
+
 bool CanvasHostWidget::setBlendMode(const QString& id) {
     const bool ok = m_pipeline.setBlendMode(id);
     if (ok) {
@@ -257,9 +263,10 @@ void CanvasHostWidget::refreshSpeedStatus(bool finished) {
     if (m_pipeline.lastResult().cancelledDabs > 0) {
         queueText += QStringLiteral(" · отменено оттисков: %1").arg(m_pipeline.lastResult().cancelledDabs);
     }
-    queueText += QStringLiteral(" · цвет %1, режим %2")
+    queueText += QStringLiteral(" · цвет %1, режим %2, дайзеринг %3")
                      .arg(m_pipeline.paintColor().name(QColor::HexRgb))
-                     .arg(m_pipeline.blendMode());
+                     .arg(m_pipeline.blendMode())
+                     .arg(m_pipeline.ditheringEnabled() ? QStringLiteral("вкл") : QStringLiteral("выкл"));
     setStatusText(text + queueText);
 }
 

@@ -89,6 +89,13 @@ public:
     /** Режимы, которые реально зарегистрированы у пространства слоя. */
     QStringList availableBlendModes() const;
 
+    /**
+     * Дайзеринг Krita (Блок 9): включён — цвета из 16-битных пространств переводятся
+     * в 8 бит dither-операцией Krita, иначе на градиентах видны полосы.
+     */
+    void setDitheringEnabled(bool enabled);
+    bool ditheringEnabled() const;
+
     void setBrushPreset(const BrushPreset& preset);
     const BrushPreset& brushPreset() const { return m_stepper.preset(); }
     /** Текущий шаг оттисков, px (родной расчёт Krita по настройкам кисти). */

@@ -974,7 +974,8 @@ CommandBus (undo/redo/…)                 CanvasHostWidget → vt::StrokeQueue 
   и загрузка плагинов цветовых пространств/расширений; вместо `KoColorProfileStorage.h` —
   наше лёгкое хранилище. Регистрируются встроенные пространства Krita: ALPHA8/16/32, LABA16,
   RGBA8, RGBA16.
-* `qt/krita/glue/KoColorProfileStorageLite.h` (наш) — хранилище профилей с тем же именем класса
+* `qt/krita/glue/KoColorProfileStorageLite.h` (наш; **удалён в Блоке 9** — заменён настоящим
+  `KoColorProfileStorage` Krita, см. §10) — хранилище профилей с тем же именем класса
   и API, что у `KoColorProfileStorage`: список профилей и алиасов, `profilesFor(factory)`,
   `profilesFor(query)` (логика подбора повторяет upstream), `profileByUniqueId` с ленивым
   кешем. Без замка (реестр и так зовёт его под своим `QReadWriteLock`) и без импорта профилей.
@@ -1244,7 +1245,81 @@ ctest 9/9; повторный прогон на следующем коммит�
 * Кадр собирается на CPU (`QImage`) и уходит в `QPainter`; DXGI-вывод (Блок 11) и
   композит нескольких слоёв (`KisLayerComposition`) по-прежнему впереди.
 
-## 10. План следующих блоков
+## 10. Блок 9 — ICC-профили из файлов, дайзеринг, GRAYA/U8 (раунд 33)
+
+План §11 (до этого блока — §10) обещал SIMD-композит, дайзеринг, ICC-профили из файлов и
+остальные пространства. Что из этого есть в снимке `KDE/krita@3e209ff6`:
+
+| Тема | Что есть в снимке | Что сделано в порте |
+| --- | --- | --- |
+| ICC-профили из файлов | `KoColorProfile`/`KoColorProfileStorage` в `libs/pigment`, `colorprofiles/KoDummyColorProfile`; сам `KoIccColorProfile` — только в `plugins/color/lcms2engine`, а там один `CMakeLists.txt` | скопирован **настоящий** `KoColorProfileStorage.{h,cpp}` (вместо заглушки Блока 7); чтение `.icc/.icm` написано на lcms2 — `vt::IccFileProfile : KoDummyColorProfile` + `vt::loadIccProfileFile()` + регистрация в реестре |
+| Дайзеринг | `KisDitherMaths.h`, `KisDitherOp.h`, `KisDitherOpImpl.h`, `dithering/KisRgbDitherOpFactory.h` — всё уже было в репозитории с Блоков 6–8 | `vt::ensureDitherOps()`/`vt::ditherRowRgba16ToRgba8()` + `TileSurface::setDitheringEnabled()`: 16-битный цвет оттиска переводится в 8 бит операцией Krita (Bayer/blue noise) |
+| Дополнительные пространства | `colorspaces/` содержит только Alpha, Lab, RgbU8/U16, Simple; GRAY/CMYK/YCbCr есть лишь как **трейты** (`KoGrayColorSpaceTraits.h`, `KoCmykColorSpaceTraits.h`, `KoYcbcrColorSpaceTraits.h`) и математика (`KoCmykColorSpaceMaths.h`) | собран **GRAYA/U8** на `KoSimpleColorSpace<KoGrayU8Traits>` + общие операции наложения Krita; конверсии идут через «простой» движок (toQColor/fromQColor) |
+| SIMD-композит | `KoOptimizedCompositeOpFactory.h`/`KoAlphaMaskApplicatorFactory.h` — только заголовки; нужны xsimd и генерируемый CMake Krita `KoMultiArchBuildSupport.h`; `.cpp` фабрик в снимке нет | **не переносится**: порт остаётся на скалярном пути композита Krita (`KoCompositeOp::composite`), это зафиксировано в «что осталось» |
+
+### Скопированные файлы Krita (Блок 9)
+
+| Файл | SPDX | Изменения |
+| --- | --- | --- |
+| `qt/krita/libs/pigment/KoColorProfileStorage.h` | `GPL-2.0-or-later` (2017 Dmitry Kazakov) | как есть |
+| `qt/krita/libs/pigment/KoColorProfileStorage.cpp` | `GPL-2.0-or-later` | как есть |
+
+Наше отклонение Блока 7 (`qt/krita/glue/KoColorProfileStorageLite.h`) **удалено**: реестр
+теперь держит профили в настоящем хранилище Krita, и оно же владеет ими (удаляет в
+деструкторе), как в upstream. В `KoColorSpaceRegistry.cpp` снят комментарий об отклонении
+и добавлена регистрация фабрики GRAYA/U8.
+
+### Наши файлы (SPDX `GPL-2.0-or-later`)
+
+| Файл | Назначение |
+| --- | --- |
+| `qt/krita/glue/vt_icc_profile.{h,cpp}` | чтение ICC из памяти и файла через lcms2, `IccFileProfile : KoDummyColorProfile` (`valid()`, `rawData()`, `uniqueId()` = MD5, `version()` из заголовка, описание из `cmsInfoDescription`), регистрация в реестре (`vt::registerIccProfileFile`), счётчик загрузок |
+| `qt/krita/glue/vt_dither.{h,cpp}` | `ensureDitherOps()` (только RGBA8/RGBA16: dither-операции Krita типизированы `KoBgrU8Traits`/`KoBgrU16Traits`), `hasDitherOp()`, `ditherRowRgba16ToRgba8()`, `ditherMaskValue()` |
+| `qt/krita/glue/vt_gray_u8_colorspace.{h,cpp}` | GRAYA/U8: каналы Gray+Alpha, `fromQColor`/`toQColor` по Rec.709, общие операции наложения Krita, фабрика для реестра |
+| `qt/tests/krita_block9_test.cpp` | ctest `KritaIccDitherAndGray` |
+
+### Как это связано с `KoColor`, `TileSurface` и `CanvasPipeline`
+
+* **`KoColor`**: профиль из файла после `vt::registerIccProfileFile()` доступен как обычный
+  `const KoColorProfile*`; `KoColorSpaceRegistry::rgb8(profile)` даёт пространство с этим
+  профилем, и `KoColor(color, space)` конвертирует через систему конверсий Krita (ICC-движок
+  Блока 8 или «простой» движок). GRAYA/U8 — ещё одно пространство для `KoColor`: конверсии
+  `RGBA8→GRAYA8`, `LABA16→GRAYA8` и обратно идут штатной системой конверсий.
+* **`TileSurface`**: `setDitheringEnabled(true)` включает дайзеринг для оттисков, чей
+  `KoColor` пришёл из 16-битного пространства: цвет переводится в RGBA16 и построчно
+  раскладывается в RGBA8 dither-операцией Krita (Bayer по умолчанию, blue noise по выбору).
+  Оттиск серым `KoColor` из GRAYA/U8 конвертируется в RGBA8-слой системой конверсий.
+* **`CanvasPipeline`/`CanvasHostWidget`**: `setDitheringEnabled()`/`ditheringEnabled()`
+  прокинуты до панели над холстом (чекбокс «Дайзеринг») и в строку состояния.
+
+### Тест (`ctest -R KritaIccDitherAndGray`)
+
+5 групп: (1) настоящее хранилище профилей — «default» на месте; (2) ICC из памяти и из файла:
+имя, описание, версия, `rawData()`, `uniqueId()` (MD5, 16 байт), счётчик загрузок;
+(3) регистрация в реестре + `profileByName` + `rgb8(profile)` и QColor↔KoColor на профиле;
+(4) границы: пустые данные, короткий файл (40 байт), мусор (512 байт), отсутствующий файл,
+пустой путь — nullptr и текст ошибки; (5) дайзеринг: маска 0..65535 и период 64, операции на
+RGBA16/RGBA8, отказ для LABA16, нулевая ширина и nullptr, применение в слое (16-битный
+32768 → 2+ значения, разница ≤ 1, среднее 127.5, без дайзеринга — однородный 128, для
+8-битного источника изменений нет); (6) GRAYA/U8: id/каналы/глубина, Rec.709 для красного
+(54) и зелёного (182), альфа, конверсии RGBA8/LABA16 → GRAYA8, оттиск серым на холсте,
+композит OVER, `clone()`.
+
+### Что осталось за блоком
+
+* **SIMD-композит**: `KoOptimizedCompositeOpFactory`/`KoAlphaMaskApplicatorFactory` нельзя
+  собрать без xsimd и генерируемого Krita `KoMultiArchBuildSupport.h` — порт остаётся на
+  скалярном композите Krita. Это единственный пункт плана §11, который переносится не кодом.
+* **ICC-профили как классы пространств** (`KoIccColorProfile`, `LcmsColorSpace`): без
+  плагина `plugins/color/lcms2engine` их нет; сейчас файловый профиль — `KoColorProfile` с
+  `rawData()`, который читает наш ICC-движок.
+* **Soft-proofing** (`createProofingTransform`, `proofPixelsTo`) и профили CMYK/GRAY/YCbCr
+  в качестве полноценных пространств Krita.
+* **Остальные дайзеринг-фабрики** (`KisCmykDitherOpFactory.h` и др.) в снимке лежат без
+  `.cpp` и определяют тот же шаблон `addStandardDitherOps()`, поэтому в один TU их
+  включать нельзя — для холстов RGBA их и не нужно.
+
+## 11. План следующих блоков
 
 Порядок выбран так, чтобы каждый блок был **собираемым и проверяемым** без библиотек
 Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подсистемы, у которых зависимости —
@@ -1265,14 +1340,12 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 См. §8: у реестра появился icc-движок на lcms2, `gamutXYY()`/`estimatedTRCXYY()` работают
 на `XYZA/F32`, композит — полный generic-набор Krita; ctest `KritaIccAndGamut`.
 
-### Блок 9 — SIMD, дайзеринг, ICC-профили из файлов и остальные пространства
+### Блок 9 — сделан (ICC-профили из файлов, дайзеринг, GRAYA/U8)
 
-* SIMD-композит (`KoOptimizedCompositeOpFactory`, xsimd, генерируемый
-  `KoMultiArchBuildSupport.h`), дайзеринг и SIMD-применители масок альфы;
-* ICC-профили из файлов (`KoIccColorProfile`, `KoColorProfileStorage` с импортом),
-  soft-proofing (`createProofingTransform`/`proofPixelsTo`), генерация профилей;
-* остальные пространства Krita (CMYK, GRAY, YCbCr, F16/F32), плагины пространств,
-  `KoColorDisplayRendererInterface` для показа цвета в UI.
+См. §10: настоящее `KoColorProfileStorage` Krita, загрузка `.icc/.icm` на lcms2, дайзеринг
+Krita для 16→8 бит и пространство GRAYA/U8; ctest `KritaIccDitherAndGray`. SIMD-композит
+не перенесён: в снимке нет xsimd/`KoMultiArchBuildSupport.h` и `.cpp` фабрик — остались
+soft-proofing, профили CMYK/YCbCr и SIMD-применители масок.
 
 ### Блок 10 — стабилизатор и кривые
 
@@ -1287,7 +1360,7 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
   (как `DesktopRenderHost::presentFrame`), композит нескольких слоёв и полноценный
   стек undo/redo с memento тайлов.
 
-## 11. Границы лицензии
+## 12. Границы лицензии
 
 * Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
   исполняемый файл `vibetoon-qt.exe` (Qt-порт). Kotlin/Compose-приложение (`desktop/`) и
