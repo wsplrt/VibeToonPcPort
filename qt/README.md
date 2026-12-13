@@ -137,7 +137,9 @@ ctest --test-dir build-qt -C Release --output-on-failure
 pigment, OVER с маской и непрозрачностью, оттиск кисти и его нарезка на патчи по тайлам),
 `KritaColorsAndRegistry` (`KoColor` и XML, реестр пространств и профилей, конверсии
 RGBA8↔RGBA16↔LABA16, прозрачность и клиппинг, кеш конверсий, оттиск цветом `KoColor`
-из другого пространства).
+из другого пространства). У `KoLabColorSpace` в порте одна правка против upstream: каналы
+в `toQColor`/`fromQColor` читаются как 16-битные (в снимке они читались побайтно, и Lab
+через «простой» движок превращался в чёрный) — см. `docs/qt/krita-blocks.md` §7.
 В CI это job `Qt skeleton build` (`.github/workflows/qt-build.yml`).
 
 ## Что дальше по блокам
