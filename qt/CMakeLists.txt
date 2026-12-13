@@ -299,6 +299,7 @@ add_executable(vibetoon-qt WIN32
     ${KRITA_BLOCK5_SOURCES}
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
+    ${KRITA_BLOCK8_SOURCES}
     src/TileSurface.cpp
 )
 
