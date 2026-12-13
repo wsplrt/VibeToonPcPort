@@ -1281,9 +1281,12 @@ ctest 9/9; повторный прогон на следующем коммит�
 ### Как это связано с `KoColor`, `TileSurface` и `CanvasPipeline`
 
 * **`KoColor`**: профиль из файла после `vt::registerIccProfileFile()` доступен как обычный
-  `const KoColorProfile*`; `KoColorSpaceRegistry::rgb8(profile)` даёт пространство с этим
-  профилем, и `KoColor(color, space)` конвертирует через систему конверсий Krita (ICC-движок
-  Блока 8 или «простой» движок). GRAYA/U8 — ещё одно пространство для `KoColor`: конверсии
+  `const KoColorProfile*` (`profileByName`, `profilesFor`), а `KoColor(color, space)`
+  конвертирует через систему конверсий Krita (ICC-движок Блока 8 или «простой» движок).
+  Важное ограничение снимка: `rgb8(profile)` возвращает **неуправляемое** пространство —
+  фабрика `KoRgbU8ColorSpace` профиль не учитывает (managed-пространства Krita приходят из
+  плагина `plugins/color/lcms2engine`); профиль остаётся в реестре, а его ICC-данные
+  применяет наш ICC-движок через `rawData()`. Тест это фиксирует и печатает INFO. GRAYA/U8 — ещё одно пространство для `KoColor`: конверсии
   `RGBA8→GRAYA8`, `LABA16→GRAYA8` и обратно идут штатной системой конверсий.
 * **`TileSurface`**: `setDitheringEnabled(true)` включает дайзеринг для оттисков, чей
   `KoColor` пришёл из 16-битного пространства: цвет переводится в RGBA16 и построчно
