@@ -55,7 +55,11 @@ bool iccConvertPixelsTo(const KoColorSpace *srcColorSpace,
                         KoColorConversionTransformation::ConversionFlags conversionFlags = KoColorConversionTransformation::internalConversionFlags());
 
 /**
- * Поддерживает ли ICC-слой конверсию между этими пространствами (без выполнения).
+ * Поддерживает ли ICC-слой конверсию между этими пространствами для холста
+ * (без выполнения). true только для пар RGBA8/RGBA16: LABA16 в Krita хранится в
+ * «устаревшей» 8-битной кодировке Lab, а не в ICC-Lab, поэтому Lab конвертирует
+ * `KoColor::convertTo`. `iccConvertPixelsTo` при этом умеет и LABA16 — если данные
+ * уже в ICC-кодировке (L* 0..100 ↔ 0..65535, a/b со смещением 32768).
  */
 bool iccSupports(const KoColorSpace *srcColorSpace, const KoColorSpace *dstColorSpace);
 

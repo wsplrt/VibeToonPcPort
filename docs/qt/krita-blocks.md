@@ -1119,6 +1119,11 @@ ctest 9/9; повторный прогон на следующем коммит�
   `KoMultiArchBuildSupport.h` и xsimd). Работают generic-шаблоны — как в Krita на платформах
   без SIMD; набор режимов и математика те же.
 * `qt/krita/glue/vt_icc.cpp` — движок написан заново (исходников плагина в снимке нет).
+  Важная деталь: LABA16 в Krita хранится в **устаревшей** 8-битной кодировке Lab
+  (L в шкале 0..255·257, a/b со смещением `0x8000`), а lcms ждёт ICC-Lab
+  (L* 0..100 ↔ 0..65535). Поэтому для холста ICC-слой берёт только RGBA-пары
+  (`vt::iccSupports`), а Lab по-прежнему конвертирует `KoColor::convertTo`;
+  `vt::iccConvertPixelsTo` умеет LabA16 лишь в ICC-кодировке (это проверяет тест).
   Профили: настоящий ICC берётся из `KoColorProfile::rawData()`, иначе подставляются
   стандартные профили модели (`cmsCreate_sRGBProfile` для RGBA-пространств порта —
   они «unmanaged», `cmsCreateLab4Profile` для LABA16, `cmsCreateXYZProfile` для XYZA).
@@ -1150,9 +1155,10 @@ ctest 9/9; повторный прогон на следующем коммит�
 `qt/tests/krita_block8_test.cpp`:
 1. ICC: `vt::iccAvailable()` (lcms2 собран), движок `icc` в `KoColorSpaceEngineRegistry`,
    `supportsColorSpace` для RGBA/U8 и LABA/U16 (и отказ для ALPHA/U8);
-2. lcms-конверсии: RGBA8 → LABA16 для sRGB-красного (L*≈54, a*>60, b*>40, альфа 255),
-   обратно LABA16 → RGBA8 (красный ±12), серый остаётся серым и не окрашивается,
-   счётчик `vt::iccConversionCount()` растёт — конверсия действительно идёт через lcms;
+2. lcms-конверсии: RGBA8 → LABA16 для sRGB-красного (L*≈54, a*>60, b*>40, альфа 255,
+   Lab читается в ICC-кодировке), обратно LABA16 → RGBA8 (красный ±12), серый остаётся
+   серым и не окрашивается, счётчик `vt::iccConversionCount()` растёт — конверсия
+   действительно идёт через lcms;
 3. границы: неподдержанная пара / `nullptr` / 0 пикселей → `false`;
 4. `XYZA/F32`: зарегистрировано (16 байт, 4 канала), белый RGB → XYZ (Y≈1.0, X≈0.9505,
    Z≈1.089), `gamutXYY()` на RGBA8 даёт 125 точек в [0,1] с белой точкой D65,
@@ -1160,8 +1166,8 @@ ctest 9/9; повторный прогон на следующем коммит�
 5. композит: наличие MULTIPLY/SCREEN/DARKEN/DIFF/ADD/BURN/DODGE у RGBA8/RGBA16/LABA16,
    математика (128 на белом = 128 для MULTIPLY, 128+128 → 193 для SCREEN, |200−50| = 150
    для DIFF, min(200,80) = 80 для DARKEN), OVER не сломан, MULTIPLY на RGBA16;
-6. холст: оттиск `vt::TileSurface` цветом LABA16 — конверсия идёт ICC-слоем, пиксель
-   красный и непрозрачный.
+6. холст: оттиск `vt::TileSurface` цветом LABA16 — Lab конвертирует сам Krita
+   (ICC-слой — только RGBA), пиксель красный и непрозрачный.
 
 ### Что осталось за блоком (Блок 9)
 
