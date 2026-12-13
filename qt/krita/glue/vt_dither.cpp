@@ -7,6 +7,11 @@
  */
 #include "vt_dither.h"
 
+// <limits>/<cstring> нужны шаблону KisDitherOpImpl.h (numeric_limits, memcpy):
+// upstream полагается на транзитивные включения, для MSVC надёжнее явно.
+#include <cstring>
+#include <limits>
+
 #include "KoBgrColorSpaceTraits.h"
 #include "KoColorModelStandardIds.h"
 #include "KoColorSpace.h"
