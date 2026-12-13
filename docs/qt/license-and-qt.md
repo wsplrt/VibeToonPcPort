@@ -240,6 +240,41 @@ Upstream тот же: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711
 репозитории. GPL-часть расширилась до `libs/image/tiles3/**`, LGPL-часть — до `libs/pigment/**`
 и `libs/global/**`.
 
+**Блок 7 (раунд 30), состав:** пятьдесят два файла Krita (все — `libs/pigment` и `libs/global`).
+
+* `KoColor.{h,cpp}` — значение цвета «пространство + профиль + пиксель» с конверсией,
+  каналами, прозрачностью и XML-сериализацией (LGPL-2.1-or-later);
+* реестр пространств и профилей: `KoColorSpaceRegistry.{h,cpp}`, `KoColorProfileQuery.h`,
+  `KoColorSpaceFactory.cpp` (LGPL-2.1-or-later);
+* система конверсий: `KoColorConversionSystem.{h,cpp}`, `KoColorConversionSystem_p.h`,
+  `KoColorConversionCache.{h,cpp}`, `KoColorConversionTransformation.cpp`,
+  `KoColorConversionTransformationFactory.cpp`, `KoColorConversionAlphaTransformation.cpp`,
+  `KoCopyColorConversionTransformation.cpp`, `KoMultipleColorConversionTransformation.{h,cpp}`,
+  `KoFallBackColorTransformation.cpp`, `KoColorTransformationFactory.cpp`,
+  `KoColorTransformationFactoryRegistry.cpp` (LGPL-2.1-or-later);
+* движок и «простой» движок: `KoColorSpaceEngine.cpp`, `colorspaces/KoSimpleColorSpaceEngine.cpp`
+  (LGPL-2.1-or-later);
+* пространства: `colorspaces/KoRgbU16ColorSpace.{h,cpp}`, `colorspaces/KoLabColorSpace.{h,cpp}`,
+  `colorspaces/KoAlphaColorSpace.{h,cpp}` (LGPL-2.1-or-later);
+* `compositeops/KoAlphaDarkenParamsWrapper.{h,cpp}`, `compositeops/KoColorSpaceBlendingPolicy.{h,cpp}`
+  — **GPL-2.0-or-later** (таков SPDX в upstream), плюс заголовки операций
+  (`KoCompositeOp{AlphaDarken,Behind,ClampPolicy,Copy2,CopyChannel,DestinationAtop,DestinationIn,Dissolve,Erase,Generic,GenericFunctorBase,Greater,Marker}.h`,
+  `KoOptimizedCompositeOpFactory.h`) и `dithering/*.h` — они нужны как заголовки скопированных
+  пространств (SIMD-реализации фабрики не собираются);
+* `libs/global`: `KisQStringListFwd.h`, `KisReadWriteLockPolicy.h`, `KisRotatingCache.h`,
+  `KisUpgradeToWriteLocker.h` (LGPL-2.1-or-later).
+
+Upstream тот же: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`. Наши файлы:
+`qt/krita/glue/KoColorProfileStorageLite.h` (лёгкое хранилище профилей с тем же именем класса;
+логика подбора по `KoColorProfileQuery` повторяет GPL-файл Krita `KoColorProfileStorage.cpp`),
+`qt/krita/glue/vt_standard_composite_ops.h` (OVER/ERASE и Alpha Darken без SIMD-фабрики),
+`qt/krita/glue/koalphamaskapplicatorfactory_stub.cpp` (заглушка SIMD-фабрики масок). Все три
+несут SPDX `GPL-2.0-or-later`. Отклонения по файлам перечислены в `docs/qt/krita-blocks.md` §7.
+Не копировались (Блок 8): icc-движок lcms2, `KoColorProfileStorage`, `KoPluginLoader`
+и плагины пространств, SIMD-операции (xsimd/`KoMultiArchBuildSupport.h`), дайзеринг,
+гистограммы. Лицензионное следствие не изменилось: `vibetoon-qt.exe` — GPL-3.0-or-later,
+исходники в этом репозитории.
+
 **Что это даёт проекту.** Шаг оттисков и скорость штриха в Qt-порте считает родной код Krita
 (`KisSpacingInformation`, `KisStrokeSpeedMeasurer`), а не наша формула рядом с ним. Жест пера
 идёт через очередь штрихов с типами Krita: штрих можно корректно завершить и отменить

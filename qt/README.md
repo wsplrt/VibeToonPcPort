@@ -1,4 +1,4 @@
-# VibeToon — каркас Qt-порта (Блоки 1–6)
+# VibeToon — каркас Qt-порта (Блоки 1–7)
 
 Отдельный проект, **не входящий** в текущую сборку (Gradle + CMake в `app/src/main/cpp`)
 и в текущий portable-релиз. Существующий Kotlin-редактор продолжает работать как раньше;
@@ -61,9 +61,22 @@ pigment и `KisUpdaterContext` (Блок 6). Вместо неё `src/StrokeQueu
 (Блок 7): `KoColor`, реестр цветовых пространств, конверсии и icc-движок lcms2,
 `KisPaintDevice`/`KisPainter` — подробности в `docs/qt/krita-blocks.md` §6.
 
-Состав блоков, отклонения от upstream и план блоков 7–8 — `docs/qt/krita-blocks.md`;
+Блок 7: значения цвета и конверсии Krita. `KoColor` — цвет как значение pigment
+(пространство + профиль + пиксель), `KoColorSpaceRegistry` — реестр цветовых пространств и
+профилей (RGBA8, RGBA16, LABA16, ALPHA8/16/32, ленивое создание, кеш по «id + профиль»),
+`KoColorConversionSystem`/`KoColorConversionCache` и «простой» движок
+`KoSimpleColorSpaceEngine` — конверсии между пространствами без lcms2 (штатный путь Krita).
+Временные заглушки Блока 6 (реестр, конверсии, `KoFallBackColorTransformation`, 16 функций
+`KoColorSpace.cpp`) удалены: работает настоящий код Krita. `src/TileSurface.*` берёт
+пространство слоя из реестра, а `stampDab()` принимает цвет `KoColor` из любого пространства
+и конвертирует его в пространство слоя; холст (`src/CanvasHostWidget.*`) красит оттиски
+`KoColor`. Не копировались (Блок 8): icc-движок lcms2, профили из файлов, SIMD-композитные
+операции и дайзеринг, остальные пространства Krita (CMYK, GRAY, XYZ, YCbCr, F16/F32).
+Подробности — `docs/qt/krita-blocks.md` §7.
+
+Состав блоков, отклонения от upstream и план блоков 8–10 — `docs/qt/krita-blocks.md`;
 лицензионные правила — `docs/qt/license-and-qt.md` §7, перечень файлов —
-`THIRD_PARTY_NOTICES.txt` пункты 13–18.
+`THIRD_PARTY_NOTICES.txt` пункты 13–19.
 
 ## Лицензия
 
@@ -121,7 +134,10 @@ ctest --test-dir build-qt -C Release --output-on-failure
 `KritaShortcutMatcher` (матчер ввода: комбинации, автоповтор, жесты Idle/Ready/Running,
 потеря фокуса, текстовое поле, попап, `KisShortcutConfiguration`),
 `KritaTilesAndPigment` (тайлы 64×64 и copy-on-write `KisTiledDataManager`, RGBA8-пространство
-pigment, OVER с маской и непрозрачностью, оттиск кисти и его нарезка на патчи по тайлам).
+pigment, OVER с маской и непрозрачностью, оттиск кисти и его нарезка на патчи по тайлам),
+`KritaColorsAndRegistry` (`KoColor` и XML, реестр пространств и профилей, конверсии
+RGBA8↔RGBA16↔LABA16, прозрачность и клиппинг, кеш конверсий, оттиск цветом `KoColor`
+из другого пространства).
 В CI это job `Qt skeleton build` (`.github/workflows/qt-build.yml`).
 
 ## Что дальше по блокам

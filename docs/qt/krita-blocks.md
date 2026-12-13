@@ -904,7 +904,150 @@ CommandBus (undo/redo/…)                 CanvasHostWidget → vt::StrokeQueue 
 * Показ пикселей тайлов на экране (`paintEvent` рисует оттиски, а не тайлы) — Блок 8 вместе
   с DXGI-выводом: нужен `QImage` из тайлов, то есть `convertToQImage()` (Блок 7).
 
-## 7. План следующих блоков
+## 7. Блок 7 — `KoColor`, реестр цветовых пространств и конверсии (раунд 30)
+
+### Замыкание: что измерено и что из него взято
+
+Замер по снимку `KDE/krita@3e209ff668cdfbfda7826d52fdd0a02d711d628ce` (`/tmp/closure.py`):
+`KoColor.h` — **35** файлов, `KoColor.cpp` — **43**, `KoColorSpaceRegistry.cpp` — **72**,
+`KoColorConversionSystem.cpp` — **29**, `KoColorConversionCache.cpp` — **14**. Объединённое
+замыкание нужного набора (KoColor + реестр + система/кеш конверсий + `KoRgbU16/Lab/Alpha`
+пространства + «простой» движок) — **124** файла, из них **44** новых для порта (остальные
+уже лежали с Блоков 1–6). Итог: скопировано **52** файла Krita + 3 наших.
+
+Решения по замыканию:
+
+* **Взято**: весь путь цвета Krita — `KoColor` (значение цвета), `KoColorSpaceRegistry`
+  (реестр пространств и профилей с ленивым созданием и кешем по «id + профиль»),
+  `KoColorConversionSystem` + `KoColorConversionCache` + все преобразования
+  (`KoColorConversionTransformation`, `KoCopy…`, `KoMultiple…`, `KoColorConversionAlphaTransformation`,
+  `KoColorConversionTransformationFactory`), движок `KoColorSpaceEngine` и «простой» движок
+  `KoSimpleColorSpaceEngine` (конверсия через `QColor` — штатный путь Krita **без** lcms2),
+  пространства `KoRgbU16ColorSpace`, `KoLabColorSpace`, `KoAlphaColorSpace` и фабрики
+  трансформаций (`KoColorTransformationFactoryRegistry`, `KoColorTransformationFactory`).
+* **Отсечено** (Блок 8): icc-движок (`KoColorSpaceEngine` для lcms2, `KoColorProfileStorage`
+  с загрузкой профилей с диска, `KoIccColorSpaceEngine`), плагины цветовых пространств
+  (`KoPluginLoader`, KDE Frameworks), SIMD-композитные операции
+  (`KoOptimizedCompositeOpFactory`, xsimd, генерируемый `KoMultiArchBuildSupport.h`),
+  дайзеринг (`KisDitherOp*`, `dithering/*`), гистограммы (`KoBasicHistogramProducers`,
+  `KoHistogramProducer` — нужны только UI-плагину), `KoColorDisplayRendererInterface`,
+  `KoGamutMappingUtils`, `KoOptimizedPixelDataScalerU8ToU16*`, доказательство цвета
+  (`createProofingTransform`/`proofPixelsTo` остаются ветками Krita, но без icc-движка
+  возвращают `nullptr` — как в Krita без движка).
+
+### Скопированные файлы (без изменений, кроме перечисленных отклонений)
+
+Всего **52** файла Krita; пути сохранены. Лицензия всех — **LGPL-2.1-or-later** (SPDX в файлах),
+кроме `KoAlphaDarkenParamsWrapper.*` и `KoColorSpaceBlendingPolicy.*` из `compositeops/`
+(**GPL-2.0-or-later** — таков их SPDX в upstream).
+
+```
+  libs/global/KisQStringListFwd.h     libs/global/KisReadWriteLockPolicy.h  libs/global/KisRotatingCache.h
+  libs/global/KisUpgradeToWriteLocker.h  libs/pigment/KisDitherMaths.h       libs/pigment/KisDitherOpImpl.h
+  libs/pigment/KoBasicHistogramProducers.h  libs/pigment/KoColor.cpp            libs/pigment/KoColor.h
+  libs/pigment/KoColorConversionAlphaTransformation.cpp  libs/pigment/KoColorConversionCache.cpp  libs/pigment/KoColorConversionSystem.cpp
+  libs/pigment/KoColorConversionSystem_p.h  libs/pigment/KoColorConversionTransformationFactory.cpp  libs/pigment/KoColorProfileQuery.h
+  libs/pigment/KoColorSpaceEngine.cpp  libs/pigment/KoColorSpaceFactory.cpp  libs/pigment/KoColorSpaceRegistry.cpp
+  libs/pigment/KoColorTransformationFactory.cpp  libs/pigment/KoColorTransformationFactoryRegistry.cpp  libs/pigment/KoCopyColorConversionTransformation.cpp
+  libs/pigment/KoFallBackColorTransformation.cpp  libs/pigment/KoHistogramProducer.h  libs/pigment/KoMultipleColorConversionTransformation.cpp
+  libs/pigment/KoMultipleColorConversionTransformation.h  libs/pigment/colorspaces/KoAlphaColorSpace.cpp  libs/pigment/colorspaces/KoAlphaColorSpace.h
+  libs/pigment/colorspaces/KoLabColorSpace.cpp  libs/pigment/colorspaces/KoLabColorSpace.h  libs/pigment/colorspaces/KoRgbU16ColorSpace.cpp
+  libs/pigment/colorspaces/KoRgbU16ColorSpace.h  libs/pigment/colorspaces/KoSimpleColorSpaceEngine.cpp  libs/pigment/compositeops/KoAlphaDarkenParamsWrapper.cpp
+  libs/pigment/compositeops/KoAlphaDarkenParamsWrapper.h  libs/pigment/compositeops/KoColorSpaceBlendingPolicy.cpp  libs/pigment/compositeops/KoColorSpaceBlendingPolicy.h
+  libs/pigment/compositeops/KoCompositeOpAlphaDarken.h  libs/pigment/compositeops/KoCompositeOpBehind.h  libs/pigment/compositeops/KoCompositeOpClampPolicy.h
+  libs/pigment/compositeops/KoCompositeOpCopy2.h  libs/pigment/compositeops/KoCompositeOpCopyChannel.h  libs/pigment/compositeops/KoCompositeOpDestinationAtop.h
+  libs/pigment/compositeops/KoCompositeOpDestinationIn.h  libs/pigment/compositeops/KoCompositeOpDissolve.h  libs/pigment/compositeops/KoCompositeOpErase.h
+  libs/pigment/compositeops/KoCompositeOpGeneric.h  libs/pigment/compositeops/KoCompositeOpGenericFunctorBase.h  libs/pigment/compositeops/KoCompositeOpGreater.h
+  libs/pigment/compositeops/KoCompositeOpMarker.h  libs/pigment/compositeops/KoOptimizedCompositeOpFactory.h  libs/pigment/dithering/KisLabDitherOpFactory.h
+  libs/pigment/dithering/KisRgbDitherOpFactory.h
+```
+
+Наши файлы рядом (НЕ код Krita; SPDX `GPL-2.0-or-later`, потому что опираются на GPL-часть Krita):
+
+```
+  glue/KoColorProfileStorageLite.h    glue/koalphamaskapplicatorfactory_stub.cpp  glue/vt_standard_composite_ops.h
+```
+
+### Отклонения от upstream (по файлам)
+
+* `qt/krita/libs/pigment/KoColorSpaceRegistry.cpp` — убраны `KoPluginLoader` (KDE Frameworks)
+  и загрузка плагинов цветовых пространств/расширений; вместо `KoColorProfileStorage.h` —
+  наше лёгкое хранилище. Регистрируются встроенные пространства Krita: ALPHA8/16/32, LABA16,
+  RGBA8, RGBA16.
+* `qt/krita/glue/KoColorProfileStorageLite.h` (наш) — хранилище профилей с тем же именем класса
+  и API, что у `KoColorProfileStorage`: список профилей и алиасов, `profilesFor(factory)`,
+  `profilesFor(query)` (логика подбора повторяет upstream), `profileByUniqueId` с ленивым
+  кешем. Без замка (реестр и так зовёт его под своим `QReadWriteLock`) и без импорта профилей.
+* `qt/krita/libs/pigment/colorspaces/KoRgbU8ColorSpace.cpp`, `KoRgbU16ColorSpace.cpp`,
+  `KoLabColorSpace.cpp`, `KoAlphaColorSpace.cpp` — вместо `compositeops/KoCompositeOps.h`
+  (20+ операций + SIMD-фабрика) и `dithering/*` подключается наш
+  `glue/vt_standard_composite_ops.h`: **OVER + ERASE** для RGBA8/RGBA16/LABA16 и те же
+  шаблоны Alpha Darken (hard/creamy + clamp) для ALPHA-пространств. Остальные режимы
+  наложения — Блок 8 вместе с SIMD-фабрикой.
+* `qt/krita/glue/vt_standard_composite_ops.h` (наш) — `vtAddBasicCompositeOps<Traits>()`,
+  `vtCreateAlphaDarkenCompositeOp<Traits>()`, `vtCreateAlphaDarkenClampCompositeOp<Traits>()`:
+  те же шаблоны pigment Krita, что и в `KoCompositeOps.h`, но без выбора SIMD-реализации.
+* `qt/krita/glue/koalphamaskapplicatorfactory_stub.cpp` (наш) — фабрика alpha-mask-применителей
+  возвращает `nullptr` (SIMD-реализация требует xsimd и `KoMultiArchBuildSupport.h`; маски
+  альфы — Блок 8). Здесь же раньше жили заглушки реестра и `KoFallBackColorTransformation` —
+  они удалены: теперь это настоящий код Krita.
+* `qt/krita/libs/pigment/KoColorSpace.cpp` — возвращён **upstream-файл без заглушек Блока 6**:
+  `toLabA16`/`fromLabA16`, `toRgbA16`/`fromRgbA16`, `*A16Converter`, `createColorConverter`,
+  `convertPixelsTo`, `createColorTransformation`, `convertToQImage`, `gamutXYY`,
+  `estimatedTRCXYY`, `proofPixelsTo` — снова код Krita. Доказательство цвета
+  (`createProofingTransform`) без icc-движка возвращает `nullptr`, как в Krita без движка.
+  `gamutXYY()`/`estimatedTRCXYY()` требуют пространства `XYZA/F32` — его зарегистрирует
+  Блок 8 вместе с icc.
+* `qt/krita/libs/pigment/KoColorSpaceMaths.h` — сохранено отклонение Блока 6: `xor/and/or`
+  не определяются на MSVC (`/permissive-` считает их ключевыми словами), вызывающих в порте нет.
+
+### Как подключено
+
+* `qt/src/TileSurface.*` — пространство слоя теперь берётся **из реестра Krita**
+  (`KoColorSpaceRegistry::instance()->rgb8()`), владеет им реестр; OVER берётся у самого
+  пространства. Новый перегруженный `stampDab(..., const KoColor&, ...)` принимает цвет из
+  любого пространства Krita и конвертирует его в пространство слоя
+  (`KoColor::convertTo` → `KoColorConversionCache` → «простой» движок), поэтому кисть
+  сможет рисовать цветом Lab или RGB16 без отдельного кода.
+* `qt/src/CanvasHostWidget.cpp` — цвет оттиска — `KoColor` (значение цвета pigment), а не
+  `QColor`: конверсия и композит идут через код Krita.
+* Заглушки Блока 6 удалены: `KoColorSpaceRegistry` (наш `qFatal`-стаб), `KoFallBackColorTransformation`
+  и 16 заглушек `KoColorSpace.cpp` заменены рабочим кодом Krita.
+
+### Тест (`ctest -R KritaColorsAndRegistry`)
+
+`qt/tests/krita_block7_test.cpp`:
+
+1. **Реестр**: `rgb8()/rgb16()/lab16()/alpha8()` не пусты, размеры пикселей 4/8/8/1 байта,
+   `colorSpace("RGBA","U8")` возвращает тот же указатель (ленивое создание + кеш),
+   варианты с профилем и без, `colorSpace("NOPE","U8")`/`("RGBA","F64")` — `nullptr`,
+   `listKeys()` содержит RGBA/RGBA16/LABA/ALPHA, `profilesFor("RGBA")` не пуст,
+   `profileByName()` находит профиль и не находит выдуманный.
+2. **`KoColor`**: из `QColor` и из пикселя, `toQColor()` без искажений, `setOpacity`/`opacityU8`,
+   представление белого/чёрного в LABA16, `operator==`, XML-сериализация (строка и `QDom`)
+   с сохранением пространства.
+3. **Конверсии**: RGBA8 → RGBA16 → RGBA8 (все каналы ±2, альфа сохраняется),
+   RGBA8 → LABA16 → RGBA8 (серый ±6), прозрачный пиксель остаётся прозрачным,
+   конверсия «в себя» — копия байтов, массив из трёх пикселей, `createColorConverter()` +
+   `transform()`, `KoColorConversionCache::cachedConverter()` переиспользует преобразование
+   (тот же указатель), `KoColor::convertTo` туда и обратно сохраняет цвет.
+4. **Границы**: `KoColor()` по умолчанию привязан к RGBA8 реестра и прозрачен;
+   у RGBA8/RGBA16/LABA16 из реестра есть OVER и ERASE; клиппинг белого.
+5. **Холст**: `vt::TileSurface` использует пространство из реестра; оттиск цветом `KoColor`
+   из LABA16 конвертируется в RGBA8 слоя (красный остаётся красным); оттиск цветом слоя
+   идёт без конверсии.
+
+### Что осталось за блоком (Блок 8)
+
+* icc-движок (lcms2): `KoColorSpaceEngine` для icc, `KoIccColorSpaceEngine`, `KoColorProfileStorage`
+  с загрузкой профилей из файлов, доказательство цвета (`createProofingTransform`),
+  `gamutXYY()`/`estimatedTRCXYY()` (нужно пространство `XYZA/F32`).
+* SIMD-композитные операции (`KoOptimizedCompositeOpFactory`, xsimd, `KoMultiArchBuildSupport.h`)
+  и дайзеринг — остальные режимы наложения (MULTIPLY, SCREEN, ALPHA_DARKEN для RGBA, …).
+* Плагины цветовых пространств и остальные пространства Krita (CMYK, GRAY, XYZ, YCbCr,
+  F16/F32-варианты), `XYZA`/`rgbF32` для `convertToQImage` в HDR-профиле.
+
+## 8. План следующих блоков
 
 Порядок выбран так, чтобы каждый блок был **собираемым и проверяемым** без библиотек
 Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подсистемы, у которых зависимости —
@@ -913,20 +1056,35 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 ### Блок 6 — сделан (тайлы и цвет/пигмент)
 
 См. §6: тайлы 64×64 и композит OVER работают на коде Krita, ctest `KritaTilesAndPigment`.
-Отложено на Блок 7: `KoColor`/реестр пространств/конверсии/lcms2, `KisPaintDevice`+`KisPainter`
-(memento-транзакции), `KisStrokesQueue` целиком и `KisUpdaterContext`.
 
-### Блок 7 — стабилизатор и кривые
+### Блок 7 — сделан (цвет: `KoColor`, реестр, конверсии)
+
+См. §7: значения цвета и конверсии между пространствами — на коде Krita, ctest
+`KritaColorsAndRegistry`. Заглушки Блоков 6 (реестр, конверсии, `KoFallBackColorTransformation`)
+удалены и заменены настоящей логикой Krita.
+
+### Блок 8 — icc-движок, профили и полный pigment
+
+* lcms2 + `KoColorSpaceEngine` для icc (`KoIccColorSpaceEngine`), `KoColorProfileStorage`
+  с загрузкой профилей из файлов, `KoColorSpace::createProofingTransform` и
+  `gamutXYY()`/`estimatedTRCXYY()` (им нужно `XYZA/F32`);
+* SIMD-композитные операции (`KoOptimizedCompositeOpFactory`, xsimd, генерируемый
+  `KoMultiArchBuildSupport.h`), дайзеринг и остальные режимы наложения; alpha-mask-применители
+  вместо нашей заглушки;
+* остальные цветовые пространства Krita (CMYK, GRAY, XYZ, YCbCr, F16/F32) и плагины
+  пространств; `KoColorDisplayRendererInterface` для показа цвета в UI.
+
+### Блок 9 — стабилизатор и кривые
 
 * `libs/ui/tool/KisStabilizerDelayedPaintHelper.{h,cpp}`, кривые давления/скорости
   (`KisCurveOption`-семейство) — после Блока 2, где появляется скорость и `KisPaintInformation`.
 
-### Блок 8 — Qt-холст и DXGI-вывод
+### Блок 10 — Qt-холст и DXGI-вывод
 
 * Возврат к нашей задаче: `CanvasHostWidget` получает swap chain (как `DesktopRenderHost`)
   и выводит тайлы Krita через `presentFrame`. Здесь же — `docs/qt/readiness.md`.
 
-## 8. Границы лицензии
+## 9. Границы лицензии
 
 * Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
   исполняемый файл `vibetoon-qt.exe` (Qt-порт). Kotlin/Compose-приложение (`desktop/`) и

@@ -464,3 +464,60 @@ This inventory is incomplete and is not a release-ready licensing audit.
 
     License consequence: vibetoon-qt.exe contains GPL code and is distributed under
     GPL-3.0-or-later; sources are in this repository.
+
+19. Krita (KoColor, реестр цветовых пространств и конверсии, Qt-порт, Блок 7, раунд 30)
+    Upstream: https://github.com/KDE/krita, master @ 3e209ff68cdfbfda7826d52fdd0a02d711d628ce
+    Files copied into this repository (paths kept as upstream, SPDX headers untouched),
+    at https://github.com/wsplrt/VibeToonPcPort/tree/arena/58f256bc-vibetoonpcport/qt/krita:
+      qt/krita/libs/pigment/KoColor.{h,cpp}                       LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorSpaceRegistry.{h,cpp}          LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorProfileQuery.h                 LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorSpaceFactory.cpp               LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorConversionSystem.{h,cpp}       LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorConversionSystem_p.h           LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorConversionCache.{h,cpp}        LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorConversionTransformation.cpp   LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorConversionTransformationFactory.cpp  LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorConversionAlphaTransformation.cpp    LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoCopyColorConversionTransformation.cpp     LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoMultipleColorConversionTransformation.{h,cpp} LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoFallBackColorTransformation.cpp     LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorTransformationFactory.cpp      LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorTransformationFactoryRegistry.cpp LGPL-2.1-or-later
+      qt/krita/libs/pigment/KoColorSpaceEngine.cpp                LGPL-2.1-or-later
+      qt/krita/libs/pigment/colorspaces/KoSimpleColorSpaceEngine.cpp LGPL-2.1-or-later
+      qt/krita/libs/pigment/colorspaces/KoRgbU16ColorSpace.{h,cpp} LGPL-2.1-or-later
+      qt/krita/libs/pigment/colorspaces/KoLabColorSpace.{h,cpp}   LGPL-2.1-or-later
+      qt/krita/libs/pigment/colorspaces/KoAlphaColorSpace.{h,cpp} LGPL-2.1-or-later
+      qt/krita/libs/pigment/compositeops/KoAlphaDarkenParamsWrapper.{h,cpp} GPL-2.0-or-later
+      qt/krita/libs/pigment/compositeops/KoColorSpaceBlendingPolicy.{h,cpp} GPL-2.0-or-later
+      qt/krita/libs/pigment/compositeops/KoCompositeOp*.h (13 headers)      GPL-2.0-or-later
+      qt/krita/libs/pigment/compositeops/KoOptimizedCompositeOpFactory.h    GPL-2.0-or-later
+      qt/krita/libs/pigment/dithering/Kis{Lad,Rgb}DitherOpFactory.h         GPL-2.0-or-later
+      qt/krita/libs/pigment/KisDitherMaths.h, KisDitherOpImpl.h             GPL-2.0-or-later
+      qt/krita/libs/pigment/KoBasicHistogramProducers.h, KoHistogramProducer.h LGPL-2.1-or-later
+      qt/krita/libs/global/KisQStringListFwd.h                    LGPL-2.1-or-later
+      qt/krita/libs/global/KisReadWriteLockPolicy.h               LGPL-2.1-or-later
+      qt/krita/libs/global/KisRotatingCache.h                     LGPL-2.1-or-later
+      qt/krita/libs/global/KisUpgradeToWriteLocker.h              LGPL-2.1-or-later
+    Our own files (VibeToon code, GPL-2.0-or-later because they build on Krita GPL headers):
+      qt/krita/glue/KoColorProfileStorageLite.h   lite profile storage for the registry
+                                                 (selection logic follows Krita's
+                                                  KoColorProfileStorage.cpp, GPL)
+      qt/krita/glue/vt_standard_composite_ops.h   OVER/ERASE and Alpha Darken without the
+                                                 SIMD composite factory
+      qt/krita/glue/koalphamaskapplicatorfactory_stub.cpp  nullptr alpha-mask applicator
+                                                 factory (SIMD factory is Block 8)
+      qt/src/TileSurface.{h,cpp}                 layer colour space comes from the Krita
+                                                 registry; KoColor dabs are converted
+                                                 into the layer space
+      qt/src/CanvasHostWidget.{h,cpp}            stroke dabs are painted with KoColor
+      qt/tests/krita_block7_test.cpp             ctest target KritaColorsAndRegistry
+
+    Modified files (each change marked "[Блок 7, наше отклонение от upstream]"): plugin loading
+    and KoColorProfileStorage removed from KoColorSpaceRegistry.cpp; composite op registration
+    replaced by our minimal set in KoRgbU8/KoRgbU16/KoLab/KoAlpha color spaces; KoColorSpace.cpp
+    restored to upstream (Block 6 stubs removed).
+
+    License consequence: vibetoon-qt.exe contains GPL code and is distributed under
+    GPL-3.0-or-later; sources are in this repository.
