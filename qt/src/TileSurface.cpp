@@ -173,7 +173,7 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color
         bool converted = false;
         if (vt::iccSupports(color.colorSpace(), d->colorSpace)) {
             converted = vt::iccConvertPixelsTo(color.colorSpace(), color.data(),
-                                               d->colorSpace(), surfaceColor.data(), 1);
+                                               d->colorSpace, surfaceColor.data(), 1);
         }
         if (!converted) {
             surfaceColor = color;

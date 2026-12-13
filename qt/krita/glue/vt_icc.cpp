@@ -71,7 +71,9 @@ cmsUInt32Number lcmsFormatForSpace(const KoColorSpace *colorSpace)
         if (depthId == QLatin1String("U16")) return TYPE_BGRA_16;
     }
     if (modelId == QLatin1String("LABA") && depthId == QLatin1String("U16")) {
-        return TYPE_LabA_16;
+        // Готового макроса «Lab + альфа» в lcms2 нет: PT_Lab, 3 цветовых канала,
+        // 1 extra-канал (альфа) и 2 байта на канал. Альфу переносит cmsFLAGS_COPY_ALPHA.
+        return COLORSPACE_SH(PT_Lab) | CHANNELS_SH(3) | BYTES_SH(2) | EXTRA_SH(1);
     }
     return 0;
 }

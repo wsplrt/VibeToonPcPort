@@ -1062,23 +1062,56 @@ struct CFNegation : KoClampedSourceAndDestinationCompositeOpGenericFunctorBase<T
 
 template<class T>
 inline T cfNor(T src, T dst) {
+#ifndef _MSC_VER
     using namespace Arithmetic;
-        
+
     return and(src,dst);
+#else
+    // [Блок 8, наше отклонение от upstream] xor/and/or — ключевые слова MSVC, их
+    // Arithmetic-версии отключены (отклонение Блока 6 в KoColorSpaceMaths.h).
+    // Повторяем ту же математику: побитовая операция над нормированными значениями.
+    typedef typename KoColorSpaceMathsTraits<T>::compositetype composite_type;
+    const composite_type mask = composite_type(std::numeric_limits<int>::max());
+    const int a = int(composite_type(src) * mask - KoColorSpaceMathsTraits<T>::epsilon);
+    const int b = int(composite_type(dst) * mask - KoColorSpaceMathsTraits<T>::epsilon);
+    return T((a & b) & mask);
+#endif
 }
 
 template<class T>
 inline T cfNand(T src, T dst) {
+#ifndef _MSC_VER
     using namespace Arithmetic;
-        
+
     return or(src,dst);
+#else
+    // [Блок 8, наше отклонение от upstream] xor/and/or — ключевые слова MSVC, их
+    // Arithmetic-версии отключены (отклонение Блока 6 в KoColorSpaceMaths.h).
+    // Повторяем ту же математику: побитовая операция над нормированными значениями.
+    typedef typename KoColorSpaceMathsTraits<T>::compositetype composite_type;
+    const composite_type mask = composite_type(std::numeric_limits<int>::max());
+    const int a = int(composite_type(src) * mask - KoColorSpaceMathsTraits<T>::epsilon);
+    const int b = int(composite_type(dst) * mask - KoColorSpaceMathsTraits<T>::epsilon);
+    return T((a | b) & mask);
+#endif
 }
 
 template<class T>
 inline T cfXor(T src, T dst) {
+#ifndef _MSC_VER
     using namespace Arithmetic;
-    
+
     return xor(src,dst);
+#else
+    // [Блок 8, наше отклонение от upstream] xor/and/or — ключевые слова MSVC, их
+    // Arithmetic-версии отключены (отклонение Блока 6 в KoColorSpaceMaths.h).
+    // Повторяем ту же математику: побитовая операция над нормированными значениями.
+    typedef typename KoColorSpaceMathsTraits<T>::compositetype composite_type;
+    const composite_type mask = composite_type(std::numeric_limits<int>::max());
+    const int a = int(composite_type(src) * mask - KoColorSpaceMathsTraits<T>::epsilon);
+    const int b = int(composite_type(dst) * mask - KoColorSpaceMathsTraits<T>::epsilon);
+    return T((a ^ b) & mask);
+#endif
 }
 
 template<class T>

@@ -72,12 +72,12 @@ QColor compositeOne(const KoColorSpace* colorSpace, const QString& opId,
     colorSpace->fromQColor(src, srcPixel);
     const quint8 mask = 255;
 
-    KoCompositeOp* op = colorSpace->compositeOp(opId);
+    const KoCompositeOp* op = colorSpace->compositeOp(opId);
     if (!op) {
         return QColor();
     }
     const int stride = colorSpace->pixelSize();
-    op->composite(dstPixel, stride, srcPixel, stride, &mask, 1, 1, 1, 255, true);
+    op->composite(dstPixel, stride, srcPixel, stride, &mask, 1, 1, 1, 1.0f);
 
     QColor result;
     colorSpace->toQColor(dstPixel, &result);
