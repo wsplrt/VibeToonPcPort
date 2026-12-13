@@ -1,0 +1,312 @@
+#include "CanvasHostWidget.h"
+
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QResizeEvent>
+#include <QTimer>
+#include <QWheelEvent>
+
+#include <QtMath>
+
+CanvasHostWidget::CanvasHostWidget(QWidget* parent)
+    : QWidget(parent) {
+    // Нативная поверхность: Блок 3 отдаст winId() в DXGI как HWND для дочернего swap chain.
+    setAttribute(Qt::WA_NativeWindow, true);
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
+    setMinimumSize(320, 200);
+    setFocusPolicy(Qt::StrongFocus);
+    m_lastResize.start();
+    m_view.setViewportSize(size());
+}
+
+void CanvasHostWidget::requestFullFrame() {
+    // Во время жеста перемещения/ресайза полный кадр не считаем: Windows крутит модальный
+    // цикл, кадр всё равно не успеет — вместо этого повторно выводим готовый.
+    if (m_gestureActive) {
+        presentCached();
+        return;
+    }
+    update();
+}
+
+void CanvasHostWidget::presentCached() {
+    // В Блоке 3: Present() последнего back buffer без пересборки сцены.
+    repaint();
+}
+
+void CanvasHostWidget::setBrushPreset(const vt::BrushPreset& preset) {
+    // Пресет применяется сразу: шаг и тайминг пересчитывает vt::BrushPreset родными функциями
+    // Krita, движок (KisDistanceInformation) получает новые KisSpacingInformation/KisTimingInformation.
+    m_pipeline.setBrushPreset(preset);
+    refreshSpeedStatus(false);
+    update();
+}
+
+void CanvasHostWidget::setStatusText(const QString& text) {
+    if (m_status == text) return;
+    m_status = text;
+    update();
+}
+
+void CanvasHostWidget::onGestureChanged(bool active) {
+    if (m_gestureActive == active) return;
+    m_gestureActive = active;
+    emit gestureChanged(active);
+    if (!active) {
+        // Жест закончился: размер фиксируем сразу, полный кадр — следующим шагом.
+        if (m_pendingWidth > 0 && m_pendingHeight > 0) {
+            emit settledSizeChanged(m_pendingWidth, m_pendingHeight);
+        }
+        requestFullFrame();
+    }
+}
+
+void CanvasHostWidget::onClientResized(int width, int height) {
+    m_pendingWidth = width;
+    m_pendingHeight = height;
+    m_lastResize.restart();
+    if (m_gestureActive) return;  // во время жеста размеры не фиксируем
+    if (m_settlePending) return;
+    m_settlePending = true;
+    // Тот же дебаунс, что в Kotlin-версии: буферы трогаем только после 120 мс покоя.
+    QTimer::singleShot(kSettleMillis, this, [this] {
+        m_settlePending = false;
+        if (m_gestureActive || m_lastResize.elapsed() < kSettleMillis) return;
+        if (m_pendingWidth > 0 && m_pendingHeight > 0) {
+            emit settledSizeChanged(m_pendingWidth, m_pendingHeight);
+        }
+        requestFullFrame();
+    });
+}
+
+// --- ввод: экранные координаты виджета → координаты холста ---------------------------
+
+void CanvasHostWidget::beginStrokeAt(const QPointF& screenPos) {
+    // Экранная точка переводится в канву по текущему зуму/панораме: штрих попадает
+    // в то место холста, которое видит пользователь.
+    const QPointF canvasPos = m_view.screenToCanvas(screenPos);
+    m_speed.begin();
+    m_speed.addPoint(canvasPos);
+    // Блок 4: жест пера — штрих в очереди (KisStrokesFacade::startStroke() в Krita).
+    m_pipeline.beginStroke(canvasPos);
+    refreshSpeedStatus(false);
+    updateFromPipeline();
+}
+
+void CanvasHostWidget::extendStrokeTo(const QPointF& screenPos) {
+    const QPointF canvasPos = m_view.screenToCanvas(screenPos);
+    m_speed.addPoint(canvasPos);
+    // Одно событие пера — один dab-джоб: очередь решает, когда его выполнить.
+    if (m_pipeline.strokeRunning()) {
+        m_pipeline.extendStrokeTo(canvasPos);
+        refreshSpeedStatus(false);
+        updateFromPipeline();
+    }
+}
+
+void CanvasHostWidget::finishStrokeAt(const QPointF& screenPos) {
+    if (!m_speed.hasSample()) return;
+    const QPointF canvasPos = m_view.screenToCanvas(screenPos);
+    m_speed.addPoint(canvasPos);
+    // Отпускание кнопки закрывает штрих finish-джобом: очередь пуста, зависших нет.
+    if (m_pipeline.strokeRunning()) {
+        m_pipeline.finishStroke(canvasPos);
+        refreshSpeedStatus(true);
+        updateFromPipeline();
+    }
+}
+
+bool CanvasHostWidget::cancelCurrentStroke() {
+    // Отмена — штатная операция очереди: канцел-джоб откатывает оттиски именно этого штриха,
+    // после чего слой перерисовывается по оставшимся оттискам.
+    const bool cancelled = m_pipeline.cancelStroke();
+    if (cancelled) {
+        refreshSpeedStatus(false);
+        updateFromPipeline();
+    }
+    return cancelled;
+}
+
+bool CanvasHostWidget::undoLastStroke() {
+    const bool undone = m_pipeline.undoLastStroke();
+    if (undone) {
+        refreshSpeedStatus(false);
+        updateFromPipeline();
+    }
+    return undone;
+}
+
+void CanvasHostWidget::setPaintColor(const QColor& color) {
+    // Цвет уходит в `KoColor` пространства слоя (конверсия pigment/ICC, Блоки 7–8).
+    m_pipeline.setPaintColor(color);
+    refreshSpeedStatus(false);
+    update();
+}
+
+bool CanvasHostWidget::setBlendMode(const QString& id) {
+    const bool ok = m_pipeline.setBlendMode(id);
+    if (ok) {
+        refreshSpeedStatus(false);
+        update();
+    }
+    return ok;
+}
+
+// --- вид: зум и панорама -------------------------------------------------------------
+
+void CanvasHostWidget::panBy(const QPointF& screenDelta) {
+    m_view.panBy(screenDelta);
+    update();  // сдвиг вида двигает всё изображение, частичной перерисовки тут нет
+}
+
+void CanvasHostWidget::setZoom(qreal zoom) {
+    m_view.setViewportSize(size());
+    m_view.setZoom(zoom);
+    emit viewChanged(m_view.zoom());
+    update();
+}
+
+void CanvasHostWidget::zoomAt(const QPointF& screenAnchor, int wheelSteps) {
+    m_view.setViewportSize(size());
+    if (!m_view.zoomStep(screenAnchor, wheelSteps)) return;
+    emit viewChanged(m_view.zoom());
+    update();
+}
+
+void CanvasHostWidget::resetView() {
+    m_view.reset();
+    emit viewChanged(m_view.zoom());
+    update();
+}
+
+void CanvasHostWidget::keyPressEvent(QKeyEvent* event) {
+    // Esc отменяет текущий штрих — как в Krita (KisShortcutMatcher → tryCancelCurrentStroke).
+    // Обработчик стоит на холсте, потому что при рисовании фокус у него.
+    if (event->key() == Qt::Key_Escape && cancelCurrentStroke()) {
+        event->accept();
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+void CanvasHostWidget::wheelEvent(QWheelEvent* event) {
+    // Колесо — зум вокруг курсора: точка холста под курсором не «убегает».
+    const int steps = event->angleDelta().y() / 120;
+    if (steps != 0) {
+        zoomAt(event->position(), steps);
+        event->accept();
+        return;
+    }
+    QWidget::wheelEvent(event);
+}
+
+// --- кадр ----------------------------------------------------------------------------
+
+void CanvasHostWidget::updateFromPipeline() {
+    const QRect dirty = m_pipeline.takeDirtyRect();
+    if (dirty.isNull()) {
+        update();
+        return;
+    }
+    // Быстрый путь после оттиска: перерисовываем не весь холст, а прямоугольник оттисков,
+    // переведённый в экранные координаты (как `KisCanvas2::updateCanvas()` в Krita).
+    const QRect screenRect = m_view.screenRectForCanvasRect(dirty).intersected(rect());
+    if (screenRect.isEmpty()) {
+        update();
+        return;
+    }
+    update(screenRect);
+}
+
+void CanvasHostWidget::refreshSpeedStatus(bool finished) {
+    // Единицы — как у Krita: пиксели на миллисекунду (1 px/мс = 1000 px/с).
+    const qreal current = m_speed.current();
+    const qreal average = m_speed.average();
+    const qreal peak = m_speed.max();
+    const vt::BrushSpacingSettings& brush = m_pipeline.brushPreset().settings();
+    QString mode = brush.isotropicSpacing ? QStringLiteral("изотропный") : QStringLiteral("анизотропный");
+    if (brush.autoSpacingActive) mode += QStringLiteral(", авто");
+    if (!brush.distanceSpacingEnabled) mode += QStringLiteral(", без шага по расстоянию");
+    if (brush.timingEnabled) {
+        mode += QStringLiteral(", аэрозоль %1 мс").arg(brush.timingIntervalMs, 0, 'f', 0);
+    }
+    const QString text = QStringLiteral("Оттисков: %0 · размер %1 px · шаг %2 px (%3) · скорость %4 px/мс, "
+                                        "средняя %5, максимум %6%7")
+                             .arg(m_pipeline.dabCount())
+                             .arg(brush.dabWidth, 0, 'f', 1)
+                             .arg(m_pipeline.spacing(), 0, 'f', 2)
+                             .arg(mode)
+                             .arg(current, 0, 'f', 2)
+                             .arg(average, 0, 'f', 2)
+                             .arg(peak, 0, 'f', 2)
+                             .arg(finished ? QStringLiteral(" — штрих завершён") : QString());
+    // Блок 4: видно, что жест идёт через очередь штрихов, а не напрямую в движок.
+    const vt::StrokeQueue& queue = m_pipeline.queue();
+    QString queueText = QStringLiteral(" · очередь: джобов %1, открытых штрихов %2, отменяемых %3")
+                            .arg(queue.executedJobs())
+                            .arg(queue.openedStrokes())
+                            .arg(m_pipeline.undoableStrokes());
+    if (!queue.isEmpty()) {
+        queueText += QStringLiteral(" (штрихов %1, нагрузка %2)")
+                         .arg(queue.strokeCount())
+                         .arg(queue.sizeMetric());
+    }
+    // Отмена видна и после того, как штрих убран из очереди: итог живёт в результате штриха.
+    if (m_pipeline.lastResult().cancelledDabs > 0) {
+        queueText += QStringLiteral(" · отменено оттисков: %1").arg(m_pipeline.lastResult().cancelledDabs);
+    }
+    queueText += QStringLiteral(" · цвет %1, режим %2")
+                     .arg(m_pipeline.paintColor().name(QColor::HexRgb))
+                     .arg(m_pipeline.blendMode());
+    setStatusText(text + queueText);
+}
+
+void CanvasHostWidget::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    m_view.setViewportSize(event->size());
+    onClientResized(event->size().width(), event->size().height());
+}
+
+void CanvasHostWidget::paintEvent(QPaintEvent* event) {
+    Q_UNUSED(event)
+    QPainter painter(this);
+    // Фон вокруг холста: тёмная «подложка», как рабочее поле в Krita.
+    painter.fillRect(rect(), QColor(0x17, 0x1A, 0x1F));
+
+    // Кадр берётся из тайлового слоя Krita: `KisTiledDataManager` → `TileSurface::toImage()`.
+    // Раньше здесь рисовался список оттисков эллипсами — то есть на экране не было тех
+    // пикселей, что лежат в тайлах. Теперь экран показывает именно слой.
+    const QRect visible = m_view.visibleCanvasRect();
+    const QRectF paper = m_view.canvasRectOnScreen(QRectF(visible));
+    painter.fillRect(paper, QColor(0xF4, 0xF1, 0xEA));  // «бумага» под прозрачными пикселями
+
+    const QImage frame = m_pipeline.renderImage(visible);
+    if (!frame.isNull()) {
+        // При уменьшении сглаживаем, при увеличении — нет: пиксели видны, как в Krita.
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, m_view.zoom() < 1.0);
+        painter.drawImage(paper, frame);
+    }
+
+    // Граница нарисованной области (extent тайлов) — видно, где кончается слой.
+    const QRect extent = m_pipeline.surface().extent();
+    if (!extent.isEmpty()) {
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        painter.setPen(QColor(0x4A, 0x50, 0x5A));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(m_view.canvasRectOnScreen(QRectF(extent)).adjusted(0, 0, -1, -1));
+    }
+
+    painter.setPen(QColor(0x9A, 0x9A, 0x9A));
+    const QString text = m_gestureActive ? QStringLiteral("Холст: жест перемещения/ресайза — только последний кадр")
+                                         : QStringLiteral("Холст: тайлы KisTiledDataManager → экран");
+    painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignTop | Qt::TextWordWrap, text);
+    if (!m_status.isEmpty()) {
+        painter.setPen(QColor(0x6E, 0x8A, 0xB0));
+        painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignBottom | Qt::TextWordWrap, m_status);
+    }
+    painter.setPen(QColor(0x8A, 0x8A, 0x8A));
+    painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignBottom | Qt::AlignRight,
+                     QStringLiteral("зум %1 %").arg(m_view.zoom() * 100.0, 0, 'f', 0));
+}

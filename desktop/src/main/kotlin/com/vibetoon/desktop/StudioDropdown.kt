@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +53,11 @@ internal fun StudioDropdown(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!expanded) return
+    // Закрыться, если окно приложения потеряло фокус (переключение в другое приложение):
+    // попап — отдельное окно и сам по себе поверх чужого приложения остаётся.
+    val epoch = StudioPopups.epoch
+    val epochAtOpen = remember(expanded) { epoch }
+    LaunchedEffect(epoch) { if (epoch != epochAtOpen) onDismissRequest() }
     Popup(
         alignment = Alignment.TopStart,
         offset = IntOffset(0, 26),

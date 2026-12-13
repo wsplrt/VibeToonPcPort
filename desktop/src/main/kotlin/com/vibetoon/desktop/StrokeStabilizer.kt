@@ -92,14 +92,39 @@ internal class StrokeStabilizer {
         outY = ny
     }
 
-    /** Finishes the stroke cleanly with a gentle catch-up step if stabilized. */
+    /**
+     * Завершает штрих так, чтобы он доходил до пера.
+     *
+     * Одиночный мягкий шаг EMA (как было раньше) при сильном стабилизаторе оставлял
+     * отставание: на быстром мазке хвост заканчивался заметно раньше, чем отпустили перо,
+     * — «штрих не дорисован». Здесь остаток пути выбирается за несколько шагов с растущим
+     * весом: без рывка (вес ≤ 0.9) и без «перелёта» через точку пера.
+     */
     fun finishPoint(x: Float, y: Float, enabled: Boolean, strength: Float = 0.65f) {
-        if (active && enabled && x.isFinite() && y.isFinite()) {
-            filterPoint(x, y, enabled = true, strength = (strength * 0.5f).coerceIn(0f, 0.6f))
-        } else {
+        if (!active || !x.isFinite() || !y.isFinite() || !enabled || !strength.isFinite() || strength <= 0.01f) {
             outX = x
             outY = y
+            return
         }
+        var wx = smoothX
+        var wy = smoothY
+        var alpha = (strength * 0.5f).coerceIn(MIN_CATCHUP_ALPHA, MAX_CATCHUP_ALPHA)
+        for (step in 0 until CATCHUP_STEPS) {
+            wx += (x - wx) * alpha
+            wy += (y - wy) * alpha
+            if (step == CATCHUP_STEPS - 1) break
+            if (kotlin.math.hypot(x - wx, y - wy) < 0.5f) break
+            alpha = (alpha * 1.6f).coerceAtMost(MAX_CATCHUP_ALPHA)
+        }
+        if (!wx.isFinite() || !wy.isFinite()) {
+            outX = x
+            outY = y
+            return
+        }
+        smoothX = wx
+        smoothY = wy
+        outX = wx
+        outY = wy
     }
 
     /** Begins a new stroke at raw layer-space point (x, y). */
@@ -123,5 +148,9 @@ internal class StrokeStabilizer {
     companion object {
         /** Сколько первых сэмплов фильтр разгоняется до целевого веса. */
         const val WARMUP_SAMPLES = 8
+        /** Сколько шагов даётся на «докрутку» хвоста к точке пера при завершении штриха. */
+        const val CATCHUP_STEPS = 4
+        private const val MIN_CATCHUP_ALPHA = 0.25f
+        private const val MAX_CATCHUP_ALPHA = 0.9f
     }
 }

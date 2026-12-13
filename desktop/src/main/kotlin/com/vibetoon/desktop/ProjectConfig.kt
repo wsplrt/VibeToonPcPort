@@ -14,6 +14,9 @@ import java.util.Base64
 import javax.imageio.ImageIO
 
 /** Configuration for creating a new project from the Start Screen or File menu. */
+/** Режим документа: покадровая анимация (с таймлайном) или чистое рисование. */
+internal enum class ProjectMode { ANIMATION, DRAWING }
+
 internal data class NewProjectConfig(
     val name: String = "Без названия",
     val width: Int = 1920,
@@ -22,7 +25,10 @@ internal data class NewProjectConfig(
     val transparentBackground: Boolean = false,
     val backgroundArgb: Int = 0xFFFFFFFF.toInt(),
     val initialDrawingLayers: Int = 1,
+    val mode: ProjectMode = ProjectMode.ANIMATION,
 ) {
+    val isDrawingOnly: Boolean get() = mode == ProjectMode.DRAWING
+
     fun validated(): NewProjectConfig = copy(
         name = name.trim().ifEmpty { "Без названия" }.take(80),
         width = width.coerceIn(16, 4096),

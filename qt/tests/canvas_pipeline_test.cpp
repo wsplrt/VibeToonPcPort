@@ -1,0 +1,317 @@
+// Сквозной тест холста (раунд 32): ввод штриха → очередь штрихов Krita → оттиски движка шага
+// → тайловый слой `KisTiledDataManager` → кадр для экрана (`TileSurface::toImage`) → отмена.
+//
+// Что проверяется:
+//   1) конвейер стартует пустым: ни оттисков, ни тайлов, режим `over`, цвет по умолчанию;
+//   2) штрих через очередь: init/dab/finish-джобы дают оттиски, они попадают в тайлы,
+//      очередь после завершения пуста (нет зависших штрихов), штрих попадает в отменяемые;
+//   3) вывод на экран: `renderImage()` возвращает кадр именно из тайлов — цвет и альфа
+//      в точке штриха совпадают с залитым, вне нарисованного прозрачно, размер кадра =
+//      размеру запрошенного прямоугольника;
+//   4) «грязь» для частичной перерисовки: после оттисков прямоугольник непустой и накрывает
+//      весь штрих, `takeDirtyRect()` очищает накопитель;
+//   5) смена цвета кисти (`KoColor`): новый штрих другого цвета, старый остаётся прежним;
+//   6) режимы наложения: `multiply` реально смешивает оттиск с уже нарисованным
+//      (128 × 128 / 255 ≈ 64), неизвестный режим отвергается без смены состояния;
+//   7) отмена текущего штриха (Esc): канцел-джоб снимает только оттиски этого штриха,
+//      слой перерисовывается, пиксели отменённого штриха исчезают с холста и из кадра;
+//   8) отмена последнего завершённого штриха (Undo): снимается ровно последний штрих,
+//      предыдущие остаются, счётчик отменяемых уменьшается;
+//   9) вид холста (`CanvasView`): зум держит точку под курсором, панорама сдвигает вид,
+//      `screenToCanvas`/`canvasToScreen` взаимно обратны, `visibleCanvasRect` корректен;
+//  10) серия штрихов подряд не оставляет мусора в очереди, а кадр покрывает все штрихи.
+
+#include "CanvasPipeline.h"
+#include "CanvasView.h"
+#include "TileSurface.h"
+
+#include <QColor>
+#include <QImage>
+#include <QPointF>
+#include <QRect>
+#include <QSize>
+#include <QString>
+#include <QStringList>
+
+#include <cmath>
+#include <cstdio>
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool ok, const char* what) {
+    if (!ok) {
+        std::printf("FAIL: %s\n", what);
+        ++g_failures;
+    }
+}
+
+void checkInt(int actual, int expected, const char* what) {
+    if (actual != expected) {
+        std::printf("FAIL: %s (получено %d, ожидалось %d)\n", what, actual, expected);
+        ++g_failures;
+    }
+}
+
+void checkNear(int actual, int expected, int tolerance, const char* what) {
+    if (std::abs(actual - expected) > tolerance) {
+        std::printf("FAIL: %s (получено %d, ожидалось %d±%d)\n", what, actual, expected, tolerance);
+        ++g_failures;
+    }
+}
+
+/** Штрих по горизонтали: касание → ведение → отпускание (как жест пера). */
+void stroke(vt::CanvasPipeline& pipeline, const QPointF& from, const QPointF& to) {
+    pipeline.beginStroke(from);
+    pipeline.extendStrokeTo((from + to) / 2.0);
+    pipeline.finishStroke(to);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Q_UNUSED(argc)
+    Q_UNUSED(argv)
+
+    // --- 1. Пустой конвейер ---------------------------------------------------------------
+    {
+        vt::CanvasPipeline pipeline;
+        checkInt(pipeline.dabCount(), 0, "старт: оттисков нет");
+        check(pipeline.surface().extent().isEmpty(), "старт: тайловый слой пуст");
+        check(!pipeline.strokeRunning(), "старт: штрих не идёт");
+        check(!pipeline.hasOpenedStroke(), "старт: открытых штрихов нет");
+        // У Krita id операции OVER — "normal" (KoCompositeOpRegistry::COMPOSITE_OVER).
+        check(pipeline.blendMode() == QLatin1String("normal"), "старт: режим наложения normal (OVER)");
+        checkInt(pipeline.undoableStrokes(), 0, "старт: отменять нечего");
+        check(!pipeline.undoLastStroke(), "старт: undo нечего отменять");
+        check(!pipeline.cancelStroke(), "старт: отменять текущий штрих нечего");
+
+        const QColor color = pipeline.paintColor();
+        check(color.isValid() && color.alpha() == 255, "старт: цвет кисти задан и непрозрачен");
+        const QStringList modes = pipeline.availableBlendModes();
+        check(modes.contains(QStringLiteral("normal")), "старт: режим normal (OVER) зарегистрирован");
+        check(modes.contains(QStringLiteral("multiply")), "старт: режим multiply зарегистрирован");
+        check(modes.contains(QStringLiteral("screen")), "старт: режим screen зарегистрирован");
+    }
+
+    // --- 2–4. Штрих через очередь, тайлы, кадр и «грязь» ---------------------------------
+    vt::CanvasPipeline pipeline;
+    {
+        const QColor base = pipeline.paintColor();
+        pipeline.beginStroke(QPointF(30.0, 30.0));
+        check(pipeline.strokeRunning(), "штрих: после касания идёт");
+        check(pipeline.hasOpenedStroke(), "штрих: в очереди есть открытый штрих");
+        checkInt(pipeline.dabCount(), 1, "штрих: первый оттиск в точке касания");
+        checkInt(pipeline.tiledDabs(), 1, "штрих: первый оттиск уже в тайлах");
+        check(!pipeline.surface().extent().isEmpty(), "штрих: тайловый слой получил extent");
+
+        pipeline.extendStrokeTo(QPointF(60.0, 30.0));
+        pipeline.finishStroke(QPointF(90.0, 30.0));
+        check(!pipeline.strokeRunning(), "штрих: завершён, стратегии нет");
+        check(!pipeline.hasOpenedStroke(), "штрих: очередь пуста, зависших штрихов нет");
+        check(pipeline.queue().isEmpty(), "штрих: очередь штрихов пуста");
+        check(pipeline.queue().executedJobs() >= 4, "штрих: джобы init/dab/x2/finish выполнены");
+        checkInt(pipeline.undoableStrokes(), 1, "штрих: он отменяем");
+        checkInt(pipeline.completedStrokes(), 1, "штрих: счётчик завершённых штрихов");
+        check(pipeline.dabCount() > 3, "штрих: оттисков больше одного");
+        checkInt(pipeline.dabCount(), pipeline.tiledDabs(), "штрих: все оттиски дошли до тайлов");
+
+        // Пиксели в тайлах: центры штриха совпадают с цветом кисти, край — прозрачен.
+        const QColor center = pipeline.surface().pixelAt(60, 30);
+        check(center.alpha() > 240, "тайлы: центр штриха непрозрачен");
+        checkNear(center.red(), base.red(), 2, "тайлы: красный канал = цвет кисти");
+        checkNear(center.green(), base.green(), 2, "тайлы: зелёный канал = цвет кисти");
+        checkNear(center.blue(), base.blue(), 2, "тайлы: синий канал = цвет кисти");
+        checkInt(pipeline.surface().pixelAt(200, 200).alpha(), 0, "тайлы: вне штриха прозрачно");
+
+        // Кадр для экрана: он берётся из тайлов, а не из списка оттисков.
+        const QRect canvasRect(0, 0, 256, 256);
+        const QImage frame = pipeline.renderImage(canvasRect);
+        checkInt(frame.width(), 256, "кадр: ширина = запрошенной");
+        checkInt(frame.height(), 256, "кадр: высота = запрошенной");
+        check(frame.format() == QImage::Format_ARGB32, "кадр: формат ARGB32 (RGBA8 Krita)");
+        const QColor frameCenter = frame.pixelColor(60, 30);
+        check(frameCenter.alpha() > 240, "кадр: пиксель штриха непрозрачен");
+        checkNear(frameCenter.red(), base.red(), 2, "кадр: пиксель штриха того же цвета");
+        checkInt(frame.pixelColor(200, 200).alpha(), 0, "кадр: вне штриха прозрачно");
+        const QImage small = pipeline.renderImage(QRect(30, 30, 16, 16));
+        checkInt(small.width(), 16, "кадр: частичный прямоугольник — своя ширина");
+        checkInt(small.height(), 16, "кадр: частичный прямоугольник — своя высота");
+
+        // «Грязь» для частичной перерисовки экрана.
+        const QRect dirty = pipeline.takeDirtyRect();
+        check(!dirty.isNull(), "грязь: область после оттисков непустая");
+        check(dirty.contains(QPoint(30, 30)), "грязь: накрывает начало штриха");
+        check(dirty.contains(QPoint(90, 30)), "грязь: накрывает конец штриха");
+        check(pipeline.takeDirtyRect().isNull(), "грязь: takeDirtyRect() очищает накопитель");
+    }
+
+    // --- 5. Смена цвета (KoColor) ---------------------------------------------------------
+    {
+        pipeline.setPaintColor(QColor(220, 40, 40, 255));
+        check(pipeline.paintColor() == QColor(220, 40, 40, 255), "цвет: KoColor принял новый цвет");
+        stroke(pipeline, QPointF(30.0, 80.0), QPointF(60.0, 80.0));
+
+        const QColor red = pipeline.surface().pixelAt(45, 80);
+        check(red.red() > 200, "цвет: новый штрих красный");
+        check(red.green() < 80, "цвет: новый штрих не серый");
+
+        const QColor old = pipeline.surface().pixelAt(60, 30);
+        check(old.red() < 60, "цвет: прежний штрих свой цвет не поменял");
+        checkInt(pipeline.undoableStrokes(), 2, "цвет: два отменяемых штриха");
+    }
+
+    // --- 6. Режимы наложения --------------------------------------------------------------
+    {
+        vt::CanvasPipeline blend;
+        const QColor gray(128, 128, 128, 255);
+        blend.setPaintColor(gray);
+        stroke(blend, QPointF(30.0, 30.0), QPointF(90.0, 30.0));
+        const QColor under = blend.surface().pixelAt(60, 30);
+        checkNear(under.red(), 128, 2, "наложение: подложка серая 128");
+
+        check(blend.setBlendMode(QStringLiteral("multiply")), "наложение: multiply включён");
+        check(blend.blendMode() == QLatin1String("multiply"), "наложение: режим запомнен");
+
+        // Умножение на белое не меняет подложку — это свойство multiply, не зависящее от
+        // того, сколько перекрывающихся оттисков легло в точку (шаг кисти — 10 % размера).
+        blend.setPaintColor(QColor(255, 255, 255, 255));
+        stroke(blend, QPointF(30.0, 30.0), QPointF(90.0, 30.0));
+        const QColor byWhite = blend.surface().pixelAt(60, 30);
+        checkNear(byWhite.red(), 128, 2, "наложение: multiply белым сохраняет 128");
+        checkNear(byWhite.alpha(), 255, 1, "наложение: результат непрозрачен");
+
+        // Красный (255,0,0) поверх серого по multiply: красный канал остаётся 128, зелёный → 0.
+        blend.setPaintColor(QColor(255, 0, 0, 255));
+        stroke(blend, QPointF(30.0, 30.0), QPointF(90.0, 30.0));
+        const QColor multiplied = blend.surface().pixelAt(60, 30);
+        checkNear(multiplied.red(), 128, 3, "наложение: 255×128/255 = 128 (красный)");
+        checkNear(multiplied.green(), 0, 3, "наложение: 0×128/255 = 0 (зелёный)");
+
+        // Krita на неизвестный id молча подставляет OVER — наша обёртка должна отказать.
+        check(!blend.setBlendMode(QStringLiteral("no-such-op")), "наложение: неизвестный режим отвергнут");
+        check(blend.blendMode() == QLatin1String("multiply"), "наложение: после отказа режим прежний");
+        check(blend.setBlendMode(QStringLiteral("normal")), "наложение: возврат к normal (OVER)");
+        check(!blend.setBlendMode(QStringLiteral("over")), "наложение: псевдо-id over (не Krita) отвергнут");
+    }
+
+    // --- 7. Отмена текущего штриха (Esc) --------------------------------------------------
+    {
+        const int dabsBefore = pipeline.dabCount();
+        pipeline.beginStroke(QPointF(30.0, 180.0));
+        pipeline.extendStrokeTo(QPointF(60.0, 180.0));
+        pipeline.extendStrokeTo(QPointF(90.0, 180.0));
+        check(pipeline.dabCount() > dabsBefore, "отмена: штрих успел поставить оттиски");
+        check(pipeline.surface().pixelAt(60, 180).alpha() > 0, "отмена: до отмены пиксель есть");
+
+        check(pipeline.cancelStroke(), "отмена: канцел-джоб выполнен");
+        check(!pipeline.strokeRunning(), "отмена: штрих закрыт");
+        check(!pipeline.hasOpenedStroke(), "отмена: очередь пуста");
+        checkInt(pipeline.dabCount(), dabsBefore, "отмена: оттиски штриха сняты из списка");
+        check(pipeline.lastResult().cancelledDabs > 0, "отмена: счётчик отменённых оттисков");
+        checkInt(pipeline.surface()
+                     .pixelAt(60, 180)
+                     .alpha(),
+                 0,
+                 "отмена: пиксели отменённого штриха исчезли из слоя");
+        checkInt(pipeline.renderImage(QRect(40, 160, 40, 40)).pixelColor(20, 20).alpha(), 0,
+                 "отмена: кадр тоже без отменённого штриха");
+        check(!pipeline.cancelStroke(), "отмена: повторно отменять нечего");
+        checkInt(pipeline.completedStrokes(), 2, "отмена: счётчик завершённых штрихов не вырос");
+        checkInt(pipeline.undoableStrokes(), 2, "отмена: отменяемые штрихи те же два");
+    }
+
+    // --- 8. Undo последнего завершённого штриха -------------------------------------------
+    {
+        stroke(pipeline, QPointF(30.0, 120.0), QPointF(90.0, 120.0));
+        // К этому месту завершены три штриха: тесты 2, 5 и только что нарисованный.
+        checkInt(pipeline.undoableStrokes(), 3, "undo: три завершённых штриха");
+        check(pipeline.surface().pixelAt(60, 120).alpha() > 0, "undo: штрих на месте");
+
+        check(pipeline.undoLastStroke(), "undo: последний штрих снят");
+        checkInt(pipeline.undoableStrokes(), 2, "undo: осталось два отменяемых штриха");
+        checkInt(pipeline.surface().pixelAt(60, 120).alpha(), 0, "undo: пиксели штриха убраны");
+        check(pipeline.surface().pixelAt(45, 80).red() > 200, "undo: предыдущий штрих на месте");
+
+        check(pipeline.undoLastStroke(), "undo: снят красный штрих");
+        checkInt(pipeline.undoableStrokes(), 1, "undo: остался один отменяемый штрих");
+        checkInt(pipeline.surface().pixelAt(45, 80).alpha(), 0, "undo: красный штрих убран");
+
+        check(pipeline.undoLastStroke(), "undo: снят последний штрих");
+        checkInt(pipeline.undoableStrokes(), 0, "undo: отменяемых больше нет");
+        checkInt(pipeline.surface().pixelAt(60, 30).alpha(), 0, "undo: холст очищен от штрихов");
+        check(!pipeline.undoLastStroke(), "undo: отменять больше нечего");
+        checkInt(pipeline.completedStrokes(), 0, "undo: счётчик завершённых штрихов вернулся к нулю");
+    }
+
+    // --- 9. Вид холста: зум и панорама ---------------------------------------------------
+    {
+        vt::CanvasView view;
+        view.setViewportSize(QSize(800, 600));
+        check(view.isIdentity(), "вид: по умолчанию зум 1 и без сдвига");
+        check(view.canvasToScreen(QPointF(10.0, 10.0)) == QPointF(10.0, 10.0), "вид: 1:1 без сдвига");
+        check(view.visibleCanvasRect() == QRect(0, 0, 800, 600), "вид: видимая область 800×600");
+
+        view.setZoom(2.0);
+        checkNear(int(view.zoom() * 100.0), 200, 1, "вид: зум 200 %");
+        // setZoom держит центр вьюпорта на той же точке канвы (как «100 %» в Krita),
+        // поэтому при зуме 2 видно 400×300 канвы с центром в (400,300).
+        check(view.screenToCanvas(QPointF(400.0, 300.0)) == QPointF(400.0, 300.0),
+              "вид: центр вьюпорта не сместился при зуме");
+        check(view.visibleCanvasRect() == QRect(200, 150, 400, 300), "вид: при зуме 2 видно 400×300");
+        const QPointF scaled = view.canvasToScreen(QPointF(210.0, 160.0));
+        check(qRound(scaled.x()) == 20 && qRound(scaled.y()) == 20, "вид: канва ×2 вокруг центра");
+
+        const QPointF anchor(500.0, 400.0);
+        const QPointF before = view.screenToCanvas(anchor);
+        view.zoomStep(anchor, 1);
+        const QPointF after = view.screenToCanvas(anchor);
+        check(std::abs(before.x() - after.x()) < 0.5 && std::abs(before.y() - after.y()) < 0.5,
+              "вид: зум держит точку под курсором");
+        check(view.zoom() > 2.0, "вид: колесо вперёд увеличивает");
+
+        view.setZoom(1.0);
+        view.setPan(QPointF(0.0, 0.0));
+        view.panBy(QPointF(100.0, 50.0));
+        check(view.canvasToScreen(QPointF(0.0, 0.0)) == QPointF(100.0, 50.0), "вид: панорама сдвигает");
+        check(view.visibleCanvasRect().topLeft() == QPoint(-100, -50), "вид: панорама меняет видимую область");
+        const QPointF roundTrip = view.screenToCanvas(view.canvasToScreen(QPointF(37.0, -12.0)));
+        check(std::abs(roundTrip.x() - 37.0) < 0.001 && std::abs(roundTrip.y() + 12.0) < 0.001,
+              "вид: экран↔канва взаимно обратны");
+
+        view.reset();
+        check(view.isIdentity(), "вид: сброс возвращает 1:1");
+    }
+
+    // --- 10. Серия штрихов подряд ---------------------------------------------------------
+    {
+        vt::CanvasPipeline series;
+        series.setPaintColor(QColor(30, 90, 200, 255));
+        for (int i = 0; i < 5; ++i) {
+            const qreal y = 20.0 + i * 20.0;
+            stroke(series, QPointF(20.0, y), QPointF(120.0, y));
+            check(!series.hasOpenedStroke(), "серия: после каждого штриха очередь пуста");
+            check(!series.strokeRunning(), "серия: после каждого штриха нет открытой стратегии");
+        }
+        checkInt(series.completedStrokes(), 5, "серия: пять завершённых штрихов");
+        checkInt(series.undoableStrokes(), 5, "серия: все пять отменяемы");
+        const QImage frame = series.renderImage(QRect(0, 0, 160, 140));
+        for (int i = 0; i < 5; ++i) {
+            const QColor pixel = frame.pixelColor(70, 20 + i * 20);
+            check(pixel.alpha() > 240, "серия: каждый штрих виден в кадре");
+            checkNear(pixel.blue(), 200, 4, "серия: цвет штриха в кадре");
+        }
+        while (series.undoLastStroke()) {
+        }
+        checkInt(series.undoableStrokes(), 0, "серия: undo очистил все штрихи");
+        checkInt(series.surface().extent().isEmpty() ? 0 : 1, 0, "серия: слой пуст после undo всех штрихов");
+    }
+
+    if (g_failures == 0) {
+        std::printf("OK: сквозной путь холста — штрих → очередь → тайлы → кадр → отмена\n");
+        return 0;
+    }
+    std::printf("FAILED: %d проверок\n", g_failures);
+    return 1;
+}

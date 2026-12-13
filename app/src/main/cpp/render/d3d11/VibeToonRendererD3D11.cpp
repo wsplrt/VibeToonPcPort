@@ -1,8 +1,11 @@
 #include "render/d3d11/VibeToonRendererD3D11.h"
 
+#include "render/d3d11/PresentPolicy.h"
+
 #if defined(_WIN32)
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -10,7 +13,22 @@
 #include <unordered_map>
 
 namespace vt::d3d11 {
+
+// Правила Present (см. render/d3d11/PresentPolicy.h) — без D3D11-зависимостей.
+namespace present = ::vt::render::present;
+
 namespace {
+
+// Серия кадров: если предыдущий Present был меньше 40 мс назад, идёт активный ввод
+// (рисование, кольцо курсора, тяга слайдера) — ждать vblank нельзя, иначе пропущенный
+// vblank удваивает интервал и холст держится на ~30 FPS вместо частоты монитора.
+constexpr long long kInteractivePresentWindowNs = 40000000LL;
+
+
+long long steadyNowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 // ---------------------------------------------------------------- HLSL
 const char* kCommonVs = R"(
@@ -122,13 +140,14 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
 const char* kPresentPs = R"(
 Texture2D<float4> gCanvas : register(t0);
+Texture2D<float4> gOnion  : register(t1);
 SamplerState gSampler    : register(s0);
 
 cbuffer PresentCB : register(b0) {
     float4 gCanvasRect;   // x, y, w, h на экране
     float4 gViewport;     // w, h, 0, 0
     float4 gBackground;   // цвет «бумаги» холста
-    float4 gCamera;       // поворот в радианах, flipX, flipY, 0
+    float4 gCamera;       // поворот в радианах, flipX, flipY, флаг кальки
     float4 gOutside;      // цвет вокруг холста
 };
 
@@ -152,6 +171,11 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     if (gCamera.z > 0.0) canvasUv.y = 1.0 - canvasUv.y;
     // Слои лежат на «бумаге» холста, бумага — поверх цвета вокруг холста.
     float4 canvas = gCanvas.Sample(gSampler, canvasUv);
+    if (gCamera.w > 0.5) {
+        // Калька строго под рисунком: обычная композиция «canvas over onion».
+        float4 onion = gOnion.Sample(gSampler, canvasUv);
+        canvas = canvas + onion * (1.0 - canvas.a);
+    }
     return float4(canvas.rgb + gBackground.rgb * (1.0 - canvas.a), 1.0);
 }
 )";
@@ -273,7 +297,7 @@ cbuffer DabBatchCB : register(b0) {
 struct InstIn {
     float4 inst0 : INST0;   // cx, cy, radius, alpha
     float4 inst1 : INST1;   // r, g, b, hardness
-    float4 inst2 : INST2;   // verticalScale, 0, 0, 0
+    float4 inst2 : INST2;   // verticalScale, accumulation (1/k), 0, 0
 };
 
 struct VSOut {
@@ -282,6 +306,7 @@ struct VSOut {
     float4 color  : COLOR0;
     float4 center : TEXCOORD1;   // cx, cy, radiusX, radiusY
     float  hard   : TEXCOORD2;
+    float  accum  : TEXCOORD3;   // 1/k: сколько оттисков ложится на одну точку
 };
 
 VSOut VSMain(uint vid : SV_VertexID, InstIn inst) {
@@ -299,6 +324,8 @@ VSOut VSMain(uint vid : SV_VertexID, InstIn inst) {
     o.color = float4(inst.inst1.xyz, inst.inst0.w);
     o.center = float4(inst.inst0.xy, radiusX, radiusY);
     o.hard = saturate(inst.inst1.w);
+    // 0 — «нет поправки» (значение по умолчанию у старых буферов инстансов).
+    o.accum = inst.inst2.y > 0.0 ? inst.inst2.y : 1.0;
     return o;
 }
 )";
@@ -308,17 +335,26 @@ cbuffer DabBatchCB : register(b0) {
     float4 gScene;
 };
 
+/** Альфа одного оттиска с поправкой на перекрытие: k слоёв дают исходную непрозрачность. */
+float dabAlpha(float coverage, float alpha, float accum) {
+    const float single = saturate(coverage * alpha);
+    if (accum >= 0.999 || single >= 0.999) return single;
+    // 1 - (1 - a)^(1/k) — ровно столько нужно на оттиск, чтобы k оттисков дали «a».
+    // pow(0,...) на некоторых драйверах даёт NaN, поэтому аргумент ограничен снизу.
+    return saturate(1.0 - pow(max(1.0 - single, 1e-5), accum));
+}
+
 float4 PSMain(float4 pos : SV_Position, float2 px : TEXCOORD0, float4 color : COLOR0,
-              float4 center : TEXCOORD1, float hard : TEXCOORD2) : SV_Target {
+              float4 center : TEXCOORD1, float hard : TEXCOORD2, float accum : TEXCOORD3) : SV_Target {
     const float dist = length((px - center.xy) / max(center.zw, float2(0.5, 0.5)));
     const float coverage = 1.0 - smoothstep(hard, 1.0, dist);
     if (coverage <= 0.0) {
         if (gScene.z > 0.5) return float4(1.0, 1.0, 1.0, 0.0);
         return float4(0.0, 0.0, 0.0, 0.0);
     }
-    if (gScene.z > 0.5) return float4(1.0, 1.0, 1.0, coverage * color.a);   // ластик
-    const float a = coverage * color.a;
-    return float4(color.rgb * a, a);                                        // premultiplied
+    const float a = dabAlpha(coverage, color.a, accum);
+    if (gScene.z > 0.5) return float4(1.0, 1.0, 1.0, a);   // ластик
+    return float4(color.rgb * a, a);                       // premultiplied
 }
 )";
 
@@ -330,13 +366,20 @@ cbuffer DabBatchCB : register(b0) {
     float4 gScene;
 };
 
+/** Та же поправка на перекрытие, что и в kDabBatchPs (шейдеры компилируются раздельно). */
+float dabAlpha(float coverage, float alpha, float accum) {
+    const float single = saturate(coverage * alpha);
+    if (accum >= 0.999 || single >= 0.999) return single;
+    return saturate(1.0 - pow(max(1.0 - single, 1e-5), accum));
+}
+
 float4 PSMain(float4 pos : SV_Position, float2 px : TEXCOORD0, float4 color : COLOR0,
-              float4 center : TEXCOORD1, float hard : TEXCOORD2) : SV_Target {
+              float4 center : TEXCOORD1, float hard : TEXCOORD2, float accum : TEXCOORD3) : SV_Target {
     const float dist = length((px - center.xy) / max(center.zw, float2(0.5, 0.5)));
     const float coverage = 1.0 - smoothstep(hard, 1.0, dist);
     if (coverage <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
     const float4 base = gBase.Sample(gSampler, px / max(gScene.xy, float2(1.0, 1.0)));
-    const float a = min(base.a, coverage * color.a);
+    const float a = min(base.a, dabAlpha(coverage, color.a, accum));
     return float4(color.rgb * a, a);
 }
 )";
@@ -360,7 +403,10 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     // Антиалиасное кольцо: снаружи гаснет за 1 пиксель, изнутри — тоже за 1 пиксель.
     float a = (1.0 - smoothstep(outer - 1.0, outer, r)) * smoothstep(inner - 1.0, inner, r);
     a *= gDabColor.a;
-    return float4(gDabColor.rgb * a, a);   // premultiplied: blend alphaBlend_ (ONE / INV_SRC_ALPHA)
+    // Цвет контура — инверсия того, что под ним: прицел не закрашивает рисунок, а
+    // выворачивает цвет. Смешивание INV_DEST_COLOR/INV_SRC_COLOR даёт
+    // dst' = a * (1 - dst) + dst * (1 - a), то есть плавную инверсию с антиалиасингом.
+    return float4(a, a, a, 1.0);
 }
 )";
 
@@ -404,7 +450,90 @@ struct DabBatchCB {
     float scene[4];   // w, h слоя, ластик, alpha lock
 };
 
+// ------------------------------------------------------------ кэш шейдеров на диске
+// D3DCompile — самая долгая часть старта (сотни миллисекунд на слабых машинах). Байткод
+// зависит только от исходника, entry и target, поэтому компилируем один раз и держим
+// результат в %LOCALAPPDATA%\VibeToon\shaders-1. Кэш-версия в имени каталога позволяет
+// сбросить его без миграции, если поменяется компилятор или профиль.
+constexpr const char* kShaderCacheVersion = "shaders-1";
+
+std::string shaderCachePath(const char* entry, const char* target, const std::string& hash) {
+    const char* base = std::getenv("LOCALAPPDATA");
+    if (base == nullptr || *base == '\0') base = std::getenv("TEMP");
+    if (base == nullptr || *base == '\0') return {};
+    std::string dir = std::string(base) + "\\VibeToon\\" + kShaderCacheVersion;
+    for (size_t at = dir.find("\\", 1); at != std::string::npos; at = dir.find("\\", at + 1)) {
+        const std::string part = dir.substr(0, at);
+        if (part.size() > 2) CreateDirectoryA(part.c_str(), nullptr);
+    }
+    CreateDirectoryA(dir.c_str(), nullptr);
+    return dir + "\\" + entry + "_" + target + "_" + hash + ".bin";
+}
+
+std::string fnvHash(const std::string& text) {
+    unsigned long long hash = 1469598103934665603ULL;
+    for (unsigned char c : text) {
+        hash ^= c;
+        hash *= 1099511628211ULL;
+    }
+    char buffer[32] = {0};
+    std::snprintf(buffer, sizeof(buffer), "%016llx", hash);
+    return buffer;
+}
+
+bool readFile(const std::string& path, std::string& out) {
+    if (path.empty()) return false;
+    std::FILE* file = std::fopen(path.c_str(), "rb");
+    if (file == nullptr) return false;
+    std::fseek(file, 0, SEEK_END);
+    const long size = std::ftell(file);
+    std::fseek(file, 0, SEEK_SET);
+    if (size <= 0 || size > (64L << 20)) {
+        std::fclose(file);
+        return false;
+    }
+    out.resize(static_cast<size_t>(size));
+    const size_t read = std::fread(out.data(), 1, out.size(), file);
+    std::fclose(file);
+    return read == out.size();
+}
+
+void writeFile(const std::string& path, const std::string& data) {
+    if (path.empty()) return;
+    std::FILE* file = std::fopen(path.c_str(), "wb");
+    if (file == nullptr) return;
+    std::fwrite(data.data(), 1, data.size(), file);
+    std::fclose(file);
+}
+
+/**
+ * Компилирует шейдер или берёт готовый байткод из кэша. [fromCache] говорит вызывающему,
+ * что при отказе CreatePixelShader/CreateVertexShader кэш надо сбросить и скомпилировать заново.
+ */
+bool compileOrLoad(const char* source, const char* entry, const char* target, ID3DBlob** blob,
+                   std::string& error, bool& fromCache, std::string& cachePath);
+
 bool compile(const char* source, const char* entry, const char* target, ID3DBlob** blob, std::string& error) {
+    bool fromCache = false;
+    std::string cachePath;
+    return compileOrLoad(source, entry, target, blob, error, fromCache, cachePath);
+}
+
+bool compileOrLoad(const char* source, const char* entry, const char* target, ID3DBlob** blob,
+                   std::string& error, bool& fromCache, std::string& cachePath) {
+    fromCache = false;
+    const std::string hash = fnvHash(std::string(kShaderCacheVersion) + "|" + entry + "|" + target + "|" + source);
+    cachePath = shaderCachePath(entry, target, hash);
+    std::string cached;
+    if (readFile(cachePath, cached)) {
+        ComPtr<ID3DBlob> loaded;
+        if (SUCCEEDED(D3DCreateBlob(cached.size(), &loaded)) && loaded) {
+            std::memcpy(loaded->GetBufferPointer(), cached.data(), cached.size());
+            *blob = loaded.Detach();
+            fromCache = true;
+            return true;
+        }
+    }
     UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
     ComPtr<ID3DBlob> errors;
     const HRESULT hr = D3DCompile(source, std::strlen(source), "vibetoon.hlsl", nullptr, nullptr, entry, target,
@@ -446,6 +575,10 @@ bool compile(const char* source, const char* entry, const char* target, ID3DBlob
         }
         error += " | " + compilerText;
         return false;
+    }
+    if (*blob != nullptr) {
+        const auto* bytes = static_cast<const char*>((*blob)->GetBufferPointer());
+        writeFile(cachePath, std::string(bytes, (*blob)->GetBufferSize()));
     }
     return true;
 }
@@ -554,6 +687,26 @@ bool RendererD3D11::createBlendStates(std::string& error) {
         }
     }
 
+    // Кольцо-прицел: инверсия цвета под контуром. Для RGB:
+    //   dst' = src * (1 - dst) + dst * (1 - src)  -> при src = a (покрытие) получается
+    //   плавная инверсия с антиалиасингом; альфа назначения сохраняется как есть.
+    {
+        D3D11_BLEND_DESC desc{};
+        desc.RenderTarget[0].BlendEnable = TRUE;
+        desc.RenderTarget[0].SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
+        desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_COLOR;
+        desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+        desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+        desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        const HRESULT hr = device_->CreateBlendState(&desc, &ringInvertBlend_);
+        if (FAILED(hr)) {
+            error = "CreateBlendState(cursor ring): " + hresultText(hr);
+            return false;
+        }
+    }
+
     // Ластик: dst *= (1 - srcA) и для цвета, и для альфы.
     {
         D3D11_BLEND_DESC desc{};
@@ -575,29 +728,60 @@ bool RendererD3D11::createBlendStates(std::string& error) {
 }
 
 bool RendererD3D11::createShaders(std::string& error) {
-    ComPtr<ID3DBlob> vsBlob;
-    if (!compile(kCommonVs, "VSMain", "vs_5_0", &vsBlob, error)) return false;
-    HRESULT hr = device_->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &quadVs_);
-    if (FAILED(hr)) {
-        error = "CreateVertexShader: " + hresultText(hr);
+    // Отчёт о старте: сколько шейдеров взято из кэша и сколько реально компилировалось.
+    int fromCacheCount = 0;
+    int compiledCount = 0;
+    const auto shadersStarted = std::chrono::steady_clock::now();
+
+    // Байткод из кэша может быть повреждён (обрезанная запись, другой драйвер): тогда
+    // удаляем файл и компилируем заново, а не падаем на старте.
+    auto createVertex = [&](const char* source, const char* entry, ComPtr<ID3D11VertexShader>& shader,
+                            ComPtr<ID3DBlob>* reusable, std::string& failure) {
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            ComPtr<ID3DBlob> blob;
+            bool fromCache = false;
+            std::string cachePath;
+            if (!compileOrLoad(source, entry, "vs_5_0", &blob, failure, fromCache, cachePath)) return false;
+            if (fromCache) ++fromCacheCount; else ++compiledCount;
+            const HRESULT hr =
+                device_->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader);
+            if (SUCCEEDED(hr)) {
+                if (reusable != nullptr) *reusable = blob;
+                return true;
+            }
+            if (!fromCache) {
+                failure = std::string("CreateVertexShader(") + entry + "): " + hresultText(hr);
+                return false;
+            }
+            std::remove(cachePath.c_str());
+        }
         return false;
-    }
+    };
+
+    if (!createVertex(kCommonVs, "VSMain", quadVs_, nullptr, error)) return false;
 
     auto pixelShader = [&](const char* source, ComPtr<ID3D11PixelShader>& shader) {
-        ComPtr<ID3DBlob> blob;
         std::string compileError;
-        if (!compile(source, "PSMain", "ps_5_0", &blob, compileError)) {
-            error = compileError;
-            shaderLog_ = compileError;
-            return false;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            ComPtr<ID3DBlob> blob;
+            bool fromCache = false;
+            std::string cachePath;
+            if (!compileOrLoad(source, "PSMain", "ps_5_0", &blob, compileError, fromCache, cachePath)) {
+                error = compileError;
+                shaderLog_ = compileError;
+                return false;
+            }
+            if (fromCache) ++fromCacheCount; else ++compiledCount;
+            const HRESULT result =
+                device_->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader);
+            if (SUCCEEDED(result)) return true;
+            if (!fromCache) {
+                error = "CreatePixelShader: " + hresultText(result);
+                return false;
+            }
+            std::remove(cachePath.c_str());
         }
-        const HRESULT result =
-            device_->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shader);
-        if (FAILED(result)) {
-            error = "CreatePixelShader: " + hresultText(result);
-            return false;
-        }
-        return true;
+        return false;
     };
 
     if (!pixelShader(kCompositePs, compositePs_)) return false;
@@ -612,12 +796,7 @@ bool RendererD3D11::createShaders(std::string& error) {
 
     // Вершинный шейдер пакетных оттисков: инстансные атрибуты вместо constants на каждый штамп.
     ComPtr<ID3DBlob> dabVsBlob;
-    if (!compile(kDabBatchVs, "VSMain", "vs_5_0", &dabVsBlob, error)) return false;
-    if (FAILED(device_->CreateVertexShader(dabVsBlob->GetBufferPointer(), dabVsBlob->GetBufferSize(), nullptr,
-                                          &dabVs_))) {
-        error = "CreateVertexShader(dab batch)";
-        return false;
-    }
+    if (!createVertex(kDabBatchVs, "VSMain", dabVs_, &dabVsBlob, error)) return false;
     // Семантика INST с индексом 0..2: в HLSL это INST0/INST1/INST2 (имя + индекс),
     // поэтому в layout имя без цифры, а номер задаётся SemanticIndex.
     const D3D11_INPUT_ELEMENT_DESC dabElements[3] = {
@@ -649,6 +828,12 @@ bool RendererD3D11::createShaders(std::string& error) {
     // Финальный проход и калька используют один и тот же буфер констант.
     const size_t overlaySize = sizeof(PresentCB);   // буфер общий: PresentCB крупнее OnionCB
     if (!constantBuffer(overlaySize, presentCb_)) return false;
+
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - shadersStarted).count();
+    std::fprintf(stderr, "D3D11 shaders: из кэша %d, скомпилировано %d, %lld ms\n", fromCacheCount, compiledCount,
+                 static_cast<long long>(elapsed));
+    std::fflush(stderr);
     return true;
 }
 
@@ -662,7 +847,10 @@ bool RendererD3D11::createQuad(std::string& error) {
 bool RendererD3D11::ensureCanvasTargets(std::string& error) {
     if (canvasWidth_ <= 0 || canvasHeight_ <= 0) return true;
     // Новые текстуры не содержат прошлого композита: первый кадр после них — полный.
-    if (!canvasReady_ || !canvasA_ || !canvasB_) canvasValid_ = false;
+    if (!canvasReady_ || !canvasA_ || !canvasB_) {
+        canvasValid_ = false;
+        compositeReady_ = false;
+    }
     if (canvasReady_ && canvasA_ && canvasB_) {
         D3D11_TEXTURE2D_DESC existing{};
         canvasA_->GetDesc(&existing);
@@ -671,6 +859,7 @@ bool RendererD3D11::ensureCanvasTargets(std::string& error) {
         }
         // Размер холста изменился: старый композит недействителен.
         canvasValid_ = false;
+        compositeReady_ = false;
     }
 
     auto makeTarget = [&](ComPtr<ID3D11Texture2D>& texture, ComPtr<ID3D11RenderTargetView>& rtv,
@@ -792,7 +981,60 @@ bool RendererD3D11::ensureStaging(std::string& error) {
     return true;
 }
 
+bool RendererD3D11::ensureOnionCanvas(std::string& error) {
+    if (canvasWidth_ <= 0 || canvasHeight_ <= 0) return true;
+    if (!device_) {
+        error = "калька: устройство D3D11 недоступно";
+        return false;
+    }
+    if (onionCanvasReady_ && onionCanvas_ && onionCanvasRtv_ && onionCanvasSrv_) {
+        D3D11_TEXTURE2D_DESC existing{};
+        onionCanvas_->GetDesc(&existing);
+        if (static_cast<int>(existing.Width) == canvasWidth_ &&
+            static_cast<int>(existing.Height) == canvasHeight_) {
+            return true;
+        }
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(canvasWidth_);
+    desc.Height = static_cast<UINT>(canvasHeight_);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    const HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &onionCanvas_);
+    if (FAILED(hr)) {
+        error = "CreateTexture2D(onion): " + hresultText(hr);
+        return false;
+    }
+    if (FAILED(device_->CreateRenderTargetView(onionCanvas_.Get(), nullptr, &onionCanvasRtv_))) {
+        error = "CreateRenderTargetView(onion)";
+        return false;
+    }
+    if (FAILED(device_->CreateShaderResourceView(onionCanvas_.Get(), nullptr, &onionCanvasSrv_))) {
+        error = "CreateShaderResourceView(onion)";
+        return false;
+    }
+    onionCanvasReady_ = true;
+    onionCanvasHasContent_ = false;
+    dirty_.markFrame();
+    return true;
+}
+
 bool RendererD3D11::resize(int width, int height, std::string& error) {
+    // Жёсткие guard'ы: вызов D3D с нулевым device/context — это access violation внутри
+    // d3d11.dll, а не возвращаемый HRESULT. Размер 0/отрицательный приходит при
+    // сворачивании окна и тоже не должен доходить до D3D.
+    if (!device_ || !context_) {
+        error = "resize: устройство D3D11 недоступно";
+        return false;
+    }
+    if (width <= 0 || height <= 0) {
+        error = "resize: некорректный размер " + std::to_string(width) + "x" + std::to_string(height);
+        return false;
+    }
     width = std::max(1, width);
     height = std::max(1, height);
     if (width == viewportWidth_ && height == viewportHeight_ && frameReady_) return true;
@@ -803,10 +1045,28 @@ bool RendererD3D11::resize(int width, int height, std::string& error) {
     pixels_.assign(static_cast<size_t>(width) * height * 4, 0);
     if (swapChain_) {
         // Back buffer'ы обязаны совпадать по размеру с кадром, иначе CopyResource не пройдёт.
-        const HRESULT hr = swapChain_->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height),
-                                                    DXGI_FORMAT_UNKNOWN, 0);
+        // Перед ResizeBuffers освобождаем все ссылки на back buffer и снимаем биндинги:
+        // иначе DXGI отвечает E_ACCESSDENIED (0x80070005) — это и был баг ресайза окна.
+        HRESULT hr = E_FAIL;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            releaseBackBufferRefs();
+            // Флаги обязаны совпадать с флагами создания: иначе DXGI меняет их молча
+            // (именно на этом сломался ALLOW_TEARING в раунде 23).
+            hr = swapChain_->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height),
+                                           DXGI_FORMAT_UNKNOWN, swapChainFlags_);
+            if (SUCCEEDED(hr)) break;
+        }
         if (FAILED(hr)) {
-            error = "swap chain: ResizeBuffers " + hresultText(hr);
+            // Не пересоздаём цепочку на живом HWND: второй CreateSwapChainForHwnd для того же
+            // окна — источник падений внутри d3d11.dll. Отцепляем поверхность целиком, и
+            // вызывающая сторона продолжает на AWT-кадре (пиксели через readback).
+            const std::string text = hresultText(hr);
+            std::fprintf(stderr,
+                         "[resize] ResizeBuffers failed size=%dx%d hr=%s; detaching present surface\n",
+                         width, height, text.c_str());
+            detachSwapChain();
+            ++stats_.swapChainRecreates;
+            error = "swap chain отцеплен после сбоя ResizeBuffers " + text;
             return false;
         }
         backWidth_ = width;
@@ -822,17 +1082,20 @@ void RendererD3D11::setCanvas(int width, int height) {
     canvasWidth_ = width;
     canvasHeight_ = height;
     canvasReady_ = false;
+    compositeReady_ = false;
     std::string ignored;
     ensureCanvasTargets(ignored);
     dirty_.markFrame();
 }
 
 void RendererD3D11::setBackground(float r, float g, float b, float a) {
+    if (background_[0] == r && background_[1] == g && background_[2] == b && background_[3] == a) return;
     background_[0] = r;
     background_[1] = g;
     background_[2] = b;
     background_[3] = a;
-    dirty_.markFrame();
+    // Фон рисуется только в финальном проходе: композит холста от него не зависит.
+    dirty_.markPresent();
 }
 
 // -------------------------------------------------------------------- слои
@@ -1649,180 +1912,220 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         return false;
     }
     if (viewportWidth_ <= 0 || viewportHeight_ <= 0) return false;
-    if (!force && !dirty_.frameDirty()) return false;   // кадр не изменился: CPU ничего не получает
+    if (!force && !dirty_.frameDirty() && !dirty_.presentDirty()) return false;   // кадр не изменился
 
-    if (canvasWidth_ <= 0 || canvasHeight_ <= 0) {
-        error = "render: холст не задан (setCanvas)";
-        return false;
-    }
     if (!ensureFrameTarget(error)) return false;
-    if (!ensureCanvasTargets(error)) return false;
 
-    // 1. Область пересборки. Аккумуляторы холста — это и есть кэш: они держат композит
-    // прошлого кадра, поэтому при мазке пересобирается только прямоугольник изменённого
-    // слоя, а слои ниже/выше переиспользуются как есть вне этой области. Полная
-    // пересборка — только когда изменилась структура сцены (setScene: порядок, видимость,
-    // прозрачность, режимы, клиппинг, группы), фон, камера, калька, размер холста или
-    // контекст устройства.
-    const bool structural = force || !canvasValid_ || dirty_.frameFull();
-    vt::core::Rect region;
-    if (structural || !context1_) {
-        region = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
-    } else {
-        region = vt::core::clipToCanvas(sceneDirtyRegion(), canvasWidth_, canvasHeight_);
-    }
-    if (region.empty()) {
-        // Изменения не попали на холст: кадр вьюпорта не меняется.
-        dirty_.clearFrame();
-        return false;
-    }
-
-    const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    const bool wholeCanvas =
-        region.x0 <= 0 && region.y0 <= 0 && region.x1 >= canvasWidth_ && region.y1 >= canvasHeight_;
-    if (wholeCanvas) {
-        context_->ClearRenderTargetView(canvasARtv_.Get(), clear);
-        context_->ClearRenderTargetView(canvasBRtv_.Get(), clear);
-        ++stats_.fullRedraws;
-    } else {
-        const D3D11_RECT clearRect{region.x0, region.y0, region.x1, region.y1};
-        context1_->ClearView(canvasARtv_.Get(), clear, &clearRect, 1);
-        context1_->ClearView(canvasBRtv_.Get(), clear, &clearRect, 1);
-        ++stats_.partialRedraws;
-    }
-    canvasValid_ = true;
-    stats_.lastRedrawPartial = !wholeCanvas;
-    stats_.lastRegionArea = region.width() * region.height();
-    compositeClip_ = region;
-    compositeClipActive_ = !wholeCanvas;
-
+    // Композит холста не зависит от камеры и фона. Если с прошлого кадра менялись только они
+    // (панорамирование, зум колесом, поворот, смена фона), слои не пересобираются: готовый
+    // композит просто выводится заново одним полноэкранным проходом. Раньше любое движение
+    // камеры шло через markFrame() и пересобирало 79 слоёв — на 4800x7000 это ~2 кадра/с.
+    // Общее состояние для композита и для финального прохода: в кадре «только вывод» слои не
+    // рисуются, но финальный шейдер всё равно сэмплит композит — без сэмплера он читал бы нули.
     ID3D11Buffer* cbs[1];
-    ID3D11SamplerState* samplers[1] = {sampler_.Get()};
-    context_->PSSetSamplers(0, 1, samplers);
-    context_->IASetInputLayout(nullptr);
-    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context_->VSSetShader(quadVs_.Get(), nullptr, 0);
+    {
+        ID3D11SamplerState* samplers[1] = {sampler_.Get()};
+        context_->PSSetSamplers(0, 1, samplers);
+        context_->IASetInputLayout(nullptr);
+        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context_->VSSetShader(quadVs_.Get(), nullptr, 0);
+    }
 
-    // 2. Калька: до пяти кадров до и после, каждый рисуется только по своему
-    // прямоугольнику контента — полноэкранных проходов на слот нет.
-    stats_.onionLayers = 0;
-    for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
-        const OnionRes& onion = onion_[slot];
-        if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
-
-        // Прямоугольник контента в пикселях холста: текстура кадра растянута на холст.
-        const float scaleX = static_cast<float>(canvasWidth_) / static_cast<float>(onion.width);
-        const float scaleY = static_cast<float>(canvasHeight_) / static_cast<float>(onion.height);
-        const float left = std::max(0.0f, std::floor(onion.content[0] * scaleX));
-        const float top = std::max(0.0f, std::floor(onion.content[1] * scaleY));
-        const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(onion.content[2] * scaleX));
-        const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
-        if (!(right > left) || !(bottom > top)) continue;
-
-        // Калька тоже подчиняется области пересборки: вне неё накопитель уже актуален.
-        float clipLeft = left;
-        float clipTop = top;
-        float clipRight = right;
-        float clipBottom = bottom;
-        if (compositeClipActive_) {
-            clipLeft = std::max(clipLeft, static_cast<float>(compositeClip_.x0));
-            clipTop = std::max(clipTop, static_cast<float>(compositeClip_.y0));
-            clipRight = std::min(clipRight, static_cast<float>(compositeClip_.x1));
-            clipBottom = std::min(clipBottom, static_cast<float>(compositeClip_.y1));
-        }
-        if (!(clipRight > clipLeft) || !(clipBottom > clipTop)) continue;
-
-        D3D11_VIEWPORT onionViewport{};
-        onionViewport.TopLeftX = left;
-        onionViewport.TopLeftY = top;
-        onionViewport.Width = right - left;
-        onionViewport.Height = bottom - top;
-        onionViewport.MaxDepth = 1.0f;
-
-        ID3D11RenderTargetView* rtvs[1] = {canvasARtv_.Get()};
-        context_->OMSetRenderTargets(1, rtvs, nullptr);
-        context_->RSSetViewports(1, &onionViewport);
-        context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
-
-        OnionCB cb{};
-        cb.tint[0] = onion.params.tint[0];
-        cb.tint[1] = onion.params.tint[1];
-        cb.tint[2] = onion.params.tint[2];
-        cb.tint[3] = onion.params.alpha;
-        cb.rect[0] = left;
-        cb.rect[1] = top;
-        cb.rect[2] = right - left;
-        cb.rect[3] = bottom - top;
-        cb.canvasSize[0] = static_cast<float>(canvasWidth_);
-        cb.canvasSize[1] = static_cast<float>(canvasHeight_);
-        cb.canvasSize[2] = 0.0f;
-        cb.canvasSize[3] = 0.0f;
-
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-            error = "калька: не удалось обновить константы";
+    const bool presentOnly = !force && canvasValid_ && compositeReady_ && dirty_.presentOnlyDirty();
+    stats_.lastPresentOnly = presentOnly;
+    if (presentOnly) {
+        ++stats_.presentOnlyFrames;
+        stats_.compositedLayers = 0;
+        stats_.skippedLayers = 0;
+        stats_.onionLayers = 0;
+        stats_.groupBuffers = 0;
+        stats_.flatGroups = 0;
+        stats_.lastRegionArea = 0;
+        stats_.lastRedrawPartial = false;
+    } else {
+        if (canvasWidth_ <= 0 || canvasHeight_ <= 0) {
+            error = "render: холст не задан (setCanvas)";
             return false;
         }
-        std::memcpy(mapped.pData, &cb, sizeof(cb));
-        context_->Unmap(presentCb_.Get(), 0);
+        if (!ensureCanvasTargets(error)) return false;
 
-        ID3D11ShaderResourceView* srvs[1] = {onion.srv.Get()};
-        context_->PSSetShaderResources(0, 1, srvs);
-        cbs[0] = presentCb_.Get();
-        context_->PSSetConstantBuffers(0, 1, cbs);
-        context_->PSSetShader(onionPs_.Get(), nullptr, 0);
-        context_->Draw(3, 0);
-        ++stats_.onionLayers;
-    }
-
-    // 3. Слои и группы снизу вверх с пинг-понгом накопителя.
-    stats_.compositedLayers = 0;
-    stats_.skippedLayers = 0;
-    stats_.groupBuffers = 0;
-    stats_.flatGroups = 0;
-    groupBytesInUse_ = 0;
-
-    // Границы групп считает портируемое ядро: bbox = объединение прямоугольников
-    // потомков, обрезанное холстом. Один проход по сцене, без обхода холста.
-    {
-        std::vector<vt::core::SceneOp> ops;
-        std::vector<vt::core::Rect> rects;
-        ops.reserve(scene_.size());
-        rects.reserve(scene_.size());
-        for (const SceneItem& item : scene_) {
-            ops.push_back(item.op);
-            vt::core::Rect rect{};
-            if (item.op == vt::core::SceneOp::Layer && item.width > 0.0f && item.height > 0.0f) {
-                const vt::core::Rect raw{static_cast<int>(std::floor(item.x)), static_cast<int>(std::floor(item.y)),
-                                         static_cast<int>(std::ceil(item.x + item.width)),
-                                         static_cast<int>(std::ceil(item.y + item.height))};
-                rect = vt::core::clipToCanvas(raw, canvasWidth_, canvasHeight_);
-            }
-            rects.push_back(rect);
+        // 1. Область пересборки. Аккумуляторы холста — это и есть кэш: они держат композит
+        // прошлого кадра, поэтому при мазке пересобирается только прямоугольник изменённого
+        // слоя, а слои ниже/выше переиспользуются как есть вне этой области. Полная
+        // пересборка — только когда изменилась структура сцены (setScene: порядок, видимость,
+        // прозрачность, режимы, клиппинг, группы), калька, размер холста или контекст
+        // устройства. Камера и фон сюда больше не входят: для них есть ветка presentOnly.
+        const bool structural = force || !canvasValid_ || dirty_.frameFull();
+        vt::core::Rect region;
+        if (structural || !context1_) {
+            region = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
+        } else {
+            region = vt::core::clipToCanvas(sceneDirtyRegion(), canvasWidth_, canvasHeight_);
         }
-        groupBounds_ = vt::core::groupBounds(ops, rects, canvasWidth_, canvasHeight_);
+        if (region.empty()) {
+            // Изменения не попали на холст: кадр вьюпорта не меняется.
+            dirty_.clearFrame();
+            return false;
+        }
+
+        const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        const bool wholeCanvas =
+            region.x0 <= 0 && region.y0 <= 0 && region.x1 >= canvasWidth_ && region.y1 >= canvasHeight_;
+        if (wholeCanvas) {
+            context_->ClearRenderTargetView(canvasARtv_.Get(), clear);
+            context_->ClearRenderTargetView(canvasBRtv_.Get(), clear);
+            ++stats_.fullRedraws;
+        } else {
+            const D3D11_RECT clearRect{region.x0, region.y0, region.x1, region.y1};
+            context1_->ClearView(canvasARtv_.Get(), clear, &clearRect, 1);
+            context1_->ClearView(canvasBRtv_.Get(), clear, &clearRect, 1);
+            ++stats_.partialRedraws;
+        }
+        canvasValid_ = true;
+        stats_.lastRedrawPartial = !wholeCanvas;
+        stats_.lastRegionArea = region.width() * region.height();
+        compositeClip_ = region;
+        compositeClipActive_ = !wholeCanvas;
+
+        // Сэмплеры, layout, топология и вершинный шейдер выставлены до ветки presentOnly.
+
+        // 2. Калька: до пяти кадров до и после, каждый рисуется только по своему
+        // прямоугольнику контента — полноэкранных проходов на слот нет.
+        // Калька пишется в собственную текстуру (onionCanvas_) и накладывается финальным
+        // проходом строго ПОД композит слоёв: так её альфа не зависит от того, сколько раз
+        // пересобиралась область, и она масштабируется вместе с холстом.
+        bool onionDrawn = false;
+        stats_.onionLayers = 0;
+        // Текстуру кальки не создаём, пока калька выключена: на холсте 4800x7000 это лишние 134 МБ.
+        bool anyOnionSlot = false;
+        for (const auto& slot : onion_) {
+            if (slot.ready && slot.params.active && slot.params.alpha > 0.0f) {
+                anyOnionSlot = true;
+                break;
+            }
+        }
+        if (anyOnionSlot && !ensureOnionCanvas(error)) return false;
+        {
+            // Кальку чистим целиком каждый кадр: финальный проход сэмплит её по всему холсту,
+            // поэтому частичная очистка оставляла бы «призраков» от прошлой раскладки кадров.
+            const float clearOnion[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            if (onionCanvasRtv_) context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
+            onionCanvasHasContent_ = false;
+        }
+        for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
+            const OnionRes& onion = onion_[slot];
+            if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
+
+            // Прямоугольник контента в пикселях холста: текстура кадра растянута на холст.
+            const float scaleX = static_cast<float>(canvasWidth_) / static_cast<float>(onion.width);
+            const float scaleY = static_cast<float>(canvasHeight_) / static_cast<float>(onion.height);
+            const float left = std::max(0.0f, std::floor(onion.content[0] * scaleX));
+            const float top = std::max(0.0f, std::floor(onion.content[1] * scaleY));
+            const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(onion.content[2] * scaleX));
+            const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
+            if (!(right > left) || !(bottom > top)) continue;
+
+            // Калька НЕ режется областью пересборки: она живёт в собственной текстуре, которую
+            // финальный проход читает по всему холсту, и очищается каждый кадр целиком.
+            D3D11_VIEWPORT onionViewport{};
+            onionViewport.TopLeftX = left;
+            onionViewport.TopLeftY = top;
+            onionViewport.Width = right - left;
+            onionViewport.Height = bottom - top;
+            onionViewport.MaxDepth = 1.0f;
+
+            ID3D11RenderTargetView* rtvs[1] = {onionCanvasRtv_.Get()};
+            context_->OMSetRenderTargets(1, rtvs, nullptr);
+            context_->RSSetViewports(1, &onionViewport);
+            context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+
+            OnionCB cb{};
+            cb.tint[0] = onion.params.tint[0];
+            cb.tint[1] = onion.params.tint[1];
+            cb.tint[2] = onion.params.tint[2];
+            cb.tint[3] = onion.params.alpha;
+            cb.rect[0] = left;
+            cb.rect[1] = top;
+            cb.rect[2] = right - left;
+            cb.rect[3] = bottom - top;
+            cb.canvasSize[0] = static_cast<float>(canvasWidth_);
+            cb.canvasSize[1] = static_cast<float>(canvasHeight_);
+            cb.canvasSize[2] = 0.0f;
+            cb.canvasSize[3] = 0.0f;
+
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                error = "калька: не удалось обновить константы";
+                return false;
+            }
+            std::memcpy(mapped.pData, &cb, sizeof(cb));
+            context_->Unmap(presentCb_.Get(), 0);
+
+            ID3D11ShaderResourceView* srvs[1] = {onion.srv.Get()};
+            context_->PSSetShaderResources(0, 1, srvs);
+            cbs[0] = presentCb_.Get();
+            context_->PSSetConstantBuffers(0, 1, cbs);
+            context_->PSSetShader(onionPs_.Get(), nullptr, 0);
+            context_->Draw(3, 0);
+            ++stats_.onionLayers;
+            onionDrawn = true;
+        }
+        onionCanvasHasContent_ = onionDrawn;
+        compositeClipActive_ = !wholeCanvas;
+        compositeClip_ = region;
+
+        // 3. Слои и группы снизу вверх с пинг-понгом накопителя.
+        stats_.compositedLayers = 0;
+        stats_.skippedLayers = 0;
+        stats_.groupBuffers = 0;
+        stats_.flatGroups = 0;
+        groupBytesInUse_ = 0;
+
+        // Границы групп считает портируемое ядро: bbox = объединение прямоугольников
+        // потомков, обрезанное холстом. Один проход по сцене, без обхода холста.
+        {
+            std::vector<vt::core::SceneOp> ops;
+            std::vector<vt::core::Rect> rects;
+            ops.reserve(scene_.size());
+            rects.reserve(scene_.size());
+            for (const SceneItem& item : scene_) {
+                ops.push_back(item.op);
+                vt::core::Rect rect{};
+                if (item.op == vt::core::SceneOp::Layer && item.width > 0.0f && item.height > 0.0f) {
+                    const vt::core::Rect raw{static_cast<int>(std::floor(item.x)), static_cast<int>(std::floor(item.y)),
+                                             static_cast<int>(std::ceil(item.x + item.width)),
+                                             static_cast<int>(std::ceil(item.y + item.height))};
+                    rect = vt::core::clipToCanvas(raw, canvasWidth_, canvasHeight_);
+                }
+                rects.push_back(rect);
+            }
+            groupBounds_ = vt::core::groupBounds(ops, rects, canvasWidth_, canvasHeight_);
+        }
+
+        // Накопитель холста: полная картинка в A, B — scratch-копия для чтения базы.
+        Accumulator acc;
+        acc.texture = canvasA_.Get();
+        acc.rtv = canvasARtv_.Get();
+        acc.srv = canvasASrv_.Get();
+        acc.scratch = canvasB_.Get();
+        acc.scratchSrv = canvasBSrv_.Get();
+        acc.rect = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
+
+        std::vector<PendingMask> masks;
+        size_t sceneIndex = 0;
+        while (sceneIndex < scene_.size()) {
+            const size_t before = sceneIndex;
+            if (!compositeRange(sceneIndex, acc, 0, masks, error)) return false;
+            // Защита от зависания на несбалансированном потоке (лишний EndGroup).
+            if (sceneIndex == before) ++sceneIndex;
+        }
+
+        compositeClipActive_ = false;
+        compositeClip_ = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
+        // Композит готов и не зависит от камеры: следующие кадры панорамирования/зума/поворота
+        // смогут обойтись без пересборки слоёв.
+        compositeReady_ = true;
     }
-
-    // Накопитель холста: полная картинка в A, B — scratch-копия для чтения базы.
-    Accumulator acc;
-    acc.texture = canvasA_.Get();
-    acc.rtv = canvasARtv_.Get();
-    acc.srv = canvasASrv_.Get();
-    acc.scratch = canvasB_.Get();
-    acc.scratchSrv = canvasBSrv_.Get();
-    acc.rect = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
-
-    std::vector<PendingMask> masks;
-    size_t sceneIndex = 0;
-    while (sceneIndex < scene_.size()) {
-        const size_t before = sceneIndex;
-        if (!compositeRange(sceneIndex, acc, 0, masks, error)) return false;
-        // Защита от зависания на несбалансированном потоке (лишний EndGroup).
-        if (sceneIndex == before) ++sceneIndex;
-    }
-
-    compositeClipActive_ = false;
-    compositeClip_ = vt::core::fullCanvas(canvasWidth_, canvasHeight_);
 
     // 4. Финальный проход: холст с камерой поверх фона -> кадр вьюпорта.
     ID3D11RenderTargetView* frameRtv[1] = {frameRtv_.Get()};
@@ -1853,6 +2156,7 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     present.camera[0] = camera_.rotationDeg * 0.017453292519943295f;
     present.camera[1] = camera_.flipX ? 1.0f : 0.0f;
     present.camera[2] = camera_.flipY ? 1.0f : 0.0f;
+    present.camera[3] = onionCanvasHasContent_ ? 1.0f : 0.0f;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -1862,9 +2166,14 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
     std::memcpy(mapped.pData, &present, sizeof(present));
     context_->Unmap(presentCb_.Get(), 0);
 
-    // Финальный проход читает последний записанный аккумулятор (после пинг-понга — base).
-    ID3D11ShaderResourceView* canvasSrv[1] = {acc.srv != nullptr ? acc.srv : canvasASrv_.Get()};
+    // Композит холста всегда лежит в canvasA_: на уровне холста аккумулятор не меняется
+    // (пинг-понг только внутри групп), поэтому и финальный проход, и кадр «только вывод»
+    // читают одну и ту же текстуру.
+    ID3D11ShaderResourceView* canvasSrv[1] = {canvasASrv_.Get()};
     context_->PSSetShaderResources(0, 1, canvasSrv);
+    ID3D11ShaderResourceView* onionSrv[1] = {
+        onionCanvasSrv_.Get() != nullptr ? onionCanvasSrv_.Get() : canvasASrv_.Get()};
+    context_->PSSetShaderResources(1, 1, onionSrv);
     cbs[0] = presentCb_.Get();
     context_->PSSetConstantBuffers(0, 1, cbs);
     context_->PSSetShader(presentPs_.Get(), nullptr, 0);
@@ -1872,7 +2181,7 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
 
     // Снимаем привязки, чтобы текстуры можно было читать/обновлять дальше.
     ID3D11ShaderResourceView* noneSrv[4] = {nullptr, nullptr, nullptr, nullptr};
-    context_->PSSetShaderResources(0, 4, noneSrv);
+    context_->PSSetShaderResources(0, 4, noneSrv);   // включает t0..t3 (в т.ч. кальку)
     ID3D11RenderTargetView* noneRtv[1] = {nullptr};
     context_->OMSetRenderTargets(1, noneRtv, nullptr);
 
@@ -1943,6 +2252,21 @@ bool RendererD3D11::attachSwapChain(void* hwnd, std::string& error) {
         return false;
     }
     if (swapChain_) return true;
+    if (!createSwapChainForWindow(hwnd, error)) return false;
+    swapHwnd_ = hwnd;
+    backWidth_ = viewportWidth_;
+    backHeight_ = viewportHeight_;
+    // Пиксели в CPU до первого явного запроса не нужны.
+    readbackEnabled_ = false;
+    dirty_.markFrame();
+    return true;
+}
+
+bool RendererD3D11::createSwapChainForWindow(void* hwnd, std::string& error) {
+    if (!device_ || !context_) {
+        error = "рендерер не инициализирован";
+        return false;
+    }
     if (hwnd == nullptr || !IsWindow(static_cast<HWND>(hwnd))) {
         error = "swap chain: некорректный HWND";
         return false;
@@ -1980,7 +2304,22 @@ bool RendererD3D11::attachSwapChain(void* hwnd, std::string& error) {
     desc.Scaling = DXGI_SCALING_STRETCH;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    // Флаги не запрашиваем (в частности, DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING).
+    //
+    // Почему: в раунде 23 для «неблокирующего» кадра был включён ALLOW_TEARING, и это дало
+    // постоянный `Present` → HRESULT 0x887A0001 (DXGI_ERROR_INVALID_CALL). Причина не в
+    // самом флаге, а в том, что каждый `ResizeBuffers(..., 0)` ОЧИЩАЕТ флаги swap chain —
+    // после первого же ресайза окна (в том числе при захвате/записи окна, где размер
+    // клиентской области меняется) кадр уходил в `Present(0, ALLOW_TEARING)` по цепочке
+    // БЕЗ этого флага, что DXGI считает недопустимым вызовом. Дальше Kotlin отключал
+    // прямой вывод, включался readback, и FPS падал до 2–7 кадр/с.
+    //
+    // Неблокирующий кадр достигается без tearing: `Present(0, 0)` на FLIP-модели с
+    // `SetMaximumFrameLatency(1)` не ждёт vblank и не требует никаких флагов.
     desc.Flags = 0;
+    // Если когда-нибудь снова понадобится ALLOW_TEARING: тот же флаг обязан передаваться
+    // и в каждый ResizeBuffers, иначе Present с этим флагом станет невалидным.
+    swapChainFlags_ = 0;
 
     hr = factory->CreateSwapChainForHwnd(device_.Get(), static_cast<HWND>(hwnd), &desc, nullptr, nullptr, &swapChain_);
     if (FAILED(hr)) {
@@ -1988,23 +2327,31 @@ bool RendererD3D11::attachSwapChain(void* hwnd, std::string& error) {
         swapChain_.Reset();
         return false;
     }
+    lastPresentNs_ = 0;
     // Alt+Enter не должен переводить студийное окно в полноэкранный режим.
     factory->MakeWindowAssociation(static_cast<HWND>(hwnd), DXGI_MWA_NO_ALT_ENTER);
     // Минимальная очередь кадров: подписчик не должен копить лаг за курсором.
     ComPtr<IDXGISwapChain2> chain2;
     if (SUCCEEDED(swapChain_.As(&chain2))) chain2->SetMaximumFrameLatency(1);
-
-    backWidth_ = viewportWidth_;
-    backHeight_ = viewportHeight_;
-    // Пиксели в CPU до первого явного запроса не нужны.
-    readbackEnabled_ = false;
-    dirty_.markFrame();
+    swapHwnd_ = hwnd;
     return true;
+}
+
+void RendererD3D11::releaseBackBufferRefs() {
+    if (!context_) return;
+    // Снимаем render target / depth / SRV биндинги: ResizeBuffers требует, чтобы
+    // back buffer нигде не был привязан, иначе возвращает E_ACCESSDENIED.
+    ID3D11RenderTargetView* noRtv[1] = {nullptr};
+    context_->OMSetRenderTargets(1, noRtv, nullptr);
+    ID3D11ShaderResourceView* noSrv[16] = {nullptr};
+    context_->PSSetShaderResources(0, 16, noSrv);
+    context_->Flush();
 }
 
 void RendererD3D11::detachSwapChain() {
     if (swapChain_ && context_) context_->ClearState();
     swapChain_.Reset();
+    swapHwnd_ = nullptr;
     backWidth_ = 0;
     backHeight_ = 0;
     readbackEnabled_ = true;
@@ -2013,6 +2360,13 @@ void RendererD3D11::detachSwapChain() {
 bool RendererD3D11::drawCursorRing(ID3D11RenderTargetView* target, std::string& error) {
     if (!target || !ringPs_) return true;
     const float radius = std::max(ring_.radius, 1.0f);
+    // Кольцо рисуется с инверсией цвета: испорченный радиус (NaN или размер с ошибкой
+    // масштаба) иначе инвертировал бы весь холст — на экране появлялся сплошной
+    // «жёлтый» кадр вместо рисунка. Ограничение сверху — защита от такого кадра.
+    if (!std::isfinite(radius) || radius > 8192.0f || !std::isfinite(ring_.x) ||
+        !std::isfinite(ring_.y) || !std::isfinite(ring_.width)) {
+        return true;
+    }
     const int pad = static_cast<int>(ring_.width) + 2;
     const int x0 = std::max(0, static_cast<int>(ring_.x - radius) - pad);
     const int y0 = std::max(0, static_cast<int>(ring_.y - radius) - pad);
@@ -2062,14 +2416,92 @@ bool RendererD3D11::drawCursorRing(ID3D11RenderTargetView* target, std::string& 
     ID3D11ShaderResourceView* noSrv[1] = {nullptr};
     context_->PSSetShaderResources(0, 1, noSrv);
     context_->PSSetShader(ringPs_.Get(), nullptr, 0);
-    context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+    context_->OMSetBlendState(ringInvertBlend_.Get(), nullptr, 0xFFFFFFFF);
     context_->Draw(3, 0);
     ID3D11RenderTargetView* none[1] = {nullptr};
     context_->OMSetRenderTargets(1, none, nullptr);
     return true;
 }
 
-bool RendererD3D11::presentFrame(std::string& error) {
+bool RendererD3D11::presentFrame(std::string& error) { return presentFrameInternal(error, 0); }
+
+bool RendererD3D11::presentStretchedFrame(std::string& error) {
+    if (!swapChain_) return true;   // поверхности нет — презентовать нечего, это не ошибка
+    // Кадра ещё нет: back buffer не инициализирован, и Present показал бы мусор.
+    // Именно это выглядело как «сплошной жёлтый холст» сразу после запуска проекта.
+    if (!frame_ || !frameRtv_ || !frameReady_) return true;
+    // Пока окно тянут, размер клиентской области может быть нулевым (окно свернулось внутри
+    // системного цикла перетаскивания): Present в этот момент ничего не даёт и только копит ошибки.
+    if (swapHwnd_ != nullptr) {
+        RECT client{};
+        if (::GetClientRect(static_cast<HWND>(swapHwnd_), &client)) {
+            if (client.right <= client.left || client.bottom <= client.top) return true;
+        }
+    }
+    // Флип-модель держит два back buffer'а, поэтому «просто Present» без копии кадра
+    // показывает содержимое буфера, который обновлялся раньше: на холсте оставались
+    // прошлые кадры и старые кольца курсора (рассыпанные кружки). Пока размеры совпадают,
+    // копируем текущий кадр и перерисовываем кольцо — но без ResizeBuffers, окно может
+    // быть ещё не того размера, и DXGI растягивает картинку сам.
+    bool copied = false;
+    if (frame_ && frameRtv_ && context_) {
+        ComPtr<ID3D11Texture2D> backBuffer;
+        if (SUCCEEDED(swapChain_->GetBuffer(0, IID_PPV_ARGS(&backBuffer)))) {
+            D3D11_TEXTURE2D_DESC backDesc{};
+            backBuffer->GetDesc(&backDesc);
+            const bool sameSize = static_cast<int>(backDesc.Width) == viewportWidth_ &&
+                                  static_cast<int>(backDesc.Height) == viewportHeight_;
+            if (sameSize) {
+                ComPtr<ID3D11RenderTargetView> backRtv;
+                if (SUCCEEDED(device_->CreateRenderTargetView(backBuffer.Get(), nullptr, &backRtv))) {
+                    context_->CopyResource(backBuffer.Get(), frame_.Get());
+                    copied = true;
+                    backWidth_ = viewportWidth_;
+                    backHeight_ = viewportHeight_;
+                    if (ring_.visible) {
+                        const bool ringOk = drawCursorRing(backRtv.Get(), error);
+                        backRtv.Reset();
+                        backBuffer.Reset();
+                        if (!ringOk) return false;
+                    } else {
+                        backRtv.Reset();
+                    }
+                }
+            }
+            backBuffer.Reset();
+        }
+    }
+    // Present без копии кадра показывал содержимое back buffer'а, которое мы не заполняли:
+    // на экране был «сплошной жёлтый холст» (цвет неинициализированной текстуры на части
+    // драйверов). Пропускаем показ совсем — следующий полный кадр придёт со своего размера.
+    if (!present::allowsPresent(copied)) return true;
+    // 0 в первом аргументе — не ждать vblank: во время drag важно отдать кадр как можно раньше.
+    // Флагов Present нет намеренно: `DXGI_PRESENT_ALLOW_TEARING` после ресайза становится
+    // невалидным вызовом (см. createSwapChainForWindow).
+    const HRESULT hr = swapChain_->Present(present::syncInterval(true),
+                                           present::flags());
+    lastPresentNs_ = steadyNowNs();
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        // Префикс D3D11_DEVICE_LOST: — контракт с Kotlin: по нему кадр считается потерей
+        // устройства и хост пересоздаётся. Без префикса потеря драйвера выглядела как
+        // «IllegalStateException» и приложение замирало до перезапуска.
+        error = "D3D11_DEVICE_LOST: Present(stretch): устройство потеряно";
+        return false;
+    }
+    if (hr == DXGI_STATUS_OCCLUDED) return true;   // окно скрыто — кадр не потерян
+    if (FAILED(hr)) {
+        error = "Present(stretch): " + hresultText(hr);
+        return false;
+    }
+    ++stats_.presents;
+    return true;
+}
+
+bool RendererD3D11::presentFrameInternal(std::string& error, int depth) {
+    if (!device_ || !context_) {
+        error = "Present: устройство D3D11 недоступно";
+        return false;
+    }
     if (!swapChain_) {
         error = "swap chain не подключён";
         return false;
@@ -2086,6 +2518,22 @@ bool RendererD3D11::presentFrame(std::string& error) {
     }
     D3D11_TEXTURE2D_DESC backDesc{};
     backBuffer->GetDesc(&backDesc);
+    if ((static_cast<int>(backDesc.Width) != viewportWidth_ ||
+         static_cast<int>(backDesc.Height) != viewportHeight_) &&
+        depth == 0) {
+        // Кадр и back buffer разошлись по размеру (так бывает, если предыдущий ресайз
+        // не удался): CopyResource был бы невалиден, а картинка — растянутой.
+        backBuffer.Reset();
+        releaseBackBufferRefs();
+        const HRESULT fixed = swapChain_->ResizeBuffers(0, static_cast<UINT>(viewportWidth_),
+                                                       static_cast<UINT>(viewportHeight_), DXGI_FORMAT_UNKNOWN,
+                                                       swapChainFlags_);
+        if (FAILED(fixed)) {
+            error = "Present: ResizeBuffers " + hresultText(fixed);
+            return false;
+        }
+        return presentFrameInternal(error, depth + 1);
+    }
     backWidth_ = static_cast<int>(backDesc.Width);
     backHeight_ = static_cast<int>(backDesc.Height);
 
@@ -2097,14 +2545,34 @@ bool RendererD3D11::presentFrame(std::string& error) {
     }
     // Кадр уже посчитан в frame_: копия целиком на видеокарте, без чтения в CPU.
     context_->CopyResource(backBuffer.Get(), frame_.Get());
-    if (ring_.visible && !drawCursorRing(backRtv.Get(), error)) return false;
-    // Flip model требует отпустить back buffer до Present.
+    bool ringDrawn = true;
+    if (ring_.visible) ringDrawn = drawCursorRing(backRtv.Get(), error);
+    // Flip model требует отпустить back buffer до Present. Ссылки обязаны быть
+    // освобождены и в случае ошибки кольца: иначе ResizeBuffers получит E_ACCESSDENIED.
     backRtv.Reset();
     backBuffer.Reset();
+    if (!ringDrawn) return false;
 
-    const HRESULT presented = swapChain_->Present(1, 0);
+    // Во время серии кадров (рисование, кольцо курсора) Present не ждёт vblank:
+    // ожидание блокировало единственный рабочий поток — из-за него же копилась очередь
+    // ввода, штрих рвался на «точечки», а кольцо курсора отставало от пера.
+    // Флаги Present всегда 0: неблокирующий кадр даёт сам syncInterval=0, а
+    // DXGI_PRESENT_ALLOW_TEARING делал вызов невалидным после первого ResizeBuffers.
+    const long long nowNs = steadyNowNs();
+    const bool interactive = present::interactivePresent(
+        lastPresentNs_ != 0, nowNs - lastPresentNs_, kInteractivePresentWindowNs);
+    const UINT syncInterval = present::syncInterval(interactive);
+    HRESULT presented = swapChain_->Present(syncInterval, present::flags());
+    if (present::isInvalidCall(static_cast<std::int32_t>(presented)) && syncInterval == 0) {
+        // 0x887A0001: повторяем с обычным ожиданием vblank — один раз и с записью в лог,
+        // чтобы такой вызов не превращался в бесконечную ошибку и отключение прямого вывода.
+        std::fprintf(stderr, "[present] syncInterval=0 отвергнут DXGI (0x887A0001); повтор с vblank\n");
+        presented = swapChain_->Present(1, present::flags());
+    }
+    lastPresentNs_ = steadyNowNs();
     if (presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET) {
-        error = "Present: устройство потеряно";
+        // См. выше: только с этим префиксом Kotlin понимает, что нужен recovery устройства.
+        error = "D3D11_DEVICE_LOST: Present: устройство потеряно";
         return false;
     }
     if (presented == DXGI_STATUS_OCCLUDED) return true;   // окно скрыто — кадр не потерян

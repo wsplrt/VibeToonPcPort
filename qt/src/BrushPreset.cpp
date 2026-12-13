@@ -1,0 +1,242 @@
+#include "BrushPreset.h"
+
+#include <QFile>
+#include <QTextStream>
+#include <QXmlStreamReader>
+#include <QXmlStreamWriter>
+
+#include <algorithm>
+#include <cmath>
+
+#include "kis_paintop_utils.h"
+
+namespace vt {
+
+namespace {
+
+qreal clampPressure(qreal pressure) {
+    if (!std::isfinite(pressure)) return 1.0;
+    return std::clamp(pressure, qreal(0.0), qreal(1.0));
+}
+
+qreal sanitizePositive(qreal value, qreal fallback) {
+    return (std::isfinite(value) && value > 0.0) ? value : fallback;
+}
+
+}  // namespace
+
+BrushPreset::BrushPreset(const BrushSpacingSettings& settings) : m_settings(settings) {
+    setSettings(settings);
+}
+
+void BrushPreset::setSettings(const BrushSpacingSettings& settings) {
+    m_settings = settings;
+    m_settings.dabWidth = sanitizePositive(m_settings.dabWidth, 20.0);
+    m_settings.dabHeight = sanitizePositive(m_settings.dabHeight, m_settings.dabWidth);
+    if (!std::isfinite(m_settings.spacingValue) || m_settings.spacingValue < 0.0) {
+        m_settings.spacingValue = 0.10;
+    }
+    m_settings.autoSpacingCoeff = sanitizePositive(m_settings.autoSpacingCoeff, 1.0);
+    m_settings.spacingUpdateIntervalMs = sanitizePositive(m_settings.spacingUpdateIntervalMs, 50.0);
+    m_settings.timingIntervalMs = sanitizePositive(m_settings.timingIntervalMs, 20.0);
+    if (m_settings.timingIntervalMs >= LONG_TIME) m_settings.timingIntervalMs = LONG_TIME;
+    m_settings.minPressureScale = std::clamp(
+        std::isfinite(m_settings.minPressureScale) ? m_settings.minPressureScale : qreal(0.0),
+        qreal(0.0), qreal(1.0));
+}
+
+void BrushPreset::setDabSize(qreal widthPx, qreal heightPx) {
+    m_settings.dabWidth = sanitizePositive(widthPx, m_settings.dabWidth);
+    m_settings.dabHeight = heightPx < 0.0 ? m_settings.dabWidth : sanitizePositive(heightPx, m_settings.dabWidth);
+}
+
+void BrushPreset::setSpacingValue(qreal fraction) {
+    if (!std::isfinite(fraction) || fraction < 0.0) return;
+    m_settings.spacingValue = fraction;
+}
+
+void BrushPreset::setIsotropicSpacing(bool on) { m_settings.isotropicSpacing = on; }
+
+void BrushPreset::setDistanceSpacingEnabled(bool on) { m_settings.distanceSpacingEnabled = on; }
+
+void BrushPreset::setAutoSpacing(bool active, qreal coeff) {
+    m_settings.autoSpacingActive = active;
+    m_settings.autoSpacingCoeff = sanitizePositive(coeff, 1.0);
+}
+
+void BrushPreset::setTiming(bool enabled, qreal intervalMs) {
+    m_settings.timingEnabled = enabled;
+    m_settings.timingIntervalMs = sanitizePositive(intervalMs, 20.0);
+}
+
+void BrushPreset::setUseSpacingUpdates(bool on, qreal intervalMs) {
+    m_settings.useSpacingUpdates = on;
+    m_settings.spacingUpdateIntervalMs = sanitizePositive(intervalMs, 50.0);
+}
+
+void BrushPreset::setPressureControlsSize(bool on, qreal minScale) {
+    m_settings.pressureControlsSize = on;
+    m_settings.minPressureScale = std::clamp(
+        std::isfinite(minScale) ? minScale : qreal(0.0), qreal(0.0), qreal(1.0));
+}
+
+qreal BrushPreset::pressureScale(const KisPaintInformation& info) const {
+    if (!m_settings.pressureControlsSize) return 1.0;
+    const qreal p = clampPressure(info.pressure());
+    return m_settings.minPressureScale + (1.0 - m_settings.minPressureScale) * p;
+}
+
+QPointF BrushPreset::dabSize(const KisPaintInformation& info) const {
+    // Размер самого оттиска всегда из настроек кисти; изотропность влияет только на шаг
+    // (в effectiveSpacing() она берёт большую ось) — как в Krita.
+    const qreal scale = pressureScale(info);
+    return QPointF(m_settings.dabWidth * scale, m_settings.dabHeight * scale);
+}
+
+KisSpacingInformation BrushPreset::spacing(const KisPaintInformation& info) const {
+    const qreal scale = pressureScale(info);
+    // В анизотропном режиме Krita берёт ширину и высоту оттиска отдельно, в изотропном —
+    // большую из них (это делает сам effectiveSpacing(), мы лишь передаём размер одной оси).
+    const qreal width = m_settings.dabWidth * scale;
+    const qreal height = m_settings.dabHeight * scale;
+
+    return KisPaintOpUtils::effectiveSpacing(width,
+                                             height,
+                                             1.0,   // extraScale: у нас нет LOD/масштаба холста
+                                             m_settings.distanceSpacingEnabled,
+                                             m_settings.isotropicSpacing,
+                                             m_settings.rotationRadians,
+                                             m_settings.axesFlipped,
+                                             m_settings.spacingValue,
+                                             m_settings.autoSpacingActive,
+                                             m_settings.autoSpacingCoeff,
+                                             1.0);  // lodScale
+}
+
+KisTimingInformation BrushPreset::timing(const KisPaintInformation& info) const {
+    Q_UNUSED(info);
+    // rateExtraScale = 1.0: масштаб скорости/давления для аэрозоля в Krita даёт paintop,
+    // у нас он появится вместе с кривыми (Блок 7).
+    return KisPaintOpUtils::effectiveTiming(m_settings.timingEnabled,
+                                            m_settings.timingIntervalMs,
+                                            1.0);
+}
+
+qreal BrushPreset::nominalSpacing() const {
+    const KisSpacingInformation info = spacing(KisPaintInformation(QPointF(), 1.0));
+    return info.isIsotropic() ? info.distanceSpacing().x() : info.scalarApprox();
+}
+
+BrushPreset BrushPreset::defaultPreset() {
+    return BrushPreset(BrushSpacingSettings{});
+}
+
+QString BrushPreset::toXml() const {
+    QString xml;
+    QXmlStreamWriter writer(&xml);
+    writer.setAutoFormatting(true);
+    writer.writeStartDocument();
+    writer.writeStartElement(QStringLiteral("BrushPreset"));
+    writer.writeAttribute(QStringLiteral("version"), QStringLiteral("1"));
+    // Имена атрибутов — как в XML кисти Krita там, где они совпадают по смыслу.
+    writer.writeAttribute(QStringLiteral("dabWidth"), QString::number(m_settings.dabWidth));
+    writer.writeAttribute(QStringLiteral("dabHeight"), QString::number(m_settings.dabHeight));
+    writer.writeAttribute(QStringLiteral("spacing"), QString::number(m_settings.spacingValue));
+    writer.writeAttribute(QStringLiteral("distanceSpacing"),
+                          m_settings.distanceSpacingEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+    writer.writeAttribute(QStringLiteral("isotropicSpacing"),
+                          m_settings.isotropicSpacing ? QStringLiteral("1") : QStringLiteral("0"));
+    writer.writeAttribute(QStringLiteral("autoSpacing"),
+                          m_settings.autoSpacingActive ? QStringLiteral("1") : QStringLiteral("0"));
+    writer.writeAttribute(QStringLiteral("autoSpacingCoeff"), QString::number(m_settings.autoSpacingCoeff));
+    writer.writeAttribute(QStringLiteral("updateSpacingBetweenDabs"),
+                          m_settings.useSpacingUpdates ? QStringLiteral("1") : QStringLiteral("0"));
+    writer.writeAttribute(QStringLiteral("spacingUpdateInterval"),
+                          QString::number(m_settings.spacingUpdateIntervalMs));
+    writer.writeAttribute(QStringLiteral("timingEnabled"),
+                          m_settings.timingEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+    writer.writeAttribute(QStringLiteral("timingInterval"), QString::number(m_settings.timingIntervalMs));
+    writer.writeAttribute(QStringLiteral("pressureControlsSize"),
+                          m_settings.pressureControlsSize ? QStringLiteral("1") : QStringLiteral("0"));
+    writer.writeAttribute(QStringLiteral("minPressureScale"), QString::number(m_settings.minPressureScale));
+    writer.writeAttribute(QStringLiteral("rotation"), QString::number(m_settings.rotationRadians));
+    writer.writeAttribute(QStringLiteral("axesFlipped"),
+                          m_settings.axesFlipped ? QStringLiteral("1") : QStringLiteral("0"));
+    writer.writeEndElement();
+    writer.writeEndDocument();
+    return xml;
+}
+
+bool BrushPreset::fromXml(const QString& xml) {
+    QXmlStreamReader reader(xml);
+    BrushSpacingSettings parsed;
+
+    bool sawRoot = false;
+    while (!reader.atEnd()) {
+        reader.readNext();
+        if (!reader.isStartElement()) continue;
+        if (reader.name() != QStringLiteral("BrushPreset")) {
+            // Чужой корень — пресет не наш, оставляем настройки как есть.
+            return false;
+        }
+        sawRoot = true;
+        const QXmlStreamAttributes attrs = reader.attributes();
+        // QXmlStreamAttributes::value(name) отдаёт само значение атрибута (QStringView),
+        // отсутствующий атрибут — пустую строку; этого достаточно для разбора с запасными
+        // значениями.
+        auto real = [&attrs](const char* name, qreal fallback) {
+            bool ok = false;
+            const qreal value = attrs.value(QString::fromLatin1(name)).toString().toDouble(&ok);
+            return ok ? value : fallback;
+        };
+        auto boolean = [&attrs](const char* name, bool fallback) {
+            const QString text = attrs.value(QString::fromLatin1(name)).toString();
+            if (text.isEmpty()) return fallback;
+            if (text == QStringLiteral("1") || text.compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0) {
+                return true;
+            }
+            if (text == QStringLiteral("0") || text.compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0) {
+                return false;
+            }
+            return fallback;
+        };
+
+        parsed.dabWidth = real("dabWidth", parsed.dabWidth);
+        parsed.dabHeight = real("dabHeight", parsed.dabHeight);
+        parsed.spacingValue = real("spacing", parsed.spacingValue);
+        parsed.distanceSpacingEnabled = boolean("distanceSpacing", parsed.distanceSpacingEnabled);
+        parsed.isotropicSpacing = boolean("isotropicSpacing", parsed.isotropicSpacing);
+        parsed.autoSpacingActive = boolean("autoSpacing", parsed.autoSpacingActive);
+        parsed.autoSpacingCoeff = real("autoSpacingCoeff", parsed.autoSpacingCoeff);
+        parsed.useSpacingUpdates = boolean("updateSpacingBetweenDabs", parsed.useSpacingUpdates);
+        parsed.spacingUpdateIntervalMs = real("spacingUpdateInterval", parsed.spacingUpdateIntervalMs);
+        parsed.timingEnabled = boolean("timingEnabled", parsed.timingEnabled);
+        parsed.timingIntervalMs = real("timingInterval", parsed.timingIntervalMs);
+        parsed.pressureControlsSize = boolean("pressureControlsSize", parsed.pressureControlsSize);
+        parsed.minPressureScale = real("minPressureScale", parsed.minPressureScale);
+        parsed.rotationRadians = real("rotation", parsed.rotationRadians);
+        parsed.axesFlipped = boolean("axesFlipped", parsed.axesFlipped);
+        break;
+    }
+
+    if (reader.hasError() || !sawRoot) return false;
+    setSettings(parsed);
+    return true;
+}
+
+bool BrushPreset::saveToFile(const QString& path) const {
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return false;
+    QTextStream stream(&file);
+    stream << toXml();
+    return true;
+}
+
+bool BrushPreset::loadFromFile(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+    QTextStream stream(&file);
+    return fromXml(stream.readAll());
+}
+
+}  // namespace vt

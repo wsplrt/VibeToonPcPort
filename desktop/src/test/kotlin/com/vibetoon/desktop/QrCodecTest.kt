@@ -121,6 +121,50 @@ internal class QrCodecTest {
         assertEquals(compact, BrushPresetCodec.encodeCompact((fromFile as BrushPresetResult.Ok).preset))
     }
 
+    /**
+     * Компактная строка — это ровно `quantizedForShare`: диаметр хранится в десятых долях,
+     * имя влезает в бюджет `n=`, а разделители полей экранированы. Раньше компакт резал
+     * диаметр до десятых, а `quantized()` округлял до сотых, поэтому пресет «менялся» после
+     * шаринга, а запятая в имени тихо превращалась в пробел.
+     */
+    @Test
+    fun compactStringMatchesShareQuantization() {
+        val preset = BrushPreset(
+            name = "Ink, pen=2;",
+            diameter = 18.27f,
+            spacing = 0.137f,
+            taper = StrokeTaper(enabled = true, entryLength = 18.44f, exitLength = 26.26f, strength = 0.712f),
+        )
+        val compact = BrushPresetCodec.encodeCompact(preset)
+        assertTrue(compact.length < 128, "компактная строка остаётся короткой: ${compact.length}")
+        val decoded = BrushPresetCodec.decodeCompact(compact)
+        assertTrue(decoded is BrushPresetResult.Ok, "компакт не прочитался: $decoded")
+        assertEquals(preset.quantizedForShare(), (decoded as BrushPresetResult.Ok).preset)
+        assertEquals(18.3f, decoded.preset.diameter)
+    }
+
+    /** Длинное имя обрезается один раз и одинаково с обеих сторон, а не «при декоде». */
+    @Test
+    fun longNameIsTruncatedConsistently() {
+        val long = BrushPreset(name = "Очень длинное имя кисти для QR-шаринга", diameter = 20f)
+        val decoded = BrushPresetCodec.decodeCompact(BrushPresetCodec.encodeCompact(long))
+        assertTrue(decoded is BrushPresetResult.Ok)
+        val preset = (decoded as BrushPresetResult.Ok).preset
+        assertTrue(preset.name.length <= BrushPreset.MAX_QR_NAME, "имя в бюджете QR: ${preset.name.length}")
+        assertTrue(preset.name.length < long.name.length, "длинное имя должно обрезаться")
+        assertEquals(long.quantizedForShare().name, preset.name)
+        assertEquals(long.quantizedForShare(), preset)
+    }
+
+    /** BOM перед префиксом (строка пресета скопирована из чата) не должен ломать импорт. */
+    @Test
+    fun compactStringWithBomIsAccepted() {
+        val preset = BrushPreset(name = "BOM pen", diameter = 20f)
+        val decoded = BrushPresetCodec.decodeCompact("\uFEFF" + BrushPresetCodec.encodeCompact(preset))
+        assertTrue(decoded is BrushPresetResult.Ok, "$decoded")
+        assertEquals(preset.quantizedForShare(), (decoded as BrushPresetResult.Ok).preset)
+    }
+
     @Test
     fun finderPatternsIdentifyTheVersion() {
         val matrix = matrixOf("x".repeat(120))   // версия 7

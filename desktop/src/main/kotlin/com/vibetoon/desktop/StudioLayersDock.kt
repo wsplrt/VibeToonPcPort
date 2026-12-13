@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +30,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,8 +83,10 @@ internal sealed interface LayerDropTarget {
 /** Resolve a row-local vertical hit into a distinct separator or group-interior drop affordance. */
 internal fun resolveLayerDropTarget(row: LayerRow, fractionY: Float): LayerDropTarget {
     val fraction = fractionY.coerceIn(0f, 1f)
+    // Средняя полоса любой строки = «сделать эту строку родителем». Раньше так работали
+    // только папки, и перетащить слой «в» обычный слой было нельзя.
     return when {
-        row.isGroup && fraction in 0.25f..0.75f -> LayerDropTarget.Inside(row.layer.id)
+        fraction in 0.3f..0.7f -> LayerDropTarget.Inside(row.layer.id)
         fraction < 0.5f -> LayerDropTarget.Before(row.layer.id)
         else -> LayerDropTarget.After(row.layer.id)
     }
@@ -84,7 +99,11 @@ internal fun resolveLayerDropTarget(row: LayerRow, fractionY: Float): LayerDropT
  */
 internal fun flattenLayerRows(layers: List<LayerInfo>, collapsed: Set<Int>): List<LayerRow> {
     if (layers.isEmpty()) return emptyList()
-    val ids = layers.mapTo(HashSet()) { it.id }
+    val ids = layers.mapTo(HashSet(), { it.id })
+    // Индекс по id строится один раз: раньше layers.indexOfFirst вызывался внутри обхода
+    // дерева, и на PSD с тысячами слоёв панель слоёв перестраивалась квадратично.
+    val indexById = HashMap<Int, Int>(layers.size * 2)
+    layers.forEachIndexed { index, layer -> indexById.putIfAbsent(layer.id, index) }
     val byParent = layers.groupBy { if (it.parentId >= 0 && it.parentId in ids) it.parentId else null }
     val rows = ArrayList<LayerRow>(layers.size)
     // Reachability ignores the collapse state: a folded folder still owns its children, so they
@@ -102,8 +121,7 @@ internal fun flattenLayerRows(layers: List<LayerInfo>, collapsed: Set<Int>): Lis
         val children = byParent[parent] ?: return
         // Physical order is bottom-to-top, so the display stack is reversed.
         for (layer in children.asReversed()) {
-            val index = layers.indexOfFirst { it.id == layer.id }
-            if (index < 0) continue
+            val index = indexById[layer.id] ?: continue
             val kids = byParent[layer.id].orEmpty()
             val hasChildren = kids.isNotEmpty()
             val isGroup = layer.kindCode in 1..2 || hasChildren
@@ -115,8 +133,8 @@ internal fun flattenLayerRows(layers: List<LayerInfo>, collapsed: Set<Int>): Lis
     // Records whose parent chain is broken (e.g. filtered by the PSD reader) stay reachable.
     for (layer in layers.asReversed()) {
         if (layer.id in reachable) continue
-        val index = layers.indexOfFirst { it.id == layer.id }
-        if (index >= 0) rows.add(LayerRow(index, layer, 0, false, false))
+        val index = indexById[layer.id]
+        if (index != null) rows.add(LayerRow(index, layer, 0, false, false))
     }
     return rows
 }
@@ -148,8 +166,18 @@ private fun EyeGlyph(visible: Boolean, tint: Color) {
             drawPath(p, tint, style = Stroke(stroke))
             drawCircle(tint, radius = size.minDimension * 0.16f, center = Offset(size.width / 2f, size.height / 2f))
         } else {
-            drawLine(tint, Offset(1f, 1f), Offset(size.width - 1f, size.height - 1f), stroke)
-            drawLine(tint, Offset(size.width - 1f, 1f), Offset(1f, size.height - 1f), stroke)
+            // Невидимый слой: тот же глаз, но приглушённый и перечёркнутый — читается как
+            // «скрыто», а не как «удалить» (крестик раньше путал).
+            val faded = tint.copy(alpha = 0.45f)
+            val p = Path().apply {
+                moveTo(0f, size.height / 2f)
+                cubicTo(size.width * 0.25f, 0f, size.width * 0.75f, 0f, size.width, size.height / 2f)
+                cubicTo(size.width * 0.75f, size.height, size.width * 0.25f, size.height, 0f, size.height / 2f)
+                close()
+            }
+            drawPath(p, faded, style = Stroke(stroke))
+            drawCircle(faded, radius = size.minDimension * 0.14f, center = Offset(size.width / 2f, size.height / 2f))
+            drawLine(tint, Offset(0f, size.height), Offset(size.width, 0f), stroke)
         }
     }
 }
@@ -187,8 +215,16 @@ private fun LayerRowView(
     onDragOver: (Offset) -> Unit,
     onDragFinish: (Boolean) -> Unit,
     onMoveOut: () -> Unit,
+    renaming: Boolean,
+    onRenameStart: () -> Unit,
+    onRenameCommit: (String) -> Unit,
+    onRenameCancel: () -> Unit,
 ) {
     val latestStart by rememberUpdatedState(onDragStart)
+    val latestRenameStart by rememberUpdatedState(onRenameStart)
+    // Двойной клик по названию — переименование. Отдельный detectTapGestures на тексте нельзя:
+    // он съедает down и ломает перетаскивание слоя, поэтому считаем время между тапами здесь.
+    var lastTapAt by remember(row.layer.id) { mutableStateOf(0L) }
     val latestOver by rememberUpdatedState(onDragOver)
     val latestFinish by rememberUpdatedState(onDragFinish)
     val latestSelect by rememberUpdatedState(onSelect)
@@ -220,7 +256,14 @@ private fun LayerRowView(
                     val slop = awaitTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
                     if (slop == null) {
                         if (currentEvent.changes.any { it.id == down.id && it.previousPressed && !it.pressed && !it.isConsumed }) {
-                            latestSelect()
+                            val now = System.currentTimeMillis()
+                            if (now - lastTapAt < 420L) {
+                                lastTapAt = 0L
+                                latestRenameStart()
+                            } else {
+                                lastTapAt = now
+                                latestSelect()
+                            }
                         }
                         return@awaitEachGesture
                     }
@@ -272,8 +315,37 @@ private fun LayerRowView(
             }
             Spacer(Modifier.width(6.dp))
             Column(Modifier.weight(1f)) {
-                Text(row.layer.name.ifBlank { "Layer ${row.layer.id}" }, fontSize = 11.sp, color = foreground,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (renaming) {
+                    val focusRequester = remember { FocusRequester() }
+                    var draft by remember(row.layer.id) { mutableStateOf(row.layer.name) }
+                    LaunchedEffect(Unit) {
+                        focusRequester.requestFocus()
+                    }
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it.take(80) },
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = StudioPalette.Text),
+                        cursorBrush = SolidColor(StudioPalette.Accent),
+                        modifier = Modifier.fillMaxWidth().height(20.dp)
+                            .focusRequester(focusRequester)
+                            // onPreviewKeyEvent, а не onKeyEvent: обычное поле ввода забирает
+                            // Enter себе первым, и имя не применялось (работал только Shift+Enter).
+                            .onPreviewKeyEvent { key ->
+                                if (key.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (key.key) {
+                                    Key.Enter, Key.NumPadEnter -> { onRenameCommit(draft); true }
+                                    Key.Escape -> { onRenameCancel(); true }
+                                    else -> false
+                                }
+                            }
+                            .clip(RoundedCornerShape(2.dp)).background(StudioPalette.Sunken)
+                            .padding(horizontal = 3.dp, vertical = 2.dp),
+                    )
+                } else {
+                    Text(row.layer.name.ifBlank { "Layer ${row.layer.id}" }, fontSize = 11.sp, color = foreground,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Text(
                     (if (row.isGroup) "folder" else "${row.layer.width}×${row.layer.height}") +
                         (if (isPreviewable(row.layer)) "" else if (row.isGroup) "" else " · metadata only") +
@@ -290,8 +362,11 @@ private fun LayerRowView(
             if (row.layer.blendMode.isNotBlank() && row.layer.blendMode != "norm" && row.layer.blendMode != "pass") {
                 Spacer(Modifier.width(3.dp)); StudioBadge(row.layer.blendMode, 2)
             }
-            Text(if (locked) "🔒" else "🔓", fontSize = 10.sp, color = foreground,
-                modifier = Modifier.clickable(enabled = enabled) { onToggleLock() }.padding(start = 3.dp))
+            StudioLockIcon(
+                locked = locked,
+                tint = if (locked) StudioPalette.AccentCel else foreground,
+                modifier = Modifier.clickable(enabled = enabled) { onToggleLock() }.padding(start = 3.dp),
+            )
             if (row.layer.parentId >= 0) {
                 Text("↗", fontSize = 12.sp, color = foreground,
                     modifier = Modifier.clickable(enabled = enabled) { onMoveOut() }.padding(start = 4.dp))
@@ -335,6 +410,7 @@ internal fun StudioLayersDock(
     onAddGroup: () -> Unit,
     onGroupSelection: (Set<Int>) -> Unit,
     onDeleteLayer: (Int) -> Unit,
+    onRename: (layerId: Int, name: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(panel.layers, collapsedGroups) { flattenLayerRows(panel.layers, collapsedGroups) }
@@ -351,6 +427,7 @@ internal fun StudioLayersDock(
     val rowBounds = remember { HashMap<Int, Pair<Offset, Int>>() }
     var listBounds by remember { mutableStateOf(Rect.Zero) }
     var draggingLayerId by remember { mutableStateOf<Int?>(null) }
+    var renamingLayerId by remember { mutableStateOf<Int?>(null) }
     var dropTarget by remember { mutableStateOf<LayerDropTarget?>(null) }
     val byId = remember(panel.layers) { panel.layers.associateBy { it.id } }
     val indicator = resolveDropIndicator(rows, dropTarget)
@@ -374,21 +451,24 @@ internal fun StudioLayersDock(
         }
     }
 
-    Column(modifier.width(268.dp).fillMaxHeight().background(StudioPalette.Panel).border(1.dp, StudioPalette.Border)) {
+    Column(modifier.fillMaxWidth().fillMaxHeight().background(StudioPalette.Panel).border(1.dp, StudioPalette.Border)) {
         StudioDockHeader(if (compositeMode) "Layers · composited" else "Layers") {
             Text("${panel.layers.size}", fontSize = 10.sp, color = StudioPalette.TextDisabled)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Раньше здесь был Text, стилизованный под кнопку-поле: клик ничего не делал.
+            // Нативный слой не умеет менять режим наложения, поэтому это просто подпись.
             Text(
-                when (focusedLayer?.blendMode) {
+                "ƒ " + when (focusedLayer?.blendMode) {
                     "pass" -> "Pass-through"
                     null, "", "norm" -> "Normal"
                     else -> focusedLayer.blendMode
                 },
-                fontSize = 11.sp,
-                color = StudioPalette.Text,
-                modifier = Modifier.width(108.dp).clip(RoundedCornerShape(3.dp)).background(StudioPalette.Sunken)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                fontSize = 10.sp,
+                color = StudioPalette.TextDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 96.dp),
             )
             Spacer(Modifier.width(8.dp))
             StudioSliderBar(
@@ -397,6 +477,10 @@ internal fun StudioLayersDock(
                 (focusedLayer?.opacity ?: 1f).coerceIn(0f, 1f),
                 canInteract && focusedIndex != null,
                 { value -> focusedIndex?.let { onSetOpacity(it, value) } },
+                modifier = Modifier.weight(1f),
+                number = StudioSliderNumber(0f..100f, (focusedLayer?.opacity ?: 1f).coerceIn(0f, 1f) * 100f, "%", 0) {
+                    focusedIndex?.let { index -> onSetOpacity(index, (it / 100f).coerceIn(0f, 1f)) }
+                },
             )
         }
         when (val message = layerPanelMessage(hasSession, panel)) {
@@ -453,17 +537,38 @@ internal fun StudioLayersDock(
                         if (commit && source != null && destination != null) onDrop(source, destination)
                     },
                     onMoveOut = { onMoveOut(id) },
+                    renaming = renamingLayerId == id,
+                    onRenameStart = { renamingLayerId = id; focusedFolderId = null },
+                    onRenameCommit = { text -> renamingLayerId = null; onRename(id, text) },
+                    onRenameCancel = { renamingLayerId = null },
                 )
             }
         }
         StudioHairline()
+        // Управление слоями: две короткие строки с воздухом вместо одной слипшейся.
         Row(
-            Modifier.fillMaxWidth().height(34.dp).background(StudioPalette.Panel).padding(horizontal = 6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).background(StudioPalette.Panel),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            StudioChip("+", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddLayer() }
-            StudioChip("Group", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddGroup() }
+            StudioChip("+ Layer", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddLayer() }
+            StudioChip("+ Group", false, canInteract && panel.layers.size < EditableSessionModel.MAX_LAYERS) { onAddGroup() }
+            Spacer(Modifier.weight(1f))
+            StudioChip("\u2191", false, canInteract && siblingIndex in 0 until siblings.lastIndex) {
+                focusedIndex?.let { onMove(it, 1) }
+            }
+            StudioChip("\u2193", false, canInteract && siblingIndex > 0) {
+                focusedIndex?.let { onMove(it, -1) }
+            }
+            StudioChip("Del", false, canInteract && focusedIndex != null && panel.layers.size > 1) {
+                focusedIndex?.let(onDeleteLayer)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).background(StudioPalette.Panel),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             StudioChip("Multi", multiSelectMode, canInteract) {
                 multiSelectMode = !multiSelectMode
                 multiSelectedIds = setOfNotNull(focusedLayer?.id)
@@ -472,22 +577,8 @@ internal fun StudioLayersDock(
                 onGroupSelection(groupedIds)
                 multiSelectMode = false
             }
-            StudioChip("Del", false, canInteract && focusedIndex != null && panel.layers.size > 1) {
-                focusedIndex?.let(onDeleteLayer)
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().height(30.dp).background(StudioPalette.Panel).padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text("Drop between rows to reorder; drop into folder to nest", fontSize = 9.sp,
-                color = StudioPalette.TextDisabled, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            StudioChip("Down", false, canInteract && siblingIndex > 0) {
-                focusedIndex?.let { onMove(it, -1) }
-            }
-            StudioChip("Up", false, canInteract && siblingIndex in 0 until siblings.lastIndex) {
-                focusedIndex?.let { onMove(it, 1) }
+            StudioChip("Ungroup", false, canInteract && focusedLayer != null && focusedLayer.parentId >= 0) {
+                focusedLayer?.let { onMoveOut(it.id) }
             }
         }
     }

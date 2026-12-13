@@ -93,6 +93,19 @@ internal object BrushPreview {
         return gap
     }
 
+    /**
+     * Альфа одного оттиска с поправкой на перекрытие — та же формула, что в шейдере
+     * пакета оттисков (`dabAlpha` в VibeToonRendererD3D11.cpp). Без неё полупрозрачный
+     * мазок распадался на «бусины»: k перекрывающихся оттисков давали 1-(1-a)^k вместо a.
+     */
+    fun accumulateAlpha(alpha: Float, spacingFraction: Float): Float {
+        val single = alpha.coerceIn(0f, 1f)
+        // spacingFraction = шаг / диаметр, поэтому точку перекрывают 1/spacingFraction оттисков.
+        val overlap = (1f / spacingFraction.coerceIn(0.02f, 1f)).coerceIn(1f, 8f)
+        if (overlap <= 1.0001f) return single
+        return (1f - Math.pow((1f - single).toDouble(), 1.0 / overlap.toDouble())).toFloat().coerceIn(0f, 1f)
+    }
+
     const val DEFAULT_CAPACITY = 2048
     private const val TWO_PI = 6.2831855f
 }

@@ -65,7 +65,10 @@ public:
     // ---- геометрия ------------------------------------------------------
     bool resize(int width, int height, std::string& error);
     void setCanvas(int width, int height);
-    void setCamera(const vt::core::CameraState& camera) { camera_ = camera; dirty_.markFrame(); }
+    // Камера не влияет на композит холста: панорамирование, зум и поворот перерисовывают
+    // только финальный проход. Раньше здесь стоял markFrame(), и каждое движение камеры
+    // пересобирало все слои — на холсте 4800x7000 это давало ~2 кадра/с.
+    void setCamera(const vt::core::CameraState& camera) { camera_ = camera; dirty_.markPresent(); }
     void setBackground(float r, float g, float b, float a);
     int width() const { return viewportWidth_; }
     int height() const { return viewportHeight_; }
@@ -123,7 +126,14 @@ public:
         float color[3] = {0.0f, 0.0f, 0.0f};
         float hardness = 0.6f;
         float verticalScale = 1.0f;
-        float reserved[3] = {0.0f, 0.0f, 0.0f};
+        /**
+         * 1/k, где k — сколько оттисков перекрывают одну точку мазка (k ≈ 2r/шаг).
+         * Оттиски рисуются с обычным over-смешиванием, поэтому без поправки
+         * полупрозрачный мазок распадался на «бусины»; здесь альфа оттиска
+         * пересчитывается так, чтобы сумма k слоёв давала исходную непрозрачность.
+         */
+        float accumulation = 1.0f;
+        float reserved[2] = {0.0f, 0.0f};
     };
     bool paintDabBatch(int layerId, const DabInstance* dabs, int count, bool erase, bool alphaLock,
                        std::string& error);
@@ -156,6 +166,14 @@ public:
     bool readbackEnabled() const { return readbackEnabled_; }
     // Копия кадра в back buffer + кольцо + Present. Без чтения пикселей в CPU.
     bool presentFrame(std::string& error);
+    /**
+     * Быстрая презентация последнего отправленного кадра без копирования и без ResizeBuffers:
+     * DXGI сам растягивает back buffer на клиентскую область окна. По этой причине перетаскивание
+     * и ресайз окна идут без единой аллокации на пиксель и без чтения пикселей в CPU — нужна
+     * только повторная презентация, чтобы картинка не «замерзала», пока Windows крутит свой
+     * модальный цикл WM_ENTERSIZEMOVE.
+     */
+    bool presentStretchedFrame(std::string& error);
     // Копия уже нарисованного кадра в CPU (пипетка, экспорт, снимок Undo): без перерисовки.
     bool readbackFrame(std::string& error) { return readback(pixels_, error); }
 
@@ -177,13 +195,19 @@ public:
         uint64_t redraws = 0;
         uint64_t readbacks = 0;
         uint64_t presents = 0;
+        uint64_t swapChainRecreates = 0;
         uint64_t dabBatches = 0;
         uint64_t dabInstances = 0;
         // Инкрементальная пересборка холста: сколько кадров было полными, сколько — по области.
         uint64_t fullRedraws = 0;
         uint64_t partialRedraws = 0;
+        // Кадры, где изменилась только камера/фон: слои не пересобирались, готовый
+        // композит просто выведен заново. По этому счётчику видно, что панорамирование
+        // и зум не трогают композит (и почему FPS на большом холсте не падает).
+        uint64_t presentOnlyFrames = 0;
         int lastRegionArea = 0;        // пиксели пересобранной области последнего кадра
         bool lastRedrawPartial = false;
+        bool lastPresentOnly = false;
     };
     const Stats& stats() const { return stats_; }
     void resetStats() { stats_ = Stats{}; }
@@ -224,10 +248,16 @@ private:
     bool createShaders(std::string& error);
     bool createQuad(std::string& error);
     bool ensureCanvasTargets(std::string& error);
+    bool ensureOnionCanvas(std::string& error);
     bool ensureFrameTarget(std::string& error);
     bool ensureStaging(std::string& error);
     bool ensureScratch(int width, int height, std::string& error);
     bool ensureDabInstances(size_t bytes, std::string& error);
+    // Создание swap chain для HWND (общая часть attach и восстановления после сбоя resize).
+    bool createSwapChainForWindow(void* hwnd, std::string& error);
+    bool presentFrameInternal(std::string& error, int depth);
+    // Освобождает всё, что держит back buffer: ResizeBuffers иначе отдаёт E_ACCESSDENIED.
+    void releaseBackBufferRefs();
 
     bool layerFor(int layerId, LayerRes** out);
 
@@ -328,6 +358,8 @@ private:
     ComPtr<ID3D11SamplerState> sampler_;
     ComPtr<ID3D11BlendState> opaqueBlend_;
     ComPtr<ID3D11BlendState> alphaBlend_;
+    // Кольцо-прицел курсора: инверсия цвета под контуром (INV_DEST_COLOR/INV_SRC_COLOR).
+    ComPtr<ID3D11BlendState> ringInvertBlend_;
     ComPtr<ID3D11BlendState> eraseBlend_;
 
     ComPtr<ID3D11Texture2D> canvasA_;
@@ -337,9 +369,19 @@ private:
     ComPtr<ID3D11RenderTargetView> canvasBRtv_;
     ComPtr<ID3D11ShaderResourceView> canvasBSrv_;
     bool canvasReady_ = false;
+    // Калька живёт в отдельной текстуре и накладывается в финальном проходе ПОД холст.
+    // Раньше она подмешивалась в аккумулятор, поэтому при любой повторной пересборке
+    // области альфа копилась и «старый» мазок становился непрозрачным.
+    ComPtr<ID3D11Texture2D> onionCanvas_;
+    ComPtr<ID3D11RenderTargetView> onionCanvasRtv_;
+    ComPtr<ID3D11ShaderResourceView> onionCanvasSrv_;
+    bool onionCanvasReady_ = false;
+    bool onionCanvasHasContent_ = false;
     // Аккумуляторы холста держат композит прошлого кадра: вне области перерисовки
     // пиксели не трогаются, поэтому мазок не пересобирает весь стек слоёв.
     bool canvasValid_ = false;
+    // Готовый композит холста в canvasA_ (не зависит от камеры и фона).
+    bool compositeReady_ = false;
     vt::core::Rect compositeClip_{};        // область пересборки на текущий кадр
     bool compositeClipActive_ = false;
 
@@ -382,6 +424,15 @@ private:
         float width = 1.0f;
     } ring_;
     ComPtr<IDXGISwapChain1> swapChain_;
+    // Флаги, с которыми создана цепочка (сейчас 0 — без DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING,
+    // см. createSwapChainForWindow в .cpp). Каждый ResizeBuffers обязан получать те же
+    // флаги: иначе DXGI молча меняет набор, и Present с флагом tearing становится
+    // невалидным вызовом 0x887A0001 — это и был баг раунда 23.
+    UINT swapChainFlags_ = 0;
+    // Время последнего Present в наносекундах (steady_clock): по нему отличаем «серию
+    // кадров при рисовании» от одиночной перерисовки, которой нужен ровный vsync.
+    long long lastPresentNs_ = 0;
+    void* swapHwnd_ = nullptr;
     int backWidth_ = 0;
     int backHeight_ = 0;
     bool readbackEnabled_ = true;

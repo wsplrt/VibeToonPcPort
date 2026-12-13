@@ -18,8 +18,11 @@ void fail(JNIEnv* env, const std::string& message) {
     jclass cls = env->FindClass("java/lang/IllegalStateException");
     if (cls) env->ThrowNew(cls, message.c_str());
 }
+// Handle из Kotlin проверяется по реестру живых хостов: обращение к уже закрытому
+// хосту должно давать Java-исключение, а не падение внутри d3d11.dll.
 DesktopRenderHost* from(jlong handle) {
-    return reinterpret_cast<DesktopRenderHost*>(static_cast<intptr_t>(handle));
+    auto* host = reinterpret_cast<DesktopRenderHost*>(static_cast<intptr_t>(handle));
+    return isLiveRenderHost(host) ? host : nullptr;
 }
 
 // Проверяет прямой ByteBuffer под RGBA8: размеры, шаг строки и вместимость.
@@ -225,6 +228,61 @@ extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setCurso
     if (host) host->setCursorRing(visible == JNI_TRUE, x, y, radius, width);
 }
 
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setPressureResponse(
+    JNIEnv* env, jobject, jlong handle, jfloat gamma, jfloat sizeInfluence, jfloat alphaInfluence) {
+    auto* host = from(handle);
+    if (!host) { fail(env, "null host"); return; }
+    try {
+        std::string error;
+        if (!host->setPressureResponse(gamma, sizeInfluence, alphaInfluence, error)) fail(env, error);
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+    }
+}
+
+// Окно пирог-меню не должно перехватывать мышь, события остаются на холсте.: позиция и клики остаются на холсте.
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setWindowClickThrough(
+    JNIEnv*, jobject, jlong hwnd, jboolean enabled) {
+    HWND h = reinterpret_cast<HWND>(static_cast<intptr_t>(hwnd));
+    if (!h || !IsWindow(h)) return;
+    const LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    LONG_PTR next = ex;
+    if (enabled == JNI_TRUE) {
+        next = ex | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE;
+    } else {
+        next = ex & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+    }
+    if (next != ex) SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_redrawCursorRing(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) return JNI_FALSE;
+    try {
+        std::string error;
+        if (!host->presentCursorRing(error)) { fail(env, error); return JNI_FALSE; }
+        return JNI_TRUE;
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+        return JNI_FALSE;
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_presentInteractiveFrame(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) return JNI_FALSE;
+    try {
+        std::string error;
+        if (!host->presentInteractiveFrame(error)) { fail(env, error); return JNI_FALSE; }
+        return JNI_TRUE;
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+        return JNI_FALSE;
+    }
+}
+
 extern "C" JNIEXPORT jobject JNICALL Java_com_vibetoon_desktop_NativeSmoke_renderHostDirect(JNIEnv* env, jobject,
                                                                                             jlong handle) {
     auto* host = from(handle);
@@ -263,6 +321,21 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_frameGe
 }
 
 // Подпись кадра: используется UI как «кадр изменился» без сравнения пикселей.
+extern "C" JNIEXPORT jstring JNICALL Java_com_vibetoon_desktop_NativeSmoke_renderStats(JNIEnv* env, jobject,
+                                                                                       jlong handle) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "invalid host");
+        return nullptr;
+    }
+    // Статистика читается только с потока-владельца устройства: иначе это гонка с рендером.
+    if (!host->onOwnerThread()) {
+        fail(env, "render stats requested from wrong thread");
+        return nullptr;
+    }
+    return env->NewStringUTF(host->frameStats().c_str());
+}
+
 extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_frameHash(JNIEnv* env, jobject,
                                                                                    jlong handle) {
     auto* host = from(handle);

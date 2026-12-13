@@ -64,16 +64,29 @@ class LayerTreeDragTest {
         assertEquals(-1, session.parentOf(1))
     }
 
-    @Test fun cannotReparentIntoOwnSubtreeOrNonFolder() {
+    @Test fun cannotReparentIntoOwnSubtreeOrDivider() {
         val session = model(Triple(1, -1, 1), Triple(2, 1, 1), Triple(3, 2, 0),
             Triple(4, -1, 0), Triple(5, -1, 3))
+        // Циклы: нельзя уронить папку в собственного потомка, и нельзя «на себя».
         assertFalse(session.applyLayerDrop(1, LayerDropTarget.Inside(2)))
         assertFalse(session.applyLayerDrop(1, LayerDropTarget.Before(3)))
         assertFalse(session.applyLayerDrop(1, LayerDropTarget.After(1)))
-        assertFalse(session.applyLayerDrop(4, LayerDropTarget.Inside(3)))
+        // Разделитель секции родителем быть не может.
         assertFalse(session.applyLayerDrop(4, LayerDropTarget.Inside(5)))
         assertEquals(listOf(1, 2, 3, 4, 5), session.ids())
         assertNull(session.undoEdit())
+    }
+
+    @Test fun droppingLayerOntoPlainLayerMakesItTheParent() {
+        // Фича из теста: перетащили слой 4 на обычный пиксельный слой 3 — 3 становится
+        // родителем 4 (папкой без собственной маски), 4 уходит в его дети.
+        val session = model(Triple(1, -1, 0), Triple(2, -1, 0), Triple(3, -1, 0), Triple(4, -1, 0))
+        assertTrue(session.applyLayerDrop(4, LayerDropTarget.Inside(3)))
+        assertEquals(3, session.parentOf(4))
+        assertTrue(session.isFolder(3))
+        assertTrue(session.rows().any { it.layer.id == 4 && it.depth == 1 })
+        assertTrue(session.moveLayerOutOfGroup(4))
+        assertEquals(-1, session.parentOf(4))
     }
 
     @Test fun groupingFolderAndItsSelectedChildDoesNotFlattenTheSubtree() {

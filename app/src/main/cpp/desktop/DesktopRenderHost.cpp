@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mutex>
+#include <unordered_set>
 
 namespace {
 // Оттиски одного instanced draw call: длинный мазок не превращается в тысячи draw call.
@@ -31,8 +33,16 @@ int64_t freshGeneration() {
     return value;
 }
 
-bool validSize(int w, int h) {
-    return w > 0 && h > 0 && w <= 4096 && h <= 4096;
+// Предел **слоя**, а не превью-окна: D3D11 FL11_0 даёт текстуры до 16384 px. Раньше здесь
+// стоял 4096, и слой PSD высотой 4527 px не загружался вовсе — документ 4800x7000 не
+// открывался с ошибкой «Host layer upload failed».
+bool validLayerSize(int w, int h) {
+    return w > 0 && h > 0 && w <= kMaxLayerSide && h <= kMaxLayerSide;
+}
+
+// Размер самого окна предпросмотра (вейпорт/свапчейн) по-прежнему ограничен разумными 8K.
+bool validPreviewSize(int w, int h) {
+    return w > 0 && h > 0 && w <= 8192 && h <= 8192;
 }
 
 void writeLittleEndianInt(uint8_t* out, int value) {
@@ -44,8 +54,34 @@ void writeLittleEndianInt(uint8_t* out, int value) {
 
 }  // namespace
 
-DesktopRenderHost::DesktopRenderHost() : owner_(std::this_thread::get_id()) {}
-DesktopRenderHost::~DesktopRenderHost() { renderer_.reset(); }
+DesktopRenderHost::DesktopRenderHost() : owner_(std::this_thread::get_id()) { registerRenderHost(this); }
+namespace {
+std::mutex g_hostMutex;
+std::unordered_set<const DesktopRenderHost*> g_liveHosts;
+}  // namespace
+
+void registerRenderHost(const DesktopRenderHost* host) {
+    if (!host) return;
+    const std::lock_guard<std::mutex> lock(g_hostMutex);
+    g_liveHosts.insert(host);
+}
+
+void unregisterRenderHost(const DesktopRenderHost* host) {
+    if (!host) return;
+    const std::lock_guard<std::mutex> lock(g_hostMutex);
+    g_liveHosts.erase(host);
+}
+
+bool isLiveRenderHost(const DesktopRenderHost* host) {
+    if (!host) return false;
+    const std::lock_guard<std::mutex> lock(g_hostMutex);
+    return g_liveHosts.find(host) != g_liveHosts.end();
+}
+
+DesktopRenderHost::~DesktopRenderHost() {
+    unregisterRenderHost(this);
+    renderer_.reset();
+}
 bool DesktopRenderHost::onOwnerThread() const { return owner_ == std::this_thread::get_id(); }
 
 bool DesktopRenderHost::lostFailure(std::string& error) {
@@ -55,8 +91,8 @@ bool DesktopRenderHost::lostFailure(std::string& error) {
 }
 
 bool DesktopRenderHost::initialize(int width, int height, std::string& error, bool triangle) {
-    if (!validSize(width, height)) {
-        error = "invalid preview size (1..4096)";
+    if (!validPreviewSize(width, height)) {
+        error = "invalid preview size (1..8192)";
         return false;
     }
     std::unique_ptr<vt::d3d11::RendererD3D11> renderer;
@@ -79,8 +115,14 @@ bool DesktopRenderHost::resize(int width, int height, std::string& error) {
         error = "render host called from wrong thread";
         return false;
     }
-    if (!validSize(width, height)) {
-        error = "invalid preview size (1..4096)";
+    // Нулевой/отрицательный размер — это свёрнутое или ещё не показанное окно (WM_SIZE с 0x0):
+    // это не ошибка, ресурсы D3D просто не трогаем, иначе холст падал на ResizeBuffers(0,0).
+    if (width <= 0 || height <= 0) {
+        std::fprintf(stderr, "[resize] пропуск нулевого размера %dx%d\n", width, height);
+        return true;
+    }
+    if (!validPreviewSize(width, height)) {
+        error = "invalid preview size (1..8192)";
         return false;
     }
     if (contextLost_) return lostFailure(error);
@@ -93,6 +135,11 @@ bool DesktopRenderHost::resize(int width, int height, std::string& error) {
     width_ = width;
     height_ = height;
     frameValid_ = false;
+    // Буферы кадра держим в актуальном размере даже в режиме окна, когда пиксели в CPU
+    // не читаются: frameData() отдаёт их для геометрии мыши. Пустой буфер раньше
+    // приводил к исключению «empty frame buffer» и откату с present-пути.
+    const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+    for (auto& buffer : frameBuffers_) buffer.assign(bytes, 0);
     return true;
 }
 
@@ -140,7 +187,7 @@ bool DesktopRenderHost::uploadLayer(int layerId, int width, int height, const un
         error = "Invalid layer id";
         return false;
     }
-    if (!validSize(width, height) || !rgba || stride < static_cast<size_t>(width) * 4) {
+    if (!validLayerSize(width, height) || !rgba || stride < static_cast<size_t>(width) * 4) {
         error = "Host layer upload failed (size, budget or buffer)";
         return false;
     }
@@ -447,6 +494,24 @@ bool DesktopRenderHost::setCameraView(float zoom, float panX, float panY, float 
     return true;
 }
 
+std::string DesktopRenderHost::frameStats() const {
+    if (!renderer_) return "renderer=нет";
+    const auto& stats = renderer_->stats();
+    char buffer[384];
+    std::snprintf(buffer, sizeof(buffer),
+                  "слоёв=%d отсечено=%d калька=%d групп=%d/плоско=%d регион=%d%s полных=%llu по области=%llu "
+                  "только-вывод=%llu%s readback=%llu present=%llu",
+                  stats.compositedLayers, stats.skippedLayers, stats.onionLayers, stats.groupBuffers,
+                  stats.flatGroups, stats.lastRegionArea, stats.lastRedrawPartial ? "(частично)" : "(полностью)",
+                  static_cast<unsigned long long>(stats.fullRedraws),
+                  static_cast<unsigned long long>(stats.partialRedraws),
+                  static_cast<unsigned long long>(stats.presentOnlyFrames),
+                  stats.lastPresentOnly ? "(камера)" : "",
+                  static_cast<unsigned long long>(stats.readbacks),
+                  static_cast<unsigned long long>(stats.presents));
+    return std::string(buffer);
+}
+
 bool DesktopRenderHost::setCanvasBackground(float r, float g, float b, float a, std::string& error) {
     if (!onOwnerThread()) {
         error = "render host called from wrong thread";
@@ -477,11 +542,13 @@ int DesktopRenderHost::sampleScreenPixel(int x, int y, std::string& error) {
     if (renderer_->presentsToWindow()) {
         // Пипетка — единственный путь, которому нужны пиксели в CPU. Кадр уже нарисован,
         // поэтому читаем его без перерисовки и не включаем readback в горячем пути.
-        std::string ignored;
-        if (renderer_->readbackFrame(ignored)) {
-            return vt::core::argbAt(renderer_->pixels(), width_, height_, x, y);
+        std::string readbackError;
+        if (!renderer_->readbackFrame(readbackError)) {
+            // Ноль без ошибки раньше означал «цвет прозрачный» и красил кисть в чёрный.
+            error = readbackError.empty() ? "пипетка: кадр недоступен" : readbackError;
+            return 0;
         }
-        return 0;
+        return vt::core::argbAt(renderer_->pixels(), width_, height_, x, y);
     }
     return vt::core::argbAt(frameBuffers_[frontBuffer_], width_, height_, x, y);
 }
@@ -584,6 +651,11 @@ bool DesktopRenderHost::attachPresentSurface(void* hwnd, std::string& error) {
 
 void DesktopRenderHost::detachPresentSurface() {
     if (renderer_) renderer_->detachSwapChain();
+    // Возврат на CPU-кадр: пока кадр жил в окне, пиксели в CPU не обновлялись. Без сброса
+    // frameValid_ следующий кадр считался бы «не изменившимся» и не перезаписывал буферы —
+    // на экран попадал старый (возможно, другого размера) кадр: «мусор вместо холста».
+    frameValid_ = false;
+    for (auto& buffer : frameBuffers_) std::fill(buffer.begin(), buffer.end(), 0u);
 }
 
 bool DesktopRenderHost::presentsToWindow() const {
@@ -592,6 +664,32 @@ bool DesktopRenderHost::presentsToWindow() const {
 
 void DesktopRenderHost::setCursorRing(bool visible, float x, float y, float radius, float width) {
     if (renderer_) renderer_->setCursorRing(visible, x, y, radius, width);
+}
+
+bool DesktopRenderHost::presentCursorRing(std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    // Без привязанной поверхности кольцо рисует AWT — здесь делать нечего.
+    if (!renderer_->presentsToWindow() || !frameValid_) return true;
+    return renderer_->presentFrame(error);
+}
+
+bool DesktopRenderHost::presentInteractiveFrame(std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) return true;
+    if (contextLost_) return lostFailure(error);
+    if (!renderer_->presentsToWindow()) return true;
+    return renderer_->presentStretchedFrame(error);
 }
 
 bool DesktopRenderHost::render(std::vector<unsigned char>& pixels, bool& needsMore, std::string& error) {
@@ -763,10 +861,13 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
     }
 
     const float effectivePressure = vt::desktopstroke::effectiveStrokePressure(pointerType, pressure);
+    // Отклик на нажим: кривая + влияние на размер/непрозрачность (окно Settings).
+    const float shaped = pressureShaped(effectivePressure);
     const float opacity = tool == 2 && pointerType == 0
-                              ? vt::desktopstroke::markerOpacity(effectivePressure, tiltX, tiltY)
-                              : effectivePressure;
-    const vt::desktopstroke::Sample sample{x, y, opacity};
+                              ? vt::desktopstroke::markerOpacity(shaped, tiltX, tiltY)
+                              : pressureOpacityFactor(shaped);
+    const float shapedRadius = std::max(0.35f, radius * pressureRadiusFactor(shaped));
+    const vt::desktopstroke::Sample sample{x, y, opacity, shapedRadius};
     // Радиус и наклон запоминаются штрихом: пачка MOVE-сэмплов приходит без них.
     strokeRadius_ = radius;
     strokeTiltX_ = tiltX;
@@ -774,12 +875,29 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
 
     if (phase == 0 || phase == 1 || phase == 2) {
         if (phase == 0) {
-            previousStrokeSample_ = vt::desktopstroke::Sample{x, y, opacity, radius};
-            if (!appendStrokeDab(x, y, radius, opacity, error) || !flushStrokeDabs(error)) {
+            previousStrokeSample_ = vt::desktopstroke::Sample{x, y, opacity, shapedRadius};
+            // Первый оттиск тоже с компенсацией перекрытия: иначе в начале мазка
+            // оставалась тёмная «клякса» на всю ширину кисти.
+            strokeStartX_ = x;
+            strokeStartY_ = y;
+            strokeStartRadius_ = shapedRadius;
+            strokeStartOpacity_ = opacity;
+            strokeMoved_ = false;
+            if (!appendStrokeDab(x, y, shapedRadius, opacity, error, /*accumulate=*/true) || !flushStrokeDabs(error)) {
                 strokeActive_ = false;
                 return false;
             }
-        } else if (!strokeSampleDabs(sample, radius, error) || !flushStrokeDabs(error)) {
+        } else if (!strokeSampleDabs(sample, shapedRadius, error) || !flushStrokeDabs(error)) {
+            strokeActive_ = false;
+            return false;
+        }
+    }
+    if (phase == 2 && !strokeMoved_) {
+        // Штрих не сдвинулся — это тап. Ему нужна полная альфа одного оттиска,
+        // иначе он был бы почти невидим (1/16 от заданной непрозрачности).
+        if (!appendStrokeDab(strokeStartX_, strokeStartY_, strokeStartRadius_, strokeStartOpacity_, error,
+                             /*accumulate=*/false) ||
+            !flushStrokeDabs(error)) {
             strokeActive_ = false;
             return false;
         }
@@ -813,7 +931,37 @@ bool DesktopRenderHost::setBrushHardness(float hardness, std::string& error) {
     return true;
 }
 
-bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error) {
+bool DesktopRenderHost::setPressureResponse(float gamma, float sizeInfluence, float alphaInfluence,
+                                           std::string& error) {
+    if (!std::isfinite(gamma) || !std::isfinite(sizeInfluence) || !std::isfinite(alphaInfluence) ||
+        gamma < 0.1f || gamma > 4.0f || sizeInfluence < 0.0f || sizeInfluence > 1.0f ||
+        alphaInfluence < 0.0f || alphaInfluence > 1.0f) {
+        error = "Invalid pressure response";
+        return false;
+    }
+    pressureGamma_ = gamma;
+    pressureSize_ = sizeInfluence;
+    pressureAlpha_ = alphaInfluence;
+    return true;
+}
+
+float DesktopRenderHost::pressureShaped(float pressure) const {
+    if (!std::isfinite(pressure)) return 0.0f;
+    const float p = std::clamp(pressure, 0.0f, 1.0f);
+    if (std::abs(pressureGamma_ - 1.0f) < 1e-4f) return p;
+    return std::pow(p, pressureGamma_);
+}
+
+float DesktopRenderHost::pressureOpacityFactor(float shaped) const {
+    return std::clamp(1.0f - pressureAlpha_ * (1.0f - shaped), 0.0f, 1.0f);
+}
+
+float DesktopRenderHost::pressureRadiusFactor(float shaped) const {
+    return std::clamp(1.0f - pressureSize_ * (1.0f - shaped), 0.05f, 1.0f);
+}
+
+bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error,
+                                       bool accumulate) {
     vt::d3d11::RendererD3D11::DabInstance dab{};
     dab.center[0] = cx;
     dab.center[1] = cy;
@@ -825,6 +973,24 @@ bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float 
     // Маркер-резец — «долото»: горизонтальная полуось radius, вертикальная 0.35*radius.
     dab.hardness = strokeTool_ == 2 ? std::max(0.9f, brushHardness_) : brushHardness_;
     dab.verticalScale = strokeTool_ == 2 ? 0.35f : 1.0f;
+    // Шаг оттисков берётся из общего правила движка штриха (DesktopStrokeSampler::dabSpacing):
+    // иначе сэмплер и компенсация перекрытия считали разную плотность.
+    //
+    // Компенсация перекрытия: точку мазка перекрывают `coverage` оттисков, поэтому альфа
+    // каждого оттиска подбирается так, чтобы после многократного наложения по правилу
+    // source-over получилась ровно заданная непрозрачность: a = 1 - (1 - A)^(1/n).
+    // Раньше стояло линейное `1/overlap` — при малейшем расхождении плотности (или после
+    // обрыва/перезапуска штриха) мазок становился полупрозрачным, а при плотной
+    // штамповке — наоборот, темнее заданного. Это и были «бледные точечки» в логе.
+    if (accumulate) {
+        const float spacing = vt::desktopstroke::dabSpacing(radius);
+        const float coverage = std::max(1.0f, 2.0f * radius / spacing);
+        const float target = std::clamp(opacity * paintOpacity_, 0.0f, 1.0f);
+        dab.alpha = target;
+        dab.accumulation = target > 1e-4f
+                               ? (1.0f - std::pow(1.0f - target, 1.0f / coverage)) / target
+                               : 0.0f;
+    }
     strokeDabs_.push_back(dab);
     return strokeDabs_.size() >= kMaxDabsPerBatch ? flushStrokeDabs(error) : true;
 }
@@ -848,6 +1014,7 @@ bool DesktopRenderHost::strokeSampleDabs(const vt::desktopstroke::Sample& sample
         return false;
     }
     previousStrokeSample_ = sample;
+    if (!strokeSegmentDabs_.empty()) strokeMoved_ = true;
     for (size_t i = 0; i + vt::desktopstroke::kStride <= strokeSegmentDabs_.size();
          i += vt::desktopstroke::kStride) {
         if (!appendStrokeDab(strokeSegmentDabs_[i], strokeSegmentDabs_[i + 1], strokeSegmentDabs_[i + 2],
@@ -891,10 +1058,12 @@ bool DesktopRenderHost::penMoveBatch(const float* xyp, int count, std::string& e
             return false;
         }
         const float effective = vt::desktopstroke::effectiveStrokePressure(strokeType_, pressure);
+        const float shaped = pressureShaped(effective);
         const float opacity = strokeTool_ == 2 && strokeType_ == 0
-                                  ? vt::desktopstroke::markerOpacity(effective, strokeTiltX_, strokeTiltY_)
-                                  : effective;
-        const vt::desktopstroke::Sample sample{x, y, opacity, sampleRadius};
+                                  ? vt::desktopstroke::markerOpacity(shaped, strokeTiltX_, strokeTiltY_)
+                                  : pressureOpacityFactor(shaped);
+        const float shapedRadius = std::max(0.35f, sampleRadius * pressureRadiusFactor(shaped));
+        const vt::desktopstroke::Sample sample{x, y, opacity, shapedRadius};
         if (!strokeSampleDabs(sample, strokeRadius_, error)) {
             strokeActive_ = false;
             return false;

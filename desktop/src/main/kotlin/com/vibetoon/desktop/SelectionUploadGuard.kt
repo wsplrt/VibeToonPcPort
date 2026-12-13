@@ -5,7 +5,22 @@ internal class SelectionUploadUncertainException(cause: Exception) :
     IllegalStateException("Layer upload or cleanup failed; preview state is uncertain: ${cause.javaClass.simpleName}: ${cause.message}", cause)
 
 internal fun isPreviewContextLoss(error: Throwable): Boolean =
-    error is IllegalStateException && error.message?.startsWith("D3D11_DEVICE_LOST:") == true
+    error is IllegalStateException &&
+        (error.message?.startsWith("D3D11_DEVICE_LOST:") == true || looksLikeDeviceLoss(error.message))
+
+/**
+ * Потеря устройства может прийти и без нашего префикса: DXGI-ошибки внутри текста
+ * (`DXGI_ERROR_DEVICE_REMOVED`, «устройство потеряно») раньше не распознавались, и вместо
+ * пересоздания хоста приложение просто замирало на «IllegalStateException».
+ */
+private fun looksLikeDeviceLoss(message: String?): Boolean {
+    val text = message ?: return false
+    return text.contains("устройство потеряно") ||
+        text.contains("DEVICE_REMOVED") ||
+        text.contains("DEVICE_RESET") ||
+        text.contains("device removed", ignoreCase = true) ||
+        text.contains("device reset", ignoreCase = true)
+}
 
 /** Cleanup errors may be attached to a wrapped primary exception. */
 internal fun selectionCleanupFailures(error: Throwable): List<Throwable> = relatedErrors(error).errors

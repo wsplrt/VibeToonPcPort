@@ -1,0 +1,173 @@
+// НАШ файл (не из Krita). Сквозное ядро холста — см. CanvasPipeline.h.
+#include "CanvasPipeline.h"
+
+#include "KoColorSpace.h"
+
+#include <QStringList>
+
+namespace vt {
+
+CanvasPipeline::CanvasPipeline()
+    : m_stepper(BrushPreset::defaultPreset())
+    , m_paintColor(m_paintColorRgba, m_surface.colorSpace()) {
+    // Цвет по умолчанию — тот же, что был зашит в холсте Блока 6 (тёмно-серый «карандаш»),
+    // но теперь это значение `KoColor` в пространстве слоя и его можно сменить.
+}
+
+CanvasPipeline::~CanvasPipeline() {
+    // Незавершённый штрих не должен пережить конвейер: очередь владеет стратегией сама.
+    if (m_queue.hasOpenedStrokes()) cancelStroke();
+}
+
+void CanvasPipeline::beginStroke(const QPointF& canvasPos) {
+    // Страховка от потерянного отпускания кнопки: незакрытый штрих стоял бы стеной перед новым.
+    if (m_queue.hasOpenedStrokes()) cancelStroke();
+
+    // Блок 4: жест пера — это штрих в очереди (как KisStrokesFacade::startStroke() в Krita).
+    m_currentStrokeFirstDab = int(m_dabs.size());
+    m_strategy = new PaintStrokeStrategy(&m_stepper, &m_dabs, &m_result, canvasPos, 0.0);
+    m_stroke = m_queue.startStroke(m_strategy);
+    m_queue.processQueue();
+    paintNewDabsIntoTiles();
+}
+
+void CanvasPipeline::extendStrokeTo(const QPointF& canvasPos) {
+    // Одно событие пера — один dab-джоб: очередь решает, когда его выполнить.
+    if (!m_strategy) return;
+    m_queue.addJob(m_stroke, m_strategy->createDabData(canvasPos, 0.0));
+    m_queue.processQueue();
+    paintNewDabsIntoTiles();
+}
+
+void CanvasPipeline::finishStroke(const QPointF& canvasPos) {
+    if (!m_strategy) return;
+    // Диапазон undo начинается с первого оттиска этого штриха (запомнен в beginStroke).
+    const int firstDab = m_currentStrokeFirstDab;
+    m_queue.addJob(m_stroke, m_strategy->createDabData(canvasPos, 0.0));
+    m_queue.endStroke(m_stroke);
+    m_queue.processQueue();
+    paintNewDabsIntoTiles();
+    m_strategy = nullptr;  // стратегию удалил сам штрих (QScopedPointer в kis_stroke.h)
+
+    // Krita держит undo-историю штрихов (KUndo2Command с memento тайлов). У нас истории нет,
+    // поэтому запоминаем диапазон оттисков штриха: undoLastStroke() снимает его и перерисует слой.
+    if (m_dabs.size() > firstDab) {
+        m_strokeRanges.append(qMakePair(firstDab, int(m_dabs.size())));
+    }
+    ++m_completedStrokes;
+}
+
+bool CanvasPipeline::cancelStroke() {
+    if (!m_queue.hasOpenedStrokes()) return false;
+    const bool cancelled = m_queue.cancelStroke(m_stroke);
+    m_queue.processQueue();
+    m_strategy = nullptr;
+    // Канцел-джоб снял оттиски штриха из списка — слой перерисовываем с нуля по остаткам
+    // (Krita в такой ситуации откатывает memento тайлов; у нас роль memento играет список оттисков).
+    rebuildTilesFromDabs();
+    return cancelled;
+}
+
+bool CanvasPipeline::undoLastStroke() {
+    if (m_queue.hasOpenedStrokes()) return cancelStroke();
+    if (m_strokeRanges.isEmpty()) return false;
+
+    const QPair<int, int> range = m_strokeRanges.takeLast();
+    m_dabs.resize(qBound(0, range.first, int(m_dabs.size())));
+    --m_completedStrokes;
+    rebuildTilesFromDabs();
+    return true;
+}
+
+void CanvasPipeline::setPaintColor(const QColor& color) {
+    if (!color.isValid()) return;
+    m_paintColorRgba = color;
+    // KoColor конвертирует цвет в пространство слоя системой конверсий Krita
+    // (для чужих пространств — ICC-движок lcms2, Блок 8).
+    m_paintColor = KoColor(color, m_surface.colorSpace());
+}
+
+bool CanvasPipeline::setBlendMode(const QString& id) {
+    return m_surface.setCompositeOp(id);
+}
+
+QStringList CanvasPipeline::availableBlendModes() const {
+    QStringList modes;
+    const KoColorSpace* space = m_surface.colorSpace();
+    if (!space) return modes;
+    // Спрашиваем у пространства только те id, что нам нужны в интерфейсе: у него
+    // зарегистрирован весь generic-набор Krita (Блок 8), перечислять сотни id незачем.
+    const char* const ids[] = {"normal",   "behind", "multiply", "screen", "overlay",
+                               "darken",   "lighten", "erase",   "add"};
+    for (const char* id : ids) {
+        if (space->compositeOp(QLatin1String(id))) modes << QLatin1String(id);
+    }
+    return modes;
+}
+
+void CanvasPipeline::setBrushPreset(const BrushPreset& preset) {
+    m_stepper.applyPreset(preset);
+}
+
+QImage CanvasPipeline::renderImage(const QRect& canvasRect) const {
+    return m_surface.toImage(canvasRect);
+}
+
+QRect CanvasPipeline::takeDirtyRect() {
+    const QRect dirty = m_dirty;
+    m_dirty = QRect();
+    return dirty;
+}
+
+void CanvasPipeline::markAllDirty() {
+    const QRect extent = m_surface.extent();
+    if (!extent.isEmpty()) {
+        m_dirty = m_dirty.isNull() ? extent : m_dirty.united(extent);
+    }
+}
+
+void CanvasPipeline::paintNewDabsIntoTiles() {
+    // Оттиски считает движок Krita (KisDistanceInformation + paintLine), а ставим их в
+    // тайловый слой мы: в Krita это делает KisPainter поверх KisPaintDevice, которого
+    // в порте пока нет (Блок 7). Радиус — половина диаметра маски кисти с учётом давления.
+    for (; m_tiledDabs < m_dabs.size(); ++m_tiledDabs) {
+        const KritaDab& dab = m_dabs.at(m_tiledDabs);
+        const qreal diameter = qMax(dab.size.x(), dab.size.y());
+        if (diameter <= 0.0) continue;
+        m_surface.stampDab(dab.pos, diameter / 2.0, m_paintColor,
+                           qBound<qreal>(0.05, dab.pressure, 1.0));
+        markDirtyForDab(dab);
+    }
+}
+
+void CanvasPipeline::rebuildTilesFromDabs() {
+    m_surface.clearAll();
+    m_tiledDabs = 0;
+    m_dirty = QRect();
+    paintNewDabsIntoTiles();
+}
+
+void CanvasPipeline::markDirtyForDab(const KritaDab& dab) {
+    const qreal diameter = qMax(dab.size.x(), dab.size.y());
+    if (diameter <= 0.0) return;
+    // Ровно та область канвы, которую занял оттиск: холст перерисует только её.
+    const QRect dabBounds = TileSurface::dabRect(dab.pos, diameter / 2.0);
+    m_dirty = m_dirty.isNull() ? dabBounds : m_dirty.united(dabBounds);
+}
+
+QString CanvasPipeline::statusText() const {
+    QString text = QStringLiteral("оттисков %1, в тайлах %2, штрихов %3 (отменяемых %4)")
+                       .arg(m_dabs.size())
+                       .arg(m_tiledDabs)
+                       .arg(m_completedStrokes)
+                       .arg(m_strokeRanges.size());
+    text += QStringLiteral(", очередь: джобов %1, открытых %2")
+                .arg(m_queue.executedJobs())
+                .arg(m_queue.openedStrokes());
+    if (m_result.cancelledDabs > 0) {
+        text += QStringLiteral(", отменено оттисков %1").arg(m_result.cancelledDabs);
+    }
+    return text;
+}
+
+}  // namespace vt

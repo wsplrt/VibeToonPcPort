@@ -211,4 +211,24 @@ class StrokeEngineTest {
         assertEquals(5f, stabilizer.outX)
         assertEquals(6f, stabilizer.outY)
     }
+
+    /**
+     * Хвост стабилизированного штриха обязан доходить до пера: раньше завершение делало один
+     * мягкий шаг EMA, и на быстром мазке мазок заканчивался заметно раньше отпускания пера.
+     */
+    @Test fun stabilizedTailReachesThePenAtStrokeEnd() {
+        val stabilizer = StrokeStabilizer()
+        stabilizer.beginPoint(0f, 0f)
+        stabilizer.filterPoint(400f, 0f, enabled = true, strength = 0.9f)
+        val lag = 400f - stabilizer.outX
+        assertTrue(lag > 60f, "фильтр отстаёт от пера на быстром движении: $lag")
+        stabilizer.finishPoint(400f, 0f, enabled = true, strength = 0.9f)
+        assertTrue(abs(stabilizer.outX - 400f) < 2f, "хвост дотягивается до пера: ${stabilizer.outX}")
+
+        // Отключённый стабилизатор завершает штрих ровно там, где отпустили перо.
+        stabilizer.beginPoint(0f, 0f)
+        stabilizer.filterPoint(10f, 0f, enabled = false)
+        stabilizer.finishPoint(10f, 0f, enabled = false)
+        assertEquals(10f, stabilizer.outX)
+    }
 }

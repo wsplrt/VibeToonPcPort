@@ -44,7 +44,8 @@ class EditorPanelStateTest {
 
     @Test fun previewBudgetAndInvalidMetadataDoNotInventASelection() {
         val within = layer(1).copy(width = 4096, height = 4096)
-        val tooLarge = layer(2).copy(width = 4097, height = 4096)
+        // Границы считаются от MAX_PREVIEW_PIXELS: раньше тест держал зашитые 16 Mpx.
+        val tooLarge = layer(2).copy(width = 8192, height = (MAX_PREVIEW_PIXELS / 8192).toInt() + 1)
         val extreme = layer(3).copy(width = Int.MAX_VALUE, height = Int.MAX_VALUE)
         assertTrue(isPreviewable(within)); assertFalse(isPreviewable(tooLarge)); assertFalse(isPreviewable(extreme))
         val state = DesktopLayerState()
@@ -67,9 +68,10 @@ class EditorPanelStateTest {
     }
 
     @Test fun previewLimitAndUnavailableTransitionsRetainOnlyLastKnownState() {
-        val exact = layer(1).copy(width = 8192, height = 2048, x = Int.MIN_VALUE, y = Int.MAX_VALUE,
+        val limitHeight = (MAX_PREVIEW_PIXELS / 8192).toInt()
+        val exact = layer(1).copy(width = 8192, height = limitHeight, x = Int.MIN_VALUE, y = Int.MAX_VALUE,
             opacity = 0f, hasAlphaChannel = true, isVisible = false)
-        val excess = layer(2).copy(width = 8192, height = 2049)
+        val excess = layer(2).copy(width = 8192, height = limitHeight + 1)
         assertTrue(isPreviewable(exact)); assertFalse(isPreviewable(excess))
         for (bad in listOf(exact.copy(width = -1), exact.copy(height = 0), exact.copy(kindCode = 1))) assertFalse(isPreviewable(bad))
         val state = DesktopLayerState(); assertTrue(state.open("p", listOf(exact, excess)))

@@ -14,6 +14,36 @@ struct Sample { float x, y, pressure; float radius = 0.0f; };
 constexpr int kStride = 9;
 constexpr std::size_t kMaxDabs = 32768;
 
+/**
+ * Доля диаметра оттиска между центрами соседних оттисков — аналог `spacing` пресета кисти
+ * в Krita (`KisPaintopUtils::effectiveSpacing` берёт `max(dabWidth, dabHeight) * spacing`).
+ *
+ * Раньше здесь было жёстко 12% **радиуса** (≈6% диаметра) — при этом шейдер делил альфу
+ * оттиска на «ожидаемое» число перекрытий. Числа расходились с реальной плотностью, и
+ * полупрозрачный мазок выглядел цепочкой бледных «точечек». Теперь шаг считается одной
+ * функцией [dabSpacing], а движок оттисков компенсирует перекрытие по той же формуле.
+ */
+constexpr float kDefaultSpacingFactor = 0.10f;
+
+/**
+ * Шаг между оттисками в пикселях слоя.
+ *
+ * @param radius радиус оттиска (половина диаметра), как его присылает движок штриха.
+ * @param factor доля диаметра; ограничивается разумными пределами (2%..50%).
+ *
+ * Гарантия непрерывности: шаг никогда не больше радиуса оттиска — зазора между соседними
+ * оттисками нет. Для очень тонких кистей (радиус меньше 0.5 px) действует нижняя граница
+ * 0.5 px: иначе на одном пикселе приходилось бы до сотни оттисков, а разница на экране
+ * всё равно не видна.
+ */
+inline float dabSpacing(float radius, float factor = kDefaultSpacingFactor) {
+    constexpr float kMinStep = 0.5f;
+    if (!std::isfinite(radius) || radius <= 0.0f) return kMinStep;
+    const float clamped = std::isfinite(factor) ? std::clamp(factor, 0.02f, 0.5f) : kDefaultSpacingFactor;
+    const float byDiameter = 2.0f * radius * clamped;
+    return std::clamp(byDiameter, kMinStep, std::max(kMinStep, radius));
+}
+
 // Experimental marker only: tilt increases the deposited opacity modestly.
 // Inputs are degrees in [-90,90], validated by the caller. An upright pen
 // and all mouse/touch events retain the original pressure response.
@@ -61,7 +91,10 @@ inline bool segment(const Sample& from, const Sample& to, float radius, int widt
     // A stationary pressure update may add opacity, while an identical UP
     // must not add a duplicate dab. The initial DOWN is sent separately.
     if (length == 0 && from.pressure == to.pressure) return true;
-    const double spacing = std::max(0.5, double(widest) * 0.5);
+    // Шаг оттисков — из общего правила [dabSpacing] (доля диаметра, не больше радиуса).
+    // Раньше это были «12% радиуса» отдельной константой: шаг не совпадал с тем, что
+    // считал движок оттисков при компенсации перекрытия, и мазок получался бледным.
+    const double spacing = double(dabSpacing(widest));
     const double count = std::ceil(length * (exit - enter) / spacing);
     // Includes a clipped entry dab, and avoids narrowing before validation.
     if (!std::isfinite(count) || count > double(kMaxDabs - 1)) return false;

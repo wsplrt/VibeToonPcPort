@@ -33,42 +33,34 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibetoon.desktop.theme.StudioPalette
-import java.awt.BorderLayout
-import java.awt.Image as AwtImage
-import java.awt.RenderingHints
-import java.awt.image.BufferedImage
-import javax.swing.ImageIcon
-import javax.swing.JLabel
 
-private fun scaledThumbnail(src: BufferedImage, boxW: Int, boxH: Int): AwtImage {
-    val scale = minOf(boxW.toDouble() / src.width, boxH.toDouble() / src.height)
-    val w = (src.width * scale).toInt().coerceAtLeast(1)
-    val h = (src.height * scale).toInt().coerceAtLeast(1)
-    val out = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
-    val g = out.createGraphics()
-    try {
-        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-        g.drawImage(src, 0, 0, w, h, null)
-    } finally {
-        g.dispose()
-    }
-    return out
-}
-
-/** One recent-project card: checkerboard-backed thumbnail, title, geometry, and open affordance. */
+/**
+ * Карточка недавнего проекта. Эскиз рисуется Compose-изображением: раньше здесь стоял
+ * SwingPanel (тяжёлый AWT-компонент), который в списке с прокруткой перекрывал соседние
+ * карточки и «показывал не то».
+ */
 @Composable
 private fun RecentProjectCard(entry: RecentProjectEntry, enabled: Boolean, onOpen: () -> Unit) {
     var hovered by remember(entry.path) { mutableStateOf(false) }
+    val bitmap = remember(entry.path, entry.thumbnailPngBase64) {
+        RecentProjectsStore.decodeThumbnailBase64(entry.thumbnailPngBase64)
+            ?.let { image -> runCatching { image.toComposeImageBitmap() }.getOrNull() }
+    }
+    val folder = remember(entry.path) {
+        runCatching { java.nio.file.Path.of(entry.path).parent?.fileName?.toString() }.getOrNull().orEmpty()
+    }
     Column(
         Modifier.width(196.dp)
             .clip(RoundedCornerShape(4.dp))
@@ -82,20 +74,13 @@ private fun RecentProjectCard(entry: RecentProjectEntry, enabled: Boolean, onOpe
                 .background(Color(0xFF1A1A1A)),
             contentAlignment = Alignment.Center,
         ) {
-            val thumbnail = remember(entry.path, entry.thumbnailPngBase64) {
-                RecentProjectsStore.decodeThumbnailBase64(entry.thumbnailPngBase64)
-            }
-            if (thumbnail != null) {
-                SwingPanel(
-                    factory = {
-                        JLabel().apply {
-                            layout = BorderLayout()
-                            isOpaque = false
-                            horizontalAlignment = JLabel.CENTER
-                            icon = ImageIcon(scaledThumbnail(thumbnail, 360, 200))
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(100.dp),
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().padding(4.dp),
+                    contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.Medium,
                 )
             } else {
                 Text("—", fontSize = 20.sp, color = StudioPalette.TextDisabled)
@@ -112,8 +97,16 @@ private fun RecentProjectCard(entry: RecentProjectEntry, enabled: Boolean, onOpe
         )
         Spacer(Modifier.height(2.dp))
         Text(
-            "${entry.dimensionsLabel} · ${entry.path}",
+            if (folder.isNotEmpty()) "${entry.dimensionsLabel} · $folder" else entry.dimensionsLabel,
             fontSize = 10.sp,
+            color = StudioPalette.TextDisabled,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(1.dp))
+        Text(
+            entry.path,
+            fontSize = 9.sp,
             color = StudioPalette.TextDisabled,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -131,6 +124,7 @@ internal fun StartScreen(
     enabled: Boolean,
     onNewProject: () -> Unit,
     onOpenImage: () -> Unit,
+    onOpenProject: () -> Unit,
     onOpenRecent: (RecentProjectEntry) -> Unit,
     onClearRecent: () -> Unit,
 ) {
@@ -149,7 +143,9 @@ internal fun StartScreen(
             Spacer(Modifier.height(8.dp))
             StartScreenAction("New Project", "Ctrl+N", "Create a new canvas or animation", enabled, onNewProject)
             Spacer(Modifier.height(8.dp))
-            StartScreenAction("Open File", "Ctrl+O", "Open a Photoshop PSD document", enabled, onOpenImage)
+            StartScreenAction("Open PSD", "Ctrl+O", "Open a Photoshop PSD document", enabled, onOpenImage)
+            Spacer(Modifier.height(8.dp))
+            StartScreenAction("Open Project", "", "Open a saved .vtproj project", enabled, onOpenProject)
             Spacer(Modifier.height(24.dp))
             Text("WORKSPACE", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
             Spacer(Modifier.height(8.dp))
@@ -157,6 +153,12 @@ internal fun StartScreen(
                 "Neutral graphite workspace · steel-blue tools · multi-layer cels, " +
                     "nested PSD groups and onion-skinned timeline.",
                 fontSize = 11.sp,
+                color = StudioPalette.TextDisabled,
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Ctrl+S сохраняет проект в .vtproj и запоминает путь — он сразу появляется в списке справа.",
+                fontSize = 10.sp,
                 color = StudioPalette.TextDisabled,
             )
         }
@@ -182,7 +184,17 @@ internal fun StartScreen(
             Spacer(Modifier.height(10.dp))
             if (recent.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No recent images yet", fontSize = 12.sp, color = StudioPalette.TextDisabled)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Пока пусто", fontSize = 13.sp, color = StudioPalette.TextDim)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Открытые PSD и сохранённые проекты (.vtproj) появятся здесь с эскизом и путём к файлу.",
+                            fontSize = 11.sp,
+                            color = StudioPalette.TextDisabled,
+                            modifier = Modifier.width(340.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
                 }
             } else {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -223,19 +235,29 @@ internal fun NewProjectDialog(
     initial: NewProjectConfig,
     onCreate: (NewProjectConfig) -> Unit,
     onDismiss: () -> Unit,
-    onTextFocus: (Boolean) -> Unit = {},
+    // (идентификатор поля, фокус): диалог сообщает, какое именно поле захватило ввод,
+    // иначе три поля на один булев флаг гасили друг друга (см. TextFieldFocusTracker).
+    onTextFocus: (String, Boolean) -> Unit = { _, _ -> },
+    // false — диалог живёт в собственном окне: затемнение и fillMaxSize там не нужны.
+    scrim: Boolean = true,
 ) {
     var name by remember { mutableStateOf(initial.name) }
     var width by remember { mutableStateOf(initial.width.toString()) }
     var height by remember { mutableStateOf(initial.height.toString()) }
     var fps by remember { mutableStateOf(initial.fps) }
     var transparent by remember { mutableStateOf(initial.transparentBackground) }
+    var mode by remember { mutableStateOf(initial.mode) }
     var presetIndex by remember { mutableStateOf(0) }
     val parsedW = width.toIntOrNull()
     val parsedH = height.toIntOrNull()
     val valid = parsedW != null && parsedH != null && parsedW in 16..4096 && parsedH in 16..4096 &&
         parsedW.toLong() * parsedH <= 16_000_000L
-    Box(Modifier.fillMaxSize().background(Color(0xA6000000)), contentAlignment = Alignment.Center) {
+    val rootModifier = if (scrim) {
+        Modifier.fillMaxSize().background(Color(0xA6000000))
+    } else {
+        Modifier.fillMaxSize().background(StudioPalette.Panel)
+    }
+    Box(rootModifier, contentAlignment = Alignment.Center) {
         Column(
             Modifier.widthIn(min = 460.dp, max = 560.dp)
                 .clip(RoundedCornerShape(6.dp))
@@ -244,6 +266,23 @@ internal fun NewProjectDialog(
                 .padding(16.dp),
         ) {
             Text("New Project", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
+            Spacer(Modifier.height(12.dp))
+            Text("MODE", fontSize = 10.sp, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StudioChip("Покадровая анимация", mode == ProjectMode.ANIMATION) { mode = ProjectMode.ANIMATION }
+                StudioChip("Чистое рисование", mode == ProjectMode.DRAWING) { mode = ProjectMode.DRAWING }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (mode == ProjectMode.DRAWING) {
+                    "Один холст без таймлайна: кадры, cel'ы и калька скрыты."
+                } else {
+                    "Холст + таймлайнер с кадрами и cel'ами; калька и воспроизведение включены."
+                },
+                fontSize = 10.sp,
+                color = StudioPalette.TextDisabled,
+            )
             Spacer(Modifier.height(12.dp))
             Text("PRESET", fontSize = 10.sp, color = StudioPalette.TextDim)
             Spacer(Modifier.height(6.dp))
@@ -270,9 +309,13 @@ internal fun NewProjectDialog(
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioField("Name", name, Modifier.weight(1f), onTextFocus) { name = it }
-                StudioField("Width", width, Modifier.width(92.dp), onTextFocus) { width = it.filter(Char::isDigit).take(4) }
-                StudioField("Height", height, Modifier.width(92.dp), onTextFocus) { height = it.filter(Char::isDigit).take(4) }
+                StudioField("np.Name", "Name", name, Modifier.weight(1f), onTextFocus) { name = it }
+                StudioField("np.Width", "Width", width, Modifier.width(92.dp), onTextFocus) {
+                    width = it.filter(Char::isDigit).take(4)
+                }
+                StudioField("np.Height", "Height", height, Modifier.width(92.dp), onTextFocus) {
+                    height = it.filter(Char::isDigit).take(4)
+                }
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -300,6 +343,7 @@ internal fun NewProjectDialog(
                                 fps = fps,
                                 transparentBackground = transparent,
                                 backgroundArgb = if (transparent) 0x00000000 else 0xFFFFFFFF.toInt(),
+                                mode = mode,
                             ).validated(),
                         )
                     },
@@ -312,10 +356,11 @@ internal fun NewProjectDialog(
 
 @Composable
 private fun StudioField(
+    focusId: String,
     label: String,
     value: String,
     modifier: Modifier,
-    onTextFocus: (Boolean) -> Unit,
+    onTextFocus: (String, Boolean) -> Unit,
     onChange: (String) -> Unit,
 ) {
     Column(modifier.heightIn(min = 52.dp)) {
@@ -324,7 +369,7 @@ private fun StudioField(
             onValueChange = onChange,
             singleLine = true,
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, color = StudioPalette.Text),
-            modifier = Modifier.onFocusChanged { onTextFocus(it.isFocused) },
+            modifier = Modifier.onFocusChanged { onTextFocus(focusId, it.isFocused) },
             colors = TextFieldDefaults.textFieldColors(
                 textColor = StudioPalette.Text,
                 backgroundColor = StudioPalette.Sunken,

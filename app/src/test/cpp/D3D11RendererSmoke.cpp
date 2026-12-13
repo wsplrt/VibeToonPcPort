@@ -98,6 +98,49 @@ int main() {
     check(!renderer->render(false, error), "clean frame is not redrawn");
     check(renderer->stats().redraws == redrawsBefore, "no extra redraw when nothing changed");
 
+    // ---- Камера и фон не пересобирают композит холста (плавность на большом холсте) ----
+    // Панорамирование, зум, поворот и смена фона меняют только финальный проход: слои,
+    // группы и калька остаются в готовом композите. На холсте 4800x7000 с 79 слоями это
+    // разница между пересборкой стека и одним полноэкранным треугольником.
+    const uint64_t canvasRebuildsBefore = renderer->stats().fullRedraws + renderer->stats().partialRedraws;
+    const uint64_t presentOnlyBefore = renderer->stats().presentOnlyFrames;
+
+    vt::core::CameraState panned;
+    panned.panX = 8.0f;
+    panned.panY = -6.0f;
+    panned.rotationDeg = 15.0f;
+    renderer->setCamera(panned);
+    check(renderer->render(false, error), std::string("camera-only frame: " + error).c_str());
+    check(renderer->stats().presentOnlyFrames == presentOnlyBefore + 1, "camera move is present-only");
+    check(renderer->stats().compositedLayers == 0, "camera move does not composite layers");
+    check(renderer->stats().lastPresentOnly, "camera frame is flagged present-only");
+    check(renderer->stats().fullRedraws + renderer->stats().partialRedraws == canvasRebuildsBefore,
+          "camera move does not rebuild the canvas");
+
+    vt::core::CameraState zoomed = panned;
+    zoomed.zoom = 2.0f;
+    renderer->setCamera(zoomed);
+    check(renderer->render(false, error), std::string("zoom frame: " + error).c_str());
+    check(renderer->stats().presentOnlyFrames == presentOnlyBefore + 2, "wheel zoom is present-only");
+
+    renderer->setBackground(0.9f, 0.9f, 0.9f, 1.0f);
+    check(renderer->render(false, error), std::string("background frame: " + error).c_str());
+    check(renderer->stats().presentOnlyFrames == presentOnlyBefore + 3, "background change is present-only");
+    renderer->setBackground(1.0f, 1.0f, 1.0f, 1.0f);
+
+    // Камера вернулась: композит пережил кадры «только вывод» и не испорчен.
+    renderer->setCamera(vt::core::CameraState{});
+    check(renderer->render(false, error), std::string("camera reset frame: " + error).c_str());
+    check(nearColor(renderer->pixelAt(w / 2, h / 2), 128, 128, 0, 6),
+          "composite survives camera-only frames");
+
+    // Правка слоя по-прежнему требует настоящей пересборки стека.
+    check(renderer->paintDab(2, 48.0f, 36.0f, 4.0f, 0.8f, 0.0f, 0.0f, 1.0f, 1.0f, false, false, error),
+          "paint dab after camera moves");
+    check(renderer->render(false, error), std::string("layer frame: " + error).c_str());
+    check(!renderer->stats().lastPresentOnly, "layer change is not present-only");
+    check(renderer->stats().compositedLayers == 2, "layer change composites the stack");
+
     // Кисть по слою 2 (синий мазок), затем читаем слой обратно.
     check(renderer->paintDab(2, 16.0f, 12.0f, 6.0f, 0.7f, 0.0f, 0.0f, 1.0f, 1.0f, false, false, error), "paint dab");
     std::vector<uint8_t> layer;
