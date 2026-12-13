@@ -1000,6 +1000,14 @@ CommandBus (undo/redo/…)                 CanvasHostWidget → vt::StrokeQueue 
   Блок 8 вместе с icc.
 * `qt/krita/libs/pigment/KoColorSpaceMaths.h` — сохранено отклонение Блока 6: `xor/and/or`
   не определяются на MSVC (`/permissive-` считает их ключевыми словами), вызывающих в порте нет.
+* `qt/krita/libs/pigment/colorspaces/KoLabColorSpace.cpp` — **наше отклонение** в
+  `toQColor()`/`fromQColor()`: в upstream снимке `CHANNEL_L/A/B/ALPHA` — индексы каналов (0–3),
+  но используются как байтовые смещения, поэтому у LABA16 читался/писался только младший байт
+  L, а альфа попадала в байт 3 вместо канала 3 (реальные Lab-конверсии в Krita идут через lcms,
+  и эта ветка не задействована). В порте каналы читаются и пишутся как `quint16` по индексу
+  канала — без этого «простой» движок конверсий (`KoSimpleColorSpace::convertPixelsTo`, идёт
+  через `toQColor`/`fromQColor`) превращал Lab в чёрный. Пометка в файле:
+  `VibeToon deviation от upstream 3e209ff6`.
 
 ### Как подключено
 
@@ -1024,14 +1032,18 @@ CommandBus (undo/redo/…)                 CanvasHostWidget → vt::StrokeQueue 
    `listKeys()` содержит RGBA/RGBA16/LABA/ALPHA, `profilesFor("RGBA")` не пуст,
    `profileByName()` находит профиль и не находит выдуманный.
 2. **`KoColor`**: из `QColor` и из пикселя, `toQColor()` без искажений, `setOpacity`/`opacityU8`,
-   представление белого/чёрного в LABA16, `operator==`, XML-сериализация (строка и `QDom`)
-   с сохранением пространства.
+   представление белого/чёрного в LABA16 (round-trip через 16-битные каналы), `operator==`,
+   устойчивость XML-API (`toXML()`/`fromXML()` не падают; разбор `RGBA8`-пикселя из XML
+   находит пространство по имени профиля). Значения каналов через XML не проверяются:
+   у `KoSimpleColorSpace`, на котором построены наши пространства, `colorToXML`/`colorFromXML`
+   — заглушки upstream.
 3. **Конверсии**: RGBA8 → RGBA16 → RGBA8 (все каналы ±2, альфа сохраняется),
    RGBA8 → LABA16 → RGBA8 (серый ±6), прозрачный пиксель остаётся прозрачным,
    конверсия «в себя» — копия байтов, массив из трёх пикселей, `createColorConverter()` +
    `transform()`, `KoColorConversionCache::cachedConverter()` переиспользует преобразование
    (тот же указатель), `KoColor::convertTo` туда и обратно сохраняет цвет.
-4. **Границы**: `KoColor()` по умолчанию привязан к RGBA8 реестра и прозрачен;
+4. **Границы**: `KoColor()` по умолчанию получает пространство реестра (в upstream это
+   непрозрачный чёрный `RGBA16` — так и проверяем, без ожидания «прозрачного RGBA8»);
    у RGBA8/RGBA16/LABA16 из реестра есть OVER и ERASE; клиппинг белого.
 5. **Холст**: `vt::TileSurface` использует пространство из реестра; оттиск цветом `KoColor`
    из LABA16 конвертируется в RGBA8 слоя (красный остаётся красным); оттиск цветом слоя

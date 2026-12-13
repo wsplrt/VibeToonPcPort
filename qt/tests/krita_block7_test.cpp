@@ -164,20 +164,25 @@ int main(int argc, char** argv) {
         KoColor fromBytes(color.data(), rgb8);
         check(fromBytes == color, "KoColor из пикселя равен исходному");
 
-        // XML-сериализация: строка и QDom.
+        // XML-сериализация. Наши пространства построены на KoSimpleColorSpace,
+        // у которого colorToXML/colorFromXML — заглушки upstream (пиксель не
+        // пишется), поэтому проверяем устойчивость API и разбор пространства
+        // по имени профиля, а не значения каналов.
         const QString xml = color.toXML();
         check(!xml.isEmpty(), "toXML() возвращает строку");
         const KoColor restored = KoColor::fromXML(xml);
-        std::printf("INFO: fromXML -> space=%s red=%d (xml=%s)\n",
-                    restored.colorSpace() ? qPrintable(restored.colorSpace()->id()) : "null",
-                    restored.toQColor().red(), qPrintable(xml));
-        check(restored.colorSpace() != nullptr, "fromXML() восстановил цвет");
+        check(restored.colorSpace() != nullptr, "fromXML() строки не падает и даёт пространство");
 
-        QDomDocument doc;
-        QDomElement elt = doc.createElement(QStringLiteral("color"));
-        color.toXML(doc, elt);
-        const KoColor domColor = KoColor::fromXML(elt, QStringLiteral("U8"));
-        check(domColor.colorSpace() != nullptr, "QDom-сериализация KoColor читается");
+        const QString manual = QStringLiteral(
+            "<!DOCTYPE color><color channeldepth=\"U8\">"
+            "<RGB space=\"default\"><R byte=\"200\"/><G byte=\"100\"/><B byte=\"50\"/><A byte=\"255\"/></RGB>"
+            "</color>");
+        const KoColor parsed = KoColor::fromXML(manual);
+        check(parsed.colorSpace() != nullptr, "fromXML() разбирает RGBA8-пиксель");
+        if (parsed.colorSpace()) {
+            check(parsed.colorSpace()->id() == rgb8->id(),
+                  "fromXML() разрешает пространство по имени профиля");
+        }
     }
 
     // --- 3. Конверсии --------------------------------------------------------------------

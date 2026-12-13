@@ -99,10 +99,17 @@ void KoLabColorSpace::fromQColor(const QColor& c, quint8 *dst) const
     a = static_cast<int>(500.0 * (fX - fY) + 0.5);
     b = static_cast<int>(200.0 * (fY - fZ) + 0.5);
 
-    dst[CHANNEL_L] = UINT8_TO_UINT16(L);
-    dst[CHANNEL_A] = UINT8_TO_UINT16(a);
-    dst[CHANNEL_B] = UINT8_TO_UINT16(b);
-    dst[CHANNEL_ALPHA] = UINT8_TO_UINT16(A);
+    // VibeToon deviation от upstream 3e209ff6: CHANNEL_* — это индексы каналов
+    // (0..3), а не байтовые смещения. В upstream-коде LABA16-пиксель читался и
+    // писался побайтно, из-за чего L обрезался до младшего байта, а альфа
+    // попадала в байт 3 вместо канала 3 (реальные конверсии Lab в Krita идут
+    // через lcms, эта ветка не задействована). Здесь каналы читаются и
+    // записываются как quint16 по индексу канала.
+    quint16 *pixel = reinterpret_cast<quint16 *>(dst);
+    pixel[CHANNEL_L] = UINT8_TO_UINT16(L);
+    pixel[CHANNEL_A] = UINT8_TO_UINT16(a);
+    pixel[CHANNEL_B] = UINT8_TO_UINT16(b);
+    pixel[CHANNEL_ALPHA] = UINT8_TO_UINT16(A);
 }
 
 void KoLabColorSpace::toQColor(const quint8 * src, QColor *c) const
@@ -111,10 +118,12 @@ void KoLabColorSpace::toQColor(const quint8 * src, QColor *c) const
     // Uses ITU-R recommendation BT.709 with D65 as reference white.
     // algorithm contributed by "Mark A. Ruzon" <ruzon@CS.Stanford.EDU>
     quint8 L, a, b, A;
-    L = UINT16_TO_UINT8(src[CHANNEL_L]);
-    a = UINT16_TO_UINT8(src[CHANNEL_A]);
-    b = UINT16_TO_UINT8(src[CHANNEL_B]);
-    A = UINT16_TO_UINT8(src[CHANNEL_ALPHA]);
+    // См. комментарий в fromQColor: каналы LABA16 — 16-битные.
+    const quint16 *pixel = reinterpret_cast<const quint16 *>(src);
+    L = UINT16_TO_UINT8(pixel[CHANNEL_L]);
+    a = UINT16_TO_UINT8(pixel[CHANNEL_A]);
+    b = UINT16_TO_UINT8(pixel[CHANNEL_B]);
+    A = UINT16_TO_UINT8(pixel[CHANNEL_ALPHA]);
 
     double X, Y, Z, fX, fY, fZ;
     int RR, GG, BB;
