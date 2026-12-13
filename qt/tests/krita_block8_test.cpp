@@ -117,7 +117,8 @@ int main(int argc, char** argv) {
               "icc-движок не берёт ALPHA/U8");
     }
 
-    check(vt::iccSupports(rgb8, lab16), "iccSupports(RGBA8, LABA16)");
+    check(vt::iccSupports(rgb8, rgb16), "iccSupports(RGBA8, RGBA16)");
+    check(!vt::iccSupports(rgb8, lab16), "iccSupports(RGBA8, LABA16) — нет (Lab идёт кодом Krita)");
     check(!vt::iccSupports(alpha8, rgb8), "iccSupports(ALPHA8, RGBA8) — нет");
 
     if (icc) {
@@ -130,14 +131,15 @@ int main(int argc, char** argv) {
         check(converted, "lcms: RGBA8 → LABA16 выполнен");
         check(vt::iccConversionCount() > before, "lcms: конверсия реально вызвана (счётчик)");
 
+        // lcms пишет Lab в ICC-кодировке: L* 0..100 ↔ 0..65535, a*/b* −128..127 ↔ 0..65535.
         const quint16* lab = reinterpret_cast<const quint16*>(labPixel);
-        const int l8 = int(lab[0] * 255 / 65535);
-        const int a8 = int((int(lab[1]) - 32768) * 255 / 65535);
-        const int b8 = int((int(lab[2]) - 32768) * 255 / 65535);
-        std::printf("INFO: красный → Lab: L=%d a=%d b=%d\n", l8, a8, b8);
-        checkNear(l8, 54, 6, "lcms: L* красного");
-        check(a8 > 60, "lcms: a* красного положителен (краснота)");
-        check(b8 > 40, "lcms: b* красного положителен (жёлтость)");
+        const int lStar = int(lab[0] * 100.0 / 65535.0 + 0.5);
+        const int aStar = (int(lab[1]) - 32768) / 256;
+        const int bStar = (int(lab[2]) - 32768) / 256;
+        std::printf("INFO: красный → Lab: L*=%d a*=%d b*=%d\n", lStar, aStar, bStar);
+        checkNear(lStar, 54, 6, "lcms: L* красного");
+        check(aStar > 60, "lcms: a* красного положителен (краснота)");
+        check(bStar > 40, "lcms: b* красного положителен (жёлтость)");
         checkInt(int(reinterpret_cast<const quint16*>(labPixel)[3] * 255 / 65535), 255,
                  "lcms: альфа сохранена");
 
@@ -264,8 +266,10 @@ int main(int argc, char** argv) {
         const int before = vt::iccConversionCount();
         const KoColor labColor(QColor(255, 0, 0, 255), lab16);
         surface.stampDab(QPointF(20.0, 20.0), 4.0, labColor, 1.0);
-        check(vt::iccConversionCount() > before || !icc,
-              "оттиск цветом LABA16: конверсия идёт ICC-слоем (lcms)");
+        // Lab-цвет конвертирует сам Krita: ICC-слой берёт только RGBA-пары (см. vt_icc.h),
+        // потому что LABA16 в Krita — «устаревшая» кодировка, а не ICC-Lab.
+        check(vt::iccConversionCount() == before || !icc,
+              "оттиск цветом LABA16: Lab конвертирует код Krita (ICC-слой — только RGBA)");
 
         const QColor painted = surface.pixelAt(20, 20);
         std::printf("INFO: оттиск Lab-красным → (%d,%d,%d,%d)\n",

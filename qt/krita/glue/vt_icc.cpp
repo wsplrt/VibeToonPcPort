@@ -243,7 +243,16 @@ int iccConversionCount()
 
 bool iccSupports(const KoColorSpace *srcColorSpace, const KoColorSpace *dstColorSpace)
 {
-    return lcmsFormatForSpace(srcColorSpace) != 0 && lcmsFormatForSpace(dstColorSpace) != 0;
+    // Для холста ICC-слой берёт только RGBA-пары: LABA16 в Krita хранится в «устаревшей»
+    // 8-битной кодировке (L в шкале 0..255·257, a/b со смещением 0x8000), а lcms ждёт
+    // ICC-кодировку Lab (L*·655.35). Прямая передача даёт неверный цвет, поэтому Lab
+    // по-прежнему конвертирует сам Krita (`KoColor::convertTo`). Для явных вызовов
+    // `iccConvertPixelsTo` LabA16 поддержан — там данные должны быть в кодировке lcms.
+    const auto isRgba = [](const KoColorSpace *colorSpace) {
+        return colorSpace && colorSpace->colorModelId().id() == QLatin1String("RGBA")
+            && lcmsFormatForSpace(colorSpace) != 0;
+    };
+    return isRgba(srcColorSpace) && isRgba(dstColorSpace);
 }
 
 bool iccConvertPixelsTo(const KoColorSpace *srcColorSpace,
