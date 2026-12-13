@@ -41,7 +41,7 @@ public:
 
     static QString colorSpaceId();
 
-    KoColorSpace *clone() const override;
+    KoColorSpace *clone() const;
 
     void fromQColor(const QColor &color, quint8 *dst) const override;
     void toQColor(const quint8 *src, QColor *c) const override;

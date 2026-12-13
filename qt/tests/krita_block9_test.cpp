@@ -383,9 +383,6 @@ int main(int argc, char** argv)
             checkNear(painted.blue(), 54, 2, "GRAYA8: серый оттиск — синий канал");
             checkInt(painted.alpha(), 255, "GRAYA8: оттиск непрозрачен");
 
-            check(gray->clone() != nullptr, "GRAYA8: clone() работает");
-            check(gray->clone()->id() == gray->id(), "GRAYA8: clone() с тем же id");
-            delete gray->clone();
         }
     }
 

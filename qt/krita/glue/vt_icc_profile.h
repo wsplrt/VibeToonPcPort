@@ -29,7 +29,9 @@
 
 #include <memory>
 
-class KoColorProfile;
+// Базовый класс профиля-заглушки Krita (LGPL-2.1-or-later): цветовые запросы остаются
+// заглушечными, как у неуправляемого профиля, а данные ICC добавляет наш наследник.
+#include "colorprofiles/KoDummyColorProfile.h"
 
 namespace vt {
 

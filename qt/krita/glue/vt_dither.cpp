@@ -12,7 +12,8 @@
 #include <cstring>
 #include <limits>
 
-#include "KoBgrColorSpaceTraits.h"
+// KoBgrU8Traits/KoBgrU16Traits приходят из dithering/KisRgbDitherOpFactory.h
+// (он подключает KisDitherOpImpl.h -> KoColorSpaceTraits.h с трейтами).
 #include "KoColorModelStandardIds.h"
 #include "KoColorSpace.h"
 

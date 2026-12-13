@@ -141,8 +141,9 @@ KoColorProfile* loadIccProfileData(const QByteArray& data, const QString& nameHi
     const QString iccDescription;
 #endif
 
-    QString name = nameHint;
-    if (name.isEmpty()) name = iccDescription;
+    // Имя: сначала описание из самого ICC, затем подсказка (например, имя файла).
+    QString name = iccDescription;
+    if (name.isEmpty()) name = nameHint;
     if (name.isEmpty()) name = QStringLiteral("ICC-профиль");
 
     auto* profile = new IccFileProfile(data, name, QString());
@@ -176,16 +177,12 @@ KoColorProfile* loadIccProfileFile(const QString& path, QString* error)
     const QByteArray data = file.readAll();
     file.close();
 
-    KoColorProfile* profile = loadIccProfileData(data, QString(), error);
+    // Если в ICC нет описания, имя берём из имени файла (без пути).
+    // setName() в KoColorProfile защищён, поэтому имя задаётся только при создании.
+    KoColorProfile* profile = loadIccProfileData(data, QFileInfo(path).completeBaseName(), error);
     if (!profile) return nullptr;
 
     profile->setFileName(path);
-
-    // Имя по умолчанию — имя файла без пути, если в ICC не было описания.
-    if (profile->name() == QLatin1String("ICC-профиль")) {
-        const QString baseName = QFileInfo(path).completeBaseName();
-        if (!baseName.isEmpty()) profile->setName(baseName);
-    }
     return profile;
 }
 
