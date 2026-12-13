@@ -66,7 +66,8 @@ jobs:
             # Из временного каталога работает классический режим с явным списком пакетов.
             Push-Location $env:RUNNER_TEMP
             try {
-              Run 'install boost and eigen' { & (Join-Path $vcpkgRoot 'vcpkg.exe') install boost-utility boost-optional boost-random boost-accumulators eigen3 --triplet x64-windows --x-install-root $vcpkgInstalled --clean-after-build *>&1 | Tee-Object -FilePath $vcpkgLog }
+              # lcms (Little CMS 2) — ICC-слой Блока 8: движок конверсий и профили-конверсии.
+              Run 'install boost, eigen and lcms' { & (Join-Path $vcpkgRoot 'vcpkg.exe') install boost-utility boost-optional boost-random boost-accumulators eigen3 lcms --triplet x64-windows --x-install-root $vcpkgInstalled --clean-after-build *>&1 | Tee-Object -FilePath $vcpkgLog }
             } finally {
               Pop-Location
             }

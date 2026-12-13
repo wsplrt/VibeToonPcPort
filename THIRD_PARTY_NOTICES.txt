@@ -521,3 +521,57 @@ This inventory is incomplete and is not a release-ready licensing audit.
 
     License consequence: vibetoon-qt.exe contains GPL code and is distributed under
     GPL-3.0-or-later; sources are in this repository.
+
+20. Krita (полный композит, Qt-порт, Блок 8, раунд 31)
+    Upstream: https://github.com/KDE/krita, master @ 3e209ff68cdfbfda7826d52fdd0a02d711d628ce
+    Files copied into this repository (paths kept as upstream, SPDX headers untouched),
+    at https://github.com/wsplrt/VibeToonPcPort/tree/arena/58f256bc-vibetoonpcport/qt/krita:
+      qt/krita/libs/pigment/compositeops/KoCompositeOps.h   LGPL-2.1-or-later
+        (in this repository: qt/krita/glue/vt_composite_ops_all.h — an adapted copy of the
+         file with the SIMD factory include and OptimizedOpsSelector specializations removed;
+         SPDX header of the copy is LGPL-2.1-or-later, note "[Блок 8, наше отклонение]")
+
+    Note: the ICC engine plugin (plugins/color/lcms2engine — KoIccColorSpaceEngine,
+    LcmsColorSpace, KoIccColorProfile, colorprofiles/, colorspaces/*) is NOT copied: the
+    Krita snapshot 3e209ff6 contains only its CMakeLists.txt, no sources. The engine and the
+    XYZA/F32 colour space were written from scratch for this port (our own code, GPL-2.0-
+    or-later, see below).
+
+    Our own files (VibeToon code, GPL-2.0-or-later because they build on Krita GPL headers):
+      qt/krita/glue/vt_icc.{h,cpp}                ICC engine (KoColorSpaceEngine id "icc") on
+                                                  lcms2: transforms RGBA8/RGBA16/LABA16 with
+                                                  ICC data from KoColorProfile or standard
+                                                  lcms profiles; no profile storage, no
+                                                  soft-proofing
+      qt/krita/glue/vt_xyz_f32_colorspace.{h,cpp} XYZA/F32 (D65) on KoSimpleColorSpace,
+                                                  needed by KoColorSpace::gamutXYY()
+      qt/tests/krita_block8_test.cpp              ctest target KritaIccAndGamut
+
+    Modified files (each change marked "[Блок 8, наше отклонение от upstream]"):
+    KoColorSpaceRegistry.cpp (registers the icc engine and the XYZA/F32 factory);
+    KoRgbU8ColorSpace.cpp, KoRgbU16ColorSpace.cpp, KoLabColorSpace.cpp
+    (addStandardCompositeOps instead of the Block 7 minimal set); qt/src/TileSurface.cpp
+    (dab colour is converted through the ICC layer, falls back to KoColor::convertTo).
+
+    License consequence: vibetoon-qt.exe contains GPL code and is distributed under
+    GPL-3.0-or-later; sources are in this repository.
+
+21. Little CMS 2 (lcms2) — MIT
+    Upstream: https://github.com/mm2/Little-CMS (via vcpkg port "lcms", triplet x64-windows)
+    Usage: linked into vibetoon-qt.exe only (Qt port). Provides ICC profile parsing and
+    colour transforms used by qt/krita/glue/vt_icc.cpp (Интерфейс: cmsCreateTransform,
+    cmsOpenProfileFromMem, cmsCreate_sRGBProfile/Lab4/XYZ).
+    License: MIT — Copyright (c) 1998-2023 Marti Maria Saguer.
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this
+    software and associated documentation files (the "Software"), to deal in the Software
+    without restriction, including without limitation the rights to use, copy, modify,
+    merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+    permit persons to whom the Software is furnished to do so, subject to the following
+    conditions: The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+    INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+    PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+    HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+    CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+    THE USE OR OTHER DEALINGS IN THE SOFTWARE.

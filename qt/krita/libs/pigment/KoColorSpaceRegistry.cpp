@@ -37,6 +37,10 @@
 // [Блок 7, наше отклонение от upstream] Вместо "KoColorProfileStorage.h" (GPL-часть Krita с
 // замком, кешем uniqueId и загрузкой icc-профилей через KDE-плагины) — наше лёгкое хранилище
 // с тем же именем класса и API. См. qt/krita/glue/KoColorProfileStorageLite.h.
+// [Блок 8, наши файлы] icc-движок на lcms2 и пространство XYZA/F32.
+#include "vt_icc.h"
+#include "vt_xyz_f32_colorspace.h"
+
 #include "KoColorProfileStorageLite.h"
 #include <KisReadWriteLockPolicy.h>
 
@@ -165,6 +169,13 @@ void KoColorSpaceRegistry::init()
 
     KoColorSpaceEngineRegistry::instance()->add(new KoSimpleColorSpaceEngine());
 
+    // [Блок 8, наше отклонение от upstream] В Krita icc-движок приходит плагином
+    // (plugins/color/lcms2engine). Здесь он наш, на lcms2 (qt/krita/glue/vt_icc.h),
+    // и регистрируется, только если библиотека есть в сборке.
+    if (KoColorSpaceEngine* icc = vt::iccEngine()) {
+        KoColorSpaceEngineRegistry::instance()->add(icc);
+    }
+
     addProfile(new KoDummyColorProfile);
 
     // Create the built-in colorspaces
@@ -178,7 +189,9 @@ void KoColorSpaceRegistry::init()
             << new KoAlphaF32ColorSpaceFactory()
             << new KoLabColorSpaceFactory()
             << new KoRgbU8ColorSpaceFactory()
-            << new KoRgbU16ColorSpaceFactory();
+            << new KoRgbU16ColorSpaceFactory()
+            // [Блок 8, наш файл] XYZA/F32 (D65) — нужен gamutXYY()/estimatedTRCXYY().
+            << new VtXyzF32ColorSpaceFactory();
 
     Q_FOREACH (KoColorSpaceFactory *factory, localFactories) {
         add(factory);

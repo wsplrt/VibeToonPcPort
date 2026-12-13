@@ -3,6 +3,10 @@
 #include "KoColor.h"
 #include "KoColorSpace.h"
 #include "KoColorSpaceRegistry.h"
+
+// [Блок 8, наш файл] ICC-слой на lcms2: конверсия цвета кисти в пространство слоя
+// идёт через него, если он собран; иначе — «простой» движок Krita.
+#include "vt_icc.h"
 #include "KoCompositeOp.h"
 #include "KoCompositeOpRegistry.h"
 #include "kis_tile_data.h"
@@ -161,10 +165,22 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color
         splitRectIntoPatches(dabRect, QSize(KisTileData::WIDTH, KisTileData::HEIGHT));
 
     // Цвет приходит из любого пространства Krita (Блок 7): приводим его к пространству
-    // слоя системой конверсий Krita. Для совпадающего пространства это копирование пикселя.
-    KoColor surfaceColor = color;
-    if (surfaceColor.colorSpace() != d->colorSpace) {
-        surfaceColor.convertTo(d->colorSpace);
+    // слоя. Для совпадающего пространства это копирование пикселя; иначе сначала
+    // пробуем ICC-слой (lcms2, Блок 8) — он точнее для Lab↔RGB, — и только если пара
+    // пространств им не поддержана, откатываемся на систему конверсий Krita.
+    KoColor surfaceColor(d->colorSpace);
+    if (color.colorSpace() != d->colorSpace) {
+        bool converted = false;
+        if (vt::iccSupports(color.colorSpace(), d->colorSpace)) {
+            converted = vt::iccConvertPixelsTo(color.colorSpace(), color.data(),
+                                               d->colorSpace(), surfaceColor.data(), 1);
+        }
+        if (!converted) {
+            surfaceColor = color;
+            surfaceColor.convertTo(d->colorSpace);
+        }
+    } else {
+        surfaceColor = color;
     }
 
     const quint8* pixel = surfaceColor.data();

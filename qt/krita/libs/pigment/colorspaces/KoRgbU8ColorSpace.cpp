@@ -19,7 +19,7 @@
 // [Блок 7, наше отклонение от upstream] Вместо "compositeops/KoCompositeOps.h"
 // (addStandardCompositeOps — 20+ операций + SIMD-фабрика) и "dithering/KisRgbDitherOpFactory.h"
 // подключается наш минимальный набор: OVER и ERASE. См. qt/krita/glue/vt_standard_composite_ops.h.
-#include "vt_standard_composite_ops.h"
+#include "vt_composite_ops_all.h"
 
 #include "KoColorConversions.h"
 #include <KoColorSpacePreserveLightnessUtils.h>
@@ -38,7 +38,7 @@ KoRgbU8ColorSpace::KoRgbU8ColorSpace() :
     addChannel(new KoChannelInfo(i18n("Alpha"), 3, 3, KoChannelInfo::ALPHA, KoChannelInfo::UINT8));
 
     // [Блок 7, наше отклонение от upstream] Было addStandardCompositeOps/addStandardDitherOps.
-    vtAddBasicCompositeOps<KoBgrU8Traits>(this);
+    addStandardCompositeOps<KoBgrU8Traits>(this);
 }
 
 KoRgbU8ColorSpace::~KoRgbU8ColorSpace()

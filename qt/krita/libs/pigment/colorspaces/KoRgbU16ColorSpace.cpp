@@ -21,7 +21,7 @@
 #include "KoColorConversions.h"
 // [Блок 7, наше отклонение от upstream] Было "dithering/KisRgbDitherOpFactory.h" —
 // дайзеринг в порте не нужен (появится с icc-движком, Блок 8). Операции — наш минимум.
-#include "vt_standard_composite_ops.h"
+#include "vt_composite_ops_all.h"
 #include <KoColorSpacePreserveLightnessUtils.h>
 
 KoRgbU16ColorSpace::KoRgbU16ColorSpace() :
@@ -32,7 +32,7 @@ KoRgbU16ColorSpace::KoRgbU16ColorSpace() :
 {
     // [Блок 7, наше отклонение от upstream] Было addStandardDitherOps (см. include выше).
     // В upstream у U16-пространства нет и OVER — его регистрируем здесь как у остальных.
-    vtAddBasicCompositeOps<KoBgrU16Traits>(this);
+    addStandardCompositeOps<KoBgrU16Traits>(this);
 }
 
 KoRgbU16ColorSpace::~KoRgbU16ColorSpace()

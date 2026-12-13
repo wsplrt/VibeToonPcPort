@@ -23,7 +23,7 @@
 // [Блок 7, наше отклонение от upstream] Было "../compositeops/KoCompositeOps.h" и
 // "dithering/KisLabDitherOpFactory.h" (20+ операций + SIMD-фабрика + дайзеринг).
 // Наш минимальный набор — OVER и ERASE, см. qt/krita/glue/vt_standard_composite_ops.h.
-#include "vt_standard_composite_ops.h"
+#include "vt_composite_ops_all.h"
 
 KoLabColorSpace::KoLabColorSpace() :
         KoSimpleColorSpace<KoLabU16Traits>(colorSpaceId(),
@@ -38,7 +38,7 @@ KoLabColorSpace::KoLabColorSpace() :
 
     // [Блок 7, наше отклонение от upstream] Было addStandardCompositeOps/addStandardDitherOps
     // (ADD, ALPHA_DARKEN, BURN, DIVIDE, DODGE, MULTIPLY, OVERLAY, SCREEN, SUBTRACT — Блок 8).
-    vtAddBasicCompositeOps<KoLabU16Traits>(this);
+    addStandardCompositeOps<KoLabU16Traits>(this);
 }
 
 KoLabColorSpace::~KoLabColorSpace()

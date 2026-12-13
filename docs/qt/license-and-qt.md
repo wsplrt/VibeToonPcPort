@@ -275,10 +275,31 @@ Upstream тот же: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711
 гистограммы. Лицензионное следствие не изменилось: `vibetoon-qt.exe` — GPL-3.0-or-later,
 исходники в этом репозитории.
 
+### Блок 8 (раунд 31), состав
+
+В снимке `KDE/krita@3e209ff6` каталог `plugins/color/lcms2engine` содержит только
+`CMakeLists.txt` — исходников icc-движка в нём нет, поэтому из Krita в блоке скопирован
+**один** файл: `libs/pigment/compositeops/KoCompositeOps.h` (LGPL-2.1-or-later), который лёг
+нашим адаптированным файлом `qt/krita/glue/vt_composite_ops_all.h` (SPDX
+`LGPL-2.1-or-later`, из файла убраны SIMD-фабрика и её специализации; полный текст — в
+`docs/qt/krita-blocks.md` §8).
+
+Наши файлы Блока 8 (SPDX `GPL-2.0-or-later`): `qt/krita/glue/vt_icc.{h,cpp}` (icc-движок на
+lcms2), `qt/krita/glue/vt_xyz_f32_colorspace.{h,cpp}` (XYZA/F32), `qt/tests/krita_block8_test.cpp`.
+Правки скопированных файлов Krita (`KoColorSpaceRegistry.cpp`, `KoRgbU8/RgbU16/LabColorSpace.cpp`)
+помечены `[Блок 8, наше отклонение от upstream]`.
+
+Новая внешняя зависимость — **lcms2 (Little CMS 2), MIT**: ставится через vcpkg (`lcms`)
+только для Qt-сборки, линкуется в `vibetoon-qt.exe`; в Kotlin-версию и нативный рендерер
+не попадает (см. `THIRD_PARTY_NOTICES.txt` п.20). Лицензионное следствие не изменилось:
+`vibetoon-qt.exe` — GPL-3.0-or-later, исходники в этом репозитории; MIT-код lcms2 совместим
+с GPL.
+
+
 **Что это даёт проекту.** Шаг оттисков и скорость штриха в Qt-порте считает родной код Krita
 (`KisSpacingInformation`, `KisStrokeSpeedMeasurer`), а не наша формула рядом с ним. Жест пера
 идёт через очередь штрихов с типами Krita: штрих можно корректно завершить и отменить
 (cancel-джоб снимает оттиски именно этого штриха). Ввод и сочетания клавиш разбирает родной
 матчер Krita: он же решает, что нажатие — это команда, а что — долгий жест (штрих, панорама).
-Порядок следующих блоков (6 — тайлы и pigment вместе с `KisStrokesQueue`/`KisUpdaterContext`,
-7 — стабилизатор и кривые, 8 — DXGI-холст) — `docs/qt/krita-blocks.md`.
+Порядок следующих блоков (9 — SIMD/дайзеринг, ICC-профили из файлов и остальные
+пространства, 10 — стабилизатор и кривые, 11 — DXGI-холст) — `docs/qt/krita-blocks.md`.

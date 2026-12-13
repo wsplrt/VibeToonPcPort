@@ -52,6 +52,21 @@ endif()
 # Eigen3 ищем штатным find_package: vcpkg ставит его конфиг и цель Eigen3::Eigen (заголовки
 # лежат в include/eigen3, поэтому простой find_path(Eigen/Dense) их не находит). Если конфига
 # нет (системный eigen3 в Linux), падаем на поиск каталога с учётом типичного суффикса.
+# lcms2 (Little CMS) — ICC-слой Блока 8. Ищем и через пакет vcpkg, и обычным способом:
+# порт `lcms` кладёт lcms2.lib + lcms2.h в vcpkg-installed, конфиг-файл называется
+# по-разному (LCMS2Config.cmake / lcms2-config.cmake), поэтому надёжнее find_path/find_library.
+find_path(VT_LCMS2_INCLUDE_DIR NAMES lcms2.h)
+find_library(VT_LCMS2_LIBRARY NAMES lcms2 lcms)
+add_library(vt-lcms INTERFACE)
+if(VT_LCMS2_INCLUDE_DIR AND VT_LCMS2_LIBRARY)
+    message(STATUS "VibeToon: lcms2 найден (${VT_LCMS2_LIBRARY}) — ICC-слой включён")
+    target_include_directories(vt-lcms INTERFACE ${VT_LCMS2_INCLUDE_DIR})
+    target_link_libraries(vt-lcms INTERFACE ${VT_LCMS2_LIBRARY})
+    target_compile_definitions(vt-lcms INTERFACE VT_HAVE_LCMS2=1)
+else()
+    message(WARNING "VibeToon: lcms2 не найден — ICC-слой Блока 8 выключен (vt::iccAvailable() == false)")
+endif()
+
 find_package(Eigen3 CONFIG QUIET)
 if(TARGET Eigen3::Eigen)
     set(VT_EIGEN_TARGET Eigen3::Eigen)
@@ -233,6 +248,19 @@ set(KRITA_BLOCK7_INCLUDE_DIRS
     krita/glue
 )
 
+# Блок 8: ICC на lcms2 и пространство XYZA/F32. Оба файла — наши (qt/krita/glue):
+# в снимке KDE/krita@3e209ff6 исходников плагина plugins/color/lcms2engine нет,
+# поэтому icc-движок и F32-пространство написаны заново на API pigment Krita.
+# Расширенные композитные операции (полный набор режимов Krita без SIMD) —
+# header-only: krita/glue/vt_composite_ops_all.h.
+set(KRITA_BLOCK8_SOURCES
+    krita/glue/vt_icc.cpp
+    krita/glue/vt_xyz_f32_colorspace.cpp
+)
+set(KRITA_BLOCK8_INCLUDE_DIRS
+    ${KRITA_BLOCK7_INCLUDE_DIRS}
+)
+
 
 add_executable(vibetoon-qt WIN32
     src/main.cpp
@@ -274,8 +302,8 @@ add_executable(vibetoon-qt WIN32
     src/TileSurface.cpp
 )
 
-target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK7_INCLUDE_DIRS})
-target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
+target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
 
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
 # Так C++-часть не остаётся «написанной, но никогда не собранной».
@@ -408,9 +436,10 @@ add_executable(vibetoon-qt-krita6-tests
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
+    ${KRITA_BLOCK8_SOURCES}
 )
-target_include_directories(vibetoon-qt-krita6-tests PRIVATE src ${KRITA_BLOCK7_INCLUDE_DIRS})
-target_link_libraries(vibetoon-qt-krita6-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
+target_include_directories(vibetoon-qt-krita6-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita6-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
 add_test(NAME KritaTilesAndPigment COMMAND vibetoon-qt-krita6-tests)
 
 # Тест Блока 7: KoColor, реестр цветовых пространств и конверсии.
@@ -426,10 +455,30 @@ add_executable(vibetoon-qt-krita7-tests
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
+    ${KRITA_BLOCK8_SOURCES}
 )
-target_include_directories(vibetoon-qt-krita7-tests PRIVATE src ${KRITA_BLOCK7_INCLUDE_DIRS})
-target_link_libraries(vibetoon-qt-krita7-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
+target_include_directories(vibetoon-qt-krita7-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita7-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
 add_test(NAME KritaColorsAndRegistry COMMAND vibetoon-qt-krita7-tests)
+
+# Тест Блока 8: ICC (lcms2), XYZA/F32 + gamutXYY/estimatedTRCXYY, расширенный композит.
+# Проверяется: lcms-конверсии RGBA8↔LABA16 (значения каналов и счётчик вызовов lcms),
+# граничные случаи (неподдержанная пара, нулевые пиксели), регистрация XYZA/F32 и
+# gamut-полигон RGBA8 (белая точка D65), режимы наложения MULTIPLY/SCREEN/DIFFERENCE/
+# DARKEN на RGBA8 и RGBA16, оттиск TileSurface цветом Lab (через lcms).
+add_executable(vibetoon-qt-krita8-tests
+    tests/krita_block8_test.cpp
+    src/TileSurface.cpp
+    src/TileSurface.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK6_SOURCES}
+    ${KRITA_BLOCK7_SOURCES}
+    ${KRITA_BLOCK8_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita8-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita8-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
+add_test(NAME KritaIccAndGamut COMMAND vibetoon-qt-krita8-tests)
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)

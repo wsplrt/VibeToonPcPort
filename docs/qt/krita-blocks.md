@@ -1067,7 +1067,113 @@ ctest 9/9; повторный прогон на следующем коммит�
 * Плагины цветовых пространств и остальные пространства Krita (CMYK, GRAY, XYZ, YCbCr,
   F16/F32-варианты), `XYZA`/`rgbF32` для `convertToQImage` в HDR-профиле.
 
-## 8. План следующих блоков
+## 8. Блок 8 — ICC на lcms2, XYZA/F32 и полный композит (раунд 31)
+
+Задача блока: подключить ICC/lcms2, `gamutXYY()`/`estimatedTRCXYY()` (им нужно `XYZA/F32`),
+расширенный композит (полный набор режимов Krita) и снять ограничения Блоков 6–7.
+
+### Главный результат замера замыкания
+
+Каталог `plugins/color/lcms2engine` в снимке `KDE/krita@3e209ff6` содержит **только
+`CMakeLists.txt` и `tests/`** — исходников самого движка (`KoIccColorSpaceEngine`,
+`LcmsColorSpace`, `KoIccColorProfile`, 15 пространств `colorspaces/*`) и
+`colorprofiles/` в снимке нет, хотя `CMakeLists.txt` плагина их перечисляет. Поэтому
+скопировать icc-движок из этого снимка нельзя: он **написан заново** на API pigment
+(`KoColorSpaceEngine`, `KoColorConversionTransformation`, `KoColorProfile`), но по той же
+архитектуре, что в Krita.
+
+Из самого Krita в блоке взято ровно одно: `compositeops/KoCompositeOps.h` — как
+**наш** файл `qt/krita/glue/vt_composite_ops_all.h` (отличается от upstream, см. ниже),
+плюс уже скопированные в Блоке 7 `compositeops/*.h` (17 заголовков generic-операций).
+
+### Наши файлы (SPDX-заголовки проставлены)
+
+| Файл | SPDX | Что делает |
+| --- | --- | --- |
+| `qt/krita/glue/vt_icc.h`, `vt_icc.cpp` | GPL-2.0-or-later | icc-движок `KoColorSpaceEngine` (id `icc`) на lcms2 + `vt::iccConvertPixelsTo`/`vt::iccSupports`/`vt::iccConversionCount` |
+| `qt/krita/glue/vt_xyz_f32_colorspace.h`, `.cpp` | GPL-2.0-or-later | `XYZA/F32` (D65) на `KoSimpleColorSpace<KoXyzF32Traits>`, матрицы sRGB↔XYZ |
+| `qt/krita/glue/vt_composite_ops_all.h` | **LGPL-2.1-or-later** | копия `compositeops/KoCompositeOps.h` без SIMD-фабрики: полный набор режимов наложения (`addStandardCompositeOps`) |
+| `qt/tests/krita_block8_test.cpp` | GPL-2.0-or-later | тест `KritaIccAndGamut` |
+
+Правки скопированных файлов Krita (помечены в файлах):
+`KoColorSpaceRegistry.cpp` (регистрация icc-движка и `XYZA/F32`),
+`KoRgbU8ColorSpace.cpp`/`KoRgbU16ColorSpace.cpp`/`KoLabColorSpace.cpp`
+(`addStandardCompositeOps` вместо нашего минимума OVER+ERASE),
+`qt/src/TileSurface.cpp` (конверсия цвета кисти через ICC-слой).
+
+### Зависимость: lcms2
+
+* CI: vcpkg-пакет `lcms` (`x64-windows`) ставится в том же шаге, что boost/eigen
+  (`.github/workflows/qt-build.yml`), вывод — в лог check-run.
+* `qt/CMakeLists.txt`: `find_path(lcms2.h)` + `find_library(lcms2)`, интерфейсная цель
+  `vt-lcms` (`VT_HAVE_LCMS2=1`, инклуды и линковка). Если библиотеки нет — сборка
+  **не падает**: `vt::iccAvailable()` возвращает `false`, ICC-слой выключен, работает
+  «простой» движок Krita (в CI lcms стоит, и тест это проверяет).
+* Лицензия lcms2 — MIT (см. `THIRD_PARTY_NOTICES.txt` п.20 и `docs/qt/license-and-qt.md` §7).
+
+### Отклонения от upstream (по файлам)
+
+* `qt/krita/glue/vt_composite_ops_all.h` — копия `KoCompositeOps.h`, из которой убраны
+  `#include "KoOptimizedCompositeOpFactory.h"` и все специализации
+  `_Private::OptimizedOpsSelector` (они звали SIMD-фабрику, а она требует генерируемый
+  `KoMultiArchBuildSupport.h` и xsimd). Работают generic-шаблоны — как в Krita на платформах
+  без SIMD; набор режимов и математика те же.
+* `qt/krita/glue/vt_icc.cpp` — движок написан заново (исходников плагина в снимке нет).
+  Профили: настоящий ICC берётся из `KoColorProfile::rawData()`, иначе подставляются
+  стандартные профили модели (`cmsCreate_sRGBProfile` для RGBA-пространств порта —
+  они «unmanaged», `cmsCreateLab4Profile` для LABA16, `cmsCreateXYZProfile` для XYZA).
+  Своего хранилища профилей движок не ведёт: `addProfile()`/`getProfile()` возвращают
+  `nullptr`, поэтому реестр профилей работает как в Блоке 7. Soft-proofing
+  (`createColorProofingTransformation`) не реализован — остаётся на следующий блок.
+* `qt/krita/glue/vt_xyz_f32_colorspace.cpp` — `XYZA/F32` собран на `KoSimpleColorSpace`
+  (в Krita это `XyzF32ColorSpace` из lcms2engine с icc-профилем). Матрицы sRGB↔XYZ D65 —
+  стандартные (IEC 61966-2-1), точность float. Регистрируется в реестре рядом со
+  встроенными пространствами.
+* Заглушка `glue/koalphamaskapplicatorfactory_stub.cpp` осталась: SIMD-применители масок
+  по-прежнему не переносятся (нужны xsimd + `KoMultiArchBuildSupport.h`).
+
+### Как подключено к цвету и холсту
+
+* `KoColorSpaceRegistry::init()` регистрирует движок `icc` (если lcms есть) и фабрику
+  `VtXyzF32ColorSpaceFactory` → `registry->colorSpace("XYZA","F32")` работает,
+  а значит работают `KoColorSpace::gamutXYY()` и `estimatedTRCXYY()` — это код Krita.
+* Композит: RGBA8/RGBA16/LABA16/ALPHA регистрируют **полный** generic-набор Krita
+  (MULTIPLY, SCREEN, DARKEN, LIGHTEN, DIFFERENCE, ADD, SUBTRACT, BURN, DODGE, OVERLAY,
+  Alpha Darken, OVER, ERASE, COPY, …) — вместо прежнего минимума OVER+ERASE.
+* `vt::TileSurface::stampDab(..., const KoColor&, ...)`: цвет кисти из другого пространства
+  конвертируется ICC-слоем (`vt::iccConvertPixelsTo`), а если пара пространств им не
+  поддержана (например `ALPHA8`) — откат на `KoColor::convertTo` (система конверсий Krita).
+  Лабораторный красный на холсте остаётся красным и непрозрачным.
+
+### Тест (`ctest -R KritaIccAndGamut`)
+
+`qt/tests/krita_block8_test.cpp`:
+1. ICC: `vt::iccAvailable()` (lcms2 собран), движок `icc` в `KoColorSpaceEngineRegistry`,
+   `supportsColorSpace` для RGBA/U8 и LABA/U16 (и отказ для ALPHA/U8);
+2. lcms-конверсии: RGBA8 → LABA16 для sRGB-красного (L*≈54, a*>60, b*>40, альфа 255),
+   обратно LABA16 → RGBA8 (красный ±12), серый остаётся серым и не окрашивается,
+   счётчик `vt::iccConversionCount()` растёт — конверсия действительно идёт через lcms;
+3. границы: неподдержанная пара / `nullptr` / 0 пикселей → `false`;
+4. `XYZA/F32`: зарегистрировано (16 байт, 4 канала), белый RGB → XYZ (Y≈1.0, X≈0.9505,
+   Z≈1.089), `gamutXYY()` на RGBA8 даёт 125 точек в [0,1] с белой точкой D65,
+   `estimatedTRCXYY()` — 33 точки;
+5. композит: наличие MULTIPLY/SCREEN/DARKEN/DIFF/ADD/BURN/DODGE у RGBA8/RGBA16/LABA16,
+   математика (128 на белом = 128 для MULTIPLY, 128+128 → 193 для SCREEN, |200−50| = 150
+   для DIFF, min(200,80) = 80 для DARKEN), OVER не сломан, MULTIPLY на RGBA16;
+6. холст: оттиск `vt::TileSurface` цветом LABA16 — конверсия идёт ICC-слоем, пиксель
+   красный и непрозрачный.
+
+### Что осталось за блоком (Блок 9)
+
+* SIMD-композит (`KoOptimizedCompositeOpFactory`, xsimd, `KoMultiArchBuildSupport.h`),
+  дайзеринг (`dithering/*`) и SIMD-применители масок альфы вместо заглушки.
+* ICC-профили из файлов и `KoColorProfileStorage` с импортом (`KoIccColorProfile`,
+  `colorprofiles/*`), soft-proofing (`createProofingTransform`, `proofPixelsTo`),
+  `KoColorSpaceRegistry::profileFor()` с генерацией профилей.
+* Остальные пространства Krita (CMYK, GRAY, YCbCr, F16/F32-варианты), плагины пространств,
+  `KoColorDisplayRendererInterface` для показа цвета в UI.
+
+## 9. План следующих блоков
 
 Порядок выбран так, чтобы каждый блок был **собираемым и проверяемым** без библиотек
 Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подсистемы, у которых зависимости —
@@ -1083,28 +1189,31 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 `KritaColorsAndRegistry`. Заглушки Блоков 6 (реестр, конверсии, `KoFallBackColorTransformation`)
 удалены и заменены настоящей логикой Krita.
 
-### Блок 8 — icc-движок, профили и полный pigment
+### Блок 8 — сделан (ICC на lcms2, XYZA/F32, полный композит)
 
-* lcms2 + `KoColorSpaceEngine` для icc (`KoIccColorSpaceEngine`), `KoColorProfileStorage`
-  с загрузкой профилей из файлов, `KoColorSpace::createProofingTransform` и
-  `gamutXYY()`/`estimatedTRCXYY()` (им нужно `XYZA/F32`);
-* SIMD-композитные операции (`KoOptimizedCompositeOpFactory`, xsimd, генерируемый
-  `KoMultiArchBuildSupport.h`), дайзеринг и остальные режимы наложения; alpha-mask-применители
-  вместо нашей заглушки;
-* остальные цветовые пространства Krita (CMYK, GRAY, XYZ, YCbCr, F16/F32) и плагины
-  пространств; `KoColorDisplayRendererInterface` для показа цвета в UI.
+См. §8: у реестра появился icc-движок на lcms2, `gamutXYY()`/`estimatedTRCXYY()` работают
+на `XYZA/F32`, композит — полный generic-набор Krita; ctest `KritaIccAndGamut`.
 
-### Блок 9 — стабилизатор и кривые
+### Блок 9 — SIMD, дайзеринг, ICC-профили из файлов и остальные пространства
+
+* SIMD-композит (`KoOptimizedCompositeOpFactory`, xsimd, генерируемый
+  `KoMultiArchBuildSupport.h`), дайзеринг и SIMD-применители масок альфы;
+* ICC-профили из файлов (`KoIccColorProfile`, `KoColorProfileStorage` с импортом),
+  soft-proofing (`createProofingTransform`/`proofPixelsTo`), генерация профилей;
+* остальные пространства Krita (CMYK, GRAY, YCbCr, F16/F32), плагины пространств,
+  `KoColorDisplayRendererInterface` для показа цвета в UI.
+
+### Блок 10 — стабилизатор и кривые
 
 * `libs/ui/tool/KisStabilizerDelayedPaintHelper.{h,cpp}`, кривые давления/скорости
   (`KisCurveOption`-семейство) — после Блока 2, где появляется скорость и `KisPaintInformation`.
 
-### Блок 10 — Qt-холст и DXGI-вывод
+### Блок 11 — Qt-холст и DXGI-вывод
 
 * Возврат к нашей задаче: `CanvasHostWidget` получает swap chain (как `DesktopRenderHost`)
   и выводит тайлы Krita через `presentFrame`. Здесь же — `docs/qt/readiness.md`.
 
-## 9. Границы лицензии
+## 10. Границы лицензии
 
 * Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
   исполняемый файл `vibetoon-qt.exe` (Qt-порт). Kotlin/Compose-приложение (`desktop/`) и
