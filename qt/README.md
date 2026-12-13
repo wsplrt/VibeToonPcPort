@@ -137,9 +137,15 @@ ctest --test-dir build-qt -C Release --output-on-failure
 pigment, OVER с маской и непрозрачностью, оттиск кисти и его нарезка на патчи по тайлам),
 `KritaColorsAndRegistry` (`KoColor` и XML, реестр пространств и профилей, конверсии
 RGBA8↔RGBA16↔LABA16, прозрачность и клиппинг, кеш конверсий, оттиск цветом `KoColor`
-из другого пространства). У `KoLabColorSpace` в порте одна правка против upstream: каналы
-в `toQColor`/`fromQColor` читаются как 16-битные (в снимке они читались побайтно, и Lab
-через «простой» движок превращался в чёрный) — см. `docs/qt/krita-blocks.md` §7.
+из другого пространства), `KritaIccAndGamut` (ICC на lcms2: конверсии RGBA8↔RGBA16 через
+`vt::iccConvertPixelsTo` и движок `icc` в реестре; `XYZA/F32` и `gamutXYY()`/`estimatedTRCXYY()`
+на коде Krita; полный generic-набор режимов наложения Krita — MULTIPLY/SCREEN/DIFF/DARKEN
+и др. — на RGBA8/RGBA16/LABA16). У `KoLabColorSpace` в порте одна правка против upstream:
+каналы в `toQColor`/`fromQColor` читаются как 16-битные (в снимке они читались побайтно,
+и Lab через «простой» движок превращался в чёрный) — см. `docs/qt/krita-blocks.md` §7.
+ICC-слой (lcms2) для холста берёт RGBA-пары: Lab в Krita хранится в устаревшей 8-битной
+кодировке, поэтому Lab конвертирует сам Krita. lcms ставится vcpkg-пакетом `lcms`
+(интерфейсная цель `vt-lcms` в `qt/CMakeLists.txt`).
 В CI это job `Qt skeleton build` (`.github/workflows/qt-build.yml`).
 
 ## Что дальше по блокам
