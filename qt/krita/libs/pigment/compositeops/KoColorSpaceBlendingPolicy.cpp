@@ -6,25 +6,14 @@
 #include "KoColorSpaceBlendingPolicy.h"
 
 #include <KoCompositeOpRegistry.h>
-#include <ksharedconfig.h>
-#include <kconfiggroup.h>
 
+// [Блок 7, наше отклонение от upstream] Убраны <ksharedconfig.h>/<kconfiggroup.h> (KDE Frameworks).
+// В upstream тут читается `useSubtractiveBlendingForCmykColorSpaces` из конфига Krita
+// (по умолчанию true); в порте настроек нет — возвращаем поведение по умолчанию.
+// CMYK-пространств в Блоке 7 всё равно нет (Блок 8), так что эта ветка пока не влияет ни на что.
 bool useSubtractiveBlendingForCmykColorSpaces()
 {
-    static bool isConfigInitialized = false;
-    static bool useSubtractiveBlending = true;
-
-    if (!isConfigInitialized) {
-        KConfigGroup cfg = KSharedConfig::openConfig()->group("");
-        useSubtractiveBlending = cfg.readEntry("useSubtractiveBlendingForCmykColorSpaces", true);
-        isConfigInitialized = true;
-
-        if (!useSubtractiveBlending) {
-            qInfo() << "INFO: requested old version of CMYK blending mode. Switching...";
-        }
-    }
-
-    return useSubtractiveBlending;
+    return true;
 }
 
 QStringList subtractiveBlendingModesInCmyk()

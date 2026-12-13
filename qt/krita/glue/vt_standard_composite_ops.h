@@ -21,9 +21,9 @@
 #include "KoCompositeOpErase.h"
 #include "KoCompositeOpOver.h"
 
-// Объявлены в compositeops/KoAlphaDarkenParamsWrapper.{h,cpp} (Krita).
-struct KoAlphaDarkenParamsWrapperHard;
-struct KoAlphaDarkenParamsWrapperCreamy;
+// Параметры Alpha Darken — из compositeops/KoAlphaDarkenParamsWrapper.h (Krita).
+#include "compositeops/KoAlphaDarkenParamsWrapper.h"
+
 bool useCreamyAlphaDarken();
 
 template <class _Traits_>

@@ -794,7 +794,12 @@ const KoColorProfile *KoColorSpaceRegistry::profileForQColorSpace(const QColorSp
 {
     if (!space.isValid()) return p709SRGBProfile();
     const KoColorProfile *profile = nullptr;
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+// [Блок 7, наше отклонение от upstream] Условие было `QT_VERSION < 6.0.0`: ветка ниже —
+// путь для Qt 5, а ветка `#else` использует `QColorSpace::colorModel()` и
+// `QColorSpace::whitePoint()`, которые появились только в Qt 6.8/6.9. Мы собираемся на
+// Qt 6.7.2, где этих методов нет, поэтому для Qt < 6.8 берём прежний путь (iccProfile() /
+// profileFor(query)) — он и в upstream делает то же самое для профилей с gamma-TRC.
+#if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
     ColorPrimaries primaries = mapQColorSpaceColorPrimaries.value(space.primaries(), PRIMARIES_UNSPECIFIED);
     TransferCharacteristics transfer = mapQColorSpaceColorTransfer.value(space.transferFunction(), TRC_UNSPECIFIED);
     if (space.transferFunction() == QColorSpace::TransferFunction::Gamma || (transfer == TRC_UNSPECIFIED && primaries == PRIMARIES_UNSPECIFIED)) {

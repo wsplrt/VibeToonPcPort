@@ -6,25 +6,15 @@
 
 #include "KoAlphaDarkenParamsWrapper.h"
 
-#include <ksharedconfig.h>
-#include <kconfiggroup.h>
+// [Блок 7, наше отклонение от upstream] Убраны <ksharedconfig.h>/<kconfiggroup.h>:
+// KConfig — часть KDE Frameworks, в порте её нет. В upstream значение читается из конфига
+// Krita (`useCreamyAlphaDarken`, по умолчанию true); у нас настроек нет, поэтому всегда
+// «creamy» — поведение Krita по умолчанию. Когда появится файл настроек порта (Блок 8),
+// сюда вернётся чтение конфига.
 #include "kis_debug.h"
 
 
 bool useCreamyAlphaDarken()
 {
-    static bool isConfigInitialized = false;
-    static bool useCreamyAlphaDarken = true;
-
-    if (!isConfigInitialized) {
-        KConfigGroup cfg = KSharedConfig::openConfig()->group("");
-        useCreamyAlphaDarken = cfg.readEntry("useCreamyAlphaDarken", true);
-        isConfigInitialized = true;
-    }
-
-    if (!useCreamyAlphaDarken) {
-        qInfo() << "INFO: requested old version of AlphaDarken composite op. Switching...";
-    }
-
-    return useCreamyAlphaDarken;
+    return true;
 }
