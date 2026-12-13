@@ -10,7 +10,8 @@
 //
 // Что делает Krita, а что мы:
 //   * тайлы, хеш-таблица, менеджер данных, своп, extent — код Krita как есть;
-//   * цветовое пространство RGBA8 и композит OVER — код Krita (шаблоны pigment);
+//   * цветовое пространство RGBA8, композит OVER и конверсии цвета (`KoColor`,
+//     реестр пространств, `KoColorConversionSystem`) — код Krita (Блок 7);
 //   * нарезка оттиска на патчи, обход патчей и чтение/запись байтов тайлов —
 //     наш код: у Krita это делает `KisPainter` + `KisPaintDevice::pixelData()`,
 //     которых в порте пока нет.
@@ -23,6 +24,7 @@
 
 #include <memory>
 
+class KoColor;
 class KoColorSpace;
 class KisTiledDataManager;
 
@@ -42,7 +44,10 @@ public:
     TileSurface(const TileSurface&) = delete;
     TileSurface& operator=(const TileSurface&) = delete;
 
-    /** Цветовое пространство слоя (RGBA8 из pigment Krita, с операцией OVER). */
+    /**
+     * Цветовое пространство слоя. С Блока 7 это **пространство из реестра Krita**
+     * (`KoColorSpaceRegistry::rgb8()`): владеет им реестр, а не слой.
+     */
     KoColorSpace* colorSpace() const;
 
     /** Менеджер тайлов Krita: прямой доступ для тестов и диагностики. */
@@ -68,6 +73,13 @@ public:
      * Возвращает число затронутых патчей (0 — оттиск вне слоя).
      */
     int stampDab(const QPointF& pos, qreal radius, const QColor& color, qreal opacity);
+
+    /**
+     * То же, но цветом `KoColor` из любого пространства Krita: перед композитом цвет
+     * конвертируется в пространство слоя (`KoColor::convertTo`, система конверсий Krita).
+     * Если пространство цвета совпадает со слоем, конверсии не происходит.
+     */
+    int stampDab(const QPointF& pos, qreal radius, const KoColor& color, qreal opacity);
 
     /** Пиксель слоя (для тестов и строки состояния). */
     QColor pixelAt(int x, int y) const;

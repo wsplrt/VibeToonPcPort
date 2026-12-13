@@ -1,5 +1,7 @@
 #include "CanvasHostWidget.h"
 
+#include "KoColor.h"
+
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -153,11 +155,17 @@ void CanvasHostWidget::paintNewDabsIntoTiles() {
     // Оттиски считает движок Krita (KisDistanceInformation + paintLine), а ставим их в
     // тайловый слой мы: в Krita это делает KisPainter поверх KisPaintDevice, которых
     // в порте пока нет (Блок 7). Радиус — половина диаметра маски кисти с учётом давления.
+    // Цвет кисти — `KoColor` (Блок 7): значение цвета pigment Krita, привязанное к
+    // пространству слоя. Если позже появится выбор цвета в другом пространстве (Lab, RGB16),
+    // конверсию сделает `vt::TileSurface::stampDab()` системой конверсий Krita.
+    const KoColor paintColor(QColor(20, 20, 24, 255), m_surface.colorSpace());
+
     for (; m_tiledDabs < m_dabs.size(); ++m_tiledDabs) {
         const vt::KritaDab& dab = m_dabs.at(m_tiledDabs);
         const qreal diameter = qMax(dab.size.x(), dab.size.y());
         if (diameter <= 0.0) continue;
-        m_surface.stampDab(dab.pos, diameter / 2.0, QColor(20, 20, 24, 255), qBound<qreal>(0.05, dab.pressure, 1.0));
+        m_surface.stampDab(dab.pos, diameter / 2.0, paintColor,
+                           qBound<qreal>(0.05, dab.pressure, 1.0));
     }
 }
 

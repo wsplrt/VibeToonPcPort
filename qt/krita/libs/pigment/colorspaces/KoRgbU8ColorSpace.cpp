@@ -16,12 +16,10 @@
 #include "KoChannelInfo.h"
 #include "KoID.h"
 #include "KoIntegerMaths.h"
-// [Блок 6, наше отклонение от upstream] Убраны два include:
-//   * "compositeops/KoCompositeOps.h" — addStandardCompositeOps<...>() подключает 20+ операций
-//     Krita; их шаблоны тянут KoOptimizedCompositeOpFactory (SIMD-реализации) и дайзеринг;
-//   * "dithering/KisRgbDitherOpFactory.h" — dither-операции в порте не нужны.
-// Стандартный набор операций заменит Блок 7 (paintop'ы и полный pigment); в Блоке 6
-// пространство RGBA8 регистрирует только OVER — его добавляет наш vt::TileSurface.
+// [Блок 7, наше отклонение от upstream] Вместо "compositeops/KoCompositeOps.h"
+// (addStandardCompositeOps — 20+ операций + SIMD-фабрика) и "dithering/KisRgbDitherOpFactory.h"
+// подключается наш минимальный набор: OVER и ERASE. См. qt/krita/glue/vt_standard_composite_ops.h.
+#include "vt_standard_composite_ops.h"
 
 #include "KoColorConversions.h"
 #include <KoColorSpacePreserveLightnessUtils.h>
@@ -39,9 +37,8 @@ KoRgbU8ColorSpace::KoRgbU8ColorSpace() :
     addChannel(new KoChannelInfo(i18n("Red"),   2, 0, KoChannelInfo::COLOR, KoChannelInfo::UINT8, 1, QColor(255, 0, 0)));
     addChannel(new KoChannelInfo(i18n("Alpha"), 3, 3, KoChannelInfo::ALPHA, KoChannelInfo::UINT8));
 
-    // [Блок 6, наше отклонение от upstream] Вместо addStandardCompositeOps/addStandardDitherOps
-    // (см. комментарий к include выше) операции добавляет vt::TileSurface: сейчас это OVER,
-    // при необходимости — ERASE. См. qt/src/TileSurface.cpp.
+    // [Блок 7, наше отклонение от upstream] Было addStandardCompositeOps/addStandardDitherOps.
+    vtAddBasicCompositeOps<KoBgrU8Traits>(this);
 }
 
 KoRgbU8ColorSpace::~KoRgbU8ColorSpace()

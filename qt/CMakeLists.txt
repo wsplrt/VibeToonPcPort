@@ -178,7 +178,7 @@ set(KRITA_BLOCK6_SOURCES
     krita/libs/pigment/KoColorTransformation.cpp
     krita/libs/pigment/KoAlphaMaskApplicatorBase.cpp
     krita/libs/pigment/colorprofiles/KoDummyColorProfile.cpp
-    krita/glue/kocolorspaceregistry_stub.cpp
+    krita/glue/koalphamaskapplicatorfactory_stub.cpp
 )
 set(KRITA_BLOCK6_INCLUDE_DIRS
     ${KRITA_BLOCK5_INCLUDE_DIRS}
@@ -188,6 +188,49 @@ set(KRITA_BLOCK6_INCLUDE_DIRS
     krita/libs/pigment/colorprofiles
     krita/libs/image/tiles3
     krita/libs/image/tiles3/swap
+)
+
+# --- Блок 7: KoColor, реестр цветовых пространств и конверсии ------------------------------
+# Из Krita взяты как есть:
+#   * KoColor — значение цвета «пространство + профиль + пиксель»: преобразование
+#     (convertTo), XML-сериализация, доступ к каналам;
+#   * KoColorSpaceRegistry — реестр пространств и профилей Krita (ленивое создание
+#     пространств, кеш по id+профилю, rgb8/rgb16/lab16/alpha8, цветовые преобразования);
+#   * KoColorConversionSystem + KoColorConversionCache + преобразования
+#     (KoColorConversionTransformation, KoCopyColorConversionTransformation,
+#     KoMultipleColorConversionTransformation, KoColorConversionAlphaTransformation,
+#     KoConversionTransformationFactory) и движок KoColorSpaceEngine с «простым» движком
+#     (KoSimpleColorSpaceEngine) — конверсия через QColor, как в Krita без lcms2;
+#   * цветовые пространства RGBA16 (KoRgbU16ColorSpace), LABA16 (KoLabColorSpace),
+#     ALPHA8/16/32 (KoAlphaColorSpace).
+# Не взято (Блок 8): icc-движок (lcms2), KoColorSpaceEngine для icc, KoColorProfileStorage
+# (заменён нашим лёгким хранилищем), загрузка плагинов пространств (KoPluginLoader),
+# SIMD-композитные операции (KoOptimizedCompositeOpFactory) и дайзеринг.
+set(KRITA_BLOCK7_SOURCES
+    krita/libs/pigment/KoColor.cpp
+    krita/libs/pigment/KoColorSpaceRegistry.cpp
+    krita/libs/pigment/KoColorConversionSystem.cpp
+    krita/libs/pigment/KoColorConversionCache.cpp
+    krita/libs/pigment/KoColorConversionTransformation.cpp
+    krita/libs/pigment/KoColorConversionTransformationFactory.cpp
+    krita/libs/pigment/KoColorConversionAlphaTransformation.cpp
+    krita/libs/pigment/KoCopyColorConversionTransformation.cpp
+    krita/libs/pigment/KoMultipleColorConversionTransformation.cpp
+    krita/libs/pigment/KoColorSpaceEngine.cpp
+    krita/libs/pigment/KoColorSpaceFactory.cpp
+    krita/libs/pigment/KoColorTransformationFactory.cpp
+    krita/libs/pigment/KoColorTransformationFactoryRegistry.cpp
+    krita/libs/pigment/KoFallBackColorTransformation.cpp
+    krita/libs/pigment/colorspaces/KoSimpleColorSpaceEngine.cpp
+    krita/libs/pigment/colorspaces/KoRgbU16ColorSpace.cpp
+    krita/libs/pigment/colorspaces/KoLabColorSpace.cpp
+    krita/libs/pigment/colorspaces/KoAlphaColorSpace.cpp
+    krita/libs/pigment/compositeops/KoAlphaDarkenParamsWrapper.cpp
+    krita/libs/pigment/compositeops/KoColorSpaceBlendingPolicy.cpp
+)
+set(KRITA_BLOCK7_INCLUDE_DIRS
+    ${KRITA_BLOCK6_INCLUDE_DIRS}
+    krita/glue
 )
 
 
@@ -227,10 +270,11 @@ add_executable(vibetoon-qt WIN32
     ${KRITA_BLOCK4_SOURCES}
     ${KRITA_BLOCK5_SOURCES}
     ${KRITA_BLOCK6_SOURCES}
+    ${KRITA_BLOCK7_SOURCES}
     src/TileSurface.cpp
 )
 
-target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK6_INCLUDE_DIRS})
+target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK7_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
 
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
@@ -363,10 +407,29 @@ add_executable(vibetoon-qt-krita6-tests
     ${KRITA_BLOCK1_SOURCES}
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK6_SOURCES}
+    ${KRITA_BLOCK7_SOURCES}
 )
-target_include_directories(vibetoon-qt-krita6-tests PRIVATE src ${KRITA_BLOCK6_INCLUDE_DIRS})
+target_include_directories(vibetoon-qt-krita6-tests PRIVATE src ${KRITA_BLOCK7_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita6-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
 add_test(NAME KritaTilesAndPigment COMMAND vibetoon-qt-krita6-tests)
+
+# Тест Блока 7: KoColor, реестр цветовых пространств и конверсии.
+# Проверяется код Krita как есть: реестр (rgb8/rgb16/lab16/alpha8, ленивое создание,
+# кеш по id+профилю, профили), KoColor (создание из QColor/пикселя, каналы, прозрачность,
+# convertTo между пространствами, XML round-trip) и конверсии (convertPixelsTo RGBA8↔RGBA16
+# и RGBA8↔LABA16 через «простой» движок Krita, копирование без конверсии, кеш конверсий).
+add_executable(vibetoon-qt-krita7-tests
+    tests/krita_block7_test.cpp
+    src/TileSurface.cpp
+    src/TileSurface.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK6_SOURCES}
+    ${KRITA_BLOCK7_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita7-tests PRIVATE src ${KRITA_BLOCK7_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita7-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
+add_test(NAME KritaColorsAndRegistry COMMAND vibetoon-qt-krita7-tests)
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)

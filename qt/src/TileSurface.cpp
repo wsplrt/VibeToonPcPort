@@ -1,10 +1,10 @@
 #include "TileSurface.h"
 
+#include "KoColor.h"
 #include "KoColorSpace.h"
+#include "KoColorSpaceRegistry.h"
 #include "KoCompositeOp.h"
 #include "KoCompositeOpRegistry.h"
-#include "colorspaces/KoRgbU8ColorSpace.h"
-#include "compositeops/KoCompositeOpOver.h"
 #include "kis_tile_data.h"
 #include "kis_tiled_data_manager.h"
 
@@ -75,7 +75,8 @@ QByteArray makeDabMask(const QRect& patch, const QPointF& center, qreal radius) 
 namespace vt {
 
 struct TileSurface::Private {
-    KoRgbU8ColorSpace* colorSpace = nullptr;
+    // Пространство принадлежит реестру Krita — слой его не удаляет.
+    KoColorSpace* colorSpace = nullptr;
     const KoCompositeOp* overOp = nullptr;
     KisTiledDataManager* manager = nullptr;
     int lastPatches = 0;
@@ -84,15 +85,13 @@ struct TileSurface::Private {
 
 TileSurface::TileSurface()
     : d(new Private) {
-    // Цветовое пространство pigment Krita: RGBA8 (стратегия KoSimpleColorSpace<KoBgrU8Traits>).
-    d->colorSpace = new KoRgbU8ColorSpace();
-
-    // Композитная операция pigment Krita: тот же шаблон, которым Krita пользуется для OVER.
-    // [Блок 6, наше отклонение от upstream] Стандартный набор операций
-    // (addStandardCompositeOps) не подключается — он тянет SIMD-фабрику и дайзеринг;
-    // см. комментарий в KoRgbU8ColorSpace.cpp. Здесь регистрируется только OVER.
-    d->overOp = new KoCompositeOpOver<KoBgrU8Traits>(d->colorSpace);
-    d->colorSpace->addCompositeOp(d->overOp);
+    // Блок 7: цветовое пространство берём из настоящего реестра Krita — RGBA8 («RGB (8-bit
+    // integer/channel, unmanaged)»). Пространства и профили создаёт и держит реестр;
+    // операция OVER у пространства уже зарегистрирована (vtAddBasicCompositeOps).
+    d->colorSpace = KoColorSpaceRegistry::instance()->rgb8();
+    Q_ASSERT(d->colorSpace);
+    d->overOp = d->colorSpace->compositeOp(COMPOSITE_OVER);
+    Q_ASSERT(d->overOp);
 
     // Тайлы Krita: менеджер данных хранит пиксели в тайлах 64×64 с copy-on-write.
     const quint8 transparent[4] = {0, 0, 0, 0};
@@ -101,8 +100,7 @@ TileSurface::TileSurface()
 
 TileSurface::~TileSurface() {
     delete d->manager;
-    // Композитные операции удаляет сам KoColorSpace (как в Krita).
-    delete d->colorSpace;
+    // Пространство и его операции принадлежат реестру — удалять их нельзя.
 }
 
 KoColorSpace* TileSurface::colorSpace() const {
@@ -145,6 +143,10 @@ void TileSurface::clearAll() {
 }
 
 int TileSurface::stampDab(const QPointF& pos, qreal radius, const QColor& color, qreal opacity) {
+    return stampDab(pos, radius, KoColor(color, d->colorSpace), opacity);
+}
+
+int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color, qreal opacity) {
     if (radius <= 0.0) radius = 1.0;
     opacity = qBound<qreal>(0.0, opacity, 1.0);
     if (opacity <= 0.0) return 0;
@@ -158,8 +160,14 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const QColor& color,
     const QVector<QRect> patches =
         splitRectIntoPatches(dabRect, QSize(KisTileData::WIDTH, KisTileData::HEIGHT));
 
-    quint8 pixel[4] = {0, 0, 0, 0};
-    d->colorSpace->fromQColor(color, pixel);
+    // Цвет приходит из любого пространства Krita (Блок 7): приводим его к пространству
+    // слоя системой конверсий Krita. Для совпадающего пространства это копирование пикселя.
+    KoColor surfaceColor = color;
+    if (surfaceColor.colorSpace() != d->colorSpace) {
+        surfaceColor.convertTo(d->colorSpace);
+    }
+
+    const quint8* pixel = surfaceColor.data();
 
     int touched = 0;
 

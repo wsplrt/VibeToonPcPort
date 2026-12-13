@@ -12,16 +12,18 @@
 #include "DebugPigment.h"
 #include "KoCompositeOp.h"
 #include "KoColorTransformation.h"
-// [Блок 6, наше отклонение от upstream] Убраны include реестра/системы конверсий и icc-движка
-// (KoColorConversionCache, KoColorConversionSystem, KoColorSpaceRegistry,
-// KoCopyColorConversionTransformation, KoFallBackColorTransformation, KoColorSpaceEngine,
-// KoColorTransformationFactory*): их замыкание — вся цветокоррекция Krita и lcms2.
-// Все функции, которые ими пользовались, заглушены в этом файле (см. пометки ниже),
-// копирование конверсий — Блок 7.
+#include "KoColorTransformationFactory.h"
+#include "KoColorTransformationFactoryRegistry.h"
+#include "KoColorConversionCache.h"
+#include "KoColorConversionSystem.h"
+#include "KoColorSpaceRegistry.h"
 #include "KoColorProfile.h"
+#include "KoCopyColorConversionTransformation.h"
+#include "KoFallBackColorTransformation.h"
 #include "KoMixColorsOp.h"
 #include "KoConvolutionOp.h"
 #include "KoCompositeOpRegistry.h"
+#include "KoColorSpaceEngine.h"
 #include <KoColorSpaceTraits.h>
 #include <KoColorSpacePreserveLightnessUtils.h>
 #include "KisDitherOp.h"
@@ -55,8 +57,7 @@ KoColorSpace::KoColorSpace(const QString &id, const QString &name, KoMixColorsOp
     d->TRCXYY = QPolygonF();
     d->colorants = QVector <KoColorimetryUtils::xyY> (0);
     d->lumaCoefficients = QVector <qreal> (0);
-    // [Блок 6, наше отклонение от upstream] Поле iccEngine остаётся в KoColorSpace_p.h
-    // (неполный тип, include движка не нужен), но инициализировать нечего: движка нет.
+    d->iccEngine = 0;
     d->deletability = NotOwnedByRegistry;
 }
 
@@ -76,10 +77,12 @@ KoColorSpace::~KoColorSpace()
         delete channel;
     }
     d->channels.clear();
-    // [Блок 6, наше отклонение от upstream] В upstream здесь пространство снимается
-    // с учёта в KoColorConversionCache реестра. Реестра и кеша в порте нет (Блок 7),
-    // поэтому сообщать некому: пространства создаются и удаляются вручную
-    // (см. vt::TileSurface).
+    if (d->deletability == NotOwnedByRegistry) {
+        KoColorConversionCache* cache = KoColorSpaceRegistry::instance()->colorConversionCache();
+        if (cache) {
+            cache->colorSpaceIsDestroyed(this);
+        }
+    }
     delete d->mixColorsOp;
     delete d->convolutionOp;
     delete d->transfoToRGBA16;
@@ -109,15 +112,147 @@ QString KoColorSpace::name() const
 //Color space info stuff.
 QPolygonF KoColorSpace::gamutXYY() const
 {
-    // [Блок 6, наше отклонение от upstream] Расчёт охвата требует KoColorSpaceRegistry
-    // и цветовых преобразований через XYZ F32 (Блок 7: управление цветом). До него — пустой охват.
-    return QPolygonF();
+    if (d->gamutXYY.empty()) {
+        //now, let's decide on the boundary. This is a bit tricky because icc profiles can be both matrix-shaper and cLUT at once if the maker so pleases.
+        //first make a list of colors.
+        qreal max = 1.0;
+        if ((colorModelId().id()=="CMYKA" || colorModelId().id()=="LABA") && colorDepthId().id()=="F32") {
+            //boundaries for cmyka/laba have trouble getting the max values for Float, and are pretty awkward in general.
+            max = this->channels()[0]->getUIMax();
+
+        }
+        int samples = 5;//amount of samples in our color space.
+        const KoColorSpace* xyzColorSpace = KoColorSpaceRegistry::instance()->colorSpace("XYZA", "F32");
+        quint8 *data = new quint8[pixelSize()];
+        quint8 data2[16]; // xyza f32 is 4 floats, that is 16 bytes per pixel.
+        //QVector <qreal> sampleCoordinates(pow(colorChannelCount(),samples));
+        //sampleCoordinates.fill(0.0);
+
+        // This is fixed to 5 since the maximum number of channels are 5 for CMYKA
+        QVector <float> channelValuesF(5);//for getting the coordinates.
+
+        for(int x=0;x<samples;x++){
+            if (colorChannelCount()==1) {//gray
+                channelValuesF[0]=(max/(samples-1))*(x);
+                channelValuesF[1]=max;
+                fromNormalisedChannelsValue(data, channelValuesF);
+                convertPixelsTo(data, data2, xyzColorSpace, 1, KoColorConversionTransformation::IntentAbsoluteColorimetric, KoColorConversionTransformation::adjustmentConversionFlags());
+                xyzColorSpace->normalisedChannelsValue(data2, channelValuesF);
+                qreal x = channelValuesF[0]/(channelValuesF[0]+channelValuesF[1]+channelValuesF[2]);
+                qreal y = channelValuesF[1]/(channelValuesF[0]+channelValuesF[1]+channelValuesF[2]);
+                d->gamutXYY << QPointF(x,y);
+            } else {
+                for(int y=0;y<samples;y++){
+                    for(int z=0;z<samples;z++){
+                        if (colorChannelCount()==4) {
+                            for(int k=0;k<samples;k++){
+                                channelValuesF[0] = (max / (samples - 1)) * (x);
+                                channelValuesF[1] = (max / (samples - 1)) * (y);
+                                channelValuesF[2] = (max / (samples - 1)) * (z);
+                                channelValuesF[3] = (max / (samples - 1)) * (k);
+                                channelValuesF[4] = max;
+                                fromNormalisedChannelsValue(data, channelValuesF);
+                                convertPixelsTo(data, data2, xyzColorSpace, 1, KoColorConversionTransformation::IntentAbsoluteColorimetric, KoColorConversionTransformation::adjustmentConversionFlags());
+                                xyzColorSpace->normalisedChannelsValue(data2, channelValuesF);
+                                qreal x = channelValuesF[0] / (channelValuesF[0] + channelValuesF[1] + channelValuesF[2]);
+                                qreal y = channelValuesF[1] / (channelValuesF[0] + channelValuesF[1] + channelValuesF[2]);
+                                d->gamutXYY<< QPointF(x,y);
+                            }
+                        } else {
+                            channelValuesF[0]=(max/(samples-1))*(x);
+                            channelValuesF[1]=(max/(samples-1))*(y);
+                            channelValuesF[2]=(max/(samples-1))*(z);
+                            channelValuesF[3]=max;
+                            if (colorModelId().id()!="XYZA") { //no need for conversion when using xyz.
+                                fromNormalisedChannelsValue(data, channelValuesF);
+                                convertPixelsTo(data, data2, xyzColorSpace, 1, KoColorConversionTransformation::IntentAbsoluteColorimetric,         KoColorConversionTransformation::adjustmentConversionFlags());
+                                xyzColorSpace->normalisedChannelsValue(data2,channelValuesF);
+                            }
+                            qreal x = channelValuesF[0]/(channelValuesF[0]+channelValuesF[1]+channelValuesF[2]);
+                            qreal y = channelValuesF[1]/(channelValuesF[0]+channelValuesF[1]+channelValuesF[2]);
+                            d->gamutXYY<< QPointF(x,y);
+                        }
+                    }
+                }
+
+            }
+        }
+        delete[] data;
+        //if we ever implement a boundary-checking thing I'd add it here.
+        return d->gamutXYY;
+    } else {
+        return d->gamutXYY;
+    }
 }
 
 QPolygonF KoColorSpace::estimatedTRCXYY() const
 {
-    // [Блок 6] см. gamutXYY(): нужен XYZ F32 из реестра цветовых пространств.
-    return QPolygonF();
+    if (d->TRCXYY.empty()){
+        const QList<KoChannelInfo *> channelInfo = this->channels();
+
+        qreal max = 1.0;
+        if ((colorModelId().id()=="CMYKA" || colorModelId().id()=="LABA") && colorDepthId().id()=="F32") {
+            //boundaries for cmyka/laba have trouble getting the max values for Float, and are pretty awkward in general.
+            max = channelInfo[0]->getUIMax();
+        }
+        const KoColorSpace* xyzColorSpace = KoColorSpaceRegistry::instance()->colorSpace("XYZA", "F32");
+        quint8 *data = new quint8[pixelSize()];
+        quint8 *data2 = new quint8[xyzColorSpace->pixelSize()];
+
+        // This is fixed to 5 since the maximum number of channels are 5 for CMYKA
+        QVector <float> channelValuesF(5);//for getting the coordinates.
+
+        d->colorants = QVector<KoColorimetryUtils::xyY>(colorChannelCount());
+
+        const int segments = 10;
+        for (quint32 i=0; i<colorChannelCount(); i++) {
+            qreal colorantY=1.0;
+            if (colorModelId().id()!="CMYKA") {
+                for (int j = 0; j <= segments; j++) {
+                    channelValuesF.fill(0.0);
+                    channelValuesF[channelInfo[i]->displayPosition()] = ((max/segments)*(segments-j));
+
+                    if (colorModelId().id()!="XYZA") { //no need for conversion when using xyz.
+                        fromNormalisedChannelsValue(data, channelValuesF);
+                        convertPixelsTo(data, data2, xyzColorSpace, 1, KoColorConversionTransformation::IntentAbsoluteColorimetric,         KoColorConversionTransformation::adjustmentConversionFlags());
+                        xyzColorSpace->normalisedChannelsValue(data2,channelValuesF);
+                    }
+                    if (j==0) {
+                        colorantY = channelValuesF[1];
+                        d->colorants[i].x = channelValuesF[0]/(channelValuesF[0]+channelValuesF[1]+channelValuesF[2]);
+                        d->colorants[i].y = channelValuesF[1]/(channelValuesF[0]+channelValuesF[1]+channelValuesF[2]);
+                        d->colorants[i].Y = channelValuesF[1];
+                    }
+                    d->TRCXYY << QPointF(channelValuesF[1]/colorantY, ((1.0/segments)*(segments-j)));
+                }
+            } else {
+                for (int j = 0; j <= segments; j++) {
+                    channelValuesF.fill(0.0);
+                    channelValuesF[i] = ((max/segments)*(j));
+
+                    fromNormalisedChannelsValue(data, channelValuesF);
+
+                    convertPixelsTo(data, data2, xyzColorSpace, 1, KoColorConversionTransformation::IntentAbsoluteColorimetric,         KoColorConversionTransformation::adjustmentConversionFlags());
+
+                    xyzColorSpace->normalisedChannelsValue(data2,channelValuesF);
+
+                    if (j==0) {
+                        colorantY = channelValuesF[1];
+                        d->colorants[i].x = channelValuesF[0]/(channelValuesF[0]+channelValuesF[1]+channelValuesF[2]);
+                        d->colorants[i].y = channelValuesF[1]/(channelValuesF[0]+channelValuesF[1]+channelValuesF[2]);
+                        d->colorants[i].Y = channelValuesF[1];
+                    }
+                    d->TRCXYY << QPointF(channelValuesF[1]/colorantY, ((1.0/segments)*(j)));
+                }
+            }
+        }
+
+        delete[] data;
+        delete[] data2;
+        return d->TRCXYY;
+    } else {
+        return d->TRCXYY;
+    }
 }
 
 QVector <qreal> KoColorSpace::lumaCoefficients() const
@@ -264,51 +399,61 @@ void KoColorSpace::transparentColor(quint8 *dst, quint32 nPixels) const
 
 const KoColorConversionTransformation* KoColorSpace::toLabA16Converter() const
 {
-    // [Блок 6, наше отклонение от upstream] Преобразование в LABA16 делает реестр
-    // (KoColorSpaceRegistry::lab16()), которого в Блоке 6 нет.
-    return nullptr;
+    if (!d->transfoToLABA16) {
+        d->transfoToLABA16 = KoColorSpaceRegistry::instance()->createColorConverter(this, KoColorSpaceRegistry::instance()->lab16(), KoColorConversionTransformation::internalRenderingIntent(), KoColorConversionTransformation::internalConversionFlags()) ;
+    }
+    return d->transfoToLABA16;
 }
 
 const KoColorConversionTransformation* KoColorSpace::fromLabA16Converter() const
 {
-    return nullptr;  // [Блок 6] см. toLabA16Converter()
+    if (!d->transfoFromLABA16) {
+        d->transfoFromLABA16 = KoColorSpaceRegistry::instance()->createColorConverter(KoColorSpaceRegistry::instance()->lab16(), this, KoColorConversionTransformation::internalRenderingIntent(), KoColorConversionTransformation::internalConversionFlags()) ;
+    }
+    return d->transfoFromLABA16;
 }
 const KoColorConversionTransformation* KoColorSpace::toRgbA16Converter() const
 {
-    return nullptr;  // [Блок 6] см. toLabA16Converter()
+    if (!d->transfoToRGBA16) {
+        d->transfoToRGBA16 = KoColorSpaceRegistry::instance()->createColorConverter(this, KoColorSpaceRegistry::instance()->rgb16(), KoColorConversionTransformation::internalRenderingIntent(), KoColorConversionTransformation::internalConversionFlags()) ;
+    }
+    return d->transfoToRGBA16;
 }
 const KoColorConversionTransformation* KoColorSpace::fromRgbA16Converter() const
 {
-    return nullptr;  // [Блок 6] см. toLabA16Converter()
+    if (!d->transfoFromRGBA16) {
+        d->transfoFromRGBA16 = KoColorSpaceRegistry::instance()->createColorConverter(KoColorSpaceRegistry::instance()->rgb16() , this, KoColorConversionTransformation::internalRenderingIntent(), KoColorConversionTransformation::internalConversionFlags()) ;
+    }
+    return d->transfoFromRGBA16;
 }
 
 void KoColorSpace::toLabA16(const quint8 * src, quint8 * dst, quint32 nPixels) const
 {
-    // [Блок 6] Преобразования отложены до Блока 7 (реестр + icc-движок).
-    Q_UNUSED(src) Q_UNUSED(dst) Q_UNUSED(nPixels)
+    toLabA16Converter()->transform(src, dst, nPixels);
 }
 
 void KoColorSpace::fromLabA16(const quint8 * src, quint8 * dst, quint32 nPixels) const
 {
-    Q_UNUSED(src) Q_UNUSED(dst) Q_UNUSED(nPixels)
+    fromLabA16Converter()->transform(src, dst, nPixels);
 }
 
 void KoColorSpace::toRgbA16(const quint8 * src, quint8 * dst, quint32 nPixels) const
 {
-    Q_UNUSED(src) Q_UNUSED(dst) Q_UNUSED(nPixels)
+    toRgbA16Converter()->transform(src, dst, nPixels);
 }
 
 void KoColorSpace::fromRgbA16(const quint8 * src, quint8 * dst, quint32 nPixels) const
 {
-    Q_UNUSED(src) Q_UNUSED(dst) Q_UNUSED(nPixels)
+    fromRgbA16Converter()->transform(src, dst, nPixels);
 }
 
 KoColorConversionTransformation* KoColorSpace::createColorConverter(const KoColorSpace * dstColorSpace, KoColorConversionTransformation::Intent renderingIntent, KoColorConversionTransformation::ConversionFlags conversionFlags) const
 {
-    // [Блок 6, наше отклонение от upstream] Реестр/система преобразований не копировались
-    // (их замыкание — вся цветокоррекция Krita и lcms2). Блок 7.
-    Q_UNUSED(dstColorSpace) Q_UNUSED(renderingIntent) Q_UNUSED(conversionFlags)
-    return nullptr;
+    if (*this == *dstColorSpace) {
+        return new KoCopyColorConversionTransformation(this);
+    } else {
+        return KoColorSpaceRegistry::instance()->createColorConverter(this, dstColorSpace, renderingIntent, conversionFlags);
+    }
 }
 
 bool KoColorSpace::convertPixelsTo(const quint8 * src,
@@ -318,19 +463,25 @@ bool KoColorSpace::convertPixelsTo(const quint8 * src,
                                    KoColorConversionTransformation::Intent renderingIntent,
                                    KoColorConversionTransformation::ConversionFlags conversionFlags) const
 {
-    // [Блок 6] см. createColorConverter(): преобразование между пространствами — Блок 7.
-    // [Блок 6] см. createColorConverter(): преобразование между пространствами — Блок 7.
-    Q_UNUSED(src) Q_UNUSED(dst) Q_UNUSED(numPixels) Q_UNUSED(dstColorSpace)
-    Q_UNUSED(renderingIntent) Q_UNUSED(conversionFlags)
-    return false;
+    if (*this == *dstColorSpace) {
+        if (src != dst) {
+            memcpy(dst, src, numPixels * sizeof(quint8) * pixelSize());
+        }
+    } else {
+        KoCachedColorConversionTransformation cct = KoColorSpaceRegistry::instance()->colorConversionCache()->cachedConverter(this, dstColorSpace, renderingIntent, conversionFlags);
+        cct.transformation()->transform(src, dst, numPixels);
+    }
+    return true;
 }
 
 KoColorConversionTransformation * KoColorSpace::createProofingTransform(const KoColorSpace *dstColorSpace, const KoColorSpace *proofingSpace, KoColorConversionTransformation::Intent renderingIntent, KoColorConversionTransformation::Intent proofingIntent, bool bpcFirstTransform, quint8 *gamutWarning, KoColorConversionTransformation::ConversionFlags displayConversionFlags) const
 {
-    // [Блок 6] Proofing требует icc-движка (KoColorSpaceEngine) и lcms2 — Блок 7.
-    Q_UNUSED(dstColorSpace) Q_UNUSED(proofingSpace) Q_UNUSED(renderingIntent) Q_UNUSED(proofingIntent)
-    Q_UNUSED(bpcFirstTransform) Q_UNUSED(gamutWarning) Q_UNUSED(displayConversionFlags)
-    return nullptr;
+    if (!d->iccEngine) {
+        d->iccEngine = KoColorSpaceEngineRegistry::instance()->get("icc");
+    }
+    if (!d->iccEngine) return 0;
+
+    return d->iccEngine->createColorProofingTransformation(this, dstColorSpace, proofingSpace, renderingIntent, proofingIntent, bpcFirstTransform, gamutWarning, displayConversionFlags);
 }
 
 bool KoColorSpace::proofPixelsTo(const quint8 *src,
@@ -338,9 +489,10 @@ bool KoColorSpace::proofPixelsTo(const quint8 *src,
                                  quint32 numPixels,
                                  KoColorConversionTransformation *proofingTransform) const
 {
-    // [Блок 6] Proofing требует icc-движка (KoColorSpaceEngine) и lcms2 — Блок 7.
-    Q_UNUSED(src) Q_UNUSED(dst) Q_UNUSED(numPixels) Q_UNUSED(proofingTransform)
-    return false;
+    proofingTransform->transform(src, dst, numPixels);
+
+    //the transform is deleted in the destructor.
+    return true;
 }
 
 void KoColorSpace::bitBlt(const KoColorSpace* srcSpace, const KoCompositeOp::ParameterInfo& params, const KoCompositeOp* op,
@@ -435,10 +587,23 @@ void KoColorSpace::bitBlt(const KoColorSpace* srcSpace, const KoCompositeOp::Par
 
 KoColorTransformation* KoColorSpace::createColorTransformation(const QString & id, const QHash<QString, QVariant> & parameters) const
 {
-    // [Блок 6, наше отклонение от upstream] Фабрики цветовых трансформаций не копировались
-    // (нужны конкретные модели/глубины pigment). Блок 7.
-    Q_UNUSED(id) Q_UNUSED(parameters)
-    return nullptr;
+    KoColorTransformationFactory* factory = KoColorTransformationFactoryRegistry::instance()->get(id);
+    if (!factory) return 0;
+    QPair<KoID, KoID> model(colorModelId(), colorDepthId());
+    QList< QPair<KoID, KoID> > models = factory->supportedModels();
+    if (models.isEmpty() || models.contains(model)) {
+        return factory->createTransformation(this, parameters);
+    } else {
+        // Find the best solution
+        // TODO use the color conversion cache
+        KoColorConversionTransformation* csToFallBack = 0;
+        KoColorConversionTransformation* fallBackToCs = 0;
+        KoColorSpaceRegistry::instance()->createColorConverters(this, models, csToFallBack, fallBackToCs);
+        Q_ASSERT(csToFallBack);
+        Q_ASSERT(fallBackToCs);
+        KoColorTransformation* transfo = factory->createTransformation(fallBackToCs->srcColorSpace(), parameters);
+        return new KoFallBackColorTransformation(csToFallBack, fallBackToCs, transfo);
+    }
 }
 
 void KoColorSpace::increaseLuminosity(quint8 * pixel, qreal step) const{
@@ -693,10 +858,14 @@ QImage KoColorSpace::convertToQImage(const quint8 *data, qint32 width, qint32 he
                                      KoColorConversionTransformation::ConversionFlags conversionFlags) const
 
 {
-    // [Блок 6] Требует реестра (rgb8) и профиля отображения — Блок 7/8.
-    Q_UNUSED(data) Q_UNUSED(width) Q_UNUSED(height) Q_UNUSED(dstProfile) Q_UNUSED(renderingIntent)
-    Q_UNUSED(conversionFlags)
-    return QImage();
+    QImage img = QImage(width, height, QImage::Format_ARGB32);
+
+    const KoColorSpace * dstCS = KoColorSpaceRegistry::instance()->rgb8(dstProfile);
+
+    if (data)
+        this->convertPixelsTo(const_cast<quint8 *>(data), img.bits(), dstCS, width * height, renderingIntent, conversionFlags);
+
+    return img;
 }
 
 bool KoColorSpace::preferCompositionInSourceColorSpace() const
