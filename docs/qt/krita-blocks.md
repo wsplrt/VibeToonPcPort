@@ -1049,6 +1049,14 @@ CommandBus (undo/redo/…)                 CanvasHostWidget → vt::StrokeQueue 
    из LABA16 конвертируется в RGBA8 слоя (красный остаётся красным); оттиск цветом слоя
    идёт без конверсии.
 
+### Итог прогонов
+
+`Qt skeleton build` на коммите «16-битные каналы в Lab toQColor/fromQColor…» — зелёный,
+ctest 9/9; повторный прогон на следующем коммите (эта правка формулировок) подтверждает
+стабильность. `Sprint 1 Windows build` запускается только при изменениях вне `qt/`+`docs/`
+(фильтр `paths` в `.github/workflows/sprint1-native.yml`); его последний прогон на ветке —
+успешный.
+
 ### Что осталось за блоком (Блок 8)
 
 * icc-движок (lcms2): `KoColorSpaceEngine` для icc, `KoIccColorSpaceEngine`, `KoColorProfileStorage`
