@@ -95,7 +95,7 @@ public:
     QColor paintColor() const { return m_pipeline.paintColor(); }
 
     /**
-     * Режим наложения оттисков: id операций Krita (`over`, `multiply`, `screen`, …).
+     * Режим наложения оттисков: id операций Krita (`normal` = OVER, `multiply`, `screen`, …).
      * Оттиски смешиваются с уже нарисованным композитной операцией пространства слоя.
      */
     bool setBlendMode(const QString& id);

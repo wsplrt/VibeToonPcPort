@@ -97,8 +97,8 @@ QStringList CanvasPipeline::availableBlendModes() const {
     if (!space) return modes;
     // Спрашиваем у пространства только те id, что нам нужны в интерфейсе: у него
     // зарегистрирован весь generic-набор Krita (Блок 8), перечислять сотни id незачем.
-    const char* const ids[] = {"over", "behind", "multiply", "screen", "overlay", "darken", "lighten",
-                               "erase"};
+    const char* const ids[] = {"normal",   "behind", "multiply", "screen", "overlay",
+                               "darken",   "lighten", "erase",   "add"};
     for (const char* id : ids) {
         if (space->compositeOp(QLatin1String(id))) modes << QLatin1String(id);
     }

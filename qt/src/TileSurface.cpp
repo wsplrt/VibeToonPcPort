@@ -82,7 +82,8 @@ struct TileSurface::Private {
     // Пространство принадлежит реестру Krita — слой его не удаляет и не меняет.
     const KoColorSpace* colorSpace = nullptr;
     const KoCompositeOp* op = nullptr;
-    QString opId = QStringLiteral("over");
+    // id операции OVER в Krita — "normal" (KoCompositeOpRegistry::COMPOSITE_OVER).
+    QString opId = COMPOSITE_OVER;
     KisTiledDataManager* manager = nullptr;
     int lastPatches = 0;
     int totalPatches = 0;
@@ -258,7 +259,9 @@ QImage TileSurface::toImage(const QRect& canvasRect) const {
 
 bool TileSurface::setCompositeOp(const QString& id) {
     const KoCompositeOp* op = d->colorSpace->compositeOp(id);
-    if (!op) return false;
+    // Неизвестный id Krita подменяет на OVER («Asking for nonexistent composite operation»),
+    // поэтому сверяем ещё и id операции — иначе опечатка молча включала бы OVER.
+    if (!op || op->id() != id) return false;
     d->op = op;
     d->opId = id;
     return true;

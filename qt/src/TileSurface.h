@@ -95,9 +95,10 @@ public:
     QImage toImage(const QRect& canvasRect) const;
 
     /**
-     * Режим наложения оттисков. С Блока 8 пространство слоя знает весь generic-набор
-     * Krita (`COMPOSITE_MULT`, `COMPOSITE_SCREEN`, …). Неизвестный id — false,
-     * режим остаётся прежним.
+     * Режим наложения оттисков по id Krita: `COMPOSITE_OVER` = `"normal"`,
+     * `COMPOSITE_MULT` = `"multiply"`, `COMPOSITE_SCREEN` = `"screen"`, … С Блока 8
+     * пространство слоя знает весь generic-набор Krita. Неизвестный id — false,
+     * режим остаётся прежним (Krita иначе молча подставляет OVER).
      */
     bool setCompositeOp(const QString& id);
     QString compositeOpId() const;

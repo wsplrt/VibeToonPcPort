@@ -81,7 +81,8 @@ int main(int argc, char** argv) {
         check(pipeline.surface().extent().isEmpty(), "старт: тайловый слой пуст");
         check(!pipeline.strokeRunning(), "старт: штрих не идёт");
         check(!pipeline.hasOpenedStroke(), "старт: открытых штрихов нет");
-        check(pipeline.blendMode() == QLatin1String("over"), "старт: режим наложения over");
+        // У Krita id операции OVER — "normal" (KoCompositeOpRegistry::COMPOSITE_OVER).
+        check(pipeline.blendMode() == QLatin1String("normal"), "старт: режим наложения normal (OVER)");
         checkInt(pipeline.undoableStrokes(), 0, "старт: отменять нечего");
         check(!pipeline.undoLastStroke(), "старт: undo нечего отменять");
         check(!pipeline.cancelStroke(), "старт: отменять текущий штрих нечего");
@@ -89,7 +90,7 @@ int main(int argc, char** argv) {
         const QColor color = pipeline.paintColor();
         check(color.isValid() && color.alpha() == 255, "старт: цвет кисти задан и непрозрачен");
         const QStringList modes = pipeline.availableBlendModes();
-        check(modes.contains(QStringLiteral("over")), "старт: режим over зарегистрирован");
+        check(modes.contains(QStringLiteral("normal")), "старт: режим normal (OVER) зарегистрирован");
         check(modes.contains(QStringLiteral("multiply")), "старт: режим multiply зарегистрирован");
         check(modes.contains(QStringLiteral("screen")), "старт: режим screen зарегистрирован");
     }
@@ -172,15 +173,27 @@ int main(int argc, char** argv) {
 
         check(blend.setBlendMode(QStringLiteral("multiply")), "наложение: multiply включён");
         check(blend.blendMode() == QLatin1String("multiply"), "наложение: режим запомнен");
+
+        // Умножение на белое не меняет подложку — это свойство multiply, не зависящее от
+        // того, сколько перекрывающихся оттисков легло в точку (шаг кисти — 10 % размера).
+        blend.setPaintColor(QColor(255, 255, 255, 255));
+        stroke(blend, QPointF(30.0, 30.0), QPointF(90.0, 30.0));
+        const QColor byWhite = blend.surface().pixelAt(60, 30);
+        checkNear(byWhite.red(), 128, 2, "наложение: multiply белым сохраняет 128");
+        checkNear(byWhite.alpha(), 255, 1, "наложение: результат непрозрачен");
+
+        // Красный (255,0,0) поверх серого по multiply: красный канал остаётся 128, зелёный → 0.
+        blend.setPaintColor(QColor(255, 0, 0, 255));
         stroke(blend, QPointF(30.0, 30.0), QPointF(90.0, 30.0));
         const QColor multiplied = blend.surface().pixelAt(60, 30);
-        // 128 × 128 / 255 = 64 — ровно то, что делает KoCompositeOpMultiply.
-        checkNear(multiplied.red(), 64, 6, "наложение: 128×128 ≈ 64");
-        checkNear(multiplied.alpha(), 255, 1, "наложение: результат непрозрачен");
+        checkNear(multiplied.red(), 128, 3, "наложение: 255×128/255 = 128 (красный)");
+        checkNear(multiplied.green(), 0, 3, "наложение: 0×128/255 = 0 (зелёный)");
 
+        // Krita на неизвестный id молча подставляет OVER — наша обёртка должна отказать.
         check(!blend.setBlendMode(QStringLiteral("no-such-op")), "наложение: неизвестный режим отвергнут");
         check(blend.blendMode() == QLatin1String("multiply"), "наложение: после отказа режим прежний");
-        check(blend.setBlendMode(QStringLiteral("over")), "наложение: возврат к over");
+        check(blend.setBlendMode(QStringLiteral("normal")), "наложение: возврат к normal (OVER)");
+        check(!blend.setBlendMode(QStringLiteral("over")), "наложение: псевдо-id over (не Krita) отвергнут");
     }
 
     // --- 7. Отмена текущего штриха (Esc) --------------------------------------------------
@@ -212,15 +225,20 @@ int main(int argc, char** argv) {
     // --- 8. Undo последнего завершённого штриха -------------------------------------------
     {
         stroke(pipeline, QPointF(30.0, 120.0), QPointF(90.0, 120.0));
-        checkInt(pipeline.undoableStrokes(), 2, "undo: два завершённых штриха");
+        // К этому месту завершены три штриха: тесты 2, 5 и только что нарисованный.
+        checkInt(pipeline.undoableStrokes(), 3, "undo: три завершённых штриха");
         check(pipeline.surface().pixelAt(60, 120).alpha() > 0, "undo: штрих на месте");
 
         check(pipeline.undoLastStroke(), "undo: последний штрих снят");
-        checkInt(pipeline.undoableStrokes(), 1, "undo: остался один отменяемый штрих");
+        checkInt(pipeline.undoableStrokes(), 2, "undo: осталось два отменяемых штриха");
         checkInt(pipeline.surface().pixelAt(60, 120).alpha(), 0, "undo: пиксели штриха убраны");
         check(pipeline.surface().pixelAt(45, 80).red() > 200, "undo: предыдущий штрих на месте");
 
-        check(pipeline.undoLastStroke(), "undo: снят ещё один штрих");
+        check(pipeline.undoLastStroke(), "undo: снят красный штрих");
+        checkInt(pipeline.undoableStrokes(), 1, "undo: остался один отменяемый штрих");
+        checkInt(pipeline.surface().pixelAt(45, 80).alpha(), 0, "undo: красный штрих убран");
+
+        check(pipeline.undoLastStroke(), "undo: снят последний штрих");
         checkInt(pipeline.undoableStrokes(), 0, "undo: отменяемых больше нет");
         checkInt(pipeline.surface().pixelAt(60, 30).alpha(), 0, "undo: холст очищен от штрихов");
         check(!pipeline.undoLastStroke(), "undo: отменять больше нечего");
@@ -237,8 +255,13 @@ int main(int argc, char** argv) {
 
         view.setZoom(2.0);
         checkNear(int(view.zoom() * 100.0), 200, 1, "вид: зум 200 %");
-        check(view.canvasToScreen(QPointF(10.0, 10.0)) == QPointF(20.0, 20.0), "вид: канва ×2");
-        check(view.visibleCanvasRect() == QRect(0, 0, 400, 300), "вид: при зуме 2 видно 400×300");
+        // setZoom держит центр вьюпорта на той же точке канвы (как «100 %» в Krita),
+        // поэтому при зуме 2 видно 400×300 канвы с центром в (400,300).
+        check(view.screenToCanvas(QPointF(400.0, 300.0)) == QPointF(400.0, 300.0),
+              "вид: центр вьюпорта не сместился при зуме");
+        check(view.visibleCanvasRect() == QRect(200, 150, 400, 300), "вид: при зуме 2 видно 400×300");
+        const QPointF scaled = view.canvasToScreen(QPointF(210.0, 160.0));
+        check(qRound(scaled.x()) == 20 && qRound(scaled.y()) == 20, "вид: канва ×2 вокруг центра");
 
         const QPointF anchor(500.0, 400.0);
         const QPointF before = view.screenToCanvas(anchor);
