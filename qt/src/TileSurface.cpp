@@ -75,8 +75,8 @@ QByteArray makeDabMask(const QRect& patch, const QPointF& center, qreal radius) 
 namespace vt {
 
 struct TileSurface::Private {
-    // Пространство принадлежит реестру Krita — слой его не удаляет.
-    KoColorSpace* colorSpace = nullptr;
+    // Пространство принадлежит реестру Krita — слой его не удаляет и не меняет.
+    const KoColorSpace* colorSpace = nullptr;
     const KoCompositeOp* overOp = nullptr;
     KisTiledDataManager* manager = nullptr;
     int lastPatches = 0;
@@ -103,7 +103,7 @@ TileSurface::~TileSurface() {
     // Пространство и его операции принадлежат реестру — удалять их нельзя.
 }
 
-KoColorSpace* TileSurface::colorSpace() const {
+const KoColorSpace* TileSurface::colorSpace() const {
     return d->colorSpace;
 }
 

@@ -48,7 +48,7 @@ public:
      * Цветовое пространство слоя. С Блока 7 это **пространство из реестра Krita**
      * (`KoColorSpaceRegistry::rgb8()`): владеет им реестр, а не слой.
      */
-    KoColorSpace* colorSpace() const;
+    const KoColorSpace* colorSpace() const;
 
     /** Менеджер тайлов Krita: прямой доступ для тестов и диагностики. */
     KisTiledDataManager* dataManager() const;

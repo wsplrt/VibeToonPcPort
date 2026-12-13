@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
         check(color.toQColor() == QColor(10, 20, 30, 255), "KoColor → QColor без искажений");
 
         // Прозрачность: 8 бит.
-        color.setOpacity(128);
+        color.setOpacity(quint8(128));
         checkNear(static_cast<int>(color.opacityU8()), 128, 1, "setOpacity/opacityU8");
 
         // Пиксель в 16-битном пространстве: канал L у LABA16 и обратно.
