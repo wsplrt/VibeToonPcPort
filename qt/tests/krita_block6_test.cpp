@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
 
     vt::TileSurface surface;
-    KoColorSpace* cs = surface.colorSpace();
+    const KoColorSpace* cs = surface.colorSpace();
 
     // --- 1. Цветовое пространство RGBA8 из pigment Krita --------------------------------
     check(cs != nullptr, "цветовое пространство создано");
