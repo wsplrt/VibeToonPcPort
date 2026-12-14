@@ -6,10 +6,15 @@
 #include "kis_tiled_data_manager.h"
 
 #include <QStringList>
+#include <memory>
 
 #include <cmath>
 
 namespace vt {
+
+struct CanvasPipeline::MementoHolder {
+    KisMementoSP value;
+};
 
 namespace {
 
@@ -157,7 +162,8 @@ void CanvasPipeline::beginStroke(const QPointF& canvasPos) {
 
     // Блок 4: жест пера — это штрих в очереди (как KisStrokesFacade::startStroke() в Krita).
     m_currentStrokeFirstDab = int(m_dabs.size());
-    m_strokeMemento = surface().dataManager()->getMemento();
+    m_strokeMemento = std::make_shared<MementoHolder>();
+    m_strokeMemento->value = surface().dataManager()->getMemento();
     m_strategy = new PaintStrokeStrategy(&m_stepper, &m_dabs, &m_result, canvasPos, 0.0);
     m_stroke = m_queue.startStroke(m_strategy);
     m_queue.processQueue();
@@ -192,7 +198,7 @@ void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab) {
             surface().dataManager()->commit();
             const int lastDab = int(m_dabs.size());
             const QVector<KritaDab> strokeDabs = m_dabs.mid(firstDab, lastDab - firstDab);
-            const KisMementoSP memento = m_strokeMemento;
+            const KisMementoSP memento = m_strokeMemento->value;
             TileSurface* const strokeSurface = &surface();
             KisTiledDataManager* const transactionManager = strokeSurface->dataManager();
             m_strokeRanges.append(qMakePair(firstDab, lastDab));
@@ -221,9 +227,9 @@ void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab) {
                 [transactionManager, memento] { transactionManager->purgeHistory(memento); }});
         } else {
             // Пустой stroke не оставляет скрытую ревизию в менеджере memento.
-            surface().dataManager()->rollback(m_strokeMemento);
+            surface().dataManager()->rollback(m_strokeMemento->value);
         }
-        m_strokeMemento = static_cast<KisMemento*>(nullptr);
+        m_strokeMemento.reset();
     }
     ++m_completedStrokes;
 }
@@ -241,8 +247,8 @@ bool CanvasPipeline::cancelStroke() {
     m_queue.processQueue();
     m_strategy = nullptr;
     if (m_strokeMemento) {
-        surface().dataManager()->rollback(m_strokeMemento);
-        m_strokeMemento = static_cast<KisMemento*>(nullptr);
+        surface().dataManager()->rollback(m_strokeMemento->value);
+        m_strokeMemento.reset();
         m_tiledDabs = int(m_dabs.size());
     } else {
         rebuildTilesFromDabs();

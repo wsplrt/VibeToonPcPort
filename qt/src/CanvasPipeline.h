@@ -37,7 +37,6 @@
 #include "TileSurface.h"
 #include "LayerStack.h"
 #include "UndoStack.h"
-#include "kis_memento.h"
 
 namespace vt {
 
@@ -215,8 +214,9 @@ private:
     KisStrokeId m_stroke;
     /** Индекс первого оттиска текущего штриха — с него начинается диапазон undo. */
     int m_currentStrokeFirstDab = 0;
-    /** Точка отката тайлов текущего штриха (KisTiledDataManager memento). */
-    KisMementoSP m_strokeMemento;
+    struct MementoHolder;
+    /** Точка отката тайлов текущего штриха; Krita-типы скрыты из GUI-заголовка. */
+    std::shared_ptr<MementoHolder> m_strokeMemento;
     /** Выполненные транзакции штрихов; undo/redo меняют этот стек и memento тайлов. */
     QVector<QPair<int, int>> m_strokeRanges;
     int m_completedStrokes = 0;
