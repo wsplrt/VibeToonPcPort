@@ -48,10 +48,10 @@ jobs:
               $all = @(Get-Content -LiteralPath $log)
               $errs = @($all | Where-Object { $_ -match ': (error|fatal error) ' } | Select-Object -Last 40)
               if ($errs.Count -gt 0) {
-                Note "--- $label: строки ошибок ($($errs.Count) шт.) ---"
+                Note "--- ${label}: строки ошибок ($($errs.Count) шт.) ---"
                 foreach ($e in $errs) { Note ("ERR " + $e.Trim()) }
               } else {
-                Note "--- $label: строк со словом error не найдено (падение не от компилятора) ---"
+                Note "--- ${label}: строк со словом error не найдено (падение не от компилятора) ---"
                 foreach ($lastLine in ($all | Select-Object -Last 20)) { Note ("TAIL " + $lastLine) }
               }
               throw "$label failed with exit code $code"
