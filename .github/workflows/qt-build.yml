@@ -102,6 +102,13 @@ jobs:
             if (!(Test-Path -LiteralPath $exePath)) { throw "vibetoon-qt.exe не собран: $exePath" }
             $package = Join-Path $env:RUNNER_TEMP 'vibetoon-qt-block11'
             New-Item -ItemType Directory -Force -Path $package | Out-Null
+            # windeployqt needs VCINSTALLDIR to locate and bundle the MSVC redistributable.
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+            if (!(Test-Path -LiteralPath $vswhere)) { throw "vswhere не найден: $vswhere" }
+            $vsInstall = & $vswhere -latest -products '*' -property installationPath
+            if (!$vsInstall) { throw 'Visual Studio installationPath не найден через vswhere' }
+            $env:VCINSTALLDIR = Join-Path $vsInstall 'VC'
+            Note "VCINSTALLDIR для windeployqt: $env:VCINSTALLDIR"
             $windeployqt = Join-Path $env:QT_ROOT_DIR 'bin/windeployqt.exe'
             Run 'deploy Qt runtime' { & $windeployqt --release --compiler-runtime --no-translations --dir $package $exePath }
             $vcpkgBin = Join-Path $vcpkgInstalled 'x64-windows/bin'
