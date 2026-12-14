@@ -45,14 +45,14 @@ jobs:
               # Хвост лога (40 000 символов) уходит в check-run, и именно ошибки из середины
               # MSBuild-вывода туда не попадают. Дублируем только строки ошибок — они короткие
               # и остаются в конце файла, даже если всё остальное обрежется.
-              $all = @(Get-Content -Path $log)
-              $errs = @($all | Select-String -Pattern ': (error|fatal error) ' -SimpleMatch:$false | Select-Object -Last 40)
+              $all = @(Get-Content -LiteralPath $log)
+              $errs = @($all | Where-Object { $_ -match ': (error|fatal error) ' } | Select-Object -Last 40)
               if ($errs.Count -gt 0) {
                 Note "--- $label: строки ошибок ($($errs.Count) шт.) ---"
-                foreach ($e in $errs) { Note ("ERR " + $e.Line.Trim()) }
+                foreach ($e in $errs) { Note ("ERR " + $e.Trim()) }
               } else {
                 Note "--- $label: строк со словом error не найдено (падение не от компилятора) ---"
-                Note ($all | Select-Object -Last 20 | Out-String)
+                foreach ($lastLine in ($all | Select-Object -Last 20)) { Note ("TAIL " + $lastLine) }
               }
               throw "$label failed with exit code $code"
             }
@@ -98,6 +98,14 @@ jobs:
             Note 'В релиз Qt-сборка не входит: в ней нет документа, холста, кистей и экспорта, а лицензионный вопрос открыт (docs/qt/readiness.md).'
           } catch { Note "RESULT: NOT PASSED: $($_.Exception.Message)"; throw }
 
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt-build-log
+          path: ${{ runner.temp }}/qt-result.txt
+          if-no-files-found: warn
+
       - name: Publish detailed result
         if: always()
         shell: pwsh
@@ -109,8 +117,15 @@ jobs:
           $text = if (Test-Path $log) { Get-Content $log -Raw } else { 'No build log was produced.' }
           # Сохраняем не только хвост: строки ошибок бывают и в середине вывода MSBuild,
           # а хвост в 40 000 символов их отбрасывает. Дописываем ошибки отдельным блоком.
-          $errLines = @((Get-Content $log) | Select-String -Pattern ': (error|fatal error) ' | Select-Object -Last 60)
-          $text = $text + "`n=== Только строки ошибок ===`n" + (($errLines | ForEach-Object { $_.Line }) -join "`n")
+          # Всё в try/catch: диагностика не должна валить сам шаг публикации.
+          try {
+            if (Test-Path $log) {
+              $errLines = @(Get-Content -LiteralPath $log | Where-Object { $_ -match ': (error|fatal error) ' } | Select-Object -Last 60)
+              $text = $text + "`n=== Только строки ошибок ($($errLines.Count)) ===`n" + ($errLines -join "`n")
+            }
+          } catch {
+            $text = $text + "`n[Не удалось выделить строки ошибок: $($_.Exception.Message)]"
+          }
           if ($text.Length -gt 40000) { $text = "[Earlier output truncated]`n" + $text.Substring($text.Length - 40000) }
           $conclusion = if ($env:BUILD_OUTCOME -eq 'success') { 'success' } else { 'failure' }
           $body = @{ name = 'Qt skeleton detailed result'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = $conclusion; output = @{ title = "Qt skeleton build: $conclusion"; summary = "``````text`n$text`n``````" } } | ConvertTo-Json -Depth 6 -Compress
