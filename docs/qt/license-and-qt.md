@@ -342,6 +342,8 @@ lcms2), `qt/krita/glue/vt_xyz_f32_colorspace.{h,cpp}` (XYZA/F32), `qt/tests/krit
 с GPL.
 
 
+**Блок 11 (2026)** — только наш код (SPDX `GPL-2.0-or-later`): `qt/src/LayerStack.{h,cpp}`, `UndoStack.{h,cpp}`, `DxgiSwapChain.{h,cpp}` и `qt/tests/krita_block11_test.cpp`. Новые файлы Krita и внешние зависимости не добавлены. DXGI/D3D11 — системные компоненты Windows, перечисленные в `THIRD_PARTY_NOTICES.txt` п.1; вывод идёт через дочерний HWND, а при сбое swap chain сохраняется QPainter fallback. Подробности — `docs/qt/krita-blocks.md` §14.
+
 **Что это даёт проекту.** Шаг оттисков и скорость штриха в Qt-порте считает родной код Krita
 (`KisSpacingInformation`, `KisStrokeSpeedMeasurer`), а не наша формула рядом с ним. Жест пера
 идёт через очередь штрихов с типами Krita: штрих можно корректно завершить и отменить

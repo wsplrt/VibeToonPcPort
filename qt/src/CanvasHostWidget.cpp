@@ -17,6 +17,10 @@ CanvasHostWidget::CanvasHostWidget(QWidget* parent)
     setAttribute(Qt::WA_NoSystemBackground, true);
     setMinimumSize(320, 200);
     setFocusPolicy(Qt::StrongFocus);
+#ifdef _WIN32
+    m_dxgiCanvas = new vt::DxgiCanvasWidget(this);
+    m_dxgiCanvas->setGeometry(rect());
+#endif
     m_lastResize.start();
     m_view.setViewportSize(size());
 }
@@ -156,6 +160,15 @@ bool CanvasHostWidget::undoLastStroke() {
         updateFromPipeline();
     }
     return undone;
+}
+
+bool CanvasHostWidget::redoStroke() {
+    const bool redone = m_pipeline.redoLastStroke();
+    if (redone) {
+        refreshSpeedStatus(false);
+        updateFromPipeline();
+    }
+    return redone;
 }
 
 void CanvasHostWidget::setPaintColor(const QColor& color) {
@@ -338,13 +351,18 @@ void CanvasHostWidget::refreshSpeedStatus(bool finished) {
 
 void CanvasHostWidget::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    if (m_dxgiCanvas) m_dxgiCanvas->setGeometry(rect());
     m_view.setViewportSize(event->size());
     onClientResized(event->size().width(), event->size().height());
 }
 
 void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event)
-    QPainter painter(this);
+    QImage frameImage(size(), QImage::Format_ARGB32);
+    frameImage.fill(QColor(0x17, 0x1A, 0x1F));
+    QPainter painter(&frameImage);
+    // Кадр сначала строится в CPU-буфере: он служит fallback для QPainter и входом DXGI.
+    // DXGI получает полный готовый кадр на собственном дочернем HWND, не трогая backing store Qt.
     // Фон вокруг холста: тёмная «подложка», как рабочее поле в Krita.
     painter.fillRect(rect(), QColor(0x17, 0x1A, 0x1F));
 
@@ -363,7 +381,7 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     }
 
     // Граница нарисованной области (extent тайлов) — видно, где кончается слой.
-    const QRect extent = m_pipeline.surface().extent();
+    const QRect extent = m_pipeline.layers().dirtyRect();
     if (!extent.isEmpty()) {
         painter.setRenderHint(QPainter::Antialiasing, false);
         painter.setPen(QColor(0x4A, 0x50, 0x5A));
@@ -382,4 +400,11 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     painter.setPen(QColor(0x8A, 0x8A, 0x8A));
     painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignBottom | Qt::AlignRight,
                      QStringLiteral("зум %1 %").arg(m_view.zoom() * 100.0, 0, 'f', 0));
+    painter.end();
+#ifdef _WIN32
+    if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(frameImage)) return;
+#endif
+    // QPainter path остаётся функциональным fallback (также используется вне Windows).
+    QPainter fallback(this);
+    fallback.drawImage(rect(), frameImage);
 }

@@ -9,6 +9,7 @@
 
 #include "CanvasPipeline.h"
 #include "CanvasView.h"
+#include "DxgiSwapChain.h"
 #include "StrokeSpeed.h"
 
 class QKeyEvent;
@@ -133,6 +134,9 @@ public:
     bool undoLastStroke();
     bool canUndoStroke() const { return m_pipeline.undoableStrokes() > 0; }
     int undoableStrokes() const { return m_pipeline.undoableStrokes(); }
+    bool redoStroke();
+    bool canRedoStroke() const { return m_pipeline.canRedoStroke(); }
+    vt::LayerStack& layerStack() { return m_pipeline.layers(); }
 
     /** Панорама: сдвиг вида в пикселях экрана (Space + ЛКМ). */
     void panBy(const QPointF& screenDelta);
@@ -186,6 +190,8 @@ private:
     vt::CanvasPipeline m_pipeline;
     /** Отображение холста: зум и панорама (наш `CanvasView`, без GUI). */
     vt::CanvasView m_view;
+    /** DXGI flip-model child HWND; if device/swap-chain initialization fails QPainter remains active. */
+    vt::DxgiCanvasWidget* m_dxgiCanvas = nullptr;
 
     /** Обновить подпись внизу холста по текущим измерениям. */
     void refreshSpeedStatus(bool finished);

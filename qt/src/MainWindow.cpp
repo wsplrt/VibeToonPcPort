@@ -40,6 +40,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     m_commands = new CommandBus(this);
     m_canvas = new CanvasHostWidget(this);
+    m_commands->registerHandler(QStringLiteral("undo"), [this] {
+        return m_canvas && m_canvas->undoLastStroke();
+    });
+    m_commands->registerHandler(QStringLiteral("redo"), [this] {
+        return m_canvas && m_canvas->redoStroke();
+    });
     m_brushPanel = new vt::BrushSettingsPanel(this);
 
     // Панель кисти над холстом: настройки сразу уходят в движок оттисков (Блок 3).
@@ -243,7 +249,14 @@ bool MainWindow::runAction(const QString& id) {
         m_commands->trigger(QStringLiteral("undo"));
         return true;
     }
-    if (id == QLatin1String("REDO")) { m_commands->trigger(QStringLiteral("redo")); return true; }
+    if (id == QLatin1String("REDO")) {
+        if (m_canvas && m_canvas->redoStroke()) {
+            statusBar()->showMessage(QStringLiteral("Повторён последний отменённый штрих"), 2500);
+        } else {
+            m_commands->trigger(QStringLiteral("redo"));
+        }
+        return true;
+    }
     if (id == QLatin1String("RESET_VIEW")) {
         if (m_canvas) m_canvas->resetView();
         m_commands->trigger(QStringLiteral("view.reset"));

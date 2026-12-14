@@ -374,6 +374,12 @@ add_executable(vibetoon-qt WIN32
     src/CanvasView.h
     src/CanvasPipeline.cpp
     src/CanvasPipeline.h
+    src/LayerStack.cpp
+    src/LayerStack.h
+    src/UndoStack.cpp
+    src/UndoStack.h
+    src/DxgiSwapChain.cpp
+    src/DxgiSwapChain.h
 )
 
 target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS} ${KRITA_BLOCK10_INCLUDE_DIRS})
@@ -569,6 +575,10 @@ add_executable(vibetoon-qt-canvas-tests
     tests/canvas_pipeline_test.cpp
     src/CanvasPipeline.cpp
     src/CanvasPipeline.h
+    src/LayerStack.cpp
+    src/LayerStack.h
+    src/UndoStack.cpp
+    src/UndoStack.h
     src/StrokeStabilizer.cpp
     src/StrokeStabilizer.h
     src/CanvasView.cpp
@@ -640,6 +650,10 @@ add_executable(vibetoon-qt-krita10-tests
     src/StrokeStepper.h
     src/CanvasPipeline.cpp
     src/CanvasPipeline.h
+    src/LayerStack.cpp
+    src/LayerStack.h
+    src/UndoStack.cpp
+    src/UndoStack.h
     src/StrokeQueue.cpp
     src/StrokeQueue.h
     src/PaintStrokeStrategy.cpp
@@ -671,6 +685,45 @@ else()
 endif()
 
 add_test(NAME KritaStabilizerAndCurves COMMAND vibetoon-qt-krita10-tests)
+
+
+# Тест Блока 11: стек слоёв, транзакции memento Krita и undo/redo штриха.
+add_executable(vibetoon-qt-krita11-tests
+    tests/krita_block11_test.cpp
+    src/CanvasPipeline.cpp src/CanvasPipeline.h
+    src/LayerStack.cpp src/LayerStack.h
+    src/UndoStack.cpp src/UndoStack.h
+    src/DxgiSwapChain.cpp src/DxgiSwapChain.h
+    src/StrokeStabilizer.cpp src/StrokeStabilizer.h
+    src/CanvasView.cpp src/CanvasView.h
+    src/TileSurface.cpp src/TileSurface.h
+    src/StrokeQueue.cpp src/StrokeQueue.h
+    src/PaintStrokeStrategy.cpp src/PaintStrokeStrategy.h
+    src/StrokeStepper.cpp src/StrokeStepper.h
+    src/BrushPreset.cpp src/BrushPreset.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_BLOCK4_SOURCES}
+    ${KRITA_BLOCK6_SOURCES}
+    ${KRITA_BLOCK7_SOURCES}
+    ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
+    ${KRITA_BLOCK10_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita11-tests PRIVATE src ${KRITA_BLOCK10_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita11-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
+if(WIN32)
+    target_compile_definitions(vibetoon-qt-krita11-tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+    target_link_libraries(vibetoon-qt-krita11-tests PRIVATE d3d11 dxgi user32)
+endif()
+if(MSVC)
+    target_compile_options(vibetoon-qt-krita11-tests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(vibetoon-qt-krita11-tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME KritaLayersUndoDxgi COMMAND vibetoon-qt-krita11-tests)
+
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)

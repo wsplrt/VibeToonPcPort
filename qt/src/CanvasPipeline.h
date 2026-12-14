@@ -1,8 +1,8 @@
 // НАШ файл (не из Krita).
 //
 // Сквозное ядро холста без GUI: очередь штрихов Krita (Блок 4) → оттиски движка шага
-// (Блоки 2–3) → тайловый слой (Блок 6) → кадр для вывода на экран (`TileSurface::toImage`).
-// Плюс отмена штриха и отмена последнего завершённого штриха (`undoLastStroke`).
+// (Блоки 2–3) → тайловые слои (Блок 11) → кадр для экрана (`LayerStack::toImage`).
+// Плюс отмена текущего штриха и memento undo/redo завершённых штриховых транзакций.
 //
 // Зачем отдельный класс: раньше эта логика была размазана по `CanvasHostWidget` и её нельзя
 // было проверить в ctest без создания окна. Теперь виджет — тонкая обвязка (ввод, масштаб,
@@ -35,6 +35,9 @@
 #include "StrokeQueue.h"
 #include "StrokeStepper.h"
 #include "TileSurface.h"
+#include "LayerStack.h"
+#include "UndoStack.h"
+#include "kis_memento.h"
 
 namespace vt {
 
@@ -114,6 +117,8 @@ public:
      * @return false, если отменять нечего (нет завершённых штрихов).
      */
     bool undoLastStroke();
+    bool redoLastStroke();
+    bool canRedoStroke() const { return m_undo.canRedo(); }
 
     bool strokeRunning() const { return m_strategy != nullptr; }
     bool hasOpenedStroke() const { return m_queue.hasOpenedStrokes(); }
@@ -125,7 +130,7 @@ public:
 
     /** Режим наложения оттисков (`over` по умолчанию, `multiply`, `screen`, …). */
     bool setBlendMode(const QString& id);
-    QString blendMode() const { return m_surface.compositeOpId(); }
+    QString blendMode() const { return surface().compositeOpId(); }
     /** Режимы, которые реально зарегистрированы у пространства слоя. */
     QStringList availableBlendModes() const;
 
@@ -155,8 +160,10 @@ public:
     void markAllDirty();
 
     // --- состояние -----------------------------------------------------------------
-    TileSurface& surface() { return m_surface; }
-    const TileSurface& surface() const { return m_surface; }
+    TileSurface& surface() { return *m_layers.activeLayer()->surface; }
+    const TileSurface& surface() const { return *m_layers.activeLayer()->surface; }
+    LayerStack& layers() { return m_layers; }
+    const LayerStack& layers() const { return m_layers; }
 
     int dabCount() const { return int(m_dabs.size()); }
     /**
@@ -208,11 +215,14 @@ private:
     KisStrokeId m_stroke;
     /** Индекс первого оттиска текущего штриха — с него начинается диапазон undo. */
     int m_currentStrokeFirstDab = 0;
-    /** Диапазоны [начало, конец) оттисков каждого завершённого штриха — для undoLastStroke(). */
+    /** Точка отката тайлов текущего штриха (KisTiledDataManager memento). */
+    KisMementoSP m_strokeMemento;
+    /** Выполненные транзакции штрихов; undo/redo меняют этот стек и memento тайлов. */
     QVector<QPair<int, int>> m_strokeRanges;
     int m_completedStrokes = 0;
+    UndoStack m_undo;
 
-    TileSurface m_surface;
+    LayerStack m_layers;
     /** Цвет оттисков в RGBA — то, что показывает интерфейс. */
     QColor m_paintColorRgba{20, 20, 24, 255};
     /** Тот же цвет как значение pigment в пространстве слоя (Блок 7). */

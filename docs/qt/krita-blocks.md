@@ -1361,13 +1361,14 @@ soft-proofing, профили CMYK/YCbCr и SIMD-применители масо
 `KritaStabilizerAndCurves`. Не перенесены: `KisSmoothingOptions` (режимы Simple/Weighted/
 PixelPerfect), `KisCurveWidget` (редактор точек) и `boost::circular_buffer`.
 
-### Блок 11 — Qt-холст и DXGI-вывод
+### Блок 11 — Qt-холст и DXGI-вывод (реализация в раунде 60)
 
-* Раунд 32 закрыл **половину** этого пункта: тайлы Krita уже выводятся на экран
-  (`TileSurface::toImage` → `paintEvent`), есть зум/панорама, цвет, режимы наложения и
-  отмена штриха/undo (см. §9). Осталось: swap chain DXGI вместо `QPainter`
-  (как `DesktopRenderHost::presentFrame`), композит нескольких слоёв и полноценный
-  стек undo/redo с memento тайлов.
+Тайловый вывод `TileSurface` расширен стеком `LayerStack`; `CanvasPipeline` пишет в активный
+слой, кадр сводится снизу вверх, а stroke undo/redo работает на memento
+`KisTiledDataManager`. `CanvasHostWidget` передаёт готовый кадр на отдельный DXGI flip-model
+child HWND (Windows); при недоступности DXGI использует QPainter. Тест `KritaLayersUndoDxgi`
+проверяет слойную композицию, макрокоманды и восстановление тайлов undo/redo. Границы и
+состав реализации — §14.
 
 ## 12. Блок 10 — стабилизатор штриха и кривые давления/скорости (раунд 41)
 
@@ -1544,6 +1545,34 @@ PixelPerfect), `KisCurveWidget` (редактор точек) и `boost::circula
 * **полный набор опций paintop'а** (`KisCurveOptionData`, XML-пресеты Krita `.kpp`):
   кривые читаются из нашего XML пресета, а не из формата Krita.
 
+## 14. Блок 11 — слои, memento undo/redo и DXGI-холст
+
+Блок 11 добавляет недостающий слой вывода и историю штрихов, не заменяя отсутствующую
+модель документа/PSD:
+
+* `qt/src/LayerStack.{h,cpp}` — наш линейный стек тайловых слоёв поверх `TileSurface`:
+  active layer, имя, видимость, opacity 0..1, blend mode Krita, `toImage()` и `compositeOnto()`;
+  тайлы и операции композита по-прежнему принадлежат Krita/pigment.
+* `qt/src/UndoStack.{h,cpp}` — наш command stack с выполненным `push`, undo/redo, ветвлением
+  после undo и макрокомандами. `CanvasPipeline` начинает memento до штриха, коммитит при
+  finish, rollback/rollforward вызываются при undo/redo; отмена незаконченного штриха также
+  откатывает memento. Данные оттисков сохраняются для диагностических счётчиков.
+* `qt/src/DxgiSwapChain.{h,cpp}` — Windows flip-discard swap chain (BGRA8, 2 буфера,
+  hardware с WARP fallback) на отдельном native child HWND. `CanvasHostWidget` строит CPU
+  кадр в `QImage` и отправляет его на DXGI child; если устройство/resize/present недоступны,
+  тот же кадр выводится штатным `QPainter` на QWidget. Qt backing store не используется
+  как DXGI back buffer.
+* `qt/tests/krita_block11_test.cpp`, ctest `KritaLayersUndoDxgi`: свойства слоёв и сведение,
+  push без повторного redo, порядок макрокоманд, undo/redo реального штриха и восстановление
+  пустого extent после rollback; DXGI API компилируется во всех сборках, реальный swap chain
+  запускается только на Windows.
+
+Наш код Блока 11 — `GPL-2.0-or-later`, находится в `qt/src/` и `qt/tests/`; новые сторонние
+исходники не копировались. DXGI/D3D11 — системные компоненты Windows, уже перечисленные в
+`THIRD_PARTY_NOTICES.txt` п.1. Ограничения: документ/PSD, групповые слои/маски, reorder UI и
+полный редакторский стек команд остаются за рамками; стек истории пока регистрирует
+штриховые транзакции.
+
 ## 13. Границы лицензии
 
 * Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
@@ -1553,4 +1582,4 @@ PixelPerfect), `KisCurveWidget` (редактор точек) и `boost::circula
 * `vibetoon-qt.exe` распространяется под **GPL-3.0-or-later**; исходники — этот репозиторий,
   поэтому требование GPL о предоставлении исходников выполнено.
 * При добавлении каждого следующего блока обновляются: этот документ (таблица файлов и
-  отклонений), `THIRD_PARTY_NOTICES.txt` (пункт 17) и `docs/qt/license-and-qt.md` (§7).
+  отклонений), `THIRD_PARTY_NOTICES.txt` (актуальный последний пункт, сейчас №26) и `docs/qt/license-and-qt.md` (§7).

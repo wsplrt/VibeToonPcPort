@@ -3,6 +3,7 @@
 
 #include "KoColorSpace.h"
 #include "StrokeStepper.h"
+#include "kis_tiled_data_manager.h"
 
 #include <QStringList>
 
@@ -24,8 +25,9 @@ qreal sanitizedPressure(qreal pressure) {
 }  // namespace
 
 CanvasPipeline::CanvasPipeline()
-    : m_stepper(BrushPreset::defaultPreset())
-    , m_paintColor(m_paintColorRgba, m_surface.colorSpace()) {
+    : m_stepper(BrushPreset::defaultPreset()) {
+    m_layers.addLayer(QStringLiteral("Слой 1"));
+    m_paintColor = KoColor(m_paintColorRgba, surface().colorSpace());
     // Цвет по умолчанию — тот же, что был зашит в холсте Блока 6 (тёмно-серый «карандаш»),
     // но теперь это значение `KoColor` в пространстве слоя и его можно сменить.
     // Блок 10: стабилизатор работает «внутри» конвейера — его линии превращаются в оттиски
@@ -144,8 +146,9 @@ void CanvasPipeline::finishInputStroke(const QPointF& canvasPos, qreal pressure,
 }
 
 CanvasPipeline::~CanvasPipeline() {
-    // Незавершённый штрих не должен пережить конвейер: очередь владеет стратегией сама.
+    // Сначала откатываем незавершённую транзакцию, затем освобождаем историю при живом менеджере.
     if (m_queue.hasOpenedStrokes()) cancelStroke();
+    m_undo.clear();
 }
 
 void CanvasPipeline::beginStroke(const QPointF& canvasPos) {
@@ -154,6 +157,7 @@ void CanvasPipeline::beginStroke(const QPointF& canvasPos) {
 
     // Блок 4: жест пера — это штрих в очереди (как KisStrokesFacade::startStroke() в Krita).
     m_currentStrokeFirstDab = int(m_dabs.size());
+    m_strokeMemento = surface().dataManager()->getMemento();
     m_strategy = new PaintStrokeStrategy(&m_stepper, &m_dabs, &m_result, canvasPos, 0.0);
     m_stroke = m_queue.startStroke(m_strategy);
     m_queue.processQueue();
@@ -181,10 +185,45 @@ void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab) {
     paintNewDabsIntoTiles();
     m_strategy = nullptr;  // стратегию удалил сам штрих (QScopedPointer в kis_stroke.h)
 
-    // Krita держит undo-историю штрихов (KUndo2Command с memento тайлов). У нас истории нет,
-    // поэтому запоминаем диапазон оттисков штриха: undoLastStroke() снимает его и перерисует слой.
-    if (m_dabs.size() > firstDab) {
-        m_strokeRanges.append(qMakePair(firstDab, int(m_dabs.size())));
+    // Завершённая транзакция хранит memento тайлов и список оттисков для диагностики.
+    // Первый redo не выполняется при push: операция уже применена штрихом.
+    if (m_strokeMemento) {
+        if (m_dabs.size() > firstDab) {
+            surface().dataManager()->commit();
+            const int lastDab = int(m_dabs.size());
+            const QVector<KritaDab> strokeDabs = m_dabs.mid(firstDab, lastDab - firstDab);
+            const KisMementoSP memento = m_strokeMemento;
+            TileSurface* const strokeSurface = &surface();
+            KisTiledDataManager* const transactionManager = strokeSurface->dataManager();
+            m_strokeRanges.append(qMakePair(firstDab, lastDab));
+            m_undo.pushExecuted({QStringLiteral("Штрих кистью"),
+                [this, memento, firstDab, strokeSurface, transactionManager] {
+                    const QRect before = strokeSurface->extent();
+                    transactionManager->rollback(memento);
+                    m_dabs.resize(qBound(0, firstDab, int(m_dabs.size())));
+                    m_tiledDabs = int(m_dabs.size());
+                    if (!m_strokeRanges.isEmpty()) m_strokeRanges.removeLast();
+                    --m_completedStrokes;
+                    const QRect changed = before.united(strokeSurface->extent());
+                    m_dirty = m_dirty.isNull() ? changed : m_dirty.united(changed);
+                },
+                [this, memento, firstDab, strokeDabs, strokeSurface, transactionManager] {
+                    const QRect before = strokeSurface->extent();
+                    transactionManager->rollforward(memento);
+                    m_dabs.resize(firstDab);
+                    for (const KritaDab& dab : strokeDabs) m_dabs.append(dab);
+                    m_tiledDabs = int(m_dabs.size());
+                    m_strokeRanges.append(qMakePair(firstDab, int(m_dabs.size())));
+                    ++m_completedStrokes;
+                    const QRect changed = before.united(strokeSurface->extent());
+                    m_dirty = m_dirty.isNull() ? changed : m_dirty.united(changed);
+                },
+                [transactionManager, memento] { transactionManager->purgeHistory(memento); }});
+        } else {
+            // Пустой stroke не оставляет скрытую ревизию в менеджере memento.
+            surface().dataManager()->rollback(m_strokeMemento);
+        }
+        m_strokeMemento = static_cast<KisMemento*>(nullptr);
     }
     ++m_completedStrokes;
 }
@@ -197,24 +236,29 @@ bool CanvasPipeline::cancelStroke() {
         m_inputStrokeActive = false;
     }
     if (!m_queue.hasOpenedStrokes()) return false;
+    const QRect before = surface().extent();
     const bool cancelled = m_queue.cancelStroke(m_stroke);
     m_queue.processQueue();
     m_strategy = nullptr;
-    // Канцел-джоб снял оттиски штриха из списка — слой перерисовываем с нуля по остаткам
-    // (Krita в такой ситуации откатывает memento тайлов; у нас роль memento играет список оттисков).
-    rebuildTilesFromDabs();
+    if (m_strokeMemento) {
+        surface().dataManager()->rollback(m_strokeMemento);
+        m_strokeMemento = static_cast<KisMemento*>(nullptr);
+        m_tiledDabs = int(m_dabs.size());
+    } else {
+        rebuildTilesFromDabs();
+    }
+    const QRect changed = before.united(surface().extent());
+    m_dirty = m_dirty.isNull() ? changed : m_dirty.united(changed);
     return cancelled;
 }
 
 bool CanvasPipeline::undoLastStroke() {
     if (m_queue.hasOpenedStrokes()) return cancelStroke();
-    if (m_strokeRanges.isEmpty()) return false;
+    return m_undo.undo();
+}
 
-    const QPair<int, int> range = m_strokeRanges.takeLast();
-    m_dabs.resize(qBound(0, range.first, int(m_dabs.size())));
-    --m_completedStrokes;
-    rebuildTilesFromDabs();
-    return true;
+bool CanvasPipeline::redoLastStroke() {
+    return m_undo.redo();
 }
 
 void CanvasPipeline::setPaintColor(const QColor& color) {
@@ -222,16 +266,16 @@ void CanvasPipeline::setPaintColor(const QColor& color) {
     m_paintColorRgba = color;
     // KoColor конвертирует цвет в пространство слоя системой конверсий Krita
     // (для чужих пространств — ICC-движок lcms2, Блок 8).
-    m_paintColor = KoColor(color, m_surface.colorSpace());
+    m_paintColor = KoColor(color, surface().colorSpace());
 }
 
 bool CanvasPipeline::setBlendMode(const QString& id) {
-    return m_surface.setCompositeOp(id);
+    return surface().setCompositeOp(id);
 }
 
 QStringList CanvasPipeline::availableBlendModes() const {
     QStringList modes;
-    const KoColorSpace* space = m_surface.colorSpace();
+    const KoColorSpace* space = surface().colorSpace();
     if (!space) return modes;
     // Спрашиваем у пространства только те id, что нам нужны в интерфейсе: у него
     // зарегистрирован весь generic-набор Krita (Блок 8), перечислять сотни id незачем.
@@ -248,15 +292,15 @@ void CanvasPipeline::setBrushPreset(const BrushPreset& preset) {
 }
 
 void CanvasPipeline::setDitheringEnabled(bool enabled) {
-    m_surface.setDitheringEnabled(enabled);
+    surface().setDitheringEnabled(enabled);
 }
 
 bool CanvasPipeline::ditheringEnabled() const {
-    return m_surface.ditheringEnabled();
+    return surface().ditheringEnabled();
 }
 
 QImage CanvasPipeline::renderImage(const QRect& canvasRect) const {
-    return m_surface.toImage(canvasRect);
+    return m_layers.toImage(canvasRect);
 }
 
 QRect CanvasPipeline::takeDirtyRect() {
@@ -266,7 +310,7 @@ QRect CanvasPipeline::takeDirtyRect() {
 }
 
 void CanvasPipeline::markAllDirty() {
-    const QRect extent = m_surface.extent();
+    const QRect extent = m_layers.dirtyRect();
     if (!extent.isEmpty()) {
         m_dirty = m_dirty.isNull() ? extent : m_dirty.united(extent);
     }
@@ -280,14 +324,14 @@ void CanvasPipeline::paintNewDabsIntoTiles() {
         const KritaDab& dab = m_dabs.at(m_tiledDabs);
         const qreal diameter = qMax(dab.size.x(), dab.size.y());
         if (diameter <= 0.0) continue;
-        m_surface.stampDab(dab.pos, diameter / 2.0, m_paintColor,
+        surface().stampDab(dab.pos, diameter / 2.0, m_paintColor,
                            qBound<qreal>(0.05, dab.pressure, 1.0));
         markDirtyForDab(dab);
     }
 }
 
 void CanvasPipeline::rebuildTilesFromDabs() {
-    m_surface.clearAll();
+    surface().clearAll();
     m_tiledDabs = 0;
     m_dirty = QRect();
     paintNewDabsIntoTiles();

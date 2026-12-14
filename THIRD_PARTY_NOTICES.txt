@@ -705,3 +705,12 @@ This inventory is incomplete and is not a release-ready licensing audit.
     Since Block 2 (curve fitting in kis_algebra_2d/KisBezierUtils); in Block 10 also used by the
     copied libs/image/kis_cubic_curve_spline.h (Eigen::SparseLU for the cubic spline). Installed
     in CI with vcpkg (eigen3).
+
+
+26. VibeToon Qt Block 11 — layers, undo history and DXGI canvas
+    qt/src/LayerStack.{h,cpp}, qt/src/UndoStack.{h,cpp}, qt/src/DxgiSwapChain.{h,cpp},
+    qt/tests/krita_block11_test.cpp are project-authored files (GPL-2.0-or-later), not
+    third-party source. The Windows presenter uses the system D3D11/DXGI components already
+    described in item 1; it adds no bundled runtime or external dependency. QPainter is the
+    fallback when the DXGI device or swap chain cannot be created or resized.
+    Implementation notes: docs/qt/krita-blocks.md §14.
