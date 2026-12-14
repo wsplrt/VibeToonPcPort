@@ -20,7 +20,7 @@ void checkInt(int value, int expected, const char* label) {
 
 void testUndoStack() {
     vt::UndoStack stack;
-    int state = 0;
+    int state = 1;  // Команда уже выполнилась до регистрации в журнале.
     stack.pushExecuted({QStringLiteral("one"), [&] { state = 0; }, [&] { state = 1; }, {}});
     checkInt(state, 1, "pushExecuted does not call redo a second time");
     check(stack.undo() && state == 0, "undo applies the previous state");
