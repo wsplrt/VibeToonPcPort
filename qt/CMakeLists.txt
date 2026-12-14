@@ -303,18 +303,25 @@ set(KRITA_BLOCK9_INCLUDE_DIRS ${KRITA_BLOCK8_INCLUDE_DIRS})
 #   * vt_dynamic_sensors.{h,cpp} — сенсоры KisDynamicSensor* (давление, скорость, наклон,
 #                                 fuzzy, fade/distance/time) без KoID и XML;
 #   * vt_speed_smoother.{h,cpp}  — KisSpeedSmoother без boost::circular_buffer и KisConfig.
-set(KRITA_BLOCK10_SOURCES
-    krita/libs/image/kis_cubic_curve.cpp
-    krita/libs/ui/tool/KisStabilizerDelayedPaintHelper.cpp
-    krita/libs/ui/tool/kis_stabilized_events_sampler.cpp
-    krita/glue/vt_curve_option.cpp
-    krita/glue/vt_dynamic_sensors.cpp
-    krita/glue/vt_speed_smoother.cpp
-)
 set(KRITA_BLOCK10_INCLUDE_DIRS
     ${KRITA_BLOCK9_INCLUDE_DIRS}
     krita/libs/ui/tool
     krita/glue
+)
+# `BrushPreset` (кривые давления/скорости) собирают тесты Блоков 2, 3 и 4 — они появились
+# раньше Блока 10 и не тянут стабилизатор. Им нужна только сама математика кривых, без
+# помощника отложенной отрисовки, сэмплера и сенсоров. Один и тот же список — чтобы
+# `vt_curve_option.cpp`/`kis_cubic_curve.cpp` не попали в таргет дважды.
+set(KRITA_CURVE_SOURCES
+    krita/libs/image/kis_cubic_curve.cpp
+    krita/glue/vt_curve_option.cpp
+)
+set(KRITA_BLOCK10_SOURCES
+    ${KRITA_CURVE_SOURCES}
+    krita/libs/ui/tool/KisStabilizerDelayedPaintHelper.cpp
+    krita/libs/ui/tool/kis_stabilized_events_sampler.cpp
+    krita/glue/vt_dynamic_sensors.cpp
+    krita/glue/vt_speed_smoother.cpp
 )
 
 
@@ -404,6 +411,7 @@ add_executable(vibetoon-qt-krita2-tests
     ${KRITA_BLOCK1_SOURCES}
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_CURVE_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita2-tests PRIVATE src ${KRITA_BLOCK2_INCLUDE_DIRS})
 # Widgets нужен из-за KisPortingUtils.h (там QWidget/QScreen для DPI): его подключает
@@ -438,6 +446,7 @@ add_executable(vibetoon-qt-krita3-tests
     ${KRITA_BLOCK1_SOURCES}
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_CURVE_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita3-tests PRIVATE src ${KRITA_BLOCK3_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita3-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
@@ -460,6 +469,7 @@ add_executable(vibetoon-qt-krita4-tests
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK3_SOURCES}
     ${KRITA_BLOCK4_SOURCES}
+    ${KRITA_CURVE_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita4-tests PRIVATE src ${KRITA_BLOCK4_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita4-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
