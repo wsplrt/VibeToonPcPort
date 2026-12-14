@@ -315,12 +315,14 @@ set(KRITA_BLOCK10_INCLUDE_DIRS
 set(KRITA_CURVE_SOURCES
     krita/libs/image/kis_cubic_curve.cpp
     krita/glue/vt_curve_option.cpp
+    # `vt_curve_option.cpp` создаёт сенсоры (`createSensor()`, 16 классов), поэтому без этого
+    # файла таргеты с BrushPreset падали в линковке на `Sensor::parameter` и всех ctor'ах.
+    krita/glue/vt_dynamic_sensors.cpp
 )
 set(KRITA_BLOCK10_SOURCES
     ${KRITA_CURVE_SOURCES}
     krita/libs/ui/tool/KisStabilizerDelayedPaintHelper.cpp
     krita/libs/ui/tool/kis_stabilized_events_sampler.cpp
-    krita/glue/vt_dynamic_sensors.cpp
     krita/glue/vt_speed_smoother.cpp
 )
 

@@ -48,7 +48,13 @@ namespace dynamic_sensors {
  */
 class Sensor {
 public:
-    Sensor(QString id, KisCubicCurve curve);
+    /**
+     * Два конструктора, а не один: `perStroke ? sensor_id::A : sensor_id::B` даёт
+     * `const char*`, и MSVC SI в таком виде не находит `QString(const char*)`
+     * (C2665: «no overloaded function could convert all the argument types»).
+     */
+    explicit Sensor(const char* id, KisCubicCurve curve);
+    explicit Sensor(QString id, KisCubicCurve curve);
     virtual ~Sensor();
 
     Sensor(const Sensor&) = delete;

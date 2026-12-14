@@ -20,6 +20,7 @@
 #include "kis_algebra_2d.h"
 #include "kis_paint_information.h"
 #include "vt_curve_math.h"
+#include "vt_curve_option.h"
 
 namespace vt {
 namespace dynamic_sensors {
@@ -27,6 +28,10 @@ namespace dynamic_sensors {
 // ---------------------------------------------------------------------------------------
 // База: кривая сенсора и преобразования (KisDynamicSensor::parameter)
 // ---------------------------------------------------------------------------------------
+
+Sensor::Sensor(const char* id, KisCubicCurve curve)
+    : Sensor(QString::fromLatin1(id), std::move(curve)) {
+}
 
 Sensor::Sensor(QString id, KisCubicCurve curve)
     : m_id(std::move(id))
