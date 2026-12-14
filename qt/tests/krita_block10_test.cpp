@@ -233,6 +233,7 @@ void testCurveAdapter() {
 void testCurveOption() {
     using namespace vt;
     using namespace vt::curve_option;
+    using namespace vt::curve_math;
 
     // Преобразования шкал — из KisDynamicSensor.
     checkNear(scalingToAdditive(0.0), -1.0, "scalingToAdditive(0) = -1");

@@ -109,7 +109,7 @@ public:
     /** Сколько событий ещё не «размазано» по тикам (накопилось в сэмплере). */
     int pendingEvents() const { return m_pendingEvents; }
     /** Сколько точек ждёт отложенной отрисовки в очереди помощника. */
-    int delayedPoints() const { return m_delayedHelper.hasLastPaintInformation() ? 1 : 0; }
+    int delayedPoints() const { return m_delayedHelper->hasLastPaintInformation() ? 1 : 0; }
 
     /**
      * Начать штрих. @p info — первое состояние пера. Если стабилизатор выключен, ничего не
