@@ -23,17 +23,22 @@
 #include <QStringList>
 #include <QVector>
 
+#include <QElapsedTimer>
+
 #include <memory>
 
 #include "KoColor.h"
 
 #include "BrushPreset.h"
 #include "PaintStrokeStrategy.h"
+#include "StrokeStabilizer.h"
 #include "StrokeQueue.h"
 #include "StrokeStepper.h"
 #include "TileSurface.h"
 
 namespace vt {
+
+class StrokeStepper;
 
 /**
  * Сквозной путь холста: штрих → оттиски → тайлы → кадр, с отменой.
@@ -54,8 +59,12 @@ public:
     void beginStroke(const QPointF& canvasPos);
     /** Продолжить штрих: одно событие пера — один dab-джоб. */
     void extendStrokeTo(const QPointF& canvasPos);
-    /** Завершить штрих: finish-джоб, очередь пуста, оттиски остаются на холсте. */
-    void finishStroke(const QPointF& canvasPos);
+    /**
+     * Завершить штрих: finish-джоб, очередь пуста, оттиски остаются на холсте.
+     * @param addFinalDab поставить оттиск в последней точке (обычный путь). Стабилизатор
+     *                    передаёт false: его «хвост» уже дошёл до этой точки сглаженным.
+     */
+    void finishStroke(const QPointF& canvasPos, bool addFinalDab = true);
 
     /**
      * Отменить текущий (незавершённый) штрих — Esc: cancel-джоб снимает оттиски именно
@@ -63,6 +72,37 @@ public:
      * @return false, если отменять нечего (штрих уже завершён).
      */
     bool cancelStroke();
+
+    // --- Блок 10: стабилизатор штриха ------------------------------------------------------
+    /**
+     * Стабилизатор Krita: `KisStabilizedEventsSampler` + `KisStabilizerDelayedPaintHelper`.
+     * Сырые точки пера проходят через него **до** движка оттисков, поэтому оттиски
+     * ставятся уже по сглаженной траектории.
+     */
+    StrokeStabilizer& stabilizer() { return m_stabilizer; }
+    const StrokeStabilizer& stabilizer() const { return m_stabilizer; }
+
+    /** Включить/выключить стабилизацию (в GUI — кнопка, в тестах — напрямую). */
+    void setStabilizerEnabled(bool enabled);
+    bool stabilizerEnabled() const { return m_stabilizer.enabled(); }
+
+    /** Включить/выключить «догоняющую» отложенную отрисовку. */
+    void setStabilizerDelayedPaint(bool enabled) { m_stabilizer.setDelayedPaintEnabled(enabled); }
+
+    /**
+     * Тик стабилизатора: в GUI вызывается таймером 20 мс, в тестах — явно. Отложенные
+     * точки дорисовываются в тайлы, «грязь» копится как обычно.
+     */
+    void stabilizerTick();
+
+    /**
+     * Точка пера с давлением: единая точка входа для GUI. Если стабилизатор включён,
+     * точка уходит в него, и оттиски появляются из сглаженного потока; иначе — сразу в
+     * `beginStroke`/`extendStrokeTo`/`finishStroke` (старое поведение Блоков 2–9).
+     */
+    void beginInputStroke(const QPointF& canvasPos, qreal pressure, qreal timeMs);
+    void extendInputStroke(const QPointF& canvasPos, qreal pressure, qreal timeMs);
+    void finishInputStroke(const QPointF& canvasPos, qreal pressure, qreal timeMs);
 
     /**
      * Отменить последний **завершённый** штрих (Undo на уровне штрихов).
@@ -119,6 +159,11 @@ public:
     const TileSurface& surface() const { return m_surface; }
 
     int dabCount() const { return int(m_dabs.size()); }
+    /**
+     * Оттиски как есть (для тестов и диагностики: координаты, давление, размер).
+     * Список принадлежит конвейеру и меняется при штрихах — не хранить ссылку.
+     */
+    const QVector<KritaDab>& dabsForTest() const { return m_dabs; }
     /** Сколько оттисков уже перенесено в тайлы (остальные появятся на следующем шаге). */
     int tiledDabs() const { return m_tiledDabs; }
     /** Завершённых штрихов, которые можно отменить. */
@@ -137,6 +182,23 @@ private:
     void rebuildTilesFromDabs();
     /** Снять с тайлов область последних оттисков — грязь для частичной перерисовки. */
     void markDirtyForDab(const KritaDab& dab);
+
+    /**
+     * Провести стабилизированную линию: оттиски считает движок Krita
+     * (`StrokeStepper::stepTo`) и они сразу ставятся в тайлы. Используется колбэком
+     * стабилизатора и «хвостом» при завершении штриха.
+     */
+    void paintStabilizedLine(const KisPaintInformation& from, const KisPaintInformation& to);
+    /** Подключить колбэки стабилизатора к конвейеру (вызывается в конструкторе). */
+    void connectStabilizer();
+
+    /** Идёт ли сейчас штрих с давлением через стабилизатор (для finish/cancel). */
+    bool m_inputStrokeActive = false;
+    /** Последняя точка, пришедшая из ввода — от неё начинается первая линия. */
+    KisPaintInformation m_lastInputInfo;
+    bool m_hasInputInfo = false;
+    QElapsedTimer m_strokeClock;
+    StrokeStabilizer m_stabilizer;
 
     StrokeQueue m_queue;
     StrokeStepper m_stepper;

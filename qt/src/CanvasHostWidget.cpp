@@ -84,35 +84,55 @@ void CanvasHostWidget::onClientResized(int width, int height) {
 // --- ввод: экранные координаты виджета → координаты холста ---------------------------
 
 void CanvasHostWidget::beginStrokeAt(const QPointF& screenPos) {
+    beginStrokeAt(screenPos, 1.0);
+}
+
+void CanvasHostWidget::beginStrokeAt(const QPointF& screenPos, qreal pressure) {
     // Экранная точка переводится в канву по текущему зуму/панораме: штрих попадает
     // в то место холста, которое видит пользователь.
     const QPointF canvasPos = m_view.screenToCanvas(screenPos);
+    m_pressure = qBound<qreal>(0.0, pressure, 1.0);
     m_speed.begin();
     m_speed.addPoint(canvasPos);
     // Блок 4: жест пера — штрих в очереди (KisStrokesFacade::startStroke() в Krita).
-    m_pipeline.beginStroke(canvasPos);
+    // Блок 10: точка идёт через конвейер, который при включённом стабилизаторе сначала
+    // пропускает её через сэмплер Krita и только потом ставит оттиски.
+    m_pipeline.beginInputStroke(canvasPos, m_pressure, qreal(m_speed.elapsedMs()));
     refreshSpeedStatus(false);
     updateFromPipeline();
 }
 
 void CanvasHostWidget::extendStrokeTo(const QPointF& screenPos) {
+    extendStrokeTo(screenPos, m_pressure);
+}
+
+void CanvasHostWidget::extendStrokeTo(const QPointF& screenPos, qreal pressure) {
     const QPointF canvasPos = m_view.screenToCanvas(screenPos);
+    m_pressure = qBound<qreal>(0.0, pressure, 1.0);
     m_speed.addPoint(canvasPos);
-    // Одно событие пера — один dab-джоб: очередь решает, когда его выполнить.
+    // Одно событие пера — один dab-джоб (или одна точка стабилизатора, которая затем
+    // превратится в несколько dab-джобов — как в Krita).
     if (m_pipeline.strokeRunning()) {
-        m_pipeline.extendStrokeTo(canvasPos);
+        m_pipeline.extendInputStroke(canvasPos, m_pressure, qreal(m_speed.elapsedMs()));
         refreshSpeedStatus(false);
         updateFromPipeline();
     }
 }
 
 void CanvasHostWidget::finishStrokeAt(const QPointF& screenPos) {
+    finishStrokeAt(screenPos, m_pressure);
+}
+
+void CanvasHostWidget::finishStrokeAt(const QPointF& screenPos, qreal pressure) {
     if (!m_speed.hasSample()) return;
     const QPointF canvasPos = m_view.screenToCanvas(screenPos);
+    m_pressure = qBound<qreal>(0.0, pressure, 1.0);
     m_speed.addPoint(canvasPos);
     // Отпускание кнопки закрывает штрих finish-джобом: очередь пуста, зависших нет.
+    // Блок 10: до этого стабилизатор дорисовывает «хвост», иначе последние 20 мс штриха
+    // пропали бы (в Krita — `stabilizerEnd()` перед finish-джобом).
     if (m_pipeline.strokeRunning()) {
-        m_pipeline.finishStroke(canvasPos);
+        m_pipeline.finishInputStroke(canvasPos, m_pressure, qreal(m_speed.elapsedMs()));
         refreshSpeedStatus(true);
         updateFromPipeline();
     }
@@ -149,6 +169,47 @@ void CanvasHostWidget::setDitheringEnabled(bool enabled) {
     m_pipeline.setDitheringEnabled(enabled);
     refreshSpeedStatus(false);
     update();
+}
+
+// --- Блок 10: стабилизатор ------------------------------------------------------------
+
+void CanvasHostWidget::setStabilizerEnabled(bool enabled) {
+    m_pipeline.setStabilizerEnabled(enabled);
+    // Таймер нужен только на время штриха: он «вытягивает» отложенные точки наружу, когда
+    // перо стоит на месте (в Krita — `stabilizerPollTimer` в `KisToolFreehandHelper`).
+    if (enabled) {
+        if (!m_stabilizerTimer) {
+            m_stabilizerTimer = new QTimer(this);
+            m_stabilizerTimer->setInterval(20);
+            connect(m_stabilizerTimer, &QTimer::timeout, this, &CanvasHostWidget::onStabilizerTick);
+        }
+        m_stabilizerTimer->start();
+    } else if (m_stabilizerTimer) {
+        m_stabilizerTimer->stop();
+    }
+    refreshSpeedStatus(false);
+    update();
+}
+
+void CanvasHostWidget::setStabilizerDelayedPaint(bool enabled) {
+    m_pipeline.setStabilizerDelayedPaint(enabled);
+    refreshSpeedStatus(false);
+}
+
+void CanvasHostWidget::setStabilizerSmoothing(int window) {
+    m_pipeline.stabilizer().setSmoothingWindow(window);
+    refreshSpeedStatus(false);
+}
+
+void CanvasHostWidget::onStabilizerTick() {
+    // Тик приходит и между строками: если стабилизатор ничего не накопил, вызов дешёвый.
+    // `stabilizerTick()` совмещает оба шага Krita: опрос сэмплера и выдачу «созревших»
+    // точек отложенной очереди (её в upstream будит собственный таймер помощника 20 мс).
+    // Ни один из шагов не отдаёт точку дважды, поэтому вызывать можно на каждый кадр.
+    m_pipeline.stabilizerTick();
+    if (!m_pipeline.strokeRunning()) return;
+    refreshSpeedStatus(false);
+    updateFromPipeline();
 }
 
 bool CanvasHostWidget::setBlendMode(const QString& id) {
@@ -262,6 +323,11 @@ void CanvasHostWidget::refreshSpeedStatus(bool finished) {
     // Отмена видна и после того, как штрих убран из очереди: итог живёт в результате штриха.
     if (m_pipeline.lastResult().cancelledDabs > 0) {
         queueText += QStringLiteral(" · отменено оттисков: %1").arg(m_pipeline.lastResult().cancelledDabs);
+    }
+    if (m_pipeline.stabilizerEnabled()) {
+        queueText += QStringLiteral(" · стабилизатор: окно %1, отложенных линий %2")
+                         .arg(m_pipeline.stabilizer().smoothingWindow())
+                         .arg(m_pipeline.stabilizer().delayedLines());
     }
     queueText += QStringLiteral(" · цвет %1, режим %2, дайзеринг %3")
                      .arg(m_pipeline.paintColor().name(QColor::HexRgb))

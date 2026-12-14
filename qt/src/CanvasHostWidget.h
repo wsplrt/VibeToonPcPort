@@ -13,6 +13,7 @@
 
 class QKeyEvent;
 class QResizeEvent;
+class QTimer;
 class QWheelEvent;
 
 /**
@@ -72,6 +73,14 @@ public:
     void beginStrokeAt(const QPointF& screenPos);
     void extendStrokeTo(const QPointF& screenPos);
     void finishStrokeAt(const QPointF& screenPos);
+
+    /**
+     * Блок 10: те же три метода, но с давлением пера из `QTabletEvent::pressure()`
+     * (мышь даёт 1.0). Давление — то, из чего считается размер оттиска кривой Krita.
+     */
+    void beginStrokeAt(const QPointF& screenPos, qreal pressure);
+    void extendStrokeTo(const QPointF& screenPos, qreal pressure);
+    void finishStrokeAt(const QPointF& screenPos, qreal pressure);
     bool strokeRunning() const { return m_pipeline.strokeRunning(); }
 
     /**
@@ -105,6 +114,19 @@ public:
     /** Дайзеринг Krita (Блок 9): для 16-битных цветов при переводе в 8 бит. */
     void setDitheringEnabled(bool enabled);
     bool ditheringEnabled() const { return m_pipeline.ditheringEnabled(); }
+
+    // --- Блок 10: стабилизатор штриха ------------------------------------------------------
+    /** Стабилизация (сэмплер + отложенная отрисовка Krita). По умолчанию выключена. */
+    void setStabilizerEnabled(bool enabled);
+    bool stabilizerEnabled() const { return m_pipeline.stabilizerEnabled(); }
+    /** «Догоняющий» проход: точки рисуются с задержкой 20 мс, штрих плавнее. */
+    void setStabilizerDelayedPaint(bool enabled);
+    bool stabilizerDelayedPaintEnabled() const { return m_pipeline.stabilizer().delayedPaintEnabled(); }
+    /** Размер окна усреднения (в Krita — длина `stabilizerDeque`). */
+    void setStabilizerSmoothing(int window);
+    int stabilizerSmoothing() const { return m_pipeline.stabilizer().smoothingWindow(); }
+    /** Сколько линий стабилизатор провёл «отложенным» путём — для строки состояния. */
+    int stabilizerDelayedLines() const { return m_pipeline.stabilizer().delayedLines(); }
 
     // --- отмена и вид ----------------------------------------------------------------
     /** Отменить последний завершённый штрих (Undo). @return false, если отменять нечего. */
@@ -154,6 +176,10 @@ private:
     int m_pendingWidth = 0;
     int m_pendingHeight = 0;
     QString m_status;
+    /** Блок 10: таймер отложенной отрисовки стабилизатора (в Krita — 20 мс). */
+    QTimer* m_stabilizerTimer = nullptr;
+    /** Давление пера текущего жеста (мышь — 1.0), для кривой давления. */
+    qreal m_pressure = 1.0;
     /** Блок 1: скорость штриха меряет KisStrokeSpeedMeasurer из Krita. */
     vt::StrokeSpeed m_speed;
     /** Блоки 2–8: весь путь «штрих → оттиски → тайлы → кадр» — в конвейере без GUI. */
@@ -163,6 +189,8 @@ private:
 
     /** Обновить подпись внизу холста по текущим измерениям. */
     void refreshSpeedStatus(bool finished);
+    /** Блок 10: тик стабилизатора по таймеру (в Krita — `stabilizerPollTimer`). */
+    void onStabilizerTick();
     /** Перерисовать только область «грязи» после оттисков/отмены. */
     void updateFromPipeline();
 };

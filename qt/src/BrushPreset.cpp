@@ -25,6 +25,12 @@ qreal sanitizePositive(qreal value, qreal fallback) {
 
 }  // namespace
 
+BrushPreset::BrushPreset() {
+    // Опции кривых собираются сразу: без этого у пресета по умолчанию не было бы активных
+    // сенсоров, и `pressureScale()` игнорировал бы давление (поведение Блока 3 сломалось бы).
+    rebuildCurveOptions();
+}
+
 BrushPreset::BrushPreset(const BrushSpacingSettings& settings) : m_settings(settings) {
     setSettings(settings);
 }
@@ -43,6 +49,54 @@ void BrushPreset::setSettings(const BrushSpacingSettings& settings) {
     m_settings.minPressureScale = std::clamp(
         std::isfinite(m_settings.minPressureScale) ? m_settings.minPressureScale : qreal(0.0),
         qreal(0.0), qreal(1.0));
+    // Блок 10: кривые — часть настроек, поэтому собираем опции заново (как paintop Krita
+    // пересоздаёт `KisCurveOption` при загрузке пресета).
+    m_settings.pressureSizeStrength = std::clamp(
+        std::isfinite(m_settings.pressureSizeStrength) ? m_settings.pressureSizeStrength : qreal(1.0),
+        qreal(0.0), qreal(1.0));
+    m_settings.speedSizeStrength = std::clamp(
+        std::isfinite(m_settings.speedSizeStrength) ? m_settings.speedSizeStrength : qreal(0.0),
+        qreal(0.0), qreal(1.0));
+    m_settings.speedNormValue = sanitizePositive(m_settings.speedNormValue, 30.0);
+    if (!std::isfinite(m_settings.pressureSizeMin)) m_settings.pressureSizeMin = 0.0;
+    if (!std::isfinite(m_settings.pressureSizeMax)) m_settings.pressureSizeMax = 1.0;
+    if (m_settings.pressureSizeMax < m_settings.pressureSizeMin) {
+        std::swap(m_settings.pressureSizeMin, m_settings.pressureSizeMax);
+    }
+    rebuildCurveOptions();
+}
+
+void BrushPreset::rebuildCurveOptions() {
+    // Опция «давление → размер»: одна и та же математика Krita (`KisCurveOption`),
+    // границы — из настроек, кривая — из строки пресета.
+    m_pressureOption.setValueRange(m_settings.pressureSizeMin, m_settings.pressureSizeMax);
+    m_pressureOption.setStrengthValue(m_settings.pressureSizeStrength);
+    m_pressureOption.setChecked(m_settings.pressureControlsSize);
+    m_pressureOption.setUseSameCurve(true);
+    m_pressureOption.setCommonCurve(KisCubicCurve(m_settings.pressureSizeCurve));
+    m_pressureOption.setActiveSensors({QString::fromLatin1(sensor_id::Pressure)});
+
+    // Опция «скорость → размер»: сенсор `speed` отдаёт px/мс; чтобы получить 0..1,
+    // нормируем по `speedNormValue` — как `qMin(1.0, speed / maxAllowedSpeedValue)`
+    // в `KisPaintingInformationBuilder` Krita.
+    m_speedOption.setValueRange(m_settings.pressureSizeMin, m_settings.pressureSizeMax);
+    m_speedOption.setStrengthValue(m_settings.speedSizeStrength);
+    m_speedOption.setChecked(m_settings.speedSizeStrength > 0.0);
+    m_speedOption.setUseSameCurve(true);
+    m_speedOption.setCommonCurve(KisCubicCurve(m_settings.speedSizeCurve));
+    m_speedOption.setActiveSensors({QString::fromLatin1(sensor_id::Speed)});
+}
+
+void BrushPreset::setPressureSizeCurve(const QString& curveString) {
+    // Пустая строка в Krita означает «кривой нет» и подставляет identity — `KisCubicCurve`
+    // со строкой из одного пробела даёт как раз пару (0,0),(1,1).
+    m_settings.pressureSizeCurve = curveString.isEmpty() ? QStringLiteral("0,0;1,1;") : curveString;
+    rebuildCurveOptions();
+}
+
+void BrushPreset::setSpeedSizeCurve(const QString& curveString) {
+    m_settings.speedSizeCurve = curveString.isEmpty() ? QStringLiteral("0,0;1,1;") : curveString;
+    rebuildCurveOptions();
 }
 
 void BrushPreset::setDabSize(qreal widthPx, qreal heightPx) {
@@ -78,12 +132,51 @@ void BrushPreset::setPressureControlsSize(bool on, qreal minScale) {
     m_settings.pressureControlsSize = on;
     m_settings.minPressureScale = std::clamp(
         std::isfinite(minScale) ? minScale : qreal(0.0), qreal(0.0), qreal(1.0));
+    rebuildCurveOptions();
 }
 
 qreal BrushPreset::pressureScale(const KisPaintInformation& info) const {
-    if (!m_settings.pressureControlsSize) return 1.0;
-    const qreal p = clampPressure(info.pressure());
-    return m_settings.minPressureScale + (1.0 - m_settings.minPressureScale) * p;
+    qreal scale = 1.0;
+
+    // --- давление ---------------------------------------------------------------------
+    if (m_settings.pressureControlsSize) {
+        const qreal p = clampPressure(info.pressure());
+
+        // Блок 10: значение кривой давления — это `sizeLikeValue()` опции Krita, то есть
+        // qBound(min, strength * curve(pressure), max). Дальше оно линейно отображается в
+        // масштаб размера: при 0 — `minPressureScale`, при 1 — полный размер.
+        // Для прямой `0,0;1,1;` и strength = 1 получается ровно прежняя формула Блока 3,
+        // поэтому поведение старых пресетов не меняется.
+        const qreal curveValue =
+            m_pressureOption.isChecked() ? m_pressureOption.computeSizeLikeValue(info, true) : p;
+        scale = m_settings.minPressureScale + (1.0 - m_settings.minPressureScale) * curveValue;
+    }
+
+    // --- скорость ---------------------------------------------------------------------
+    // В Krita давление и скорость — два сенсора **одной** опции `Size`, и по умолчанию они
+    // перемножаются (`curveMode == 0`). У нас это две опции (у каждой своя кривая в
+    // настройках кисти), поэтому произведение считаем здесь.
+    //
+    // Сенсор скорости выключен при `speedSizeStrength == 0` (умолчание): включение кривых
+    // не должно менять оттиски существующих пресетов. Когда он включён, он работает и сам
+    // по себе — при выключенном «давление → размер» (так сенсоры можно проверять по
+    // отдельности, как в Krita с единственным активным сенсором).
+    if (m_speedOption.isChecked() && m_settings.speedSizeStrength > 0.0) {
+        const qreal rawSpeed = std::isfinite(info.drawingSpeed()) ? info.drawingSpeed() : 0.0;
+        // Нормировка в 0..1 — как `qMin(1.0, speed / maxAllowedSpeedValue)` в
+        // `KisPaintingInformationBuilder` Krita (там maxAllowedSpeedValue = 30 px/мс).
+        const qreal normSpeed =
+            std::clamp(rawSpeed / m_settings.speedNormValue, qreal(0.0), qreal(1.0));
+        // Сенсор скорости читает `drawingSpeed()`, поэтому подставляем нормированное значение.
+        const KisPaintInformation speedInfo(info.pos(), info.pressure(), info.xTilt(), info.yTilt(),
+                                           info.rotation(), info.tangentialPressure(),
+                                           info.perspective(), info.currentTime(), normSpeed);
+        scale *= m_speedOption.computeSizeLikeValue(speedInfo, true);
+    }
+
+    // NaN или отрицательный результат кривой не должен схлопнуть оттиск.
+    if (!std::isfinite(scale)) return 1.0;
+    return std::clamp(scale, qreal(0.0), qreal(1.0));
 }
 
 QPointF BrushPreset::dabSize(const KisPaintInformation& info) const {
@@ -162,6 +255,18 @@ QString BrushPreset::toXml() const {
     writer.writeAttribute(QStringLiteral("rotation"), QString::number(m_settings.rotationRadians));
     writer.writeAttribute(QStringLiteral("axesFlipped"),
                           m_settings.axesFlipped ? QStringLiteral("1") : QStringLiteral("0"));
+    // Блок 10: кривые давления и скорости. Строка кривой — родной формат Krita
+    // (`KisCubicCurve::toString()`: «x,y;x,y;» + необязательный `is_corner`).
+    // Имена атрибутов совпадают с ключами пресетов Krita там, где смысл тот же:
+    // `PressureSizeCurve`/`SpeedSizeCurve` — как `SizePressureCurve`/`SizeSpeedCurve`.
+    writer.writeAttribute(QStringLiteral("pressureSizeCurve"), m_settings.pressureSizeCurve);
+    writer.writeAttribute(QStringLiteral("pressureSizeStrength"),
+                          QString::number(m_settings.pressureSizeStrength));
+    writer.writeAttribute(QStringLiteral("pressureSizeMin"), QString::number(m_settings.pressureSizeMin));
+    writer.writeAttribute(QStringLiteral("pressureSizeMax"), QString::number(m_settings.pressureSizeMax));
+    writer.writeAttribute(QStringLiteral("speedSizeCurve"), m_settings.speedSizeCurve);
+    writer.writeAttribute(QStringLiteral("speedNormValue"), QString::number(m_settings.speedNormValue));
+    writer.writeAttribute(QStringLiteral("speedSizeStrength"), QString::number(m_settings.speedSizeStrength));
     writer.writeEndElement();
     writer.writeEndDocument();
     return xml;
@@ -216,6 +321,18 @@ bool BrushPreset::fromXml(const QString& xml) {
         parsed.minPressureScale = real("minPressureScale", parsed.minPressureScale);
         parsed.rotationRadians = real("rotation", parsed.rotationRadians);
         parsed.axesFlipped = boolean("axesFlipped", parsed.axesFlipped);
+        // Блок 10: кривые давления/скорости — строки, а не числа, поэтому читаем отдельно.
+        auto string = [&attrs](const char* name, const QString& fallback) {
+            const QString text = attrs.value(QString::fromLatin1(name)).toString();
+            return text.isEmpty() ? fallback : text;
+        };
+        parsed.pressureSizeCurve = string("pressureSizeCurve", parsed.pressureSizeCurve);
+        parsed.pressureSizeStrength = real("pressureSizeStrength", parsed.pressureSizeStrength);
+        parsed.pressureSizeMin = real("pressureSizeMin", parsed.pressureSizeMin);
+        parsed.pressureSizeMax = real("pressureSizeMax", parsed.pressureSizeMax);
+        parsed.speedSizeCurve = string("speedSizeCurve", parsed.speedSizeCurve);
+        parsed.speedNormValue = real("speedNormValue", parsed.speedNormValue);
+        parsed.speedSizeStrength = real("speedSizeStrength", parsed.speedSizeStrength);
         break;
     }
 

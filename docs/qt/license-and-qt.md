@@ -281,6 +281,36 @@ Upstream тот же: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711
 пункты 20–22 в `THIRD_PARTY_NOTICES.txt`. Ничего из `plugins/color/lcms2engine`
 (там в снимке только CMakeLists.txt) не копировалось.
 
+**Блок 10 (раунд 41)** добавляет **семь** файлов Krita, все — `GPL-2.0-or-later` (таков SPDX
+в upstream):
+
+* `libs/ui/tool/KisStabilizerDelayedPaintHelper.{h,cpp}` (2016 Alvin Wong) — отложенная
+  отрисовка: `QObject` + `QTimer` 20 мс + `QQueue<TimedPaintInfo>`. Скопировано **без
+  изменений**, включая `Q_OBJECT` (moc собирает `CMAKE_AUTOMOC ON`);
+* `libs/ui/tool/kis_stabilized_events_sampler.{h,cpp}` (2016 Dmitry Kazakov) — «размазывание»
+  событий пера по времени. Скопировано без изменений; `boost/iterator/iterator_facade.hpp` —
+  заголовочный, `boost-utility` в CI уже стоит (Блок 2);
+* `libs/image/kis_cubic_curve.{h,cpp}` (2005 C. Boemann, 2009 Dmitry Kazakov, 2010 Cyrille
+  Berger) и `libs/image/kis_cubic_curve_spline.h` (2024 Deif Lou и др.) — кривая «вход →
+  выход»: кубический сплайн на `Eigen::SparseLU`, `floatTransfer()`/`uint16Transfer()`,
+  `interpolateLinear()`, строка пресета `toString()`. Скопировано без изменений.
+
+Каталоги повторяют дерево Krita (`libs/ui/tool/`, `libs/image/`), поэтому следующий блок
+можно сравнивать с upstream без догадок. Наш код рядом, SPDX `GPL-2.0-or-later`:
+`qt/krita/glue/vt_cubic_curve.h` (адаптер кривой: `vt::CubicCurve` = `KisCubicCurve`, штатная
+обработка пустой строки), `qt/krita/glue/vt_curve_math.h`, `qt/krita/glue/vt_curve_option.{h,cpp}`
+(математика `KisCurveOption`), `qt/krita/glue/vt_dynamic_sensors.{h,cpp}` (формулы сенсоров
+`KisDynamicSensor*`), `qt/krita/glue/vt_speed_smoother.{h,cpp}` (порт `KisSpeedSmoother` без
+`boost::circular_buffer` и `KisConfig`) и наш `qt/src/StrokeStabilizer.{h,cpp}`; тест —
+`qt/tests/krita_block10_test.cpp`. Не копировались: `plugins/paintops/libpaintop/KisCurveOption*`
+и `sensors/**` (тянут `KisPropertiesConfiguration`, `KoID`, UI paintop'а — перенесена только
+математика), `libs/ui/widgets/kis_curve_widget.{h,cpp}` (редактор кривых, UI),
+`libs/ui/tool/kis_smoothing_options.{h,cpp}` (режимы Simple/Weighted/PixelPerfect),
+`libs/global/KisFilteredRollingMean.{h,cpp}` и `libs/ui/tool/kis_speed_smoother.*` (переписаны
+без `boost::circular_buffer`). Подробности и отклонения — `docs/qt/krita-blocks.md` §12,
+пункты 23–25 в `THIRD_PARTY_NOTICES.txt`. Лицензионное следствие не изменилось:
+`vibetoon-qt.exe` — GPL-3.0-or-later, GPL-часть расширилась до `libs/ui/tool/**`.
+
 **Раунд 32** (сквозная проверка холста) новых файлов Krita не добавляет: `qt/src/CanvasPipeline.*`,
 `qt/src/CanvasView.*` и `qt/tests/canvas_pipeline_test.cpp` — наш код под `GPL-3.0-or-later`
 (он входит только в `vibetoon-qt.exe`), поэтому `THIRD_PARTY_NOTICES.txt` не меняется.

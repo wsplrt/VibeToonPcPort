@@ -74,9 +74,28 @@ pigment и `KisUpdaterContext` (Блок 6). Вместо неё `src/StrokeQueu
 операции и дайзеринг, остальные пространства Krita (CMYK, GRAY, XYZ, YCbCr, F16/F32).
 Подробности — `docs/qt/krita-blocks.md` §7.
 
-Состав блоков, отклонения от upstream и план блоков 8–10 — `docs/qt/krita-blocks.md`;
+Блоки 8–9: ICC на lcms2 (`vt::iccConvertPixelsTo`, движок `icc` в реестре), `XYZA/F32` для
+`gamutXYY()`/`estimatedTRCXYY()` и полный generic-набор режимов наложения Krita; настоящее
+хранилище профилей `KoColorProfileStorage`, чтение `.icc/.icm` из файла, дайзеринг Krita
+(16→8 бит) и пространство GRAYA/U8. Подробности — `docs/qt/krita-blocks.md` §8 и §10.
+
+Блок 10: стабилизатор штриха и кривые давления/скорости. Из Krita скопированы
+`KisStabilizerDelayedPaintHelper` (отложенная отрисовка: `QTimer` 20 мс + очередь),
+`KisStabilizedEventsSampler` (растягивание событий пера по времени с интерполяцией) и
+`KisCubicCurve` + `kis_cubic_curve_spline.h` (кубический сплайн на `Eigen::SparseLU`, таблицы
+переноса, строка пресета). Наш слой: `src/StrokeStabilizer.*` (сэмплер + помощник + окно
+усреднения, как `KisToolFreehandHelper::stabilizer*`), адаптеры `qt/krita/glue/vt_curve_option.*`,
+`vt_dynamic_sensors.*`, `vt_speed_smoother.*`, `vt_cubic_curve.h` (математика `KisCurveOption`
+и сенсоров без `KisConfig`/`KoID`/XML paintop'а) и кривые в `src/BrushPreset.*` — они меняют
+`dabSize()` и `spacing()`. В GUI: чекбоксы «Стабилизатор»/«Задержка», спинбокс окна
+усреднения, комбо кривых давления/скорости и сила влияния. Не перенесены: режимы
+`Simple`/`Weighted`/`PixelPerfect` (`KisSmoothingOptions`) и редактор кривых
+`KisCurveWidget` — кривые задаются заготовками в родном формате строки Krita.
+Подробности — `docs/qt/krita-blocks.md` §12.
+
+Состав блоков, отклонения от upstream и план дальнейших блоков — `docs/qt/krita-blocks.md`;
 лицензионные правила — `docs/qt/license-and-qt.md` §7, перечень файлов —
-`THIRD_PARTY_NOTICES.txt` пункты 13–19.
+`THIRD_PARTY_NOTICES.txt` пункты 13–25.
 
 ## Лицензия
 
@@ -154,6 +173,16 @@ ICC-слой (lcms2) для холста берёт RGBA-пары: Lab в Krita 
 разницей ≤ 1, 8-битный источник не меняется); новое пространство GRAYA/U8 (регистрация,
 Rec.709, конверсии RGBA8/LABA16, альфа, оттиск серым `KoColor`, OVER). SIMD-композит в порт
 не перенесён: в снимке Krita нет xsimd и генерируемого `KoMultiArchBuildSupport.h`.
+`KritaStabilizerAndCurves` — Блок 10: скопированные `KisCubicCurve` (сплайн на Eigen,
+`floatTransfer`/`interpolateLinear`, строка пресета с `is_corner`),
+`KisStabilizerDelayedPaintHelper` (очередь отложенной отрисовки, «в голове всегда остаётся
+точка», `end()`/`cancel()`) и `KisStabilizedEventsSampler` (интерполяция событий по времени);
+наши адаптеры `vt::CurveOption` (пять режимов агрегации, `sizeLike`/`rotationLike`, границы
+strength), `vt::dynamic_sensors` (16 сенсоров Krita), `vt::SpeedSmoother`; наш
+`vt::StrokeStabilizer` (мгновенный и отложенный режимы, уменьшение дрожания, «хвост»,
+отмена); влияние кривых на размер оттиска и шаг (`vt::BrushPreset`, XML round-trip) и
+сквозной путь `vt::CanvasPipeline` со стабилизатором (undo, отмена посреди штриха,
+NaN-давление). Подробности — `docs/qt/krita-blocks.md` §12.
 `KritaCanvasPipeline` — сквозной тест холста: ввод штриха → очередь штрихов Krita →
 оттиски → тайловый слой → кадр для экрана (`TileSurface::toImage`, `QImage::Format_ARGB32`) →
 отмена текущего штриха и undo последнего завершённого; плюс `vt::CanvasView` (зум колесом
@@ -169,5 +198,5 @@ Rec.709, конверсии RGBA8/LABA16, альфа, оттиск серым `K
 | 2 | Модель документа, слои PSD 4800×7000 / 79 слоёв, жизненный цикл Undo/Redo |
 | 3 | Холст и рендер: D3D11/DXGI (или QRhi), композит, зум/панорама, большой холст — **тайлы на экране, зум/панорама, цвет и режимы наложения, отмена/undo штриха, ICC-профили из файлов, дайзеринг и GRAYA/U8 готовы** (раунды 32–33); остались swap chain, композит слоёв и SIMD |
 | 4 | Горячие клавиши (профили, контексты, текстовые поля/попапы), инструменты, панели — **реестр, разбор нажатий и матчер Krita готовы** (`ShortcutMap`, `InputRouter`), панели — дальше |
-| 5 | Кисти `.vtbrush`, конструктор с предпросмотром, QR, стабилизатор/интерполяция/taper |
+| 5 | Кисти `.vtbrush`, конструктор с предпросмотром, QR, интерполяция/taper — **стабилизатор и кривые давления/скорости готовы** (раунд 41) |
 | 6 | Стабилизация, тесты, сборка/CI, готовность к переходу — `docs/qt/readiness.md` (переход пока **не** готов: в Qt нет документа, холста, кистей и экспорта) |

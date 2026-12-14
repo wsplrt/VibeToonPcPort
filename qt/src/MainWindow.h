@@ -54,6 +54,8 @@ private:
 
     /** Позиция события в координатах холста (мышь/перо/палец). */
     QPointF eventPosition(QEvent* event) const;
+    /** Блок 10: давление пера из события (`QTabletEvent::pressure()`), у мыши — 1.0. */
+    qreal eventPressure(QEvent* event) const;
     /** Жест начался / продолжается / закончился — решение принял матчер. */
     void gestureStarted(const QString& id, QEvent* event);
     void gestureUpdated(const QString& id, QEvent* event);

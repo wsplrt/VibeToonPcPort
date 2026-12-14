@@ -7,6 +7,8 @@
 
 #include <QAction>
 #include <QApplication>
+
+#include <cmath>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QColorDialog>
@@ -22,6 +24,7 @@
 #include <QMenuBar>
 #include <QMouseEvent>
 #include <QPixmap>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QTabletEvent>
 #include <QToolButton>
@@ -93,6 +96,39 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                                  3000);
     });
     styleLayout->addWidget(ditherBox);
+
+    // Блок 10: стабилизатор штриха — сэмплер + отложенная отрисовка Krita. По умолчанию
+    // выключен: без него штрих идёт ровно под пером, как в Блоках 2–9.
+    auto* stabilizeBox = new QCheckBox(QStringLiteral("Стабилизатор"), styleRow);
+    stabilizeBox->setToolTip(QStringLiteral("Стабилизация Krita: сэмплер событий + отложенная отрисовка (20 мс)"));
+    connect(stabilizeBox, &QCheckBox::toggled, this, [this](bool on) {
+        m_canvas->setStabilizerEnabled(on);
+        statusBar()->showMessage(on ? QStringLiteral("Стабилизатор Krita включён")
+                                    : QStringLiteral("Стабилизатор выключен"),
+                                 3000);
+    });
+    styleLayout->addWidget(stabilizeBox);
+
+    auto* delayedBox = new QCheckBox(QStringLiteral("Задержка"), styleRow);
+    delayedBox->setToolTip(QStringLiteral("Отложенная отрисовка: штрих догоняет перо (delayedPaint)"));
+    delayedBox->setChecked(m_canvas->stabilizerDelayedPaintEnabled());
+    connect(delayedBox, &QCheckBox::toggled, this, [this](bool on) {
+        m_canvas->setStabilizerDelayedPaint(on);
+        statusBar()->showMessage(on ? QStringLiteral("Отложенная отрисовка включена")
+                                    : QStringLiteral("Мгновенная отрисовка"),
+                                 3000);
+    });
+    styleLayout->addWidget(delayedBox);
+
+    auto* smoothingSpin = new QSpinBox(styleRow);
+    smoothingSpin->setRange(1, 64);
+    smoothingSpin->setValue(m_canvas->stabilizerSmoothing());
+    smoothingSpin->setToolTip(QStringLiteral("Окно усреднения стабилизатора (в Krita — stabilizerDeque)"));
+    connect(smoothingSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
+        m_canvas->setStabilizerSmoothing(value);
+    });
+    styleLayout->addWidget(new QLabel(QStringLiteral("окно"), styleRow));
+    styleLayout->addWidget(smoothingSpin);
 
     auto* resetView = new QToolButton(styleRow);
     resetView->setText(QStringLiteral("Сбросить вид"));
@@ -350,12 +386,24 @@ QPointF MainWindow::eventPosition(QEvent* event) const {
     }
 }
 
+qreal MainWindow::eventPressure(QEvent* event) const {
+    if (!event) return 1.0;
+    // Перо отдаёт давление 0..1; у мыши и тача его нет — считаем «полным нажатием».
+    if (event->type() == QEvent::TabletPress || event->type() == QEvent::TabletMove ||
+        event->type() == QEvent::TabletRelease) {
+        const qreal pressure = static_cast<QTabletEvent*>(event)->pressure();
+        return std::isfinite(pressure) ? qBound<qreal>(0.0, pressure, 1.0) : 1.0;
+    }
+    return 1.0;
+}
+
 void MainWindow::gestureStarted(const QString& id, QEvent* event) {
     const QPointF pos = eventPosition(event);
 
     if (id == QLatin1String("PAINT")) {
         // Матчер решил, что это штрих: холст ставит init-джоб в очередь штрихов (Блок 4).
-        if (m_canvas) m_canvas->beginStrokeAt(pos);
+        // Блок 10: давление пера уходит вместе с точкой — от него зависит размер оттиска.
+        if (m_canvas) m_canvas->beginStrokeAt(pos, eventPressure(event));
         return;
     }
     if (id == QLatin1String("canvas.pan")) {
@@ -376,7 +424,7 @@ void MainWindow::gestureUpdated(const QString& id, QEvent* event) {
     const QPointF pos = eventPosition(event);
 
     if (id == QLatin1String("PAINT")) {
-        if (m_canvas) m_canvas->extendStrokeTo(pos);
+        if (m_canvas) m_canvas->extendStrokeTo(pos, eventPressure(event));
         return;
     }
     if (id == QLatin1String("canvas.pan")) {
@@ -400,7 +448,7 @@ void MainWindow::gestureFinished(const QString& id, QEvent* event) {
 
     if (id == QLatin1String("PAINT")) {
         // Отпускание кнопки закрывает штрих finish-джобом: очередь пуста, зависших нет.
-        if (m_canvas) m_canvas->finishStrokeAt(pos);
+        if (m_canvas) m_canvas->finishStrokeAt(pos, eventPressure(event));
         return;
     }
     if (id == QLatin1String("canvas.pan")) {

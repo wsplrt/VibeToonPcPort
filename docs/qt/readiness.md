@@ -1,6 +1,6 @@
 # Готовность к переходу на Qt: где мы, что мешает, что проверено
 
-Документ фиксирует состояние **на конец Блока 8**. Его задача — не реклама прогресса, а
+Документ фиксирует состояние **на конец Блока 10**. Его задача — не реклама прогресса, а
 честный ответ на вопрос «можно ли уже переключать пользователей на Qt-сборку».
 
 Короткий ответ: **нет**. Qt-оболочка собирается, тестируется и умеет часть оболочки, но
@@ -24,10 +24,9 @@
 | 6 | тайлы Krita (`kis_tile`, `KisTiledDataManager`, `tiles3/swap`) + цвет/пигмент (`KoColorSpace`, RGBA8, `KoCompositeOpOver`) | сделан (раунд 29): 146 файлов, оттиски штриха ложатся в настоящие тайлы 64×64 через OVER pigment, ctest `KritaTilesAndPigment`; `KoColor`/реестр пространств/конверсии/lcms2 и `KisPaintDevice`+`KisPainter` — Блок 7 |
 | 7 | `KoColor` + реестр цветовых пространств (`KoColorSpaceRegistry`) + система и кеш конверсий (`KoColorConversionSystem/Cache`, `KoSimpleColorSpaceEngine`), пространства RGBA16/LABA16/ALPHA | сделан (раунд 30): 52 файла, цвет кисти и конверсии между пространствами — на коде Krita, ctest `KritaColorsAndRegistry`; icc/lcms2, профили из файлов, SIMD-операции и остальные пространства — Блок 8 (сделан) |
 | 8 | ICC на lcms2 (`vt_icc`), `XYZA/F32` для `gamutXYY()`/`estimatedTRCXYY()` (код Krita), полный набор режимов наложения Krita (generic, без SIMD) | сделан (раунд 31): lcms2 из vcpkg, icc-движок в реестре, `gamutXYY` на RGBA8 (125 точек, D65), MULTIPLY/SCREEN/DIFF/DARKEN и др. на RGBA8/RGBA16/LABA16, ctest `KritaIccAndGamut`; SIMD (xsimd), дайзеринг, ICC-профили из файлов, proofing и остальные пространства — Блок 9 |
-| 9 | SIMD-композит и дайзеринг, ICC-профили из файлов и soft-proofing, остальные пространства Krita (CMYK/GRAY/YCbCr/F16/F32) | план |
-| 6 | тайлы `kis_tile` + `pigment` | план |
-| 7 | стабилизатор и кривые | план |
-| 8 | DXGI-холст в `CanvasHostWidget` | план |
+| 9 | ICC-профили из файлов (`KoColorProfileStorage`), дайзеринг Krita, GRAYA/U8 | сделан (раунд 33): 4 файла, `.icc/.icm` на lcms2, 16→8 бит dither-операциями Krita, ctest `KritaIccDitherAndGray`; SIMD-композит и soft-proofing не перенесены |
+| 10 | стабилизатор штриха (`KisStabilizerDelayedPaintHelper`, `KisStabilizedEventsSampler`), кривые давления/скорости (`KisCubicCurve` + математика `KisCurveOption`/`KisDynamicSensor*`), `KisSpeedSmoother` | сделан (раунд 41): 7 файлов Krita как есть, адаптеры в `qt/krita/glue`, наш `vt::StrokeStabilizer` и кривые в `vt::BrushPreset`, ctest `KritaStabilizerAndCurves`; режимы Simple/Weighted/PixelPerfect и редактор кривых не перенесены |
+| 11 | DXGI-холст в `CanvasHostWidget` | план |
 
 ## Что сделано по блокам
 
@@ -57,6 +56,8 @@
 | цвет: ICC-профили из файлов, дайзеринг, GRAYA/U8 | да | да (`vt_icc_profile`, `vt_dither`, `vt_gray_u8_colorspace`; SIMD-композита нет) |
 | холст, композит, камера | да (нативно) | частично: тайлы на экране, зум/панорама, отмена штриха (раунд 32) |
 | кисти `.vtbrush`, конструктор, QR | да | **нет** |
+| стабилизатор штриха (окно усреднения, отложенная отрисовка) | да | да (`vt::StrokeStabilizer` на классах Krita; режимов Simple/Weighted/PixelPerfect нет) |
+| кривые давления/скорости | да | да (кривые Krita `KisCubicCurve`; в UI — заготовки, а не редактор точек) |
 | экспорт PNG/ZIP/GIF/MOV | да | **нет** |
 
 То есть Qt сейчас — это окно, клавиатура и ввод (матчер Krita). Всё остальное — предмет следующих работ, и
@@ -69,9 +70,10 @@
   PSD, JNI-смоуки, Gradle-тесты домена и десктопа, Compose-смоуки, проверка манифеста
   портативного архива. Именно этот прогон кладёт zip в релиз.
 * `Qt skeleton build` — ставит Qt 6.7.2 (MSVC 2019 x64), конфигурирует `qt/`, собирает
-  `vibetoon-qt` и тестовые исполняемые файлы, запускает `ctest` (**12 тестов**, включая
-  Krita-блоки 1–9: ICC-профили из файлов, дайзеринг и GRAYA/U8 — `KritaIccDitherAndGray`,
-  и сквозной тест холста `KritaCanvasPipeline`). Раньше `qt/**` не
+  `vibetoon-qt` и тестовые исполняемые файлы, запускает `ctest` (**13 тестов**, включая
+  Krita-блоки 1–10: стабилизатор штриха и кривые давления/скорости —
+  `KritaStabilizerAndCurves`, ICC-профили из файлов, дайзеринг и GRAYA/U8 —
+  `KritaIccDitherAndGray`, и сквозной тест холста `KritaCanvasPipeline`). Раньше `qt/**` не
   компилировался нигде: код писался «в стол».
 * `Publish build to repository` — публикация портативного архива в Releases по
   `.github/publish-build.json`.

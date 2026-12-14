@@ -7,6 +7,8 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QComboBox>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QStandardPaths>
 
@@ -54,6 +56,41 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
     m_pressureSize = new QCheckBox(QStringLiteral("Размер от давления"), this);
     m_pressureSize->setToolTip(QStringLiteral("Давление меняет размер оттиска (кривые Krita — Блок 7, пока линейно)"));
 
+    // Блок 10: кривые давления и скорости. Редактора точек нет (см. пояснение в
+    // BrushSettingsPanel.h) — есть заготовки в формате `KisCubicCurve`, сила влияния и
+    // порог нормировки скорости.
+    m_pressureCurve = new QComboBox(this);
+    // Подписи — просто пояснения к строке; сама кривая хранится как данные (userData),
+    // потому что менять её будет `KisCubicCurve` Krita, а не текст подписи.
+    m_pressureCurve->addItem(QStringLiteral("линейная"), QStringLiteral("0,0;1,1;"));
+    m_pressureCurve->addItem(QStringLiteral("мягкая"), QStringLiteral("0,0;0.5,0.3;1,1;"));
+    m_pressureCurve->addItem(QStringLiteral("жёсткая"), QStringLiteral("0,0;0.5,0.8;1,1;"));
+    m_pressureCurve->addItem(QStringLiteral("порог"), QStringLiteral("0,0;0.3,0;1,1;"));
+    m_pressureCurve->setToolTip(QStringLiteral("Кривая «давление → размер» в формате Krita: "
+                                               "пары x,y через ; (0,0;1,1 — линейная)"));
+
+    m_pressureStrength = new QDoubleSpinBox(this);
+    m_pressureStrength->setRange(0.0, 1.0);
+    m_pressureStrength->setDecimals(2);
+    m_pressureStrength->setSingleStep(0.05);
+    m_pressureStrength->setToolTip(QStringLiteral("Сила влияния кривой давления (strengthValue Krita)"));
+
+    m_speedCurve = new QComboBox(this);
+    m_speedCurve->addItem(QStringLiteral("линейная"), QStringLiteral("0,0;1,1;"));
+    m_speedCurve->addItem(QStringLiteral("быстрее — тоньше"), QStringLiteral("0,1;1,0;"));
+    m_speedCurve->addItem(QStringLiteral("быстрее — толще"), QStringLiteral("0,0;1,1;"));
+    m_speedCurve->setToolTip(QStringLiteral("Кривая «скорость → размер» (сенсор speed Krita)"));
+
+    m_speedNorm = new QLineEdit(this);
+    m_speedNorm->setToolTip(QStringLiteral("Порог скорости, px/мс (в Krita — maxAllowedSpeedValue = 30)"));
+    m_speedNorm->setText(QStringLiteral("30"));
+
+    m_speedStrength = new QDoubleSpinBox(this);
+    m_speedStrength->setRange(0.0, 1.0);
+    m_speedStrength->setDecimals(2);
+    m_speedStrength->setSingleStep(0.05);
+    m_speedStrength->setToolTip(QStringLiteral("Сила влияния скорости (0 — выключено, как в Блоке 3)"));
+
     auto* saveButton = new QPushButton(QStringLiteral("Сохранить пресет"), this);
     auto* loadButton = new QPushButton(QStringLiteral("Загрузить пресет"), this);
 
@@ -73,15 +110,25 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
     grid->addWidget(m_autoCoeff, 1, 4);
     grid->addWidget(m_pressureSize, 1, 5);
 
+    grid->addWidget(new QLabel(QStringLiteral("Кривая давления:"), this), 2, 0);
+    grid->addWidget(m_pressureCurve, 2, 1);
+    grid->addWidget(m_pressureStrength, 2, 2);
+    grid->addWidget(new QLabel(QStringLiteral("Кривая скорости:"), this), 2, 3);
+    grid->addWidget(m_speedCurve, 2, 4);
+    grid->addWidget(m_speedStrength, 2, 5);
+
+    grid->addWidget(new QLabel(QStringLiteral("Порог скорости:"), this), 3, 0);
+    grid->addWidget(m_speedNorm, 3, 1);
+
     auto* buttons = new QHBoxLayout;
     buttons->addWidget(saveButton);
     buttons->addWidget(loadButton);
     buttons->addStretch(1);
-    grid->addLayout(buttons, 2, 0, 1, 6);
+    grid->addLayout(buttons, 4, 0, 1, 6);
 
     m_effective = new QLabel(this);
     m_effective->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    grid->addWidget(m_effective, 3, 0, 1, 6);
+    grid->addWidget(m_effective, 5, 0, 1, 6);
 
     setLayout(grid);
     setObjectName(QStringLiteral("brushSettingsPanel"));
@@ -95,6 +142,11 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
     connect(m_autoSpacing, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_timingEnabled, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_pressureSize, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_pressureCurve, &QComboBox::currentIndexChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_pressureStrength, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_speedCurve, &QComboBox::currentIndexChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_speedStrength, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_speedNorm, &QLineEdit::editingFinished, this, &BrushSettingsPanel::onControlsChanged);
     connect(saveButton, &QPushButton::clicked, this, &BrushSettingsPanel::onSavePreset);
     connect(loadButton, &QPushButton::clicked, this, &BrushSettingsPanel::onLoadPreset);
 
@@ -104,6 +156,31 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
 void BrushSettingsPanel::setPreset(const BrushPreset& preset) {
     m_preset = preset;
     syncControlsFromPreset();
+}
+
+void BrushSettingsPanel::setCurveCombo(QComboBox* combo, QString& extra, const QString& curve) {
+    const int index = combo->findData(curve);
+    if (index >= 0) {
+        // Кривая есть среди заготовок: временный пункт (если был) убираем.
+        if (!extra.isEmpty()) {
+            const int stale = combo->findData(extra);
+            if (stale >= 0 && stale != index) combo->removeItem(stale);
+            extra.clear();
+        }
+        combo->setCurrentIndex(index);
+        return;
+    }
+
+    // Нестандартная кривая: один пункт, который переиспользуется при следующих синках.
+    if (extra != curve) {
+        if (!extra.isEmpty()) {
+            const int stale = combo->findData(extra);
+            if (stale >= 0) combo->removeItem(stale);
+        }
+        combo->addItem(curve, curve);
+        extra = curve;
+    }
+    combo->setCurrentIndex(combo->findData(curve));
 }
 
 void BrushSettingsPanel::syncControlsFromPreset() {
@@ -118,6 +195,15 @@ void BrushSettingsPanel::syncControlsFromPreset() {
     m_timingEnabled->setChecked(s.timingEnabled);
     m_timingInterval->setValue(s.timingIntervalMs);
     m_pressureSize->setChecked(s.pressureControlsSize);
+    // Блок 10: кривые. Если в пресете нестандартная строка кривой (например, из файла
+    // другого автора), временно показываем её как один пункт списка — ровно один, иначе
+    // каждый синк добавлял бы новый и список рос бы бесконечно.
+    setCurveCombo(m_pressureCurve, m_pressureExtraCurve, s.pressureSizeCurve);
+    m_pressureStrength->setValue(s.pressureSizeStrength);
+
+    setCurveCombo(m_speedCurve, m_speedExtraCurve, s.speedSizeCurve);
+    m_speedStrength->setValue(s.speedSizeStrength);
+    m_speedNorm->setText(QString::number(s.speedNormValue));
     m_updating = false;
     updateEffectiveLabels();
 }
@@ -136,6 +222,13 @@ void BrushSettingsPanel::onControlsChanged() {
     s.timingEnabled = m_timingEnabled->isChecked();
     s.timingIntervalMs = m_timingInterval->value();
     s.pressureControlsSize = m_pressureSize->isChecked();
+    s.pressureSizeCurve = m_pressureCurve->currentData().toString();
+    s.pressureSizeStrength = m_pressureStrength->value();
+    s.speedSizeCurve = m_speedCurve->currentData().toString();
+    s.speedSizeStrength = m_speedStrength->value();
+    bool normOk = false;
+    const qreal normValue = m_speedNorm->text().toDouble(&normOk);
+    if (normOk && normValue > 0.0) s.speedNormValue = normValue;
 
     m_preset = BrushPreset(s);
     updateEffectiveLabels();

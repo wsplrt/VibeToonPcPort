@@ -618,3 +618,90 @@ This inventory is incomplete and is not a release-ready licensing audit.
 
     License consequence: vibetoon-qt.exe contains GPL code and is distributed under
     GPL-3.0-or-later; sources are in this repository.
+
+23. Krita (стабилизатор штриха и кривые давления/скорости, Qt-порт, Блок 10)
+    Source: KDE/krita @ 3e209ff6
+    Files (unmodified copies, SPDX headers kept):
+      libs/ui/tool/KisStabilizerDelayedPaintHelper.{h,cpp}
+          2016 Alvin Wong — delayed paint: QObject + QTimer (20 ms) + QQueue<TimedPaintInfo>,
+          "always keep one point in the queue" rule, hasLastPaintInformation()/running().
+          GPL-2.0-or-later. Contains Q_OBJECT (moc from CMAKE_AUTOMOC ON).
+      libs/ui/tool/kis_stabilized_events_sampler.{h,cpp}
+          2016 Dmitry Kazakov — spreads pen events over elapsed time and interpolates them
+          (iterator over KisPaintInformation, range()/addFinishingEvent()). GPL-2.0-or-later.
+          Uses boost/iterator/iterator_facade.hpp (header-only; boost-utility already in CI).
+      libs/image/kis_cubic_curve.{h,cpp}
+          2005 C. Boemann, 2009 Dmitry Kazakov, 2010 Cyrille Berger — the Krita curve:
+          cubic spline (Eigen::SparseLU), floatTransfer()/uint16Transfer(),
+          interpolateLinear() (keeps the sign), isIdentity()/isConstant(), preset string
+          toString() with the is_corner flag. GPL-2.0-or-later.
+      libs/image/kis_cubic_curve_spline.h
+          2024 Deif Lou и др. — spline/tridiagonal solver templates. GPL-2.0-or-later.
+
+    Our own files (VibeToon code, GPL-2.0-or-later because they build on Krita GPL headers):
+      qt/krita/glue/vt_cubic_curve.h       adapter: vt::CubicCurve = KisCubicCurve,
+                                           curveFromString()/curveToString()/curveValue(),
+                                           empty preset string treated as "no curve"
+      qt/krita/glue/vt_curve_math.h        scalingToAdditive/additiveToScaling (KisDynamicSensor),
+                                           wrapValue (KisAlgebra2D) with a degenerate-window guard
+      qt/krita/glue/vt_curve_option.{h,cpp} port of KisCurveOption mathematics: ValueComponents,
+                                           sizeLikeValue()/rotationLikeValue(), curveMode 0..4
+                                           (multiply/add/max/min/difference), sensor order,
+                                           fade/distance/time lengths; copyable by value
+      qt/krita/glue/vt_dynamic_sensors.{h,cpp} formulas of 16 KisDynamicSensor* classes
+                                           (pressure, pressurein, speed, fade, distance, time,
+                                           drawingangle, rotation, xtilt, ytilt, ascension,
+                                           declination, perspective, tangentialpressure,
+                                           fuzzy, fuzzystroke)
+      qt/krita/glue/vt_speed_smoother.{h,cpp} port of KisSpeedSmoother and
+                                           KisFilteredRollingMean without boost::circular_buffer
+                                           and without KisConfig (QVarLengthArray instead)
+      qt/src/StrokeStabilizer.{h,cpp}      sampler + delayed-paint helper + smoothing window
+                                           (upstream: KisToolFreehandHelper::stabilizer*)
+      qt/tests/krita_block10_test.cpp      ctest target KritaStabilizerAndCurves
+
+    Krita files already present since earlier blocks and used by Block 10 (unchanged):
+      libs/image/brushengine/kis_paint_information.{h,cc} (mixOtherOnlyPosition/
+      mixOtherWithoutTime used by the smoothing window), libs/image/kis_distance_information.h,
+      libs/global/kis_algebra_2d.h, libs/global/kis_random_source.{h,cpp},
+      libs/image/brushengine/KisPerStrokeRandomSource.{h,cpp} (fuzzy sensors).
+
+    Deliberately NOT ported:
+      plugins/paintops/libpaintop/KisCurveOption*.{h,cpp} and sensors/**
+        (pull KisPropertiesConfiguration, KoID, kis_paintop_option.h and the paintop UI layer) —
+        only the arithmetic was ported;
+      libs/ui/widgets/kis_curve_widget.{h,cpp} — the interactive curve editor (UI); curves in
+        our brush panel are presets written in the native KisCubicCurve string format;
+      libs/ui/tool/kis_smoothing_options.{h,cpp} — Simple/Weighted/PixelPerfect modes and
+        delayDistance/useScalableDistance/tailAggressiveness/smoothPressure are not implemented;
+        only the STABILIZER mode is.
+      libs/ui/tool/kis_speed_smoother.{h,cpp}, libs/global/KisFilteredRollingMean.{h,cpp} —
+        rewritten (see above) because boost::circular_buffer is only a transitive dependency
+        of boost-accumulators in our CI.
+
+    Deviations from upstream (details in docs/qt/krita-blocks.md §12):
+      * KisConfig is not ported: sampleTime (20 ms), smoothingWindow (10 points) and the
+        enabled/delayedPaint flags are plain fields with setters;
+      * the helper's QTimer is never started behind the caller's back: CanvasHostWidget drives
+        a 20 ms QTimer and ctest calls the same two steps (sampler poll + paintSome) manually,
+        so the input → pixels path stays synchronous and testable;
+      * StrokeStabilizer::tick() does not call paintSome() itself (as in upstream, it would
+        empty the delayed queue on every event);
+      * pressure and speed are two curve options in BrushPreset (upstream keeps both sensors in
+        one Size option with curveMode multiply); the product is computed in pressureScale().
+
+    License consequence: vibetoon-qt.exe contains GPL code and is distributed under
+    GPL-3.0-or-later; sources are in this repository. The GPL part now includes libs/ui/tool/**.
+
+24. Boost (header-only modules used by the copied Krita code) — BSL-1.0
+    boost/optional.hpp, boost/operators.hpp, boost/random/**, boost/accumulators/** (since
+    Block 2) and boost/iterator/iterator_facade.hpp (new in Block 10, via
+    kis_stabilized_events_sampler.h). Installed in CI with vcpkg (boost-utility, boost-optional,
+    boost-random, boost-accumulators). boost-circular-buffer is present only transitively via
+    boost-accumulators and is NOT used: KisSpeedSmoother/KisFilteredRollingMean were rewritten
+    on QVarLengthArray.
+
+25. Eigen 3 (sparse linear algebra) — MPL-2.0
+    Since Block 2 (curve fitting in kis_algebra_2d/KisBezierUtils); in Block 10 also used by the
+    copied libs/image/kis_cubic_curve_spline.h (Eigen::SparseLU for the cubic spline). Installed
+    in CI with vcpkg (eigen3).

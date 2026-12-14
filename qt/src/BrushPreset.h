@@ -7,6 +7,7 @@
 #include "kis_paint_information.h"
 #include "kis_spacing_information.h"
 #include "kis_timing_information.h"
+#include "vt_curve_option.h"
 
 namespace vt {
 
@@ -49,10 +50,38 @@ struct BrushSpacingSettings {
     bool timingEnabled = false;
     qreal timingIntervalMs = 20.0;
 
-    /** Давление управляет размером оттиска (в Krita — кривая размера, Блок 7). */
+    /** Давление управляет размером оттиска (в Krita — кривая размера, Блоки 7 и 10). */
     bool pressureControlsSize = true;
     /** Доля размера при давлении 0 (при давлении 1 — полный размер). */
     qreal minPressureScale = 0.3;
+
+    // --- Блок 10: кривые давления и скорости -------------------------------------------
+    /**
+     * Кривая «давление → размер» в формате Krita (`KisCubicCurve`, строка `0,0;1,1;`).
+     * Пустая строка — кривая identity, то есть влияние линейное (как `minPressureScale`
+     * в Блоке 3). Используется, только если включено `pressureControlsSize`.
+     */
+    QString pressureSizeCurve = QStringLiteral("0,0;1,1;");
+    /** Сила влияния кривой давления (`strengthValue` опции в Krita, 0..1). */
+    qreal pressureSizeStrength = 1.0;
+    /** Нижняя/верхняя граница масштаба от кривой давления (Krita: `strengthMin/MaxValue`). */
+    qreal pressureSizeMin = 0.0;
+    qreal pressureSizeMax = 1.0;
+
+    /**
+     * Кривая «скорость → размер» в формате Krita. По умолчанию — прямая, то есть сенсор
+     * скорости включён формально и ничего не меняет; чтобы «тонкие быстрые штрихи»
+     * заработали, достаточно поменять кривую (например `0,1;1,0;` — быстрее, тоньше).
+     */
+    QString speedSizeCurve = QStringLiteral("0,0;1,1;");
+    /** Порог нормировки скорости (px/мс): как `maxAllowedSpeedValue` в Krita (30). */
+    qreal speedNormValue = 30.0;
+    /**
+     * Сила влияния сенсора скорости: 0 — выключен (размер от скорости не зависит,
+     * поведение Блока 3), 1 — размер идёт по кривой скорости целиком. По умолчанию 0,
+     * чтобы включение кривых не меняло оттиски существующих пресетов.
+     */
+    qreal speedSizeStrength = 0.0;
 
     /** Поворот эллипса спейсинга (анизотропный режим). */
     qreal rotationRadians = 0.0;
@@ -68,7 +97,8 @@ struct BrushSpacingSettings {
  */
 class BrushPreset {
 public:
-    BrushPreset() = default;
+    /** Пресет по умолчанию: настройки `BrushSpacingSettings` и собранные из них кривые. */
+    BrushPreset();
     explicit BrushPreset(const BrushSpacingSettings& settings);
 
     const BrushSpacingSettings& settings() const { return m_settings; }
@@ -84,7 +114,27 @@ public:
     void setUseSpacingUpdates(bool on, qreal intervalMs = 50.0);
     void setPressureControlsSize(bool on, qreal minScale = 0.3);
 
-    /** Масштаб размера оттиска от давления: 1.0 — полный размер. */
+    // --- Блок 10: кривые ------------------------------------------------------------------
+    /**
+     * Кривые давления/скорости, собранные из настроек. Опции пересоздаются при каждом
+     * `setSettings()` — как `KisCurveOption` в paintop'е Krita, только без XML-свойств.
+     */
+    const CurveOption& pressureSizeOption() const { return m_pressureOption; }
+    const CurveOption& speedSizeOption() const { return m_speedOption; }
+
+    /** Задать кривую давления строкой Krita (`0,0;0.5,0.3;1,1;`). */
+    void setPressureSizeCurve(const QString& curveString);
+    /** Задать кривую скорости строкой Krita. */
+    void setSpeedSizeCurve(const QString& curveString);
+
+    /**
+     * Масштаб размера оттиска от давления: 1.0 — полный размер.
+     *
+     * Блок 10: считается **кривой Krita** (`KisCubicCurve::floatTransfer(256)` +
+     * `interpolateLinear`), а не линейной формулой Блока 3. Для прямой `0,0;1,1;` результат
+     * совпадает с прежним (`minPressureScale + (1 - min) * p`), поэтому старые тесты
+     * остаются в силе; нелинейная кривая даёт нелинейный размер.
+     */
     qreal pressureScale(const KisPaintInformation& info) const;
 
     /** Размер оттиска с учётом давления, px (в анизотропном режиме оси разные). */
@@ -108,7 +158,14 @@ public:
     static BrushPreset defaultPreset();
 
 private:
+    /** Пересобрать кривые из `m_settings` (после загрузки пресета или смены кривой). */
+    void rebuildCurveOptions();
+
     BrushSpacingSettings m_settings;
+    /** Блок 10: кривая «давление → размер» (опция Krita `Size`). */
+    CurveOption m_pressureOption{QStringLiteral("Size")};
+    /** Блок 10: кривая «скорость → размер» (Krita: второй сенсор той же опции `Size`). */
+    CurveOption m_speedOption{QStringLiteral("Size")};
 };
 
 }  // namespace vt
