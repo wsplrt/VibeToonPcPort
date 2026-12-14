@@ -138,9 +138,17 @@ void BrushPreset::setPressureControlsSize(bool on, qreal minScale) {
 qreal BrushPreset::pressureScale(const KisPaintInformation& info) const {
     qreal scale = 1.0;
 
+    // Давление планшета может прийти NaN/вне [0,1]. Сенсор `KisCurveOption` читает
+    // `info.pressure()` как есть, а `qBound(min, NaN * ..., max)` в Qt возвращает **min**
+    // (обе проверки с NaN ложны) — то есть оттиск схлопывался бы в минимальный. Поэтому
+    // считаем по «вычищенной» копии, где давление уже зажато в 0..1.
+    const qreal pressure = clampPressure(info.pressure());
+    KisPaintInformation pressureInfo = info;
+    pressureInfo.setPressure(pressure);
+
     // --- давление ---------------------------------------------------------------------
     if (m_settings.pressureControlsSize) {
-        const qreal p = clampPressure(info.pressure());
+        const qreal p = pressure;
 
         // Блок 10: значение кривой давления — это `sizeLikeValue()` опции Krita, то есть
         // qBound(min, strength * curve(pressure), max). Дальше оно линейно отображается в
@@ -148,7 +156,7 @@ qreal BrushPreset::pressureScale(const KisPaintInformation& info) const {
         // Для прямой `0,0;1,1;` и strength = 1 получается ровно прежняя формула Блока 3,
         // поэтому поведение старых пресетов не меняется.
         const qreal curveValue =
-            m_pressureOption.isChecked() ? m_pressureOption.computeSizeLikeValue(info, true) : p;
+            m_pressureOption.isChecked() ? m_pressureOption.computeSizeLikeValue(pressureInfo, true) : p;
         scale = m_settings.minPressureScale + (1.0 - m_settings.minPressureScale) * curveValue;
     }
 
@@ -168,7 +176,7 @@ qreal BrushPreset::pressureScale(const KisPaintInformation& info) const {
         const qreal normSpeed =
             std::clamp(rawSpeed / m_settings.speedNormValue, qreal(0.0), qreal(1.0));
         // Сенсор скорости читает `drawingSpeed()`, поэтому подставляем нормированное значение.
-        const KisPaintInformation speedInfo(info.pos(), info.pressure(), info.xTilt(), info.yTilt(),
+        const KisPaintInformation speedInfo(info.pos(), pressure, info.xTilt(), info.yTilt(),
                                            info.rotation(), info.tangentialPressure(),
                                            info.perspective(), info.currentTime(), normSpeed);
         scale *= m_speedOption.computeSizeLikeValue(speedInfo, true);

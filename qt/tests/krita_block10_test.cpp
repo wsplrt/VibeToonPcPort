@@ -160,10 +160,10 @@ void testCubicCurve() {
     checkInt(int(sorted.curvePoints().size()), 4, "addPoint: точки добавились");
     checkNear(sorted.curvePoints().at(1).x(), 0.2, "addPoint: сортировка по x");
     checkNear(sorted.curvePoints().at(2).x(), 0.8, "addPoint: сортировка по x (вторая точка)");
-    // Важная деталь upstream: `isIdentity()` проверяет только первую и последнюю точку
-    // (`(0,0)` и `(1,1)`) — средние точки на равенство y = x не смотрятся. Из-за этого
-    // кривая с «горбом» внутри формально identity. Сохранено как есть.
-    check(sorted.isIdentity(), "addPoint: isIdentity терпит средние точки (upstream)");
+    // `isIdentity()` проверяет и концы (`(0,0)` и `(1,1)`), и все средние точки на y == x
+    // (в upstream цикл `for (i = 1; i < size - 1; i++)`), поэтому кривая с точками вне
+    // диагонали identity не считается.
+    check(!sorted.isIdentity(), "addPoint: isIdentity ловит средние точки вне диагонали");
 
     // Копирование: QSharedDataPointer отсоединяется при изменении.
     KisCubicCurve original;
@@ -286,8 +286,10 @@ void testCurveOption() {
         option.setActiveSensors({QString::fromLatin1(sensor_id::Pressure)});
         option.setCommonCurve(KisCubicCurve(QStringLiteral("0,0;0.5,0.3;1,1;")));
         checkNear(option.computeSizeLikeValue(makeInfo(QPointF(), 0.0)), 0.0, "кривая: p=0");
+        // Таблица переноса `KisCubicCurve::floatTransfer(256)` — 256 значений, поэтому
+        // точное значение узла восстанавливается с погрешностью порядка 1e-5.
         checkNear(option.computeSizeLikeValue(makeInfo(QPointF(), 0.5)), 0.3, "кривая: p=0.5 -> 0.3",
-                  1e-6);
+                  1e-4);
         // Между точками — сплайн Krita, а не прямая между узлами (см. testCubicCurve).
         checkNear(option.computeSizeLikeValue(makeInfo(QPointF(), 0.25)), 0.1125,
                   "кривая: p=0.25 -> 0.1125", 1e-4);
@@ -335,19 +337,23 @@ void testCurveOption() {
         checkNear(option.computeSizeLikeValue(makeInfo(QPointF(), 0.1)), 0.7,
                   "выключенная опция: только strength");
         option.setChecked(true);
-        checkNear(option.computeSizeLikeValue(makeInfo(QPointF(), 0.1)), 0.1, "включённая опция: сенсор");
+        // strength остаётся 0.7: sizeLikeValue = constant * scaling = 0.7 * 0.1.
+        checkNear(option.computeSizeLikeValue(makeInfo(QPointF(), 0.1)), 0.07,
+                  "включённая опция: сенсор * strength");
     }
 
     // Additive-сенсор (поворот пера / 180) и absoluteOffset (drawing angle).
     {
         CurveOption option;
         option.setActiveSensors({QString::fromLatin1(sensor_id::Rotation)});
-        // rotation = 90 -> value = 0.5 -> additive = 0.5; sizeLike = additiveToScaling(0.5) = 0.75.
-        checkNear(option.computeSizeLikeValue(makeInfo(QPointF(), 1.0)), 0.75,
+        // rotation = 90° -> value = 90/180 = 0.5 -> additive = 0.5;
+        // sizeLike = additiveToScaling(0.5) = 0.75.
+        const KisPaintInformation rotated(QPointF(), 1.0, 0.0, 0.0, 90.0);
+        checkNear(option.computeSizeLikeValue(rotated), 0.75,
                   "rotation: additive 0.5 -> scaling 0.75");
 
         // rotationLikeValue: offset = база (нет absoluteOffset), additive даёт сдвиг.
-        const qreal rotation = option.computeRotationLikeValue(makeInfo(QPointF(), 1.0), 0.5);
+        const qreal rotation = option.computeRotationLikeValue(rotated, 0.5);
         // 2*0.5 + 1 * (1 * 0 + 0.5) = 1.5 -> wrapValue(-1,1) = -0.5
         checkNear(rotation, -0.5, "rotationLikeValue: 2*0.5 + 0.5 -> -0.5");
     }
@@ -852,7 +858,10 @@ void testStrokeStabilizer() {
         }
         check(finitePressure, "сглаживание: давление конечно");
         check(maxPressure - minPressure < 0.8, "сглаживание: разброс давления уменьшился");
-        check(minPressure > 0.1 && maxPressure < 0.9, "сглаживание: давление внутри входного диапазона");
+        // На «хвосте» последняя точка размножается по окну (addFinishingEvent), поэтому
+        // среднее может оказаться ровно на границе 0.1 — проверяем, что за диапазон не выходит.
+        check(minPressure >= 0.1 - 1e-9 && maxPressure <= 0.9 + 1e-9,
+              "сглаживание: давление внутри входного диапазона");
 
         // Интерполяция по времени: шаг между концами линий заметно меньше шага событий (20 px).
         qreal maxStep = 0.0;
@@ -993,7 +1002,7 @@ void testBrushPresetCurves() {
 
         // p = 0.5 -> кривая 0.3 -> scale = min + (1 - min) * 0.3.
         checkNear(preset.pressureScale(makeInfo(QPointF(), 0.5)), minScale + (1.0 - minScale) * 0.3,
-                  "кисть: нелинейная кривая в середине", 1e-6);
+                  "кисть: нелинейная кривая в середине", 1e-4);
         // Кривая монотонна на [0, 1] (сплайн с нулевыми концами не колеблется здесь).
         check(preset.pressureScale(makeInfo(QPointF(), 0.45)) < preset.pressureScale(makeInfo(QPointF(), 0.55)),
               "кисть: кривая монотонна");
@@ -1050,10 +1059,11 @@ void testBrushPresetCurves() {
         settings.speedNormValue = 10.0;
         preset.setSettings(settings);
 
+        // Допуск 1e-4 — как у остальных проверок кривых: таблица переноса на 256 значений.
         checkNear(preset.pressureScale(makeInfo(QPointF(), 1.0, 0.0)), 1.0,
-                  "скорость: медленно — полный размер", 1e-6);
+                  "скорость: медленно — полный размер", 1e-4);
         checkNear(preset.pressureScale(makeInfo(QPointF(), 1.0, 5.0)), 0.5,
-                  "скорость: половина порога — половина", 1e-6);
+                  "скорость: половина порога — половина", 1e-4);
         check(preset.pressureScale(makeInfo(QPointF(), 1.0, 10.0)) < 0.1,
               "скорость: порог — почти ноль");
         check(preset.pressureScale(makeInfo(QPointF(), 1.0, 100.0)) < 0.1,
