@@ -46,7 +46,11 @@ qreal FilteredRollingMean::filteredMean() const {
     const int cutMin = qRound(0.5 * cutOffTotal);
     const int cutMax = cutOffTotal - cutMin;
 
-    QVarLengthArray<qreal, 64> sorted(m_values.constData(), int(m_values.size()));
+    // `QVarLengthArray` не имеет конструктора (данные, количество) — в отличие от `QVector`.
+    // Копируем вручную (значений не больше kMaxHistory = 512, буфер на 64 — как у upstream).
+    QVarLengthArray<qreal, 64> sorted;
+    sorted.reserve(int(m_values.size()));
+    for (qreal v : m_values) sorted.append(v);
     std::sort(sorted.begin(), sorted.end());
 
     qreal sum = 0.0;

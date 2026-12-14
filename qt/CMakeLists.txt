@@ -35,6 +35,11 @@ set(KRITA_BLOCK1_INCLUDE_DIRS
     krita/libs/global
     krita/libs/image
     krita/libs/image/brushengine
+    # `krita/glue` — наши адаптеры Krita (`vt_cubic_curve.h`, `vt_curve_option.h`, …).
+    # Раньше каталог добавлял только Блок 7, но его заголовки нужны уже `BrushPreset`
+    # (кривые давления/скорости Блока 10), а `BrushPreset` собирают тесты Блоков 3 и 4 —
+    # поэтому каталог в базовом наборе.
+    krita/glue
 )
 
 # --- Блок 2: движок шага оттисков Krita (KisDistanceInformation + KisPaintInformation) ----
@@ -274,6 +279,10 @@ set(KRITA_BLOCK9_SOURCES
 set(KRITA_BLOCK8_INCLUDE_DIRS
     ${KRITA_BLOCK7_INCLUDE_DIRS}
 )
+# Блок 9 ничего не добавлял к набору каталогов Блока 8 — переменная заводится, чтобы имя
+# существовало (CMake молча разворачивает неопределённую `${...}` в пустую строку, и это
+# уже один раз стоило нам падения сборки в Блоке 10).
+set(KRITA_BLOCK9_INCLUDE_DIRS ${KRITA_BLOCK8_INCLUDE_DIRS})
 
 # --- Блок 10: стабилизатор штриха и кривые давления/скорости ----------------------------
 # Скопировано из Krita как есть (GPL-2.0-or-later):
@@ -648,6 +657,7 @@ if(MSVC)
 else()
     target_compile_options(vibetoon-qt-krita10-tests PRIVATE -Wall -Wextra)
 endif()
+
 add_test(NAME KritaStabilizerAndCurves COMMAND vibetoon-qt-krita10-tests)
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
