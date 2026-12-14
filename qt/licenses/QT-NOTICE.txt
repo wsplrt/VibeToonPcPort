@@ -1,0 +1,14 @@
+VibeToon Qt Windows CI build — third-party notices
+
+This build uses Qt 6.7.2 (Core, Gui, Widgets), dynamically linked and unmodified.
+Qt is Copyright The Qt Company Ltd. Qt is used under the GNU Lesser General
+Public License version 3; see LICENSE.LGPLv3 in this package.
+
+Qt source code: https://code.qt.io/cgit/qt/
+Qt project: https://www.qt.io/
+
+The Qt port also contains Krita-derived source governed by GPL-3.0-or-later;
+see LICENSE.GPLv3 and THIRD_PARTY_NOTICES.txt. The corresponding source is in
+the qt/ directory of the VibeToonPcPort repository.
+
+This is a temporary CI verification package, not an official release.

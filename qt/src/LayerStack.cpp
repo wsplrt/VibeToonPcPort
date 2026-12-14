@@ -7,8 +7,8 @@
 #include "KoCompositeOp.h"
 #include "KoCompositeOpRegistry.h"
 #include "kis_tile_data.h"
-#include "kis_tile_data_wrapper.h"
 #include "kis_tiled_data_manager.h"
+#include "kis_tile_data_wrapper.h"
 
 #include <QByteArray>
 

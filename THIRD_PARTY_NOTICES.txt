@@ -86,7 +86,10 @@ This inventory is incomplete and is not a release-ready licensing audit.
    Usage: динамическая компоновка, неизменённые библиотеки Qt поставляются рядом с
    исполняемым файлом; статическая сборка Qt не используется.
    Source: https://www.qt.io/ , исходники: https://code.qt.io/cgit/qt/
-   License text to be shipped with the Qt build: LICENSE.LGPLv3 (см. docs/qt/license-and-qt.md).
+   License texts shipped with the Qt build are qt/licenses/LICENSE.LGPLv3 and
+   qt/licenses/LICENSE.GPLv3; qt/licenses/QT-NOTICE.txt records the Qt build details.
+   All three files are included in the CI package alongside this notice.
+   (See docs/qt/license-and-qt.md.)
    Коммерческая сборка Qt (GPLv3-модули) в проекте не применяется.
 
 12. Krita (https://invent.kde.org/graphics/krita, зеркало https://github.com/KDE/krita)

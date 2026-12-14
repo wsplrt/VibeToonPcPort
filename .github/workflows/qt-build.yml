@@ -88,14 +88,39 @@ jobs:
             $vcpkgToolchain = Join-Path $vcpkgRoot 'scripts/buildsystems/vcpkg.cmake'
             if (!(Test-Path -LiteralPath $vcpkgToolchain)) { throw "vcpkg toolchain не найден: $vcpkgToolchain" }
             Run 'cmake configure' { cmake -S qt -B out/qt -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DCMAKE_TOOLCHAIN_FILE=$vcpkgToolchain" "-DVCPKG_INSTALLED_DIR=$vcpkgInstalled" '-DVCPKG_TARGET_TRIPLET=x64-windows' }
-            Run 'cmake build' { cmake --build out/qt --config Release }
+            Run 'cmake build' { cmake --build out/qt --config Release --parallel 2 }
             $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
             $exe = Join-Path $env:GITHUB_WORKSPACE 'out/qt/Release/vibetoon-qt-tests.exe'
             if (!(Test-Path -LiteralPath $exe)) { throw "тестовый исполняемый файл не собран: $exe" }
             Run 'shortcut map tests' { & $exe }
-            Run 'ctest' { ctest --test-dir out/qt -C Release --output-on-failure --no-tests=error }
-            Note 'RESULT: Qt-каркас собран, тесты реестра горячих клавиш пройдены.'
-            Note 'В релиз Qt-сборка не входит: в ней нет документа, холста, кистей и экспорта, а лицензионный вопрос открыт (docs/qt/readiness.md).'
+            $ctestLog = Join-Path $env:RUNNER_TEMP 'ctest-results.txt'
+            Run 'ctest' { ctest --test-dir out/qt -C Release --output-on-failure --no-tests=error --output-log $ctestLog }
+
+            # Собираем переносимую CI-папку приложения с динамическими Qt DLL и plugin platform.
+            # Это CI-артефакт для проверки, не релиз и не изменение лицензионного статуса Qt-порта.
+            $exePath = Join-Path $env:GITHUB_WORKSPACE 'out/qt/Release/vibetoon-qt.exe'
+            if (!(Test-Path -LiteralPath $exePath)) { throw "vibetoon-qt.exe не собран: $exePath" }
+            $package = Join-Path $env:RUNNER_TEMP 'vibetoon-qt-block11'
+            New-Item -ItemType Directory -Force -Path $package | Out-Null
+            $windeployqt = Join-Path $env:QT_ROOT_DIR 'bin/windeployqt.exe'
+            Run 'deploy Qt runtime' { & $windeployqt --release --compiler-runtime --no-translations --dir $package $exePath }
+            $vcpkgBin = Join-Path $vcpkgInstalled 'x64-windows/bin'
+            if (Test-Path -LiteralPath $vcpkgBin) {
+              Get-ChildItem -LiteralPath $vcpkgBin -Filter '*.dll' | Copy-Item -Destination $package -Force
+            }
+            Copy-Item -LiteralPath $exePath -Destination $package -Force
+            Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'LICENSE') -Destination $package -Force
+            Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'qt/licenses/LICENSE.GPLv3') -Destination $package -Force
+            Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'qt/licenses/LICENSE.LGPLv3') -Destination $package -Force
+            Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'qt/licenses/QT-NOTICE.txt') -Destination $package -Force
+            Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'THIRD_PARTY_NOTICES.txt') -Destination $package -Force
+            Copy-Item -LiteralPath $ctestLog -Destination (Join-Path $package 'ctest-results.txt') -Force
+            @("Commit: $env:GITHUB_SHA", "Qt build run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID") |
+              Set-Content -LiteralPath (Join-Path $package 'BUILD-INFO.txt') -Encoding utf8
+            $packageZip = Join-Path $env:RUNNER_TEMP 'vibetoon-qt-block11-windows-x64.zip'
+            Compress-Archive -Path (Join-Path $package '*') -DestinationPath $packageZip -Force
+            Note 'RESULT: Qt-порт собран, shortcut tests и все ctest-группы пройдены; переносимый CI-пакет готов.'
+            Note 'Пакет является тестовым CI-артефактом; официальный Qt-релиз и его лицензионное решение остаются отдельной задачей.'
           } catch { Note "RESULT: NOT PASSED: $($_.Exception.Message)"; throw }
 
       - name: Upload build log
@@ -105,6 +130,24 @@ jobs:
           name: qt-build-log
           path: ${{ runner.temp }}/qt-result.txt
           if-no-files-found: warn
+
+      - name: Upload CTest report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt-ctest-report
+          path: ${{ runner.temp }}/ctest-results.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload packaged Qt build and ctest report
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vibetoon-qt-block11-windows-x64
+          path: ${{ runner.temp }}/vibetoon-qt-block11-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Publish detailed result
         if: always()
