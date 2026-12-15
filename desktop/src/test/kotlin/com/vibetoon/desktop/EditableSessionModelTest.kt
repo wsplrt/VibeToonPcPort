@@ -328,14 +328,14 @@ class EditableSessionModelTest {
         assertTrue(session.addBlankFrame())
         assertTrue(session.addBlankFrame())
         assertEquals(3, session.frameCount)
-        assertTrue(session.seekFrame(2))
+        assertTrue(session.seekFrame(1))
         assertTrue(session.rippleDeleteFrames(setOf(0, 1)))
         assertEquals(1, session.frameCount)
         assertEquals(0, session.activeFramePosition)
         assertFalse(session.rippleDeleteFrames(setOf(0)))
         assertTrue(session.undoTimeline())
         assertEquals(3, session.frameCount)
-        assertEquals(2, session.activeFramePosition)
+        assertEquals(1, session.activeFramePosition)
         assertTrue(session.redoTimeline())
         assertEquals(1, session.frameCount)
     }
@@ -343,6 +343,7 @@ class EditableSessionModelTest {
     @Test fun inOutPlaybackStopsOrWrapsWithinInclusiveRange() {
         val session = EditableSessionModel.starter(8, 8)
         repeat(4) { assertTrue(session.addBlankFrame()) }
+        assertTrue(session.seekFrame(0))
         assertTrue(session.stepFrameInRange(1, 3, false))
         assertEquals(1, session.activeFramePosition)
         assertTrue(session.stepFrameInRange(1, 3, false))
