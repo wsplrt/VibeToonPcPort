@@ -198,6 +198,7 @@ public:
         uint64_t swapChainRecreates = 0;
         uint64_t dabBatches = 0;
         uint64_t dabInstances = 0;
+        uint64_t onionComposites = 0;
         // Инкрементальная пересборка холста: сколько кадров было полными, сколько — по области.
         uint64_t fullRedraws = 0;
         uint64_t partialRedraws = 0;
@@ -380,6 +381,7 @@ private:
     ComPtr<ID3D11ShaderResourceView> onionCanvasSrv_;
     bool onionCanvasReady_ = false;
     bool onionCanvasHasContent_ = false;
+    bool onionCanvasDirty_ = true;
     // Аккумуляторы холста держат композит прошлого кадра: вне области перерисовки
     // пиксели не трогаются, поэтому мазок не пересобирает весь стек слоёв.
     bool canvasValid_ = false;
