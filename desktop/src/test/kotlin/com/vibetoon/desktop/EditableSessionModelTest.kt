@@ -322,4 +322,40 @@ class EditableSessionModelTest {
         assertFalse(capped.holdFrame())
         assertEquals(EditableSessionModel.MAX_FRAMES, capped.frameCount)
     }
+    @Test fun batchRippleDeleteIsAtomicAcrossTracksAndProtectsLastFrame() {
+        val session = EditableSessionModel.starter(8, 8)
+        assertFalse(session.rippleDeleteFrames(emptySet()))
+        assertTrue(session.addBlankFrame())
+        assertTrue(session.addBlankFrame())
+        assertEquals(3, session.frameCount)
+        assertTrue(session.seekFrame(2))
+        assertTrue(session.rippleDeleteFrames(setOf(0, 1)))
+        assertEquals(1, session.frameCount)
+        assertEquals(0, session.activeFramePosition)
+        assertFalse(session.rippleDeleteFrames(setOf(0)))
+        assertTrue(session.undoTimeline())
+        assertEquals(3, session.frameCount)
+        assertEquals(2, session.activeFramePosition)
+        assertTrue(session.redoTimeline())
+        assertEquals(1, session.frameCount)
+    }
+
+    @Test fun inOutPlaybackStopsOrWrapsWithinInclusiveRange() {
+        val session = EditableSessionModel.starter(8, 8)
+        repeat(4) { assertTrue(session.addBlankFrame()) }
+        assertTrue(session.stepFrameInRange(1, 3, false))
+        assertEquals(1, session.activeFramePosition)
+        assertTrue(session.stepFrameInRange(1, 3, false))
+        assertEquals(2, session.activeFramePosition)
+        assertTrue(session.stepFrameInRange(1, 3, false))
+        assertEquals(3, session.activeFramePosition)
+        assertFalse(session.stepFrameInRange(1, 3, false))
+        assertTrue(session.stepFrameInRange(1, 3, true))
+        assertEquals(1, session.activeFramePosition)
+        assertFalse(session.stepFrameInRange(4, 2, true))
+        assertTrue(session.seekFrame(0))
+        assertTrue(session.stepFrameInRange(1, 3, true))
+        assertEquals(1, session.activeFramePosition)
+    }
+
 }

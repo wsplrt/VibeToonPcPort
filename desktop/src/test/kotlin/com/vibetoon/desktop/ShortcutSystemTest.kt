@@ -25,6 +25,7 @@ internal class ShortcutSystemTest {
         assertEquals(ActionId.REDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true, shift = true)))
         assertEquals(ActionId.TOOL_BRUSH, registry.resolve(chord(KeyEvent.VK_B)))
         assertEquals(ActionId.PLAY_TOGGLE, registry.resolve(chord(KeyEvent.VK_SPACE)))
+        assertEquals(ActionId.HOLD_FRAME, registry.resolve(chord(KeyEvent.VK_F5)))
         assertEquals(ActionId.HELP, registry.resolve(chord(KeyEvent.VK_F1)))
     }
 

@@ -177,6 +177,7 @@ class RendererPreview(
     private val uploadedCelBuffers = HashMap<Int, ByteArray>() // Identity; render worker only
     private var layerUploadBuffer: ByteBuffer? = null // Reused by synchronous JNI uploads
     private var playbackTickPending = false // EDT only
+    private var pendingScrubIndex: Int? = null // EDT: coalesces drag seeks while one async frame upload is in flight
     @Volatile private var activeCanvasWidth = EditableSessionModel.STARTER_WIDTH
     @Volatile private var activeCanvasHeight = EditableSessionModel.STARTER_HEIGHT
     @Volatile private var activeLayerOffsetX = 0
@@ -1890,7 +1891,9 @@ class RendererPreview(
         val (before, after) = decodeNativeStrokePatch(blob, target)
         check(model.recordStroke(selected.info.id, before, after)) { "Stroke patch rejected by working session budget" }
         uploadedCelBuffers.remove(selected.info.id) // The patch changed this texture without a full upload.
-        if (model.activeCelIsSharedWithOnionNeighbor(selected.info.id)) onionRevision.incrementAndGet()
+        if (model.activeCelIsSharedWithOnionNeighbor(
+                selected.info.id, onionSettings.before, onionSettings.after, onionSettings.keyframesOnly,
+            )) onionRevision.incrementAndGet()
     }
 
     /**
@@ -2056,8 +2059,13 @@ class RendererPreview(
                 // Ничего не поменялось — не дёргаем Compose: на PSD с тысячами слоёв
                 // каждая публикация перестраивала всю панель слоёв.
                 if (merged == latestLayerPanel) return@invokeLater
-                if (latestLayerPanel.selecting && !merged.selecting) operationEpoch++
+                val selectionFinished = latestLayerPanel.selecting && !merged.selecting
+                if (selectionFinished) operationEpoch++
                 latestLayerPanel = merged; onLayersChanged?.invoke(merged)
+                if (selectionFinished) pendingScrubIndex?.let { index ->
+                    pendingScrubIndex = null
+                    SwingUtilities.invokeLater { if (!closed) runTimelineAction(WorkingTimelineAction.SEEK, index, playback = false) }
+                }
             }
         }
     }
@@ -2488,6 +2496,9 @@ class RendererPreview(
      * Меняет длительность группы рисунков с автоподтяжкой следующих кадров: одна запись истории,
      * поэтому `Ctrl+Z` возвращает и длину, и позиции сдвинутых кадров.
      */
+    internal fun rippleDeleteFrames(indices: Set<Int>): Boolean =
+        mutateSession(reloadTextures = true) { it.rippleDeleteFrames(indices) }
+
     internal fun resizeCelGroup(layerId: Int, frameIndex: Int, newLength: Int): Boolean =
         mutateSession(reloadTextures = false) { it.resizeCelGroup(layerId, frameIndex, newLength) }
 
@@ -2609,11 +2620,18 @@ class RendererPreview(
     internal fun applyTimelineAction(action: WorkingTimelineAction, seekIndex: Int? = null): Boolean =
         runTimelineAction(action, seekIndex, playback = false)
 
-    internal fun advancePlayback(loop: Boolean): Boolean =
-        runTimelineAction(if (loop) WorkingTimelineAction.NEXT_WRAP else WorkingTimelineAction.NEXT, null, playback = true)
+    internal fun advancePlayback(loop: Boolean, inFrame: Int = 0, outFrame: Int = Int.MAX_VALUE): Boolean =
+        runTimelineAction(WorkingTimelineAction.NEXT_WRAP, null, playback = true, range = inFrame to outFrame, wrapRange = loop)
 
-    private fun runTimelineAction(action: WorkingTimelineAction, seekIndex: Int?, playback: Boolean): Boolean {
+    private fun runTimelineAction(
+        action: WorkingTimelineAction, seekIndex: Int?, playback: Boolean,
+        range: Pair<Int, Int>? = null, wrapRange: Boolean = false,
+    ): Boolean {
         check(SwingUtilities.isEventDispatchThread())
+        if (action == WorkingTimelineAction.SEEK && latestLayerPanel.selecting && seekIndex != null && !closed && !failed) {
+            pendingScrubIndex = seekIndex
+            return true
+        }
         if (closed || failed || recovering || operationLocked || !isInteractiveSession || strokePending() || latestLayerPanel.selecting) {
             // Раньше кнопки кадров просто «не срабатывали»: незавершённый штрих или выбор
             // слоя блокировали действие без единого слова. Теперь причина видна в статусе.
@@ -2638,7 +2656,8 @@ class RendererPreview(
                 val changed = when (action) {
                     WorkingTimelineAction.PREVIOUS -> model.stepFrame(-1, wrap = false)
                     WorkingTimelineAction.NEXT -> model.stepFrame(1, wrap = false)
-                    WorkingTimelineAction.NEXT_WRAP -> model.stepFrame(1, wrap = true)
+                    WorkingTimelineAction.NEXT_WRAP -> if (range != null) model.stepFrameInRange(range.first, range.second, wrapRange)
+                        else model.stepFrame(1, wrap = true)
                     WorkingTimelineAction.SEEK -> if (seekIndex != null) model.seekFrame(seekIndex) else false
                     WorkingTimelineAction.ADD_BLANK -> model.addBlankFrame()
                     WorkingTimelineAction.DUPLICATE -> model.duplicateActiveFrame()
@@ -3094,6 +3113,7 @@ class RendererPreview(
                                 for ((offset, frameIndex) in active.onionReferenceSlots(
                                     onionSettings.before,
                                     onionSettings.after,
+                                    onionSettings.keyframesOnly,
                                 )) {
                                     built.add(OnionSlotImage(offset, active.renderExportFrame(frameIndex)))
                                 }

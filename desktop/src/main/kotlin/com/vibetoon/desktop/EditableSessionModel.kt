@@ -1576,6 +1576,39 @@ internal class EditableSessionModel(
         return true
     }
 
+    /** Advances within an inclusive playback range, wrapping to In only when requested. */
+    fun stepFrameInRange(inFrame: Int, outFrame: Int, wrap: Boolean): Boolean {
+        if (frames.size <= 1) return false
+        val first = inFrame.coerceIn(0, frames.lastIndex)
+        val last = outFrame.coerceIn(0, frames.lastIndex)
+        if (first > last) return false
+        val next = when {
+            activeFrameIndex < first -> first
+            activeFrameIndex >= last -> if (wrap) first else return false
+            else -> activeFrameIndex + 1
+        }
+        if (next == activeFrameIndex) return false
+        activeFrameIndex = next
+        return true
+    }
+
+    /** Deletes a batch of frame columns across every track as one undoable multi-track ripple. */
+    fun rippleDeleteFrames(indices: Set<Int>): Boolean {
+        val valid = indices.filter { it in frames.indices }.toSortedSet()
+        if (valid.isEmpty() || valid.size >= frames.size) return false
+        pushTimelineUndo()
+        val oldActive = activeFrameIndex
+        val removedBefore = valid.count { it < oldActive }
+        val activeRemoved = oldActive in valid
+        for (index in valid.toList().asReversed()) frames.removeAt(index)
+        activeFrameIndex = if (!activeRemoved) oldActive - removedBefore
+            else (oldActive - removedBefore).coerceAtMost(frames.lastIndex)
+        clampCelLengths()
+        invalidateAllCelThumbnails()
+        pruneEvictedFrameEdits()
+        return true
+    }
+
     /** Adds a blank frame after the active frame: every layer that owns pixels gets an empty cel there. */
     fun addBlankFrame(): Boolean {
         if (frames.size >= MAX_FRAMES) return false
@@ -1888,9 +1921,14 @@ internal class EditableSessionModel(
     }
 
     /** Whether painting the active cel would also change a previous/next frame used for onion skin. */
-    fun activeCelIsSharedWithOnionNeighbor(layerId: Int, before: Int = 1, after: Int = 1): Boolean {
+    fun activeCelIsSharedWithOnionNeighbor(
+        layerId: Int, before: Int = 1, after: Int = 1, keyframesOnly: Boolean = false,
+    ): Boolean {
         val activeStart = celStartIndex(layerId, activeFrameIndex) ?: return false
-        return onionReferenceFrames(before, after).any { celStartIndex(layerId, it) == activeStart }
+        return onionReferenceFrames(before, after).any { frame ->
+            (!keyframesOnly || layerEntries.any { entry -> entry.previewable && celStartIndex(entry.info.id, frame) == frame }) &&
+                celStartIndex(layerId, frame) == activeStart
+        }
     }
 
     /**
@@ -1915,16 +1953,19 @@ internal class EditableSessionModel(
     }
 
     /** Пары (смещение в кадрах, индекс кадра) для слотов кальки — в порядке отрисовки. */
-    fun onionReferenceSlots(before: Int = 1, after: Int = 1): List<Pair<Int, Int>> {
+    fun onionReferenceSlots(before: Int = 1, after: Int = 1, keyframesOnly: Boolean = false): List<Pair<Int, Int>> {
         if (frames.size <= 1) return emptyList()
+        fun include(index: Int): Boolean = !keyframesOnly || layerEntries.any { entry ->
+            entry.previewable && celStartIndex(entry.info.id, index) == index
+        }
         val out = ArrayList<Pair<Int, Int>>(before + after)
         for (distance in 1..before.coerceIn(0, ONION_MAX_DISTANCE)) {
             val index = activeFrameIndex - distance
-            if (index >= 0) out.add(-distance to index)
+            if (index >= 0 && include(index)) out.add(-distance to index)
         }
         for (distance in 1..after.coerceIn(0, ONION_MAX_DISTANCE)) {
             val index = activeFrameIndex + distance
-            if (index <= frames.lastIndex) out.add(distance to index)
+            if (index <= frames.lastIndex && include(index)) out.add(distance to index)
         }
         return out
     }
