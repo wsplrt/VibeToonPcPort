@@ -1,0 +1,201 @@
+// НАШ файл (не из Krita).
+// SPDX-FileCopyrightText: 2026 VibeToon
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "DxgiSwapChain.h"
+
+#include <QPaintEvent>
+#include <QResizeEvent>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <d3d11.h>
+#include <dxgi1_3.h>
+#include <wrl/client.h>
+#endif
+
+namespace vt {
+
+struct DxgiSwapChain::Private {
+#ifdef _WIN32
+    HWND hwnd = nullptr;
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+    Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain;
+#endif
+};
+
+DxgiSwapChain::DxgiSwapChain() : d(std::make_unique<Private>()) {}
+DxgiSwapChain::~DxgiSwapChain() = default;
+
+bool DxgiSwapChain::initialize(void* nativeWindow, int width, int height, QString* error) {
+    reset();
+#ifdef _WIN32
+    if (!nativeWindow || width <= 0 || height <= 0) {
+        if (error) *error = QStringLiteral("Invalid HWND or swap-chain dimensions");
+        return false;
+    }
+    d->hwnd = static_cast<HWND>(nativeWindow);
+    const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
+    D3D_FEATURE_LEVEL selected{};
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                   D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels),
+                                   D3D11_SDK_VERSION, &d->device, &selected, &d->context);
+    if (FAILED(hr)) {
+        d->device.Reset(); d->context.Reset();
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+                               D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, ARRAYSIZE(levels),
+                               D3D11_SDK_VERSION, &d->device, &selected, &d->context);
+    }
+    if (FAILED(hr)) {
+        if (error) *error = QStringLiteral("D3D11CreateDevice failed (0x%1)").arg(QString::number(static_cast<quint32>(hr), 16).rightJustified(8, QLatin1Char('0')));
+        reset(); return false;
+    }
+    Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    Microsoft::WRL::ComPtr<IDXGIFactory2> factory;
+    hr = d->device.As(&dxgiDevice);
+    if (SUCCEEDED(hr)) hr = dxgiDevice->GetAdapter(&adapter);
+    if (SUCCEEDED(hr)) hr = adapter->GetParent(IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr)) {
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = UINT(width); desc.Height = UINT(height);
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.Scaling = DXGI_SCALING_STRETCH;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        hr = factory->CreateSwapChainForHwnd(d->device.Get(), d->hwnd, &desc, nullptr, nullptr, &d->swapChain);
+    }
+    if (FAILED(hr)) {
+        if (error) *error = QStringLiteral("DXGI swap-chain creation failed (0x%1)").arg(QString::number(static_cast<quint32>(hr), 16).rightJustified(8, QLatin1Char('0')));
+        reset(); return false;
+    }
+    factory->MakeWindowAssociation(d->hwnd, DXGI_MWA_NO_ALT_ENTER);
+    return true;
+#else
+    Q_UNUSED(nativeWindow); Q_UNUSED(width); Q_UNUSED(height);
+    if (error) *error = QStringLiteral("DXGI is only available on Windows");
+    return false;
+#endif
+}
+
+bool DxgiSwapChain::resize(int width, int height, QString* error) {
+#ifdef _WIN32
+    if (!isValid() || width <= 0 || height <= 0) return false;
+    d->context->OMSetRenderTargets(0, nullptr, nullptr);
+    HRESULT hr = d->swapChain->ResizeBuffers(0, UINT(width), UINT(height), DXGI_FORMAT_UNKNOWN, 0);
+    if (FAILED(hr)) {
+        if (error) *error = QStringLiteral("IDXGISwapChain::ResizeBuffers failed (0x%1)").arg(QString::number(static_cast<quint32>(hr), 16).rightJustified(8, QLatin1Char('0')));
+        return false;
+    }
+    return true;
+#else
+    Q_UNUSED(width); Q_UNUSED(height); Q_UNUSED(error); return false;
+#endif
+}
+
+bool DxgiSwapChain::present(const QImage& source, QString* error) {
+#ifdef _WIN32
+    if (!isValid() || source.isNull()) return false;
+    QImage frame = source.convertToFormat(QImage::Format_ARGB32);
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> backBuffer;
+    HRESULT hr = d->swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+    if (SUCCEEDED(hr)) {
+        D3D11_TEXTURE2D_DESC desc{}; backBuffer->GetDesc(&desc);
+        if (int(desc.Width) != frame.width() || int(desc.Height) != frame.height()) {
+            if (error) *error = QStringLiteral("Frame size does not match swap-chain size");
+            return false;
+        }
+        d->context->UpdateSubresource(backBuffer.Get(), 0, nullptr, frame.constBits(), UINT(frame.bytesPerLine()), 0);
+        hr = d->swapChain->Present(0, 0);
+    }
+    if (FAILED(hr)) {
+        if (error) *error = QStringLiteral("DXGI Present failed (0x%1)").arg(QString::number(static_cast<quint32>(hr), 16).rightJustified(8, QLatin1Char('0')));
+        return false;
+    }
+    return true;
+#else
+    Q_UNUSED(source); Q_UNUSED(error); return false;
+#endif
+}
+
+bool DxgiSwapChain::isValid() const {
+#ifdef _WIN32
+    return d && d->device && d->context && d->swapChain;
+#else
+    return false;
+#endif
+}
+
+void DxgiSwapChain::reset() {
+#ifdef _WIN32
+    if (!d) return;
+    if (d->context) d->context->ClearState();
+    d->swapChain.Reset(); d->context.Reset(); d->device.Reset(); d->hwnd = nullptr;
+#endif
+}
+
+DxgiCanvasWidget::DxgiCanvasWidget(QWidget* parent) : QWidget(parent) {
+#ifdef _WIN32
+    setAttribute(Qt::WA_NativeWindow, true);
+    setAttribute(Qt::WA_PaintOnScreen, true);
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
+    setAttribute(Qt::WA_NoSystemBackground, true);
+    setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    setFocusPolicy(Qt::NoFocus);
+#endif
+}
+
+bool DxgiCanvasWidget::presentFrame(const QImage& frame) {
+#ifdef _WIN32
+    if (frame.isNull() || width() <= 0 || height() <= 0) return false;
+    if (!m_swapChain.isValid()) {
+        QString error;
+        if (!m_swapChain.initialize(reinterpret_cast<void*>(winId()), width(), height(), &error)) {
+            hide();
+            return false;
+        }
+        m_chainSize = size();
+    } else if (m_chainSize != size()) {
+        QString error;
+        if (!m_swapChain.resize(width(), height(), &error)) {
+            m_swapChain.reset();
+            hide();
+            return false;
+        }
+        m_chainSize = size();
+    }
+    if (frame.size() != size()) return false;
+    if (!isVisible()) show();
+    raise();
+    QString error;
+    if (!m_swapChain.present(frame, &error)) {
+        m_swapChain.reset();
+        hide();
+        return false;
+    }
+    return true;
+#else
+    Q_UNUSED(frame);
+    return false;
+#endif
+}
+
+void DxgiCanvasWidget::paintEvent(QPaintEvent* event) { Q_UNUSED(event) }
+void DxgiCanvasWidget::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+#ifdef _WIN32
+    if (m_swapChain.isValid() && event->size().width() > 0 && event->size().height() > 0) {
+        QString error;
+        m_swapChain.resize(event->size().width(), event->size().height(), &error);
+        m_chainSize = event->size();
+    }
+#endif
+}
+
+} // namespace vt

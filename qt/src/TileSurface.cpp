@@ -1,11 +1,13 @@
 #include "TileSurface.h"
 
 #include "KoColor.h"
+#include "KoColorModelStandardIds.h"
 #include "KoColorSpace.h"
 #include "KoColorSpaceRegistry.h"
 
 // [Блок 8, наш файл] ICC-слой на lcms2: конверсия цвета кисти в пространство слоя
 // идёт через него, если он собран; иначе — «простой» движок Krita.
+#include "vt_dither.h"
 #include "vt_icc.h"
 #include "KoCompositeOp.h"
 #include "KoCompositeOpRegistry.h"
@@ -85,6 +87,10 @@ struct TileSurface::Private {
     // id операции OVER в Krita — "normal" (KoCompositeOpRegistry::COMPOSITE_OVER).
     QString opId = COMPOSITE_OVER;
     KisTiledDataManager* manager = nullptr;
+    // [Блок 9] дайзеринг Krita при переводе цвета из 16 бит в 8 бит.
+    const KoColorSpace* rgb16 = nullptr;
+    bool dithering = false;
+    vt::DitherKind ditherKind = vt::DitherKind::Bayer;
     int lastPatches = 0;
     int totalPatches = 0;
 };
@@ -102,6 +108,10 @@ TileSurface::TileSurface()
     // Тайлы Krita: менеджер данных хранит пиксели в тайлах 64×64 с copy-on-write.
     const quint8 transparent[4] = {0, 0, 0, 0};
     d->manager = new KisTiledDataManager(4, transparent);
+
+    // Пространство RGBA16 из того же реестра: нужно как источник для dither-операций
+    // Krita (16 бит → 8 бит). Оно уже создано реестром при инициализации.
+    d->rgb16 = KoColorSpaceRegistry::instance()->rgb16();
 }
 
 TileSurface::~TileSurface() {
@@ -187,6 +197,20 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color
 
     const quint8* pixel = surfaceColor.data();
 
+    // [Блок 9] Дайзеринг Krita. Работает только когда цвет пришёл из 16-битного
+    // пространства: тогда у перевода в 8 бит есть дробная часть, которую и раскладывает
+    // маска `KisDitherMaths`. Для 8-битного источника значения представимы точно, и
+    // операция Krita DITHER_NONE/BAYER их не меняет (это её штатное свойство).
+    const bool useDithering = d->dithering && d->rgb16
+        && color.colorSpace()
+        && color.colorSpace()->colorDepthId() == Integer16BitsColorDepthID;
+
+    KoColor color16(d->rgb16 ? d->rgb16 : d->colorSpace);
+    if (useDithering) {
+        // Цвет оттиска в RGBA16 — источник для dither-операции.
+        color16 = KoColor(color, d->rgb16);
+    }
+
     int touched = 0;
 
     for (const QRect& patch : patches) {
@@ -204,11 +228,29 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color
         QByteArray dst(stride * height, 0);
         d->manager->readBytes(reinterpret_cast<quint8*>(dst.data()), patch.x(), patch.y(), width, height, stride);
 
-        // Источник — сплошной цвет патча; маску даёт круг оттиска.
+        // Источник — цвет патча (с дайзерингом — построчно), маску даёт круг оттиска.
         QByteArray src(stride * height, 0);
-        for (int row = 0; row < height; ++row) {
+        bool dithered = false;
+        if (useDithering) {
+            QByteArray src16Row(width * 8, 0);
             for (int col = 0; col < width; ++col) {
-                std::memcpy(src.data() + row * stride + col * 4, pixel, 4);
+                std::memcpy(src16Row.data() + col * 8, color16.data(), 8);
+            }
+            dithered = true;
+            for (int row = 0; row < height; ++row) {
+                if (!vt::ditherRowRgba16ToRgba8(d->rgb16, reinterpret_cast<const quint8*>(src16Row.constData()),
+                                                width * 8, reinterpret_cast<quint8*>(src.data()) + row * stride,
+                                                stride, patch.x(), patch.y() + row, width, d->ditherKind)) {
+                    dithered = false;
+                    break;
+                }
+            }
+        }
+        if (!dithered) {
+            for (int row = 0; row < height; ++row) {
+                for (int col = 0; col < width; ++col) {
+                    std::memcpy(src.data() + row * stride + col * 4, pixel, 4);
+                }
             }
         }
 
@@ -265,6 +307,27 @@ bool TileSurface::setCompositeOp(const QString& id) {
     d->op = op;
     d->opId = id;
     return true;
+}
+
+void TileSurface::setDitheringEnabled(bool enabled) {
+    d->dithering = enabled;
+    if (enabled && d->rgb16) {
+        // Регистрируем стандартные dither-операции Krita на 16-битном пространстве —
+        // ровно то, что делает addStandardDitherOps<KoBgrU16Traits>() в Krita.
+        vt::ensureDitherOps(d->rgb16);
+    }
+}
+
+bool TileSurface::ditheringEnabled() const {
+    return d->dithering;
+}
+
+void TileSurface::setDitherKind(vt::DitherKind kind) {
+    d->ditherKind = kind;
+}
+
+vt::DitherKind TileSurface::ditherKind() const {
+    return d->ditherKind;
 }
 
 QString TileSurface::compositeOpId() const {

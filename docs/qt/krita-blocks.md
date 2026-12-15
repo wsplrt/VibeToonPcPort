@@ -974,7 +974,8 @@ CommandBus (undo/redo/…)                 CanvasHostWidget → vt::StrokeQueue 
   и загрузка плагинов цветовых пространств/расширений; вместо `KoColorProfileStorage.h` —
   наше лёгкое хранилище. Регистрируются встроенные пространства Krita: ALPHA8/16/32, LABA16,
   RGBA8, RGBA16.
-* `qt/krita/glue/KoColorProfileStorageLite.h` (наш) — хранилище профилей с тем же именем класса
+* `qt/krita/glue/KoColorProfileStorageLite.h` (наш; **удалён в Блоке 9** — заменён настоящим
+  `KoColorProfileStorage` Krita, см. §10) — хранилище профилей с тем же именем класса
   и API, что у `KoColorProfileStorage`: список профилей и алиасов, `profilesFor(factory)`,
   `profilesFor(query)` (логика подбора повторяет upstream), `profileByUniqueId` с ленивым
   кешем. Без замка (реестр и так зовёт его под своим `QReadWriteLock`) и без импорта профилей.
@@ -1244,7 +1245,84 @@ ctest 9/9; повторный прогон на следующем коммит�
 * Кадр собирается на CPU (`QImage`) и уходит в `QPainter`; DXGI-вывод (Блок 11) и
   композит нескольких слоёв (`KisLayerComposition`) по-прежнему впереди.
 
-## 10. План следующих блоков
+## 10. Блок 9 — ICC-профили из файлов, дайзеринг, GRAYA/U8 (раунд 33)
+
+План §11 (до этого блока — §10) обещал SIMD-композит, дайзеринг, ICC-профили из файлов и
+остальные пространства. Что из этого есть в снимке `KDE/krita@3e209ff6`:
+
+| Тема | Что есть в снимке | Что сделано в порте |
+| --- | --- | --- |
+| ICC-профили из файлов | `KoColorProfile`/`KoColorProfileStorage` в `libs/pigment`, `colorprofiles/KoDummyColorProfile`; сам `KoIccColorProfile` — только в `plugins/color/lcms2engine`, а там один `CMakeLists.txt` | скопирован **настоящий** `KoColorProfileStorage.{h,cpp}` (вместо заглушки Блока 7); чтение `.icc/.icm` написано на lcms2 — `vt::IccFileProfile : KoDummyColorProfile` + `vt::loadIccProfileFile()` + регистрация в реестре |
+| Дайзеринг | `KisDitherMaths.h`, `KisDitherOp.h`, `KisDitherOpImpl.h`, `dithering/KisRgbDitherOpFactory.h` — всё уже было в репозитории с Блоков 6–8 | `vt::ensureDitherOps()`/`vt::ditherRowRgba16ToRgba8()` + `TileSurface::setDitheringEnabled()`: 16-битный цвет оттиска переводится в 8 бит операцией Krita (Bayer/blue noise) |
+| Дополнительные пространства | `colorspaces/` содержит только Alpha, Lab, RgbU8/U16, Simple; GRAY/CMYK/YCbCr есть лишь как **трейты** (`KoGrayColorSpaceTraits.h`, `KoCmykColorSpaceTraits.h`, `KoYcbcrColorSpaceTraits.h`) и математика (`KoCmykColorSpaceMaths.h`) | собран **GRAYA/U8** на `KoSimpleColorSpace<KoGrayU8Traits>` + общие операции наложения Krita; конверсии идут через «простой» движок (toQColor/fromQColor) |
+| SIMD-композит | `KoOptimizedCompositeOpFactory.h`/`KoAlphaMaskApplicatorFactory.h` — только заголовки; нужны xsimd и генерируемый CMake Krita `KoMultiArchBuildSupport.h`; `.cpp` фабрик в снимке нет | **не переносится**: порт остаётся на скалярном пути композита Krita (`KoCompositeOp::composite`), это зафиксировано в «что осталось» |
+
+### Скопированные файлы Krita (Блок 9)
+
+| Файл | SPDX | Изменения |
+| --- | --- | --- |
+| `qt/krita/libs/pigment/KoColorProfileStorage.h` | `GPL-2.0-or-later` (2017 Dmitry Kazakov) | как есть |
+| `qt/krita/libs/pigment/KoColorProfileStorage.cpp` | `GPL-2.0-or-later` | как есть |
+
+Наше отклонение Блока 7 (`qt/krita/glue/KoColorProfileStorageLite.h`) **удалено**: реестр
+теперь держит профили в настоящем хранилище Krita, и оно же владеет ими (удаляет в
+деструкторе), как в upstream. В `KoColorSpaceRegistry.cpp` снят комментарий об отклонении
+и добавлена регистрация фабрики GRAYA/U8.
+
+### Наши файлы (SPDX `GPL-2.0-or-later`)
+
+| Файл | Назначение |
+| --- | --- |
+| `qt/krita/glue/vt_icc_profile.{h,cpp}` | чтение ICC из памяти и файла через lcms2, `IccFileProfile : KoDummyColorProfile` (`valid()`, `rawData()`, `uniqueId()` = MD5, `version()` из заголовка, описание из `cmsInfoDescription`), регистрация в реестре (`vt::registerIccProfileFile`), счётчик загрузок |
+| `qt/krita/glue/vt_dither.{h,cpp}` | `ensureDitherOps()` (только RGBA8/RGBA16: dither-операции Krita типизированы `KoBgrU8Traits`/`KoBgrU16Traits`), `hasDitherOp()`, `ditherRowRgba16ToRgba8()`, `ditherMaskValue()` |
+| `qt/krita/glue/vt_gray_u8_colorspace.{h,cpp}` | GRAYA/U8: каналы Gray+Alpha, `fromQColor`/`toQColor` по Rec.709, общие операции наложения Krita, фабрика для реестра |
+| `qt/tests/krita_block9_test.cpp` | ctest `KritaIccDitherAndGray` |
+
+### Как это связано с `KoColor`, `TileSurface` и `CanvasPipeline`
+
+* **`KoColor`**: профиль из файла после `vt::registerIccProfileFile()` доступен как обычный
+  `const KoColorProfile*` (`profileByName`, `profilesFor`), а `KoColor(color, space)`
+  конвертирует через систему конверсий Krita (ICC-движок Блока 8 или «простой» движок).
+  Важное ограничение снимка: `rgb8(profile)` возвращает **неуправляемое** пространство —
+  фабрика `KoRgbU8ColorSpace` профиль не учитывает (managed-пространства Krita приходят из
+  плагина `plugins/color/lcms2engine`); профиль остаётся в реестре, а его ICC-данные
+  применяет наш ICC-движок через `rawData()`. Тест это фиксирует и печатает INFO. GRAYA/U8 — ещё одно пространство для `KoColor`: конверсии
+  `RGBA8→GRAYA8`, `LABA16→GRAYA8` и обратно идут штатной системой конверсий.
+* **`TileSurface`**: `setDitheringEnabled(true)` включает дайзеринг для оттисков, чей
+  `KoColor` пришёл из 16-битного пространства: цвет переводится в RGBA16 и построчно
+  раскладывается в RGBA8 dither-операцией Krita (Bayer по умолчанию, blue noise по выбору).
+  Оттиск серым `KoColor` из GRAYA/U8 конвертируется в RGBA8-слой системой конверсий.
+* **`CanvasPipeline`/`CanvasHostWidget`**: `setDitheringEnabled()`/`ditheringEnabled()`
+  прокинуты до панели над холстом (чекбокс «Дайзеринг») и в строку состояния.
+
+### Тест (`ctest -R KritaIccDitherAndGray`)
+
+5 групп: (1) настоящее хранилище профилей — «default» на месте; (2) ICC из памяти и из файла:
+имя, описание, версия, `rawData()`, `uniqueId()` (MD5, 16 байт), счётчик загрузок;
+(3) регистрация в реестре + `profileByName` + `rgb8(profile)` и QColor↔KoColor на профиле;
+(4) границы: пустые данные, короткий файл (40 байт), мусор (512 байт), отсутствующий файл,
+пустой путь — nullptr и текст ошибки; (5) дайзеринг: маска 0..65535 и период 64, операции на
+RGBA16/RGBA8, отказ для LABA16, нулевая ширина и nullptr, применение в слое (16-битный
+32768 → 2+ значения, разница ≤ 1, среднее 127.5, без дайзеринга — однородный 128, для
+8-битного источника изменений нет); (6) GRAYA/U8: id/каналы/глубина, Rec.709 для красного
+(54) и зелёного (182), альфа, конверсии RGBA8/LABA16 → GRAYA8, оттиск серым на холсте,
+композит OVER, `clone()`.
+
+### Что осталось за блоком
+
+* **SIMD-композит**: `KoOptimizedCompositeOpFactory`/`KoAlphaMaskApplicatorFactory` нельзя
+  собрать без xsimd и генерируемого Krita `KoMultiArchBuildSupport.h` — порт остаётся на
+  скалярном композите Krita. Это единственный пункт плана §11, который переносится не кодом.
+* **ICC-профили как классы пространств** (`KoIccColorProfile`, `LcmsColorSpace`): без
+  плагина `plugins/color/lcms2engine` их нет; сейчас файловый профиль — `KoColorProfile` с
+  `rawData()`, который читает наш ICC-движок.
+* **Soft-proofing** (`createProofingTransform`, `proofPixelsTo`) и профили CMYK/GRAY/YCbCr
+  в качестве полноценных пространств Krita.
+* **Остальные дайзеринг-фабрики** (`KisCmykDitherOpFactory.h` и др.) в снимке лежат без
+  `.cpp` и определяют тот же шаблон `addStandardDitherOps()`, поэтому в один TU их
+  включать нельзя — для холстов RGBA их и не нужно.
+
+## 11. План следующих блоков
 
 Порядок выбран так, чтобы каждый блок был **собираемым и проверяемым** без библиотек
 Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подсистемы, у которых зависимости —
@@ -1265,29 +1343,237 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 См. §8: у реестра появился icc-движок на lcms2, `gamutXYY()`/`estimatedTRCXYY()` работают
 на `XYZA/F32`, композит — полный generic-набор Krita; ctest `KritaIccAndGamut`.
 
-### Блок 9 — SIMD, дайзеринг, ICC-профили из файлов и остальные пространства
+### Блок 9 — сделан (ICC-профили из файлов, дайзеринг, GRAYA/U8)
 
-* SIMD-композит (`KoOptimizedCompositeOpFactory`, xsimd, генерируемый
-  `KoMultiArchBuildSupport.h`), дайзеринг и SIMD-применители масок альфы;
-* ICC-профили из файлов (`KoIccColorProfile`, `KoColorProfileStorage` с импортом),
-  soft-proofing (`createProofingTransform`/`proofPixelsTo`), генерация профилей;
-* остальные пространства Krita (CMYK, GRAY, YCbCr, F16/F32), плагины пространств,
-  `KoColorDisplayRendererInterface` для показа цвета в UI.
+См. §10: настоящее `KoColorProfileStorage` Krita, загрузка `.icc/.icm` на lcms2, дайзеринг
+Krita для 16→8 бит и пространство GRAYA/U8; ctest `KritaIccDitherAndGray`. SIMD-композит
+не перенесён: в снимке нет xsimd/`KoMultiArchBuildSupport.h` и `.cpp` фабрик — остались
+soft-proofing, профили CMYK/YCbCr и SIMD-применители масок.
 
-### Блок 10 — стабилизатор и кривые
+### Блок 10 — сделан (стабилизатор штриха и кривые давления/скорости)
 
-* `libs/ui/tool/KisStabilizerDelayedPaintHelper.{h,cpp}`, кривые давления/скорости
-  (`KisCurveOption`-семейство) — после Блока 2, где появляется скорость и `KisPaintInformation`.
+См. §12: скопированы `KisStabilizerDelayedPaintHelper` и `KisStabilizedEventsSampler`
+(отложенная очередь на 20 мс и «размазывание» событий по времени), целиком перенесён
+`KisCubicCurve` (сплайн на `Eigen::SparseLU`), а математика `KisCurveOption`/`KisDynamicSensor*`
+и `KisSpeedSmoother` реализована адаптерами в `qt/krita/glue`. Наш слой —
+`vt::StrokeStabilizer` (сэмплер + помощник + окно усреднения) и кривые в
+`vt::BrushPreset::BrushSpacingSettings` → `dabSize()`/`spacing()`; ctest
+`KritaStabilizerAndCurves`. Не перенесены: `KisSmoothingOptions` (режимы Simple/Weighted/
+PixelPerfect), `KisCurveWidget` (редактор точек) и `boost::circular_buffer`.
 
-### Блок 11 — Qt-холст и DXGI-вывод
+### Блок 11 — Qt-холст и DXGI-вывод (реализация в раунде 60)
 
-* Раунд 32 закрыл **половину** этого пункта: тайлы Krita уже выводятся на экран
-  (`TileSurface::toImage` → `paintEvent`), есть зум/панорама, цвет, режимы наложения и
-  отмена штриха/undo (см. §9). Осталось: swap chain DXGI вместо `QPainter`
-  (как `DesktopRenderHost::presentFrame`), композит нескольких слоёв и полноценный
-  стек undo/redo с memento тайлов.
+Тайловый вывод `TileSurface` расширен стеком `LayerStack`; `CanvasPipeline` пишет в активный
+слой, кадр сводится снизу вверх, а stroke undo/redo работает на memento
+`KisTiledDataManager`. `CanvasHostWidget` передаёт готовый кадр на отдельный DXGI flip-model
+child HWND (Windows); при недоступности DXGI использует QPainter. Тест `KritaLayersUndoDxgi`
+проверяет слойную композицию, макрокоманды и восстановление тайлов undo/redo. Границы и
+состав реализации — §14.
 
-## 11. Границы лицензии
+## 12. Блок 10 — стабилизатор штриха и кривые давления/скорости (раунд 41)
+
+План §11 обещал «стабилизатор и кривые». В снимке `KDE/krita@3e209ff6` это три независимые
+вещи, и они разошлись по разным местам:
+
+| Тема | Что есть в снимке | Что сделано в порте |
+| --- | --- | --- |
+| Отложенная отрисовка | `libs/ui/tool/KisStabilizerDelayedPaintHelper.{h,cpp}` (2016 Alvin Wong) — `QObject` + `QTimer` 20 мс + `QQueue<TimedPaintInfo>` | скопирован **как есть** (единственная правка — ничего не правилось, файл компилируется без KDE) |
+| «Размазывание» событий | `libs/ui/tool/kis_stabilized_events_sampler.{h,cpp}` (2016 Dmitry Kazakov) — растягивает пришедшие события пера на число тиков и интерполирует `KisPaintInformation::mix` | скопирован **как есть**; `boost::iterator_facade` — заголовочный, `boost-utility` уже стоит в CI |
+| Кривая «вход → выход» | `libs/image/kis_cubic_curve.{h,cpp}` + `kis_cubic_curve_spline.h` (2005–2024) — кубический сплайн `Eigen::SparseLU`, `floatTransfer(256)`, `interpolateLinear`, строка пресета | скопирован **как есть**; сверху наш тонкий адаптер `qt/krita/glue/vt_cubic_curve.h` |
+| Математика опции | `plugins/paintops/libpaintop/KisCurveOption.{h,cpp}` + `KisCurveOptionData*` + `sensors/KisDynamicSensor*` | перенесена **только математика** в `qt/krita/glue/vt_curve_option.{h,cpp}` и `vt_dynamic_sensors.{h,cpp}` |
+| Скорость пера | `libs/ui/tool/kis_speed_smoother.{h,cpp}` + `libs/global/KisFilteredRollingMean.{h,cpp}` | переписано без `boost::circular_buffer` и `KisConfig` — `qt/krita/glue/vt_speed_smoother.{h,cpp}` |
+| Режимы сглаживания | `libs/ui/tool/kis_smoothing_options.{h,cpp}` (`Simple`/`Weighted`/`PixelPerfect`/`Stabilizer`) | **не перенесены**: реализован только режим STABILIZER — ровно то, что дают два скопированных класса |
+| Редактор кривых | `libs/ui/widgets/kis_curve_widget.{h,cpp}` (~400 строк UI + `KisCurveOptionWidget`) | **не перенесён** (см. отклонения): кривые в интерфейсе задаются заготовками в родном формате строки Krita |
+
+Почему `KisCurveOption` не скопирован целиком: его конструктор принимает `KisCurveOptionData`,
+а тот тянет `KisPropertiesConfiguration` (XML-свойства paintop'а), `kis_paintop_option.h`
+(UI) и `KisKritaSensorPack` с фабриками `KoID`. Перенос всей цепочки — это весь paintop'ный
+слой Krita. Поэтому перенесена **только арифметика** (`ValueComponents::sizeLikeValue()`,
+`rotationLikeValue()`, агрегация по `curveMode`, формулы сенсоров), а данные задаются
+строками и полями — см. отклонения.
+
+### Скопированные файлы Krita (Блок 10)
+
+| Файл | SPDX | Изменения |
+| --- | --- | --- |
+| `qt/krita/libs/ui/tool/KisStabilizerDelayedPaintHelper.h` | `GPL-2.0-or-later` (2016 Alvin Wong) | как есть |
+| `qt/krita/libs/ui/tool/KisStabilizerDelayedPaintHelper.cpp` | `GPL-2.0-or-later` | как есть |
+| `qt/krita/libs/ui/tool/kis_stabilized_events_sampler.h` | `GPL-2.0-or-later` (2016 Dmitry Kazakov) | как есть |
+| `qt/krita/libs/ui/tool/kis_stabilized_events_sampler.cpp` | `GPL-2.0-or-later` | как есть |
+| `qt/krita/libs/image/kis_cubic_curve.h` | `GPL-2.0-or-later` (2005 C. Boemann, 2009 Dmitry Kazakov, 2010 Cyrille Berger) | как есть |
+| `qt/krita/libs/image/kis_cubic_curve.cpp` | `GPL-2.0-or-later` | как есть |
+| `qt/krita/libs/image/kis_cubic_curve_spline.h` | `GPL-2.0-or-later` (2024 Deif Lou и др.) | как есть |
+
+Каталоги повторяют дерево Krita, поэтому следующий блок можно сравнивать с upstream без
+догадок. `KisStabilizerDelayedPaintHelper` — `QObject` с `Q_OBJECT`: moc собирает
+`CMAKE_AUTOMOC ON` (он включён в `qt/CMakeLists.txt` с Блока 1), отдельный moc-файл не нужен.
+
+### Наши файлы (SPDX `GPL-2.0-or-later`)
+
+| Файл | Назначение |
+| --- | --- |
+| `qt/krita/glue/vt_cubic_curve.h` | адаптер кривой: `vt::CubicCurve` = `KisCubicCurve`, `defaultCurveString()`, `curveFromString()` (пустая строка — штатный «кривой нет», а не ассерт), `curveToString()`, `curveValue()` |
+| `qt/krita/glue/vt_curve_math.h` | `scalingToAdditive` / `additiveToScaling` (`KisDynamicSensor`) и `wrapValue` (`KisAlgebra2D`) с защитой от вырожденного окна |
+| `qt/krita/glue/vt_curve_option.{h,cpp}` | `vt::CurveOption` — порт `KisCurveOption`: `ValueComponents`, `sizeLikeValue()`, `rotationLikeValue()`, `curveMode` 0…4, список активных сенсоров в порядке upstream, длины fade/distance/time; копируется как значение (в `KisCurveOption` копирования нет) |
+| `qt/krita/glue/vt_dynamic_sensors.{h,cpp}` | 16 сенсоров Krita (`pressure`, `pressurein`, `speed`, `fade`, `distance`, `time`, `drawingangle`, `rotation`, `xtilt`, `ytilt`, `ascension`, `declination`, `perspective`, `tangentialpressure`, `fuzzy`, `fuzzystroke`) с формулами `value()` и преобразованиями кривой `parameter()` |
+| `qt/krita/glue/vt_speed_smoother.{h,cpp}` | `vt::SpeedSmoother` (порт `KisSpeedSmoother`: 3 сэмпла, минимальная дистанция 5 px, сглаженный интервал) и `vt::FilteredRollingMean` (замена `KisFilteredRollingMean`) без `boost::circular_buffer` |
+| `qt/src/StrokeStabilizer.{h,cpp}` | наш стабилизатор: сэмплер + помощник + окно усреднения (`stabilizerDeque`), `start`/`addEvent`/`tick`/`pumpDelayed`/`flush`/`cancel`, колбэки `paintLine`/`updateOutline` |
+| `qt/tests/krita_block10_test.cpp` | ctest `KritaStabilizerAndCurves` |
+
+### Отклонения от upstream (по файлам)
+
+1. **`KisCurveOptionData`/`KisKritaSensorPack`/`KisSensorData` не перенесены.** Причина —
+   `KisPropertiesConfiguration`, XML-префиксы опций paintop'а и `KoID`. Следствия:
+   * порядок сенсоров не задаётся фабрикой `generateSensors()`, а приходит списком
+     (`vt::CurveOption::setActiveSensors()`); **порядок обхода сохранён** (pressure,
+     pressurein, tangentialpressure, drawingangle, xtilt, ytilt, ascension, declination,
+     rotation, fuzzy, fuzzystroke, speed, fade, distance, time, perspective) — он влияет на
+     float-арифметику суммы/произведения;
+   * длины сенсоров fade/distance/time — поля с дефолтами Krita (1000 оттисков, 30 px, 30 мс);
+   * `vt::CurveOption` **копируется** (в upstream `KisCurveOption` живёт в paintop'е и не
+     копируется): `vt::BrushPreset` — значение, он копируется при смене пресета. Сенсоры при
+     копировании пересобираются, указатели не делятся.
+2. **`KisConfig` не перенесён.** Все параметры — поля с сеттерами. Значения по умолчанию:
+   * `sampleTime = 20` мс (в Krita `KisConfig::stabilizerSampleSize()` — 50 мс на Windows и
+     15 мс на остальных платформах; 20 мс при 60 кадрах в секунду — «один тик на кадр»);
+   * `smoothingWindow = 10` (в Krita длина окна — `qRound(smoothnessDistanceMax)` = 50
+     «сэмплов»; 50 точек окна дают заметное отставание линии от пера, а отдельных режимов
+     сглаживания у нас нет);
+   * отложенная отрисовка включена (как `stabilizerDelayedPaint()` в Krita), но сам
+     стабилизатор по умолчанию **выключен**: включение не должно менять поведение Блоков 2–9.
+3. **Таймер помощника не запускается сам по себе в конвейере.** В Krita
+   `KisStabilizerDelayedPaintHelper` крутит свой `QTimer` 20 мс и выдаёт линии из таймера;
+   `KisToolFreehandHelper` дополнительно зовёт `paintSome()` из обработчика ввода
+   («tricky source for a relatively stable 7 ms timer»). У нас ровно так же:
+   * GUI (`CanvasHostWidget`) крутит свой `QTimer` 20 мс и зовёт `CanvasPipeline::stabilizerTick()`,
+     который делает оба шага — `StrokeStabilizer::tick()` (опрос сэмплера) и
+     `pumpDelayed()` (`paintSome()` помощника);
+   * в ctest цикл событий не нужен: те же два шага вызываются вручную, поэтому путь
+     «ввод → пиксели» остаётся синхронным и проверяемым.
+   `tick()` намеренно **не** вызывает `paintSome()` сам: в upstream так сделано, иначе
+   отложенная очередь опустошалась бы на каждом событии пера и задержки бы не было.
+4. **`KisSmoothingOptions` не перенесён**: нет режимов `Simple`/`Weighted`/`PixelPerfect`,
+   нет `delayDistance`/`useScalableDistance`/`tailAggressiveness`/`smoothPressure`
+   (`stabilizerPollAndPaint` в upstream отбрасывает точки ближе `delayDistance / zoom` —
+   у нас этот фильтр не реализован, точки проводятся все).
+5. **`KisCurveWidget` не перенесён** (это UI: `QWidget`, `QSpinBox`, компрессор сигналов,
+   IO-контролы). Поэтому в панели кисти кривые выбираются из заготовок, записанных в родном
+   формате `KisCubicCurve` (`0,0;0.5,0.3;1,1;`); любую другую строку из файла пресета панель
+   показывает отдельным пунктом списка. Точки кривой не редактируются мышью.
+6. **`boost::circular_buffer` заменён** на `QVarLengthArray` с ручным вытеснением: в CI
+   ставится `boost-utility`/`-optional`/`-random`/`-accumulators`; `boost-circular-buffer`
+   пришёл бы как транзитивная зависимость `boost-accumulators`, но зависеть от транзитивного
+   порта — плохая идея. Формулы `KisSpeedSmoother` и `KisFilteredRollingMean` сохранены
+   (включая «отбрасывать по половине хвоста `1 - effectivePortion`»).
+7. **Давление и скорость — две опции, а не одна.** В Krita оба сенсора живут в одной опции
+   `Size` и агрегируются по `curveMode` (по умолчанию — произведение). У нас в пресете две
+   отдельные кривые (`pressureSizeCurve`, `speedSizeCurve`), поэтому произведение считается
+   в `BrushPreset::pressureScale()`. Порог нормировки скорости — `speedNormValue` (30 px/мс,
+   как `maxAllowedSpeedValue` в `KisPaintingInformationBuilder`).
+8. **`KisStabilizerDelayedPaintHelper` не правился вообще** — это редкость в этом порте,
+   и тест проверяет именно upstream-поведение («в голове очереди всегда остаётся точка»).
+
+### Интеграция: `CanvasHostWidget` → `StrokeStabilizer` → `StrokeQueue`
+
+* `CanvasHostWidget::beginStrokeAt/extendStrokeTo/finishStrokeAt(pos, pressure)` — перегрузки
+  с давлением пера; `MainWindow::eventPressure()` берёт его из `QTabletEvent::pressure()`
+  (мышь и тач дают 1.0). Давление уходит в `CanvasPipeline::*InputStroke(pos, pressure, timeMs)`.
+* Если стабилизатор выключен (по умолчанию), `CanvasPipeline` идёт прежним путём:
+  `beginStroke`/`extendStrokeTo`/`finishStroke` — поведение Блоков 2–9 без изменений.
+* Если включён: точка уходит в `vt::StrokeStabilizer`, а его колбэк `paintLine(from, to)`
+  превращается в **один dab-джоб** очереди штрихов (`PaintStrokeStrategy::createDabData()`),
+  то есть оттиски ставят те же KisDistanceInformation/paintLine, что и раньше, только по
+  сглаженной траектории. Хвост штриха дорисовывается `flush()` **до** finish-джоба, а
+  отдельный «сырой» оттиск в последней точке не ставится (`finishStroke(pos, addFinalDab=false)`).
+* `cancelStroke()` снимает и «хвост»: сначала `StrokeStabilizer::cancel()`, затем
+  cancel-джоб очереди и `rebuildTilesFromDabs()` — отложенные точки после Esc не дорисуются.
+* Выключение стабилизатора посреди штриха не рвёт линию: «хвост» дорисовывается, штрих
+  остаётся открытым, остаток жеста идёт прямым путём.
+* Кривые: `BrushPreset::BrushSpacingSettings::{pressureSizeCurve, pressureSizeStrength,
+  pressureSizeMin/Max, speedSizeCurve, speedSizeStrength, speedNormValue}` → опции
+  (`CurveOption`, пересобираются в `setSettings()`) → `pressureScale()` → `dabSize()` и
+  `spacing()`. Прямая `0,0;1,1;` даёт прежнюю линейную формулу Блока 3, поэтому старые
+  пресеты и тест `KritaBrushSpacing` остаются в силе. XML-пресета получил атрибуты
+  `pressureSizeCurve`, `pressureSizeStrength`, `pressureSizeMin/Max`, `speedSizeCurve`,
+  `speedSizeStrength`, `speedNormValue` (пустая/мусорная строка → identity → линейное влияние).
+* GUI: чекбоксы «Стабилизатор»/«Задержка», спинбокс «окно» 1…64, строка состояния печатает
+  «стабилизатор: окно N, отложенных линий M»; в панели кисти — комбо кривых давления и
+  скорости, сила влияния и порог скорости.
+
+### Тест (`ctest -R KritaStabilizerAndCurves`)
+
+10 групп:
+
+1. **`KisCubicCurve`**: identity по умолчанию, `value()` с зажимом вне диапазона,
+   `floatTransfer(256/1024)`, сплайн между узлами (0.25 → 0.1125, а не 0.15), строка пресета
+   `toString`/round-trip, флаг `is_corner`, сортировка точек, copy-on-write, `isConstant`,
+   `interpolateLinear` (включая сохранение знака), мусорная строка;
+2. **адаптер кривой** (`vt_cubic_curve.h`): строка по умолчанию, пустая строка → identity,
+   round-trip строки, зажим значений, точка с флагом «угол»;
+3. **`vt::CurveOption`**: `scalingToAdditive`/`additiveToScaling`/`wrapValue`, все пять
+   режимов агрегации (multiply/add/max/min/difference), границы strength (`qBound`),
+   выключенная опция, additive-сенсор поворота, `rotationLikeValue`, `isRandom`, своя кривая
+   сенсора, симметрия порядка сенсоров;
+4. **сенсоры**: давление, pressure-in, скорость, поворот, наклоны, tilt direction/elevation,
+   perspective, tangential pressure, distance/fade/time (длина, период, нулевая длина),
+   drawing angle, fuzzy (диапазон −1…1, «за штрих»), преобразование кривой для additive;
+5. **`vt::SpeedSmoother`**: первая точка, повтор точки, установившаяся скорость 1 и 2 px/мс,
+   движение влево, `clear()`, `FilteredRollingMean` (выброс отброшен);
+6. **`KisStabilizerDelayedPaintHelper`**: очередь, «≥1 точка в голове», порядок линий,
+   `end()` дорисовывает, `cancel()` очищает;
+7. **`KisStabilizedEventsSampler`**: интерполяция по времени (монотонность), повторный
+   `range()` пуст, `addFinishingEvent`, `clear()`;
+8. **`vt::StrokeStabilizer`**: мгновенный и отложенный режимы (тик не рисует сам, `pumpDelayed`
+   рисует), непрерывность линий, уменьшение дрожания ≥20 %, отмена, выключенный стабилизатор,
+   границы (одна точка, нулевая длина, NaN-давление), окно/интервал выборки;
+9. **кисть**: прямая кривая = формула Блока 3, нелинейная кривая, порог, strength 0,
+   выключенный/включённый сенсор скорости («быстрее — тоньше»), XML round-trip,
+   NaN/отрицательное/сверх-давление, `min > max`, нулевой порог скорости;
+10. **конвейер**: стабилизатор выключен — прежнее поведение; включён — оттиски по сглаженной
+    траектории, пиксели на холсте, undo; отмена посреди штриха со стабилизатором;
+    выключение посреди штриха; NaN-давление и штрих из одной точки.
+
+### Что осталось за блоком
+
+* **Режимы сглаживания** `Simple`/`Weighted`/`PixelPerfect` и параметры
+  `delayDistance`/`useScalableDistance`/`tailAggressiveness`/`smoothPressure`;
+* **редактор кривых** (`KisCurveWidget`) — сейчас кривые задаются строкой из заготовок;
+* **`KisSpeedSmoother` в боевом пути**: `vt::SpeedSmoother` покрыт тестом, но
+  `KisPaintInformation` в конвейере пока получает скорость от `vt::StrokeSpeed`
+  (`KisStrokeSpeedMeasurer`, Блок 1) — объединять их не стали, чтобы не менять поведение
+  строки состояния Блоков 1–9;
+* **полный набор опций paintop'а** (`KisCurveOptionData`, XML-пресеты Krita `.kpp`):
+  кривые читаются из нашего XML пресета, а не из формата Krita.
+
+## 14. Блок 11 — слои, memento undo/redo и DXGI-холст
+
+Блок 11 добавляет недостающий слой вывода и историю штрихов, не заменяя отсутствующую
+модель документа/PSD:
+
+* `qt/src/LayerStack.{h,cpp}` — наш линейный стек тайловых слоёв поверх `TileSurface`:
+  active layer, имя, видимость, opacity 0..1, blend mode Krita, `toImage()` и `compositeOnto()`;
+  тайлы и операции композита по-прежнему принадлежат Krita/pigment.
+* `qt/src/UndoStack.{h,cpp}` — наш command stack с выполненным `push`, undo/redo, ветвлением
+  после undo и макрокомандами. `CanvasPipeline` начинает memento до штриха, коммитит при
+  finish, rollback/rollforward вызываются при undo/redo; отмена незаконченного штриха также
+  откатывает memento. Данные оттисков сохраняются для диагностических счётчиков.
+* `qt/src/DxgiSwapChain.{h,cpp}` — Windows flip-discard swap chain (BGRA8, 2 буфера,
+  hardware с WARP fallback) на отдельном native child HWND. `CanvasHostWidget` строит CPU
+  кадр в `QImage` и отправляет его на DXGI child; если устройство/resize/present недоступны,
+  тот же кадр выводится штатным `QPainter` на QWidget. Qt backing store не используется
+  как DXGI back buffer.
+* `qt/tests/krita_block11_test.cpp`, ctest `KritaLayersUndoDxgi`: свойства слоёв и сведение,
+  push без повторного redo, порядок макрокоманд, undo/redo реального штриха и восстановление
+  пустого extent после rollback; DXGI API компилируется во всех сборках, реальный swap chain
+  запускается только на Windows.
+
+Наш код Блока 11 — `GPL-2.0-or-later`, находится в `qt/src/` и `qt/tests/`; новые сторонние
+исходники не копировались. DXGI/D3D11 — системные компоненты Windows, уже перечисленные в
+`THIRD_PARTY_NOTICES.txt` п.1. Ограничения: документ/PSD, групповые слои/маски, reorder UI и
+полный редакторский стек команд остаются за рамками; стек истории пока регистрирует
+штриховые транзакции.
+
+## 13. Границы лицензии
 
 * Скопированные файлы Krita живут **только** в `qt/krita/` и собираются только в отдельный
   исполняемый файл `vibetoon-qt.exe` (Qt-порт). Kotlin/Compose-приложение (`desktop/`) и
@@ -1296,4 +1582,4 @@ Krita (`kritaimage`, `pigment`, `kritaui`): сначала берём подси
 * `vibetoon-qt.exe` распространяется под **GPL-3.0-or-later**; исходники — этот репозиторий,
   поэтому требование GPL о предоставлении исходников выполнено.
 * При добавлении каждого следующего блока обновляются: этот документ (таблица файлов и
-  отклонений), `THIRD_PARTY_NOTICES.txt` (пункт 17) и `docs/qt/license-and-qt.md` (§7).
+  отклонений), `THIRD_PARTY_NOTICES.txt` (актуальный последний пункт, сейчас №26) и `docs/qt/license-and-qt.md` (§7).

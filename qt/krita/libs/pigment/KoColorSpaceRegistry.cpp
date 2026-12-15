@@ -34,14 +34,18 @@
 #include "KoColorSpace_p.h"
 
 #include "kis_assert.h"
-// [Блок 7, наше отклонение от upstream] Вместо "KoColorProfileStorage.h" (GPL-часть Krita с
-// замком, кешем uniqueId и загрузкой icc-профилей через KDE-плагины) — наше лёгкое хранилище
-// с тем же именем класса и API. См. qt/krita/glue/KoColorProfileStorageLite.h.
+// [Блок 9, отклонение от Блока 7 снято] Хранилище профилей — настоящий
+// `libs/pigment/KoColorProfileStorage.{h,cpp}` из Krita (GPL-2.0-or-later): профили, алиасы
+// и кеш uniqueId под отдельным QReadWriteLock, профили принадлежат хранилищу. Наша
+// заглушка `qt/krita/glue/KoColorProfileStorageLite.h` больше не нужна и удалена.
 // [Блок 8, наши файлы] icc-движок на lcms2 и пространство XYZA/F32.
+// [Блок 9, наши файлы] загрузка ICC-профилей из файлов (lcms2), дайзеринг и GRAYA/U8.
+#include "vt_dither.h"
+#include "vt_gray_u8_colorspace.h"
 #include "vt_icc.h"
 #include "vt_xyz_f32_colorspace.h"
 
-#include "KoColorProfileStorageLite.h"
+#include "KoColorProfileStorage.h"
 #include <KisReadWriteLockPolicy.h>
 
 #include <KoColorModelStandardIds.h>
@@ -191,16 +195,21 @@ void KoColorSpaceRegistry::init()
             << new KoRgbU8ColorSpaceFactory()
             << new KoRgbU16ColorSpaceFactory()
             // [Блок 8, наш файл] XYZA/F32 (D65) — нужен gamutXYY()/estimatedTRCXYY().
-            << new VtXyzF32ColorSpaceFactory();
+            << new VtXyzF32ColorSpaceFactory()
+            // [Блок 9, наш файл] GRAYA/U8 — серый холст/маски; конверсии идут через
+            // «простой» движок Krita (toQColor/fromQColor), фабрик конверсий не нужно.
+            << new VtGrayU8ColorSpaceFactory();
 
     Q_FOREACH (KoColorSpaceFactory *factory, localFactories) {
         add(factory);
     }
 
     // [Блок 7, наше отклонение от upstream] Здесь upstream грузит плагины цветовых
-    // пространств и их расширений через KoPluginLoader (KDE Frameworks). В порте плагинов нет:
-    // работают только встроенные пространства, зарегистрированные выше (alpha, Lab, RGBA8,
-    // RGBA16). Остальные пространства Krita и icc-профили — Блок 8.
+    // пространств через KoPluginLoader (KDE Frameworks). В порте плагинов нет: работают
+    // только встроенные пространства, зарегистрированные выше (alpha, Lab, RGBA8, RGBA16),
+    // плюс наши XYZA/F32 (Блок 8) и GRAYA/U8 (Блок 9). Пространства из
+    // plugins/color/lcms2engine (CMYK, YCbCr, F16/F32-варианты, icc-профили как классы)
+    // в снимке 3e209ff6 отсутствуют — см. docs/qt/krita-blocks.md §10.
 
 
     dbgPigment << "Loaded the following colorspaces:";

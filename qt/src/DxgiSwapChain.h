@@ -1,0 +1,53 @@
+// НАШ файл (не из Krita).
+// SPDX-FileCopyrightText: 2026 VibeToon
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include <QImage>
+#include <QSize>
+#include <QString>
+#include <memory>
+#include <QWidget>
+
+class QPaintEngine;
+class QPaintEvent;
+class QResizeEvent;
+
+namespace vt {
+
+/** Минимальный DXGI flip-model presenter для HWND; на других платформах доступен fallback. */
+class DxgiSwapChain {
+public:
+    DxgiSwapChain();
+    ~DxgiSwapChain();
+    DxgiSwapChain(const DxgiSwapChain&) = delete;
+    DxgiSwapChain& operator=(const DxgiSwapChain&) = delete;
+
+    bool initialize(void* hwnd, int width, int height, QString* error = nullptr);
+    bool resize(int width, int height, QString* error = nullptr);
+    bool present(const QImage& frame, QString* error = nullptr);
+    bool isValid() const;
+    void reset();
+
+private:
+    struct Private;
+    std::unique_ptr<Private> d;
+};
+
+/** Windows child HWND whose frames are presented directly by DXGI; QPainter fallback is external. */
+class DxgiCanvasWidget final : public QWidget {
+public:
+    explicit DxgiCanvasWidget(QWidget* parent = nullptr);
+    bool presentFrame(const QImage& frame);
+
+protected:
+    QPaintEngine* paintEngine() const override { return nullptr; }
+    void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
+
+private:
+    DxgiSwapChain m_swapChain;
+    QSize m_chainSize;
+};
+
+} // namespace vt

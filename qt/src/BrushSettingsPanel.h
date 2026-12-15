@@ -1,12 +1,15 @@
 #pragma once
 
+#include <QString>
 #include <QWidget>
 
 #include "BrushPreset.h"
 
 class QCheckBox;
+class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 
 namespace vt {
@@ -42,6 +45,12 @@ private slots:
 
 private:
     void updateEffectiveLabels();
+    /**
+     * Показать кривую в комбо: выбрать заготовку или временно добавить нестандартную
+     * строку (ровно один пункт, `extra` помнит её, чтобы не добавлять повторно).
+     */
+    static void setCurveCombo(QComboBox* combo, QString& extra, const QString& curve);
+
     void syncControlsFromPreset();
 
     BrushPreset m_preset;
@@ -56,6 +65,23 @@ private:
     QCheckBox* m_timingEnabled = nullptr;
     QDoubleSpinBox* m_timingInterval = nullptr;
     QCheckBox* m_pressureSize = nullptr;
+
+    // --- Блок 10: кривые давления и скорости ------------------------------------------------
+    /**
+     * Кривые задаются пресетами-заготовками, а не редактором точек: `KisCurveWidget`
+     * (полноценный редактор кривых Krita) — UI-виджет на 400 строк, который тянет
+     * `QSpinBox`, компрессор сигналов и IO-контролы; он осознанно не переносился
+     * (см. docs/qt/krita-blocks.md §11). Значения строк — родной формат
+     * `KisCubicCurve::toString()`.
+     */
+    QComboBox* m_pressureCurve = nullptr;
+    QDoubleSpinBox* m_pressureStrength = nullptr;
+    QComboBox* m_speedCurve = nullptr;
+    QLineEdit* m_speedNorm = nullptr;
+    QDoubleSpinBox* m_speedStrength = nullptr;
+    /** Нестандартные строки кривых, временно добавленные в списки (чтобы не дублировать). */
+    QString m_pressureExtraCurve;
+    QString m_speedExtraCurve;
     QLabel* m_effective = nullptr;
 };
 

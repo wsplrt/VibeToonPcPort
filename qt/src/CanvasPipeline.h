@@ -1,8 +1,8 @@
 // НАШ файл (не из Krita).
 //
 // Сквозное ядро холста без GUI: очередь штрихов Krita (Блок 4) → оттиски движка шага
-// (Блоки 2–3) → тайловый слой (Блок 6) → кадр для вывода на экран (`TileSurface::toImage`).
-// Плюс отмена штриха и отмена последнего завершённого штриха (`undoLastStroke`).
+// (Блоки 2–3) → тайловые слои (Блок 11) → кадр для экрана (`LayerStack::toImage`).
+// Плюс отмена текущего штриха и memento undo/redo завершённых штриховых транзакций.
 //
 // Зачем отдельный класс: раньше эта логика была размазана по `CanvasHostWidget` и её нельзя
 // было проверить в ctest без создания окна. Теперь виджет — тонкая обвязка (ввод, масштаб,
@@ -23,17 +23,24 @@
 #include <QStringList>
 #include <QVector>
 
+#include <QElapsedTimer>
+
 #include <memory>
 
 #include "KoColor.h"
 
 #include "BrushPreset.h"
 #include "PaintStrokeStrategy.h"
+#include "StrokeStabilizer.h"
 #include "StrokeQueue.h"
 #include "StrokeStepper.h"
 #include "TileSurface.h"
+#include "LayerStack.h"
+#include "UndoStack.h"
 
 namespace vt {
+
+class StrokeStepper;
 
 /**
  * Сквозной путь холста: штрих → оттиски → тайлы → кадр, с отменой.
@@ -54,8 +61,12 @@ public:
     void beginStroke(const QPointF& canvasPos);
     /** Продолжить штрих: одно событие пера — один dab-джоб. */
     void extendStrokeTo(const QPointF& canvasPos);
-    /** Завершить штрих: finish-джоб, очередь пуста, оттиски остаются на холсте. */
-    void finishStroke(const QPointF& canvasPos);
+    /**
+     * Завершить штрих: finish-джоб, очередь пуста, оттиски остаются на холсте.
+     * @param addFinalDab поставить оттиск в последней точке (обычный путь). Стабилизатор
+     *                    передаёт false: его «хвост» уже дошёл до этой точки сглаженным.
+     */
+    void finishStroke(const QPointF& canvasPos, bool addFinalDab = true);
 
     /**
      * Отменить текущий (незавершённый) штрих — Esc: cancel-джоб снимает оттиски именно
@@ -63,6 +74,37 @@ public:
      * @return false, если отменять нечего (штрих уже завершён).
      */
     bool cancelStroke();
+
+    // --- Блок 10: стабилизатор штриха ------------------------------------------------------
+    /**
+     * Стабилизатор Krita: `KisStabilizedEventsSampler` + `KisStabilizerDelayedPaintHelper`.
+     * Сырые точки пера проходят через него **до** движка оттисков, поэтому оттиски
+     * ставятся уже по сглаженной траектории.
+     */
+    StrokeStabilizer& stabilizer() { return m_stabilizer; }
+    const StrokeStabilizer& stabilizer() const { return m_stabilizer; }
+
+    /** Включить/выключить стабилизацию (в GUI — кнопка, в тестах — напрямую). */
+    void setStabilizerEnabled(bool enabled);
+    bool stabilizerEnabled() const { return m_stabilizer.enabled(); }
+
+    /** Включить/выключить «догоняющую» отложенную отрисовку. */
+    void setStabilizerDelayedPaint(bool enabled) { m_stabilizer.setDelayedPaintEnabled(enabled); }
+
+    /**
+     * Тик стабилизатора: в GUI вызывается таймером 20 мс, в тестах — явно. Отложенные
+     * точки дорисовываются в тайлы, «грязь» копится как обычно.
+     */
+    void stabilizerTick();
+
+    /**
+     * Точка пера с давлением: единая точка входа для GUI. Если стабилизатор включён,
+     * точка уходит в него, и оттиски появляются из сглаженного потока; иначе — сразу в
+     * `beginStroke`/`extendStrokeTo`/`finishStroke` (старое поведение Блоков 2–9).
+     */
+    void beginInputStroke(const QPointF& canvasPos, qreal pressure, qreal timeMs);
+    void extendInputStroke(const QPointF& canvasPos, qreal pressure, qreal timeMs);
+    void finishInputStroke(const QPointF& canvasPos, qreal pressure, qreal timeMs);
 
     /**
      * Отменить последний **завершённый** штрих (Undo на уровне штрихов).
@@ -74,6 +116,8 @@ public:
      * @return false, если отменять нечего (нет завершённых штрихов).
      */
     bool undoLastStroke();
+    bool redoLastStroke();
+    bool canRedoStroke() const { return m_undo.canRedo(); }
 
     bool strokeRunning() const { return m_strategy != nullptr; }
     bool hasOpenedStroke() const { return m_queue.hasOpenedStrokes(); }
@@ -85,9 +129,16 @@ public:
 
     /** Режим наложения оттисков (`over` по умолчанию, `multiply`, `screen`, …). */
     bool setBlendMode(const QString& id);
-    QString blendMode() const { return m_surface.compositeOpId(); }
+    QString blendMode() const { return surface().compositeOpId(); }
     /** Режимы, которые реально зарегистрированы у пространства слоя. */
     QStringList availableBlendModes() const;
+
+    /**
+     * Дайзеринг Krita (Блок 9): включён — цвета из 16-битных пространств переводятся
+     * в 8 бит dither-операцией Krita, иначе на градиентах видны полосы.
+     */
+    void setDitheringEnabled(bool enabled);
+    bool ditheringEnabled() const;
 
     void setBrushPreset(const BrushPreset& preset);
     const BrushPreset& brushPreset() const { return m_stepper.preset(); }
@@ -108,10 +159,17 @@ public:
     void markAllDirty();
 
     // --- состояние -----------------------------------------------------------------
-    TileSurface& surface() { return m_surface; }
-    const TileSurface& surface() const { return m_surface; }
+    TileSurface& surface() { return *m_layers.activeLayer()->surface; }
+    const TileSurface& surface() const { return *m_layers.activeLayer()->surface; }
+    LayerStack& layers() { return m_layers; }
+    const LayerStack& layers() const { return m_layers; }
 
     int dabCount() const { return int(m_dabs.size()); }
+    /**
+     * Оттиски как есть (для тестов и диагностики: координаты, давление, размер).
+     * Список принадлежит конвейеру и меняется при штрихах — не хранить ссылку.
+     */
+    const QVector<KritaDab>& dabsForTest() const { return m_dabs; }
     /** Сколько оттисков уже перенесено в тайлы (остальные появятся на следующем шаге). */
     int tiledDabs() const { return m_tiledDabs; }
     /** Завершённых штрихов, которые можно отменить. */
@@ -131,6 +189,23 @@ private:
     /** Снять с тайлов область последних оттисков — грязь для частичной перерисовки. */
     void markDirtyForDab(const KritaDab& dab);
 
+    /**
+     * Провести стабилизированную линию: оттиски считает движок Krita
+     * (`StrokeStepper::stepTo`) и они сразу ставятся в тайлы. Используется колбэком
+     * стабилизатора и «хвостом» при завершении штриха.
+     */
+    void paintStabilizedLine(const KisPaintInformation& from, const KisPaintInformation& to);
+    /** Подключить колбэки стабилизатора к конвейеру (вызывается в конструкторе). */
+    void connectStabilizer();
+
+    /** Идёт ли сейчас штрих с давлением через стабилизатор (для finish/cancel). */
+    bool m_inputStrokeActive = false;
+    /** Последняя точка, пришедшая из ввода — от неё начинается первая линия. */
+    KisPaintInformation m_lastInputInfo;
+    bool m_hasInputInfo = false;
+    QElapsedTimer m_strokeClock;
+    StrokeStabilizer m_stabilizer;
+
     StrokeQueue m_queue;
     StrokeStepper m_stepper;
     QVector<KritaDab> m_dabs;
@@ -139,11 +214,15 @@ private:
     KisStrokeId m_stroke;
     /** Индекс первого оттиска текущего штриха — с него начинается диапазон undo. */
     int m_currentStrokeFirstDab = 0;
-    /** Диапазоны [начало, конец) оттисков каждого завершённого штриха — для undoLastStroke(). */
+    struct MementoHolder;
+    /** Точка отката тайлов текущего штриха; Krita-типы скрыты из GUI-заголовка. */
+    std::shared_ptr<MementoHolder> m_strokeMemento;
+    /** Выполненные транзакции штрихов; undo/redo меняют этот стек и memento тайлов. */
     QVector<QPair<int, int>> m_strokeRanges;
     int m_completedStrokes = 0;
+    UndoStack m_undo;
 
-    TileSurface m_surface;
+    LayerStack m_layers;
     /** Цвет оттисков в RGBA — то, что показывает интерфейс. */
     QColor m_paintColorRgba{20, 20, 24, 255};
     /** Тот же цвет как значение pigment в пространстве слоя (Блок 7). */

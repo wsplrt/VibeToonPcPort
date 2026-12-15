@@ -35,6 +35,11 @@ set(KRITA_BLOCK1_INCLUDE_DIRS
     krita/libs/global
     krita/libs/image
     krita/libs/image/brushengine
+    # `krita/glue` — наши адаптеры Krita (`vt_cubic_curve.h`, `vt_curve_option.h`, …).
+    # Раньше каталог добавлял только Блок 7, но его заголовки нужны уже `BrushPreset`
+    # (кривые давления/скорости Блока 10), а `BrushPreset` собирают тесты Блоков 3 и 4 —
+    # поэтому каталог в базовом наборе.
+    krita/glue
 )
 
 # --- Блок 2: движок шага оттисков Krita (KisDistanceInformation + KisPaintInformation) ----
@@ -257,8 +262,68 @@ set(KRITA_BLOCK8_SOURCES
     krita/glue/vt_icc.cpp
     krita/glue/vt_xyz_f32_colorspace.cpp
 )
+
+# --- Блок 9: ICC-профили из файлов, дайзеринг, GRAYA/U8 --------------------------------
+# Из Krita скопировано настоящее хранилище профилей `libs/pigment/KoColorProfileStorage`
+# (GPL-2.0-or-later): оно пришло на смену нашей заглушке KoColorProfileStorageLite.h из
+# Блока 7. Дайзеринг использует уже скопированные `KisDitherMaths.h`/`KisDitherOpImpl.h`/
+# `dithering/KisRgbDitherOpFactory.h` (GPL-2.0-or-later) — новых файлов Krita не нужно,
+# вся связка наша. GRAYA/U8 собран на шаблонах pigment (`KoSimpleColorSpace` +
+# `KoGrayU8Traits`), потому что пространств GRAY/CMYK/YCbCr в снимке 3e209ff6 нет.
+set(KRITA_BLOCK9_SOURCES
+    krita/libs/pigment/KoColorProfileStorage.cpp
+    krita/glue/vt_icc_profile.cpp
+    krita/glue/vt_dither.cpp
+    krita/glue/vt_gray_u8_colorspace.cpp
+)
 set(KRITA_BLOCK8_INCLUDE_DIRS
     ${KRITA_BLOCK7_INCLUDE_DIRS}
+)
+# Блок 9 ничего не добавлял к набору каталогов Блока 8 — переменная заводится, чтобы имя
+# существовало (CMake молча разворачивает неопределённую `${...}` в пустую строку, и это
+# уже один раз стоило нам падения сборки в Блоке 10).
+set(KRITA_BLOCK9_INCLUDE_DIRS ${KRITA_BLOCK8_INCLUDE_DIRS})
+
+# --- Блок 10: стабилизатор штриха и кривые давления/скорости ----------------------------
+# Скопировано из Krita как есть (GPL-2.0-or-later):
+#   * libs/image/kis_cubic_curve.{h,cpp} + kis_cubic_curve_spline.h — кривая Krita
+#     (Eigen::SparseLU для кубического сплайна; Eigen у нас уже есть с Блока 2);
+#   * libs/ui/tool/KisStabilizerDelayedPaintHelper.{h,cpp} — отложенная отрисовка (QTimer
+#     + QQueue, 20 мс);
+#   * libs/ui/tool/kis_stabilized_events_sampler.{h,cpp} — «размазывание» событий пера по
+#     времени с интерполяцией (KisPaintInformation::mix).
+# Наши адаптеры (qt/krita/glue, тоже GPL-2.0-or-later):
+#   * vt_cubic_curve.h          — адаптер кривой Krita: `vt::CubicCurve` = `KisCubicCurve`
+#                                 (скопирован выше целиком) + `curveFromString()`/
+#                                 `curveToString()` с штатной обработкой пустой строки;
+#   * vt_curve_math.h           — `scalingToAdditive`/`additiveToScaling`/`wrapValue`
+#                                 (KisDynamicSensor + KisAlgebra2D);
+#   * vt_curve_option.{h,cpp}   — математика KisCurveOption (ValueComponents, curveMode,
+#                                 sizeLikeValue/rotationLikeValue, строковые id сенсоров);
+#   * vt_dynamic_sensors.{h,cpp} — сенсоры KisDynamicSensor* (давление, скорость, наклон,
+#                                 fuzzy, fade/distance/time) без KoID и XML;
+#   * vt_speed_smoother.{h,cpp}  — KisSpeedSmoother без boost::circular_buffer и KisConfig.
+set(KRITA_BLOCK10_INCLUDE_DIRS
+    ${KRITA_BLOCK9_INCLUDE_DIRS}
+    krita/libs/ui/tool
+    krita/glue
+)
+# `BrushPreset` (кривые давления/скорости) собирают тесты Блоков 2, 3 и 4 — они появились
+# раньше Блока 10 и не тянут стабилизатор. Им нужна только сама математика кривых, без
+# помощника отложенной отрисовки, сэмплера и сенсоров. Один и тот же список — чтобы
+# `vt_curve_option.cpp`/`kis_cubic_curve.cpp` не попали в таргет дважды.
+set(KRITA_CURVE_SOURCES
+    krita/libs/image/kis_cubic_curve.cpp
+    krita/glue/vt_curve_option.cpp
+    # `vt_curve_option.cpp` создаёт сенсоры (`createSensor()`, 16 классов), поэтому без этого
+    # файла таргеты с BrushPreset падали в линковке на `Sensor::parameter` и всех ctor'ах.
+    krita/glue/vt_dynamic_sensors.cpp
+)
+set(KRITA_BLOCK10_SOURCES
+    ${KRITA_CURVE_SOURCES}
+    krita/libs/ui/tool/KisStabilizerDelayedPaintHelper.cpp
+    krita/libs/ui/tool/kis_stabilized_events_sampler.cpp
+    krita/glue/vt_speed_smoother.cpp
 )
 
 
@@ -300,14 +365,24 @@ add_executable(vibetoon-qt WIN32
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
+    ${KRITA_BLOCK10_SOURCES}
+    src/StrokeStabilizer.cpp
+    src/StrokeStabilizer.h
     src/TileSurface.cpp
     src/CanvasView.cpp
     src/CanvasView.h
     src/CanvasPipeline.cpp
     src/CanvasPipeline.h
+    src/LayerStack.cpp
+    src/LayerStack.h
+    src/UndoStack.cpp
+    src/UndoStack.h
+    src/DxgiSwapChain.cpp
+    src/DxgiSwapChain.h
 )
 
-target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
+target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS} ${KRITA_BLOCK10_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
 
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
@@ -344,6 +419,7 @@ add_executable(vibetoon-qt-krita2-tests
     ${KRITA_BLOCK1_SOURCES}
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_CURVE_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita2-tests PRIVATE src ${KRITA_BLOCK2_INCLUDE_DIRS})
 # Widgets нужен из-за KisPortingUtils.h (там QWidget/QScreen для DPI): его подключает
@@ -378,6 +454,7 @@ add_executable(vibetoon-qt-krita3-tests
     ${KRITA_BLOCK1_SOURCES}
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_CURVE_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita3-tests PRIVATE src ${KRITA_BLOCK3_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita3-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
@@ -400,6 +477,7 @@ add_executable(vibetoon-qt-krita4-tests
     ${KRITA_BLOCK2_SOURCES}
     ${KRITA_BLOCK3_SOURCES}
     ${KRITA_BLOCK4_SOURCES}
+    ${KRITA_CURVE_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita4-tests PRIVATE src ${KRITA_BLOCK4_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita4-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET})
@@ -442,6 +520,7 @@ add_executable(vibetoon-qt-krita6-tests
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita6-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita6-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
@@ -461,6 +540,7 @@ add_executable(vibetoon-qt-krita7-tests
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita7-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita7-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
@@ -480,6 +560,7 @@ add_executable(vibetoon-qt-krita8-tests
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
 )
 target_include_directories(vibetoon-qt-krita8-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-krita8-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
@@ -494,6 +575,12 @@ add_executable(vibetoon-qt-canvas-tests
     tests/canvas_pipeline_test.cpp
     src/CanvasPipeline.cpp
     src/CanvasPipeline.h
+    src/LayerStack.cpp
+    src/LayerStack.h
+    src/UndoStack.cpp
+    src/UndoStack.h
+    src/StrokeStabilizer.cpp
+    src/StrokeStabilizer.h
     src/CanvasView.cpp
     src/CanvasView.h
     src/TileSurface.cpp
@@ -513,10 +600,130 @@ add_executable(vibetoon-qt-canvas-tests
     ${KRITA_BLOCK6_SOURCES}
     ${KRITA_BLOCK7_SOURCES}
     ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
+    ${KRITA_BLOCK10_SOURCES}
 )
-target_include_directories(vibetoon-qt-canvas-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
+target_include_directories(vibetoon-qt-canvas-tests PRIVATE src ${KRITA_BLOCK10_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-canvas-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
 add_test(NAME KritaCanvasPipeline COMMAND vibetoon-qt-canvas-tests)
+
+# Тест Блока 9: ICC-профили из файлов, дайзеринг Krita и GRAYA/U8.
+# Проверяется: настоящее хранилище профилей Krita вместо заглушки Блока 7; чтение ICC
+# из памяти и из файла (lcms2), регистрация в реестре и `rgb8(profile)`; граничные
+# случаи (пустые данные, мусор, короткий файл, отсутствующий файл); маска и операции
+# дайзеринга Krita (`addStandardDitherOps`), применение в `TileSurface::stampDab`
+# для 16-битного цвета (2+ значения в строке, ±1, среднее сохраняется) и неизменность
+# 8-битного источника; GRAYA/U8 (регистрация, каналы, Rec.709, конверсии RGBA8/LABA16,
+# альфа, оттиск серым KoColor, композит OVER, clone).
+add_executable(vibetoon-qt-krita9-tests
+    tests/krita_block9_test.cpp
+    src/TileSurface.cpp
+    src/TileSurface.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK6_SOURCES}
+    ${KRITA_BLOCK7_SOURCES}
+    ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita9-tests PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita9-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
+add_test(NAME KritaIccDitherAndGray COMMAND vibetoon-qt-krita9-tests)
+
+# Тест Блока 10: стабилизатор штриха и кривые давления/скорости.
+# Проверяется: скопированный `KisCubicCurve` (значения, identity, transfer-таблицы,
+# строка пресета, corner-точки, сравнение и копирование), адаптеры кривых
+# (`vt::CurveOption`: sizeLike/rotationLike, все режимы агрегации, границы), сенсоры
+# (`vt::dynamic_sensors`: давление, скорость, наклон, fuzzy, fade/distance/time,
+# преобразования кривой), `vt::SpeedSmoother`, скопированный
+# `KisStabilizerDelayedPaintHelper` (очередь, ≥1 точка, дорисовка) и
+# `KisStabilizedEventsSampler` (интерполяция по времени), а также наш
+# `vt::StrokeStabilizer` (сглаживание дрожания, порядок точек, «хвост», отмена) и
+# влияние кривых на размер оттиска/шаг в `vt::BrushPreset` и `vt::CanvasPipeline`.
+add_executable(vibetoon-qt-krita10-tests
+    tests/krita_block10_test.cpp
+    src/StrokeStabilizer.cpp
+    src/StrokeStabilizer.h
+    src/BrushPreset.cpp
+    src/BrushPreset.h
+    src/StrokeStepper.cpp
+    src/StrokeStepper.h
+    src/CanvasPipeline.cpp
+    src/CanvasPipeline.h
+    src/LayerStack.cpp
+    src/LayerStack.h
+    src/UndoStack.cpp
+    src/UndoStack.h
+    src/StrokeQueue.cpp
+    src/StrokeQueue.h
+    src/PaintStrokeStrategy.cpp
+    src/PaintStrokeStrategy.h
+    src/TileSurface.cpp
+    src/TileSurface.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_BLOCK4_SOURCES}
+    ${KRITA_BLOCK6_SOURCES}
+    ${KRITA_BLOCK7_SOURCES}
+    ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
+    ${KRITA_BLOCK10_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita10-tests PRIVATE src ${KRITA_BLOCK10_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita10-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
+# Скопированные из Krita файлы Блока 10 (`kis_cubic_curve.cpp`, сэмплер, помощник) и наш
+# `StrokeStabilizer` держат в заголовках шаблоны (`kis_global.h`, `kis_assert.h`) и Qt-макросы,
+# которые на MSVC ломаются от макросов min/max из windows.h — как и у остальных тестов.
+if(WIN32)
+    target_compile_definitions(vibetoon-qt-krita10-tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+if(MSVC)
+    target_compile_options(vibetoon-qt-krita10-tests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(vibetoon-qt-krita10-tests PRIVATE -Wall -Wextra)
+endif()
+
+add_test(NAME KritaStabilizerAndCurves COMMAND vibetoon-qt-krita10-tests)
+
+
+# Тест Блока 11: стек слоёв, транзакции memento Krita и undo/redo штриха.
+add_executable(vibetoon-qt-krita11-tests
+    tests/krita_block11_test.cpp
+    src/CanvasPipeline.cpp src/CanvasPipeline.h
+    src/LayerStack.cpp src/LayerStack.h
+    src/UndoStack.cpp src/UndoStack.h
+    src/DxgiSwapChain.cpp src/DxgiSwapChain.h
+    src/StrokeStabilizer.cpp src/StrokeStabilizer.h
+    src/CanvasView.cpp src/CanvasView.h
+    src/TileSurface.cpp src/TileSurface.h
+    src/StrokeQueue.cpp src/StrokeQueue.h
+    src/PaintStrokeStrategy.cpp src/PaintStrokeStrategy.h
+    src/StrokeStepper.cpp src/StrokeStepper.h
+    src/BrushPreset.cpp src/BrushPreset.h
+    ${KRITA_BLOCK1_SOURCES}
+    ${KRITA_BLOCK2_SOURCES}
+    ${KRITA_BLOCK3_SOURCES}
+    ${KRITA_BLOCK4_SOURCES}
+    ${KRITA_BLOCK6_SOURCES}
+    ${KRITA_BLOCK7_SOURCES}
+    ${KRITA_BLOCK8_SOURCES}
+    ${KRITA_BLOCK9_SOURCES}
+    ${KRITA_BLOCK10_SOURCES}
+)
+target_include_directories(vibetoon-qt-krita11-tests PRIVATE src ${KRITA_BLOCK10_INCLUDE_DIRS})
+target_link_libraries(vibetoon-qt-krita11-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
+if(WIN32)
+    target_compile_definitions(vibetoon-qt-krita11-tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+    target_link_libraries(vibetoon-qt-krita11-tests PRIVATE d3d11 dxgi user32)
+endif()
+if(MSVC)
+    target_compile_options(vibetoon-qt-krita11-tests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(vibetoon-qt-krita11-tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME KritaLayersUndoDxgi COMMAND vibetoon-qt-krita11-tests)
+
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
 add_test(NAME KritaStrokeEngine COMMAND vibetoon-qt-krita2-tests)
