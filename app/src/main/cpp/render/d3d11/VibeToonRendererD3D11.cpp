@@ -1023,6 +1023,34 @@ bool RendererD3D11::ensureOnionCanvas(std::string& error) {
     return true;
 }
 
+uint64_t RendererD3D11::layerTextureCountForDiagnostics() const {
+    uint64_t count = 0;
+    for (const auto& entry : layers_) {
+        if (entry.second.texture.Get() != nullptr) ++count;
+        if (entry.second.mask.Get() != nullptr) ++count;
+    }
+    return count;
+}
+
+uint64_t RendererD3D11::layerTextureBytesForDiagnostics() const {
+    uint64_t bytes = 0;
+    for (const auto& entry : layers_) {
+        const auto& layer = entry.second;
+        if (layer.texture.Get() != nullptr) bytes += static_cast<uint64_t>(layer.width) * layer.height * 4;
+        if (layer.mask.Get() != nullptr) bytes += static_cast<uint64_t>(layer.maskWidth) * layer.maskHeight * 4;
+    }
+    return bytes;
+}
+
+bool RendererD3D11::classifyDeviceLoss(std::string& error) const {
+    if (!device_) return false;
+    const HRESULT reason = device_->GetDeviceRemovedReason();
+    if (SUCCEEDED(reason)) return false;
+    error = "D3D11_DEVICE_LOST: device removed " + hresultText(reason) +
+            (error.empty() ? std::string() : " | " + error);
+    return true;
+}
+
 bool RendererD3D11::resize(int width, int height, std::string& error) {
     // Жёсткие guard'ы: вызов D3D с нулевым device/context — это access violation внутри
     // d3d11.dll, а не возвращаемый HRESULT. Размер 0/отрицательный приходит при

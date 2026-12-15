@@ -210,6 +210,9 @@ public:
         bool lastPresentOnly = false;
     };
     const Stats& stats() const { return stats_; }
+    uint64_t layerTextureCountForDiagnostics() const;
+    uint64_t layerTextureBytesForDiagnostics() const;
+    bool classifyDeviceLoss(std::string& error) const;
     void resetStats() { stats_ = Stats{}; }
 
     const std::string& lastShaderLog() const { return shaderLog_; }

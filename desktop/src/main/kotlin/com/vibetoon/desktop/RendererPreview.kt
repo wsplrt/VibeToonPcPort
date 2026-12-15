@@ -32,7 +32,6 @@ import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 // Ресайз окна дебаунсится: пока размер меняется чаще, чем раз в это окно, буферы не трогаем.
@@ -614,6 +613,14 @@ class RendererPreview(
                     requestFrame()
                     VtLog.i("render", "окно: жест закончился, кадр пересчитывается")
                 }
+                4 -> {
+                    val transform = (canvas.graphicsConfiguration ?: graphicsConfiguration)?.defaultTransform
+                    val sx = transform?.scaleX ?: 1.0
+                    val sy = transform?.scaleY ?: 1.0
+                    VtLog.i("render", "WM_DPICHANGED: scale=%.3fx%.3f; viewport будет пересчитан по AWT configuration".format(sx, sy))
+                    cancelMouseStroke()
+                    invalidateFrame()
+                }
                 else -> {
                     if (width > 0 && height > 0) noteWindowInteraction(180)
                     presentCachedForInteraction()
@@ -889,8 +896,11 @@ class RendererPreview(
         val fps = fpsWindowFrames * 1000.0 / elapsedMs
         // В строку добавлен состав кадра: по ней видно, включена ли калька и какой холст
         // считается, когда пользователь присылает «всё жёлтое» — иначе причину не найти.
-        VtLog.i("render", "%.1f кадр/с (%.0f мс, present=%b, %dx%d, холст=%dx%d, слоёв=%d, калька=%s/%d, зум=%.2f, %s)".format(
-            fps, elapsedMs, presentMode, hostWidth, hostHeight,
+        val transform = (canvas.graphicsConfiguration ?: graphicsConfiguration)?.defaultTransform
+        val dpiScaleX = transform?.scaleX ?: 1.0
+        val dpiScaleY = transform?.scaleY ?: 1.0
+        VtLog.i("render", "%.1f кадр/с (%.0f мс, present=%b, %dx%d, dpi=%.2fx%.2f, холст=%dx%d, слоёв=%d, калька=%s/%d, зум=%.2f, %s)".format(
+            fps, elapsedMs, presentMode, hostWidth, hostHeight, dpiScaleX, dpiScaleY,
             activeCanvasWidth, activeCanvasHeight,
             latestLayerPanel.layers.size,
             if (onionSettings.enabled) "вкл" else "выкл", onionImages.count,
@@ -2702,6 +2712,7 @@ class RendererPreview(
     private fun recoverAfterLoss(e: Throwable): Boolean {
         if (!isPreviewContextLoss(e)) return false
         recovering = true
+        VtLog.w("render", "восстановление D3D11: пересоздание устройства и ресурсов")
         clearSessionHistoryOnWorker()
         recoveryEpoch++ // reject input that was queued for the destroyed host
         workerStrokeFailed = true
@@ -2741,6 +2752,7 @@ class RendererPreview(
                 syncSessionToHost(fresh, reloadAllTextures = true)
             }
             recoveryCount++
+            VtLog.i("render", "восстановление D3D11 завершено (попытка ${recoveryCount}); ресурсы исходной модели загружены")
             if (isInteractiveSession) {
                 // Сообщение об ошибке показываем только когда правки действительно потеряны.
                 val note = if (editsSurvived) null else "Render device reset: unsaved preview edits were lost"
@@ -2752,6 +2764,7 @@ class RendererPreview(
             }
             true
         } catch (failure: Throwable) {
+            VtLog.e("render", "восстановление D3D11 не удалось: ${diagnosticDetail(failure)}")
             logPreviewRelatedFailures(failure)
             publishRendererFailure("Context recovery failed: ${diagnosticDetail(failure)}")
             false
@@ -2894,8 +2907,8 @@ class RendererPreview(
         // на паузе сразу возвращается полное качество (масштаб 1.0).
         val playScale = if (timelinePlaybackActive && !triangle) playResolution.scale else 1.0f
         // 8192 — лимит превью-поверхности хоста (валидируется на native стороне).
-        val pixelWidth = ceil(compW * (transform?.scaleX ?: 1.0) * playScale).toInt().coerceIn(1, 8192)
-        val pixelHeight = ceil(compH * (transform?.scaleY ?: 1.0) * playScale).toInt().coerceIn(1, 8192)
+        val pixelWidth = DpiViewport.physicalPixels(compW, transform?.scaleX ?: 1.0, playScale)
+        val pixelHeight = DpiViewport.physicalPixels(compH, transform?.scaleY ?: 1.0, playScale)
         // Кадр обязан совпадать по размеру с нативным вьюпортом. Иначе координаты мыши
         // (component -> frame -> layer) считаются по устаревшему размеру, и штрих уезжает
         // от курсора — именно это и наблюдалось после ресайза окна.

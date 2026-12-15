@@ -17,7 +17,7 @@ namespace {
 struct Adapter {
     HWND hwnd; JavaVM* vm; jobject receiver; jmethodID eventMethod; jmethodID statusMethod;
     jmethodID sessionMethod;   // onNativeWindowSession(kind, width, height): перетаскивание/ресайз окна
-    HHOOK hook = nullptr, destroyHook = nullptr, msgHook = nullptr;
+    HHOOK hook = nullptr, destroyHook = nullptr, msgHook = nullptr, dpiHook = nullptr;
     uintptr_t cookie = 0; bool installed = false, destroyBeforeInstallForSmoke = false;
     UINT32 active = 0; bool hasActive = false; int kind = 0, eraser = 0;
     float x = 0, y = 0, pressure = 1, tiltX = 0, tiltY = 0;
@@ -73,7 +73,30 @@ LRESULT CALLBACK messageHook(int code, WPARAM wp, LPARAM lp) {
                     if (entry.first == m->hwnd || GetAncestor(entry.first, GA_ROOT) == m->hwnd) { a = entry.second; break; }
                 }
             }
-            if (a) emitSession(a.get(), m->message == WM_ENTERSIZEMOVE ? 1 : 2, 0, 0);
+            if (a) {
+                emitSession(a.get(), m->message == WM_ENTERSIZEMOVE ? 1 : 2, 0, 0);
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+// WM_DPICHANGED is sent synchronously to the top-level window and is not observed by
+// WH_GETMESSAGE. Watch dispatched messages on the HWND owner thread instead.
+LRESULT CALLBACK dpiMessageHook(int code, WPARAM wp, LPARAM lp) {
+    if (code >= 0) {
+        auto* message = reinterpret_cast<CWPSTRUCT*>(lp);
+        if (message && message->message == WM_DPICHANGED && message->hwnd) {
+            std::shared_ptr<Adapter> a;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                for (auto& entry : adapters) {
+                    if (!entry.second->installed || !entry.second->sessionMethod) continue;
+                    if (entry.first == message->hwnd || GetAncestor(entry.first, GA_ROOT) == message->hwnd) {
+                        a = entry.second; break;
+                    }
+                }
+            }
+            if (a) emitSession(a.get(), 4, 0, 0);
         }
     }
     return CallNextHookEx(nullptr, code, wp, lp);
@@ -89,6 +112,7 @@ void destroy(const std::shared_ptr<Adapter>& a) {
     if (a->hook) { UnhookWindowsHookEx(a->hook); a->hook = nullptr; }
     if (a->destroyHook) { UnhookWindowsHookEx(a->destroyHook); a->destroyHook = nullptr; }
     if (a->msgHook) { UnhookWindowsHookEx(a->msgHook); a->msgHook = nullptr; }
+    if (a->dpiHook) { UnhookWindowsHookEx(a->dpiHook); a->dpiHook = nullptr; }
     Env e(a->vm); if (e.env && a->receiver) e.env->DeleteGlobalRef(a->receiver);
     a->receiver = nullptr;
 }
@@ -198,6 +222,7 @@ LRESULT CALLBACK installHook(int code, WPARAM wp, LPARAM lp) {
             if (ok) {
                 // Тот же поток окна: перехватчик видит WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE рамки.
                 a->msgHook = SetWindowsHookExW(WH_GETMESSAGE, messageHook, nullptr, GetCurrentThreadId());
+                a->dpiHook = SetWindowsHookExW(WH_CALLWNDPROC, dpiMessageHook, nullptr, GetCurrentThreadId());
             }
             HHOOK h = a->hook; a->hook = nullptr; if (h) UnhookWindowsHookEx(h);
             h = a->destroyHook; a->destroyHook = nullptr; if (h) UnhookWindowsHookEx(h);

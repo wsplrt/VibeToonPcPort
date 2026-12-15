@@ -54,3 +54,11 @@ CI [47169320375](https://github.com/wsplrt/VibeToonPcPort/actions/runs/471693203
 ## Переход к S2 по решению владельца
 
 Спринт 1 **частично выполнен**. CI с Microsoft Basic Render Driver (программный D3D11) подтвердил сборку, JNI, pbuffer, Renderer, idle, resize и автоматический GUI smoke. Ручная приёмка на физическом GPU — видимость, DPI 100/150/200%, закрытие окна и 30-минутная проверка RAM/VRAM — отложена до появления Windows-машины с GPU. Владелец разрешил переход к Спринту 2 с этим риском. **Основной результат Спринта 1 (Renderer в Compose на физическом GPU) не выполнен.** S1-05 и S1-06 остаются открытыми; разрешение на S2 не является их приёмкой.
+
+
+## D3D11 canvas hardening (2026-12-07)
+
+- Minimized or not-yet-laid-out client sizes (`width <= 0` or `height <= 0`) are treated as `IgnoreMinimized`; no `ResizeBuffers` call is made. Valid viewport sizes remain limited to 8192 px per side. The portable native policy is covered by `ViewportPolicyTest` (zero, negative, minimum, maximum, and over-limit cases).
+- The Win32 message hook now signals `WM_DPICHANGED` to the existing EDT callback. AWT `GraphicsConfiguration.defaultTransform` remains authoritative for physical-pixel dimensions; the DPI notification invalidates the frame and logs both scale axes. Frame-rate diagnostics also include current DPI scale, native frame CPU time, and tracked layer/mask texture count plus estimated RGBA bytes. These are lightweight estimates, not full driver VRAM accounting.
+- Native render/resize failures query `ID3D11Device::GetDeviceRemovedReason`; a removed/reset device is normalized to the `D3D11_DEVICE_LOST` contract so the existing recovery path recreates the host and reloads model-backed resources. Recovery start/success/failure is logged. ResizeBuffer failure continues to detach the swap chain and the existing retry path may attach a fresh chain; the code does not create a second chain on a still-bound HWND.
+- Automated coverage is policy-level and CI smoke coverage only. No physical Windows DPI transition, monitor migration, physical GPU, or VRAM leak test was performed in this environment. The manual matrix above remains required.
