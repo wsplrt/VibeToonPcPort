@@ -69,6 +69,8 @@ public:
     int addLayer(const QString& name = QString());
     /** Удалить слой; если удалён активный — активным становится верхний из оставшихся. */
     bool removeLayer(int id);
+    /** Переместить слой на соседнюю позицию; порядок остаётся снизу вверх. */
+    bool moveLayer(int id, int delta);
     int layerCount() const { return int(m_layers.size()); }
     bool isEmpty() const { return m_layers.empty(); }
     Layer* layerAt(int index);

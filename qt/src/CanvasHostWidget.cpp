@@ -58,6 +58,7 @@ void CanvasHostWidget::onGestureChanged(bool active) {
     if (m_gestureActive == active) return;
     m_gestureActive = active;
     emit gestureChanged(active);
+    if (active) presentCached();
     if (!active) {
         // Жест закончился: размер фиксируем сразу, полный кадр — следующим шагом.
         if (m_pendingWidth > 0 && m_pendingHeight > 0) {
@@ -358,6 +359,14 @@ void CanvasHostWidget::resizeEvent(QResizeEvent* event) {
 
 void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event)
+    if ((m_gestureActive || m_settlePending) && !m_cachedFrame.isNull()) {
+#ifdef _WIN32
+        if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(m_cachedFrame, true)) return;
+#endif
+        QPainter cachedPainter(this);
+        cachedPainter.drawImage(rect(), m_cachedFrame);
+        return;
+    }
     QImage frameImage(size(), QImage::Format_ARGB32);
     frameImage.fill(QColor(0x17, 0x1A, 0x1F));
     QPainter painter(&frameImage);
@@ -401,8 +410,9 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignBottom | Qt::AlignRight,
                      QStringLiteral("зум %1 %").arg(m_view.zoom() * 100.0, 0, 'f', 0));
     painter.end();
+    m_cachedFrame = frameImage;
 #ifdef _WIN32
-    if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(frameImage)) return;
+    if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(frameImage, false)) return;
 #endif
     // QPainter path остаётся функциональным fallback (также используется вне Windows).
     QPainter fallback(this);

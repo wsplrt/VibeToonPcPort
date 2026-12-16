@@ -38,7 +38,8 @@ private:
 class DxgiCanvasWidget final : public QWidget {
 public:
     explicit DxgiCanvasWidget(QWidget* parent = nullptr);
-    bool presentFrame(const QImage& frame);
+    /** During a live window resize, keep the last swap-chain buffers and defer ResizeBuffers. */
+    bool presentFrame(const QImage& frame, bool deferResize = false);
 
 protected:
     QPaintEngine* paintEngine() const override { return nullptr; }

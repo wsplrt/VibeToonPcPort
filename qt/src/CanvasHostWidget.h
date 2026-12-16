@@ -180,6 +180,8 @@ private:
     int m_pendingWidth = 0;
     int m_pendingHeight = 0;
     QString m_status;
+    /** Last complete CPU frame; used during the modal Win32 move/resize loop. */
+    QImage m_cachedFrame;
     /** Блок 10: таймер отложенной отрисовки стабилизатора (в Krita — 20 мс). */
     QTimer* m_stabilizerTimer = nullptr;
     /** Давление пера текущего жеста (мышь — 1.0), для кривой давления. */

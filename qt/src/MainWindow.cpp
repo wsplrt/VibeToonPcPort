@@ -7,8 +7,16 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDockWidget>
+#include <QFrame>
+#include <QGridLayout>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 
 #include <cmath>
+#include <iterator>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QColorDialog>
@@ -21,10 +29,12 @@
 #include <QLineEdit>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMouseEvent>
 #include <QPixmap>
 #include <QSpinBox>
+#include <QSlider>
 #include <QStatusBar>
 #include <QTabletEvent>
 #include <QToolButton>
@@ -34,141 +44,44 @@
 #include <QWheelEvent>
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("VibeToon (Qt-порт) — Блоки 1–5: холст, движок оттисков, настройки кисти, очередь штрихов, "
-                                 "матчер ввода Krita"));
-    resize(1280, 820);
+    setWindowTitle(QStringLiteral("VibeToon Studio — Qt"));
+    resize(1360, 900);
+    setDockNestingEnabled(true);
+    setStyleSheet(QStringLiteral(
+        "QMainWindow,QDockWidget,QWidget { background:#1e1e24; color:#e6e6ec; }"
+        "QDockWidget::title { background:#292a33; padding:7px 10px; font-weight:600; }"
+        "QToolButton,QPushButton { background:#30313b; border:1px solid #41434f; border-radius:4px; padding:5px 8px; }"
+        "QToolButton:hover,QPushButton:hover { background:#3b3d49; }"
+        "QToolButton:checked { background:#4c7187; border-color:#73b8d4; }"
+        "QTreeWidget,QListWidget,QSlider { background:#22232a; alternate-background-color:#292a32; }"
+        "QHeaderView::section { background:#292a33; padding:5px; border:0; }"
+        "QStatusBar { background:#25262e; color:#b8bbc5; }"
+        "QMenuBar { background:#25262e; } QMenuBar::item:selected { background:#3a3b46; }"
+    ));
 
     m_commands = new CommandBus(this);
     m_canvas = new CanvasHostWidget(this);
-    m_commands->registerHandler(QStringLiteral("undo"), [this] {
-        return m_canvas && m_canvas->undoLastStroke();
-    });
-    m_commands->registerHandler(QStringLiteral("redo"), [this] {
-        return m_canvas && m_canvas->redoStroke();
-    });
+    m_commands->registerHandler(QStringLiteral("undo"), [this] { return m_canvas && m_canvas->undoLastStroke(); });
+    m_commands->registerHandler(QStringLiteral("redo"), [this] { return m_canvas && m_canvas->redoStroke(); });
+    setCentralWidget(m_canvas);
     m_brushPanel = new vt::BrushSettingsPanel(this);
-
-    // Панель кисти над холстом: настройки сразу уходят в движок оттисков (Блок 3).
-    auto* central = new QWidget(this);
-    auto* centralLayout = new QVBoxLayout(central);
-    centralLayout->setContentsMargins(0, 0, 0, 0);
-    centralLayout->setSpacing(0);
-    centralLayout->addWidget(m_brushPanel);
-
-    // Раунд 32: цвет кисти и режим наложения стали настраиваемыми. Раньше цвет оттисков
-    // был зашит в `CanvasHostWidget` константой, а режим всегда был OVER.
-    auto* styleRow = new QWidget(central);
-    auto* styleLayout = new QHBoxLayout(styleRow);
-    styleLayout->setContentsMargins(8, 4, 8, 4);
-    auto* colorButton = new QToolButton(styleRow);
-    colorButton->setText(QStringLiteral("Цвет кисти"));
-    colorButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    const auto applySwatch = [colorButton](const QColor& color) {
-        QPixmap swatch(16, 16);
-        swatch.fill(color);
-        colorButton->setIcon(QIcon(swatch));
-    };
-    applySwatch(m_canvas->paintColor());
-    connect(colorButton, &QToolButton::clicked, this, [this, applySwatch] {
-        const QColor chosen = QColorDialog::getColor(m_canvas->paintColor(), this,
-                                                     QStringLiteral("Цвет кисти"));
-        if (!chosen.isValid()) return;
-        // Цвет уходит в `KoColor` пространства слоя — конверсию делает pigment/ICC.
-        m_canvas->setPaintColor(chosen);
-        applySwatch(chosen);
-        statusBar()->showMessage(QStringLiteral("Цвет кисти: %1 (KoColor, конверсия Krita)")
-                                     .arg(chosen.name(QColor::HexRgb)), 3000);
-    });
-    styleLayout->addWidget(colorButton);
-
-    auto* blendBox = new QComboBox(styleRow);
-    blendBox->addItems(m_canvas->availableBlendModes());
-    blendBox->setCurrentText(m_canvas->blendMode());
-    blendBox->setToolTip(QStringLiteral("Режим наложения оттисков (композитные операции Krita)"));
-    connect(blendBox, &QComboBox::currentTextChanged, this, [this](const QString& id) {
-        if (m_canvas->setBlendMode(id)) {
-            statusBar()->showMessage(QStringLiteral("Режим наложения: %1").arg(id), 3000);
-        }
-    });
-    styleLayout->addWidget(blendBox);
-
-    // Блок 9: дайзеринг Krita для 16-битных цветов (полосы на градиентах).
-    auto* ditherBox = new QCheckBox(QStringLiteral("Дайзеринг"), styleRow);
-    ditherBox->setToolTip(QStringLiteral("Дайзеринг Krita при переводе 16-битных цветов в 8 бит"));
-    connect(ditherBox, &QCheckBox::toggled, this, [this](bool on) {
-        m_canvas->setDitheringEnabled(on);
-        statusBar()->showMessage(on ? QStringLiteral("Дайзеринг Krita включён (Bayer)")
-                                    : QStringLiteral("Дайзеринг выключен"),
-                                 3000);
-    });
-    styleLayout->addWidget(ditherBox);
-
-    // Блок 10: стабилизатор штриха — сэмплер + отложенная отрисовка Krita. По умолчанию
-    // выключен: без него штрих идёт ровно под пером, как в Блоках 2–9.
-    auto* stabilizeBox = new QCheckBox(QStringLiteral("Стабилизатор"), styleRow);
-    stabilizeBox->setToolTip(QStringLiteral("Стабилизация Krita: сэмплер событий + отложенная отрисовка (20 мс)"));
-    connect(stabilizeBox, &QCheckBox::toggled, this, [this](bool on) {
-        m_canvas->setStabilizerEnabled(on);
-        statusBar()->showMessage(on ? QStringLiteral("Стабилизатор Krita включён")
-                                    : QStringLiteral("Стабилизатор выключен"),
-                                 3000);
-    });
-    styleLayout->addWidget(stabilizeBox);
-
-    auto* delayedBox = new QCheckBox(QStringLiteral("Задержка"), styleRow);
-    delayedBox->setToolTip(QStringLiteral("Отложенная отрисовка: штрих догоняет перо (delayedPaint)"));
-    delayedBox->setChecked(m_canvas->stabilizerDelayedPaintEnabled());
-    connect(delayedBox, &QCheckBox::toggled, this, [this](bool on) {
-        m_canvas->setStabilizerDelayedPaint(on);
-        statusBar()->showMessage(on ? QStringLiteral("Отложенная отрисовка включена")
-                                    : QStringLiteral("Мгновенная отрисовка"),
-                                 3000);
-    });
-    styleLayout->addWidget(delayedBox);
-
-    auto* smoothingSpin = new QSpinBox(styleRow);
-    smoothingSpin->setRange(1, 64);
-    smoothingSpin->setValue(m_canvas->stabilizerSmoothing());
-    smoothingSpin->setToolTip(QStringLiteral("Окно усреднения стабилизатора (в Krita — stabilizerDeque)"));
-    connect(smoothingSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int value) {
-        m_canvas->setStabilizerSmoothing(value);
-    });
-    styleLayout->addWidget(new QLabel(QStringLiteral("окно"), styleRow));
-    styleLayout->addWidget(smoothingSpin);
-
-    auto* resetView = new QToolButton(styleRow);
-    resetView->setText(QStringLiteral("Сбросить вид"));
-    connect(resetView, &QToolButton::clicked, this, [this] { m_canvas->resetView(); });
-    styleLayout->addWidget(resetView);
-
-    auto* zoomLabel = new QLabel(QStringLiteral("зум 100 %"), styleRow);
-    connect(m_canvas, &CanvasHostWidget::viewChanged, this, [zoomLabel](qreal zoom) {
-        zoomLabel->setText(QStringLiteral("зум %1 %").arg(zoom * 100.0, 0, 'f', 0));
-    });
-    styleLayout->addWidget(zoomLabel);
-    styleLayout->addStretch(1);
-    centralLayout->addWidget(styleRow);
-
-    centralLayout->addWidget(m_canvas, 1);
-    setCentralWidget(central);
-
-    m_canvas->setBrushPreset(m_brushPanel->preset());
     connect(m_brushPanel, &vt::BrushSettingsPanel::presetChanged, m_canvas, &CanvasHostWidget::setBrushPreset);
     connect(m_brushPanel, &vt::BrushSettingsPanel::statusMessage, this, [this](const QString& message) {
         statusBar()->showMessage(message, 4000);
     });
+    m_canvas->setBrushPreset(m_brushPanel->preset());
 
-    m_canvas->installEventFilter(this);
+    buildStudioDocks();
+    buildMenus();
+    buildStatusBar();
 
-    // Жест перемещения/ресайза приходит из Win32-сообщений (WM_ENTERSIZEMOVE/..): так же,
-    // как это делает GLFW. Фильтр ставится на приложение и не глотает сообщения.
+    // Жест перемещения/ресайза приходит из Win32-сообщений; во время него canvas держит
+    // последний кадр, а пересоздание DXGI-буферов откладывается до стабилизации размера.
     m_sessionFilter = new WindowSessionFilter(this);
     QApplication::instance()->installNativeEventFilter(m_sessionFilter);
     connect(m_sessionFilter, &WindowSessionFilter::gestureChanged, m_canvas, &CanvasHostWidget::onGestureChanged);
     connect(m_sessionFilter, &WindowSessionFilter::clientResized, m_canvas, &CanvasHostWidget::onClientResized);
 
-    // Историю правок подключает Блок 2. До этого команда «отменить» не теряется, а
-    // откладывается — то самое «превью ещё не создано», но без отказа пользователю.
     connect(m_commands, &CommandBus::commandDeferred, this, [this](const QString& name) {
         statusBar()->showMessage(QStringLiteral("Команда «%1» отложена: документ ещё создаётся").arg(name), 4000);
     });
@@ -176,51 +89,208 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         statusBar()->showMessage(QStringLiteral("Отложенная команда «%1» выполнена").arg(name), 3000);
     });
 
-    // Профиль горячих клавиш общий с Compose-версией (`~/.vibetoon/shortcuts.json`):
-    // оболочки должны понимать один и тот же JSON, иначе перенастройка «теряется» при смене окна.
-    const QString profilePath = vt::ShortcutMap::defaultProfilePath();
-    const int applied = m_shortcuts.load(profilePath);
-    statusBar()->showMessage(
-        QStringLiteral("Горячие клавиши: %1; применено привязок %2").arg(m_shortcuts.summary()).arg(applied), 6000);
-
-    // Блок 5: ввод считает настоящий `KisShortcutMatcher` из Krita (наш мост — InputRouter).
-    // Привязки клавиш он получает из реестра выше (профиль общий с Compose-версией), а
-    // долгие жесты объявляются здесь — ровно как профиль ввода Krita объявляет
-    // KisStrokeShortcut: клавиша-модификатор + кнопка.
+    const int applied = m_shortcuts.load(vt::ShortcutMap::defaultProfilePath());
+    statusBar()->showMessage(QStringLiteral("Горячие клавиши: %1; применено привязок %2")
+                                 .arg(m_shortcuts.summary()).arg(applied), 5000);
     m_input.onAction = [this](const QString& id) { runAction(id); };
     m_input.onGestureReady = [this](const QString& id) { setGestureCursor(id, true); };
     m_input.onGestureDeactivated = [this](const QString& id) { setGestureCursor(id, false); };
     m_input.onGestureStart = [this](const QString& id, QEvent* event) { gestureStarted(id, event); };
     m_input.onGestureUpdate = [this](const QString& id, QEvent* event) { gestureUpdated(id, event); };
     m_input.onGestureEnd = [this](const QString& id, QEvent* event) { gestureFinished(id, event); };
-
-    // Рисование: ЛКМ без модификаторов (в Krita это KisToolInvocationAction — тоже долгий жест).
     vt::InputRouter::StrokeBinding paint;
-    paint.id = QStringLiteral("PAINT");
-    paint.title = QStringLiteral("Рисование");
-    paint.button = Qt::LeftButton;
-    paint.priority = 0;
-
-    // Space + ЛКМ — панорама холста: тот же жест, что описан в схеме управления Compose-версии.
-    // Приоритет выше рисования: при зажатом Space кнопка мыши начинает панораму, а не штрих.
+    paint.id = QStringLiteral("PAINT"); paint.title = QStringLiteral("Рисование");
+    paint.button = Qt::LeftButton; paint.priority = 0;
     vt::InputRouter::StrokeBinding pan;
-    pan.id = QStringLiteral("canvas.pan");
-    pan.title = QStringLiteral("Панорама холста");
-    pan.vk = 32;  // VK_SPACE
-    pan.button = Qt::LeftButton;
-    pan.priority = 10;
-
-    // Временной шкалы в оболочке пока нет: Space должен принадлежать панораме, а не
-    // PLAY_TOGGLE (это команда контекста Timeline в профиле).
+    pan.id = QStringLiteral("canvas.pan"); pan.title = QStringLiteral("Панорама холста");
+    pan.vk = 32; pan.button = Qt::LeftButton; pan.priority = 10;
     m_input.setTimelineActive(false);
     m_input.setStrokeShortcuts({paint, pan});
-    statusBar()->showMessage(QStringLiteral("Матчер ввода Krita: %1").arg(m_input.summary()), 6000);
-
-    // Фокус нужен окну для клавиатуры: без него keyPressEvent не приходит.
+    m_canvas->installEventFilter(this);
     setFocusPolicy(Qt::StrongFocus);
+}
 
-    buildMenus();
-    buildStatusBar();
+void MainWindow::buildStudioDocks() {
+    // Left dock: compact tool rail plus the real tile-layer stack already owned by CanvasPipeline.
+    auto* left = new QWidget(this);
+    auto* leftLayout = new QVBoxLayout(left);
+    leftLayout->setContentsMargins(8, 8, 8, 8);
+    leftLayout->addWidget(new QLabel(QStringLiteral("ИНСТРУМЕНТЫ"), left));
+    auto* tools = new QGridLayout;
+    const struct Tool { const char* id; const char* title; } toolItems[] = {
+        {"TOOL_BRUSH", "Кисть"}, {"TOOL_MARKER", "Маркер"}, {"TOOL_ERASER", "Ластик"},
+        {"TOOL_EYEDROPPER", "Пипетка"}, {"TOOL_HAND", "Рука"}, {"TOOL_ZOOM", "Масштаб"},
+    };
+    for (int i = 0; i < int(std::size(toolItems)); ++i) {
+        auto* button = new QToolButton(left);
+        button->setText(QString::fromUtf8(toolItems[i].title));
+        button->setCheckable(true);
+        button->setProperty("actionId", QString::fromLatin1(toolItems[i].id));
+        button->setMinimumHeight(34);
+        tools->addWidget(button, i / 2, i % 2);
+        connect(button, &QToolButton::clicked, this, [this, id = QString::fromLatin1(toolItems[i].id)] { setActiveTool(id); });
+        if (i == 0) button->setChecked(true);
+    }
+    leftLayout->addLayout(tools);
+    leftLayout->addWidget(new QLabel(QStringLiteral("СЛОИ"), left));
+    m_layerTree = new QTreeWidget(left);
+    m_layerTree->setHeaderLabels({QStringLiteral("Имя"), QStringLiteral("Состояние")});
+    m_layerTree->setRootIsDecorated(false);
+    m_layerTree->setAlternatingRowColors(true);
+    leftLayout->addWidget(m_layerTree, 1);
+    auto* layerButtons = new QHBoxLayout;
+    auto* addLayer = new QPushButton(QStringLiteral("+ Слой"), left);
+    auto* removeLayer = new QPushButton(QStringLiteral("−"), left);
+    auto* moveUp = new QPushButton(QStringLiteral("↑"), left);
+    auto* moveDown = new QPushButton(QStringLiteral("↓"), left);
+    layerButtons->addWidget(addLayer); layerButtons->addWidget(removeLayer);
+    layerButtons->addWidget(moveUp); layerButtons->addWidget(moveDown);
+    leftLayout->addLayout(layerButtons);
+    m_layersDock = new QDockWidget(QStringLiteral("Инструменты / слои"), this);
+    m_layersDock->setObjectName(QStringLiteral("layersDock"));
+    m_layersDock->setWidget(left);
+    m_layersDock->setMinimumWidth(220);
+    addDockWidget(Qt::LeftDockWidgetArea, m_layersDock);
+    connect(addLayer, &QPushButton::clicked, this, [this] {
+        const int id = m_canvas->layerStack().addLayer();
+        m_canvas->layerStack().setActiveLayer(id); rebuildLayerTree(); m_canvas->requestFullFrame();
+    });
+    connect(removeLayer, &QPushButton::clicked, this, [this] {
+        if (!m_canvas->layerStack().removeLayer(m_canvas->layerStack().activeLayerId())) {
+            statusBar()->showMessage(QStringLiteral("Нельзя удалить последний слой"), 2500); return;
+        }
+        rebuildLayerTree(); m_canvas->requestFullFrame();
+    });
+    connect(moveUp, &QPushButton::clicked, this, [this] {
+        if (m_canvas->layerStack().moveLayer(m_canvas->layerStack().activeLayerId(), 1)) {
+            rebuildLayerTree(); m_canvas->requestFullFrame();
+        }
+    });
+    connect(moveDown, &QPushButton::clicked, this, [this] {
+        if (m_canvas->layerStack().moveLayer(m_canvas->layerStack().activeLayerId(), -1)) {
+            rebuildLayerTree(); m_canvas->requestFullFrame();
+        }
+    });
+    connect(m_layerTree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int) {
+        const int id = item->data(0, Qt::UserRole).toInt();
+        m_canvas->layerStack().setVisible(id, item->checkState(0) == Qt::Checked);
+        m_canvas->requestFullFrame();
+    });
+    connect(m_layerTree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* current) {
+        if (!current) return;
+        const int id = current->data(0, Qt::UserRole).toInt();
+        if (m_canvas->layerStack().setActiveLayer(id)) m_canvas->requestFullFrame();
+        if (m_layerOpacity) {
+            const QSignalBlocker blocker(m_layerOpacity);
+            m_layerOpacity->setValue(qRound(m_canvas->layerStack().opacity(id) * 100.0));
+        }
+        rebuildLayerTree();
+    });
+
+    // Right dock groups color/brush properties and lightweight renderer diagnostics.
+    auto* properties = new QWidget(this);
+    auto* propLayout = new QVBoxLayout(properties);
+    propLayout->setContentsMargins(8, 8, 8, 8);
+    auto* colorButton = new QToolButton(properties);
+    colorButton->setText(QStringLiteral("Цвет кисти"));
+    colorButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    auto applySwatch = [colorButton](const QColor& color) {
+        QPixmap swatch(18, 18); swatch.fill(color); colorButton->setIcon(QIcon(swatch));
+    };
+    applySwatch(m_canvas->paintColor());
+    connect(colorButton, &QToolButton::clicked, this, [this, applySwatch] {
+        const QColor chosen = QColorDialog::getColor(m_canvas->paintColor(), this, QStringLiteral("Цвет кисти"));
+        if (!chosen.isValid()) return;
+        m_canvas->setPaintColor(chosen); applySwatch(chosen);
+    });
+    propLayout->addWidget(colorButton);
+    auto* blend = new QComboBox(properties);
+    blend->addItems(m_canvas->availableBlendModes()); blend->setCurrentText(m_canvas->blendMode());
+    connect(blend, &QComboBox::currentTextChanged, this, [this](const QString& mode) {
+        if (m_canvas->setBlendMode(mode)) m_canvas->requestFullFrame();
+    });
+    propLayout->addWidget(blend);
+    auto* opacityLabel = new QLabel(QStringLiteral("Непрозрачность активного слоя"), properties);
+    propLayout->addWidget(opacityLabel);
+    m_layerOpacity = new QSlider(Qt::Horizontal, properties);
+    m_layerOpacity->setRange(0, 100); m_layerOpacity->setValue(100);
+    m_layerOpacity->setToolTip(QStringLiteral("Opacity активного слоя"));
+    propLayout->addWidget(m_layerOpacity);
+    connect(m_layerOpacity, &QSlider::valueChanged, this, [this, opacityLabel](int value) {
+        const int id = m_canvas->layerStack().activeLayerId();
+        if (m_canvas->layerStack().setOpacity(id, value / 100.0)) {
+            opacityLabel->setText(QStringLiteral("Непрозрачность активного слоя · %1 %").arg(value));
+            m_canvas->requestFullFrame();
+        }
+    });
+    auto* dither = new QCheckBox(QStringLiteral("Дайзеринг"), properties);
+    connect(dither, &QCheckBox::toggled, m_canvas, &CanvasHostWidget::setDitheringEnabled);
+    propLayout->addWidget(dither);
+    auto* brushScroll = new QScrollArea(properties);
+    brushScroll->setWidgetResizable(true); brushScroll->setFrameShape(QFrame::NoFrame);
+    brushScroll->setWidget(m_brushPanel);
+    propLayout->addWidget(brushScroll, 1);
+    m_diagnostics = new QLabel(properties);
+    m_diagnostics->setWordWrap(true);
+    m_diagnostics->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_diagnostics->setStyleSheet(QStringLiteral("color:#aab3c4; padding:6px; background:#25262e;"));
+    propLayout->addWidget(m_diagnostics);
+    m_propertiesDock = new QDockWidget(QStringLiteral("Свойства / диагностика"), this);
+    m_propertiesDock->setObjectName(QStringLiteral("propertiesDock"));
+    m_propertiesDock->setWidget(properties); m_propertiesDock->setMinimumWidth(300);
+    addDockWidget(Qt::RightDockWidgetArea, m_propertiesDock);
+
+    // Bottom timeline frame: functional model is added in step 2; this first stage establishes
+    // the Compose-like transport/ruler placement without pretending frames already exist.
+    auto* timeline = new QWidget(this);
+    auto* timelineLayout = new QVBoxLayout(timeline);
+    timelineLayout->setContentsMargins(8, 4, 8, 4);
+    auto* transport = new QHBoxLayout;
+    for (const QString& label : {QStringLiteral("◀"), QStringLiteral("▶"), QStringLiteral("In"), QStringLiteral("Out"), QStringLiteral("F5 Extend"), QStringLiteral("Ripple")}) {
+        auto* button = new QToolButton(timeline); button->setText(label); button->setEnabled(false); transport->addWidget(button);
+    }
+    transport->addWidget(new QLabel(QStringLiteral("Timeline model подключается следующим шагом"), timeline));
+    transport->addStretch(1); timelineLayout->addLayout(transport);
+    m_timelineScrubber = new QSlider(Qt::Horizontal, timeline);
+    m_timelineScrubber->setRange(0, 0); m_timelineScrubber->setEnabled(false);
+    timelineLayout->addWidget(m_timelineScrubber);
+    m_timelineDock = new QDockWidget(QStringLiteral("Таймлайн"), this);
+    m_timelineDock->setObjectName(QStringLiteral("timelineDock")); m_timelineDock->setWidget(timeline);
+    addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);
+
+    resizeDocks({m_layersDock, m_propertiesDock}, {260, 330}, Qt::Horizontal);
+    resizeDocks({m_timelineDock}, {190}, Qt::Vertical);
+    rebuildLayerTree();
+}
+
+void MainWindow::rebuildLayerTree() {
+    if (!m_layerTree || !m_canvas) return;
+    const QSignalBlocker blocker(m_layerTree);
+    m_layerTree->clear();
+    auto& layers = m_canvas->layerStack();
+    for (int index = layers.layerCount() - 1; index >= 0; --index) {
+        const auto* layer = layers.layerAt(index);
+        if (!layer) continue;
+        auto* item = new QTreeWidgetItem(m_layerTree);
+        item->setText(0, layer->name);
+        item->setText(1, layer->id == layers.activeLayerId() ? QStringLiteral("Активен") : QString());
+        item->setData(0, Qt::UserRole, layer->id);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEnabled);
+        item->setCheckState(0, layer->visible ? Qt::Checked : Qt::Unchecked);
+        if (layer->id == layers.activeLayerId()) m_layerTree->setCurrentItem(item);
+    }
+    if (m_diagnostics) m_diagnostics->setText(QStringLiteral("Слои: %1 · тайлы: %2 · зум: %3 %")
+        .arg(layers.layerCount()).arg(layers.totalTiles()).arg(m_canvas->zoom() * 100.0, 0, 'f', 0));
+}
+
+void MainWindow::setActiveTool(const QString& id) {
+    m_activeTool = id;
+    for (QToolButton* button : findChildren<QToolButton*>()) {
+        if (button->property("actionId").toString().isEmpty()) continue;
+        button->setChecked(button->property("actionId").toString() == id);
+    }
+    m_commands->trigger(QStringLiteral("tool.") + id.mid(5).toLower());
+    statusBar()->showMessage(QStringLiteral("Инструмент: %1").arg(id.mid(5).toLower()), 2000);
 }
 
 bool MainWindow::runAction(const QString& id) {
@@ -263,7 +333,7 @@ bool MainWindow::runAction(const QString& id) {
         return true;
     }
     if (id.startsWith(QLatin1String("TOOL_"))) {
-        m_commands->trigger(QStringLiteral("tool.") + id.mid(5).toLower());
+        setActiveTool(id);
         return true;
     }
     statusBar()->showMessage(QStringLiteral("Действие «%1» ещё не подключено в Qt-оболочке").arg(id), 3000);
@@ -367,10 +437,17 @@ void MainWindow::focusInEvent(QFocusEvent* event) {
 }
 
 void MainWindow::changeEvent(QEvent* event) {
-    // Окно перестало быть активным (Alt+Tab, клик в другое окно): это тот же случай, что
-    // потеря фокуса — отпускание кнопки уже не придёт, и жест нужно завершить.
+    // Окно перестало быть активным (Alt+Tab): потерянное отпускание не должно оставлять жест открытым.
     if (event->type() == QEvent::ActivationChange && !isActiveWindow()) {
         m_input.lostFocus(m_canvas ? m_canvas->mapFromGlobal(QCursor::pos()) : QPointF());
+    }
+    // Qt пересчитывает logical geometry при переходе между экранами; запрос кадра после
+    // ScreenChangeInternal обновляет swap-chain viewport уже с новым devicePixelRatio.
+    if (event->type() == QEvent::ScreenChangeInternal && m_canvas) {
+        m_canvas->requestFullFrame();
+        statusBar()->showMessage(QStringLiteral("Экран/DPI изменён · %1×%2 logical px · DPR %3")
+            .arg(m_canvas->width()).arg(m_canvas->height())
+            .arg(m_canvas->devicePixelRatioF(), 0, 'f', 2), 2500);
     }
     QMainWindow::changeEvent(event);
 }
@@ -512,6 +589,11 @@ void MainWindow::buildMenus() {
 
     auto* view = menuBar()->addMenu(QStringLiteral("Вид"));
     view->addAction(QStringLiteral("Сбросить вид"), this, [this] { runAction(QStringLiteral("RESET_VIEW")); });
+    view->addSeparator();
+    auto* window = menuBar()->addMenu(QStringLiteral("Окно"));
+    if (m_layersDock) window->addAction(m_layersDock->toggleViewAction());
+    if (m_propertiesDock) window->addAction(m_propertiesDock->toggleViewAction());
+    if (m_timelineDock) window->addAction(m_timelineDock->toggleViewAction());
 }
 
 void MainWindow::buildStatusBar() {
@@ -527,6 +609,8 @@ void MainWindow::buildStatusBar() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    // Закрываем жест до разрушения Qt/DXGI HWND и отключаем нативный фильтр до выхода.
+    if (m_canvas && m_canvas->strokeRunning()) m_canvas->cancelCurrentStroke();
     if (m_sessionFilter) QApplication::instance()->removeNativeEventFilter(m_sessionFilter);
     QMainWindow::closeEvent(event);
 }

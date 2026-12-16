@@ -8,6 +8,10 @@
 
 class QKeyEvent;
 class CanvasHostWidget;
+class QDockWidget;
+class QTreeWidget;
+class QLabel;
+class QSlider;
 namespace vt { class BrushSettingsPanel; }
 class CommandBus;
 class WindowSessionFilter;
@@ -47,6 +51,9 @@ protected:
 private:
     void buildMenus();
     void buildStatusBar();
+    void buildStudioDocks();
+    void rebuildLayerTree();
+    void setActiveTool(const QString& id);
     /** Выполняет действие реестра; false — действие есть, но оболочка его пока не умеет. */
     bool runAction(const QString& id);
     /** Идёт ли ввод в текстовом поле — буквенные действия там молчат. */
@@ -78,4 +85,12 @@ private:
     /** Панорама (Space + ЛКМ): предыдущая экранная точка жеста. */
     QPointF m_panLastPos;
     bool m_panActive = false;
+    QDockWidget* m_layersDock = nullptr;
+    QDockWidget* m_propertiesDock = nullptr;
+    QDockWidget* m_timelineDock = nullptr;
+    QTreeWidget* m_layerTree = nullptr;
+    QLabel* m_diagnostics = nullptr;
+    QSlider* m_timelineScrubber = nullptr;
+    QSlider* m_layerOpacity = nullptr;
+    QString m_activeTool = QStringLiteral("TOOL_BRUSH");
 };

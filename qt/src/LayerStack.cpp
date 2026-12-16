@@ -12,6 +12,7 @@
 
 #include <QByteArray>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -53,6 +54,15 @@ bool LayerStack::removeLayer(int id) {
     if (wasActive) {
         m_activeId = m_layers.empty() ? -1 : m_layers.back()->id;
     }
+    return true;
+}
+
+bool LayerStack::moveLayer(int id, int delta) {
+    const int index = indexOf(id);
+    if (index < 0 || (delta != -1 && delta != 1)) return false;
+    const int target = index + delta;
+    if (target < 0 || target >= int(m_layers.size())) return false;
+    std::swap(m_layers[size_t(index)], m_layers[size_t(target)]);
     return true;
 }
 

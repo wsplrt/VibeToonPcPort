@@ -44,6 +44,9 @@ void testLayers() {
     checkInt(layers.layerCount(), 2, "two layers are stored");
     check(layers.activeLayerId() == base, "first added layer becomes active");
     check(layers.setActiveLayer(ink), "active layer can be selected");
+    check(layers.moveLayer(base, 1) && layers.indexOf(base) == 1, "layer moves up in the stack");
+    check(!layers.moveLayer(base, 1), "layer cannot move past the stack edge");
+    check(layers.moveLayer(base, -1) && layers.indexOf(base) == 0, "layer moves back down");
     check(layers.setOpacity(ink, 0.5), "layer opacity is configurable");
     check(layers.setVisible(base, false), "layer visibility is configurable");
     layers.layerById(ink)->surface->stampDab(QPointF(12, 12), 5, QColor(255, 0, 0), 1.0);

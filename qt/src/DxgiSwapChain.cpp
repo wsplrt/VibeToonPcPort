@@ -151,7 +151,7 @@ DxgiCanvasWidget::DxgiCanvasWidget(QWidget* parent) : QWidget(parent) {
 #endif
 }
 
-bool DxgiCanvasWidget::presentFrame(const QImage& frame) {
+bool DxgiCanvasWidget::presentFrame(const QImage& frame, bool deferResize) {
 #ifdef _WIN32
     if (frame.isNull() || width() <= 0 || height() <= 0) return false;
     if (!m_swapChain.isValid()) {
@@ -162,6 +162,10 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame) {
         }
         m_chainSize = size();
     } else if (m_chainSize != size()) {
+        // Драйверный ResizeBuffers на каждом WM_SIZE блокировал EDT во время drag-resize.
+        // Пока жест активен оставляем последний flip-model буфер; новый размер ставится
+        // одним ResizeBuffers после WM_EXITSIZEMOVE/debounce.
+        if (deferResize) return true;
         QString error;
         if (!m_swapChain.resize(width(), height(), &error)) {
             m_swapChain.reset();
@@ -170,7 +174,7 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame) {
         }
         m_chainSize = size();
     }
-    if (frame.size() != size()) return false;
+    if (frame.size() != size()) return deferResize;
     if (!isVisible()) show();
     raise();
     QString error;
@@ -188,14 +192,9 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame) {
 
 void DxgiCanvasWidget::paintEvent(QPaintEvent* event) { Q_UNUSED(event) }
 void DxgiCanvasWidget::resizeEvent(QResizeEvent* event) {
+    // Swap-chain resize is driven by presentFrame after the host's size-settle callback;
+    // doing it here would issue one ResizeBuffers per native resize event.
     QWidget::resizeEvent(event);
-#ifdef _WIN32
-    if (m_swapChain.isValid() && event->size().width() > 0 && event->size().height() > 0) {
-        QString error;
-        m_swapChain.resize(event->size().width(), event->size().height(), &error);
-        m_chainSize = event->size();
-    }
-#endif
 }
 
 } // namespace vt
