@@ -80,7 +80,7 @@ private:
     State snapshot() const;
     void restore(State state);
     void recordUndo();
-    bool insertColumnAfterPlayhead(bool holdExposures);
+    bool insertColumnAfterPlayhead(bool holdExposures, bool saveHistory = true);
 };
 
 } // namespace vt
