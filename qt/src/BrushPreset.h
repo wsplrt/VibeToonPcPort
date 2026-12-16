@@ -36,6 +36,11 @@ namespace vt {
 struct BrushSpacingSettings {
     qreal dabWidth = 20.0;
     qreal dabHeight = 20.0;
+    /** Composite alpha and flow, exposed by the Qt Studio controls. */
+    qreal opacity = 1.0;
+    qreal flow = 1.0;
+    /** 0 = soft falloff, 1 = hard edge. */
+    qreal hardness = 0.6;
 
     qreal spacingValue = 0.10;
     bool distanceSpacingEnabled = true;

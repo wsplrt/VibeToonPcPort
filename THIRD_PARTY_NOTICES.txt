@@ -503,7 +503,7 @@ This inventory is incomplete and is not a release-ready licensing audit.
       qt/krita/libs/global/KisReadWriteLockPolicy.h               LGPL-2.1-or-later
       qt/krita/libs/global/KisRotatingCache.h                     LGPL-2.1-or-later
       qt/krita/libs/global/KisUpgradeToWriteLocker.h              LGPL-2.1-or-later
-    Our own files (VibeToon code, GPL-2.0-or-later because they build on Krita GPL headers):
+    Our project-authored Qt integration files: GPL-3.0-or-later (SPDX in each file).
       qt/krita/glue/KoColorProfileStorageLite.h   lite profile storage for the registry
                                                  (selection logic follows Krita's
                                                   KoColorProfileStorage.cpp, GPL)
@@ -537,10 +537,10 @@ This inventory is incomplete and is not a release-ready licensing audit.
     Note: the ICC engine plugin (plugins/color/lcms2engine — KoIccColorSpaceEngine,
     LcmsColorSpace, KoIccColorProfile, colorprofiles/, colorspaces/*) is NOT copied: the
     Krita snapshot 3e209ff6 contains only its CMakeLists.txt, no sources. The engine and the
-    XYZA/F32 colour space were written from scratch for this port (our own code, GPL-2.0-
+    XYZA/F32 colour space were written from scratch for this port (our own code, GPL-3.0-
     or-later, see below).
 
-    Our own files (VibeToon code, GPL-2.0-or-later because they build on Krita GPL headers):
+    Our project-authored Qt integration files: GPL-3.0-or-later (SPDX in each file).
       qt/krita/glue/vt_icc.{h,cpp}                ICC engine (KoColorSpaceEngine id "icc") on
                                                   lcms2: transforms RGBA8/RGBA16/LABA16 with
                                                   ICC data from KoColorProfile or standard
@@ -588,7 +588,7 @@ This inventory is incomplete and is not a release-ready licensing audit.
     qt/krita/glue/KoColorProfileStorageLite.h, which is DELETED in this block.
     Used by KoColorSpaceRegistry::Private::profileStorage.
 
-    Our own files (VibeToon code, GPL-2.0-or-later because they build on Krita GPL headers):
+    Our project-authored Qt integration files: GPL-3.0-or-later (SPDX in each file).
       qt/krita/glue/vt_icc_profile.{h,cpp}   reads .icc/.icm files with lcms2
                                              (cmsOpenProfileFromMem, cmsGetProfileInfoASCII)
                                              into an IccFileProfile : KoDummyColorProfile;
@@ -641,7 +641,7 @@ This inventory is incomplete and is not a release-ready licensing audit.
       libs/image/kis_cubic_curve_spline.h
           2024 Deif Lou и др. — spline/tridiagonal solver templates. GPL-2.0-or-later.
 
-    Our own files (VibeToon code, GPL-2.0-or-later because they build on Krita GPL headers):
+    Our project-authored Qt integration files: GPL-3.0-or-later (SPDX in each file).
       qt/krita/glue/vt_cubic_curve.h       adapter: vt::CubicCurve = KisCubicCurve,
                                            curveFromString()/curveToString()/curveValue(),
                                            empty preset string treated as "no curve"
@@ -712,8 +712,16 @@ This inventory is incomplete and is not a release-ready licensing audit.
 
 26. VibeToon Qt Block 11 — layers, undo history and DXGI canvas
     qt/src/LayerStack.{h,cpp}, qt/src/UndoStack.{h,cpp}, qt/src/DxgiSwapChain.{h,cpp},
-    qt/tests/krita_block11_test.cpp are project-authored files (GPL-2.0-or-later), not
+    qt/tests/krita_block11_test.cpp are project-authored files (GPL-3.0-or-later), not
     third-party source. The Windows presenter uses the system D3D11/DXGI components already
     described in item 1; it adds no bundled runtime or external dependency. QPainter is the
     fallback when the DXGI device or swap chain cannot be created or resized.
     Implementation notes: docs/qt/krita-blocks.md §14.
+
+
+27. VibeToon Qt file workflow and Studio integration (GPL-3.0-or-later)
+    Project-authored code: qt/src/ProjectIO.{h,cpp}, TimelineModel.{h,cpp}, updated
+    MainWindow, LayerStack, TileSurface and brush/tool controls, plus their CTest coverage.
+    `.vtp` embeds JSON metadata and PNG cel buffers; PNG sequence export is built into the Qt
+    application. GIF/MP4 export invokes an installed ffmpeg executable and does not bundle it.
+    No PSD parser/exporter source or other third-party code was added in this work.

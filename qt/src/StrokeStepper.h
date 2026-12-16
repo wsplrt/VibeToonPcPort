@@ -18,6 +18,9 @@ struct KritaDab {
     qreal time = 0.0;
     /** Размер оттиска в пикселях с учётом давления (Блок 3: настройки кисти). */
     QPointF size;
+    qreal opacity = 1.0;
+    qreal flow = 1.0;
+    qreal hardness = 0.6;
 };
 
 /**

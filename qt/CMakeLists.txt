@@ -376,6 +376,10 @@ add_executable(vibetoon-qt WIN32
     src/CanvasPipeline.h
     src/LayerStack.cpp
     src/LayerStack.h
+    src/TimelineModel.cpp
+    src/TimelineModel.h
+    src/ProjectIO.cpp
+    src/ProjectIO.h
     src/UndoStack.cpp
     src/UndoStack.h
     src/DxgiSwapChain.cpp
@@ -573,8 +577,8 @@ add_test(NAME KritaIccAndGamut COMMAND vibetoon-qt-krita8-tests)
 # GUI не нужен: конвейер и вид — чистые классы, окно только вызывает их из обработчиков.
 add_executable(vibetoon-qt-canvas-tests
     tests/canvas_pipeline_test.cpp
-    src/CanvasPipeline.cpp
-    src/CanvasPipeline.h
+    src/CanvasPipeline.cpp src/TimelineModel.cpp src/ProjectIO.cpp
+    src/CanvasPipeline.h src/ProjectIO.h
     src/LayerStack.cpp
     src/LayerStack.h
     src/UndoStack.cpp
@@ -648,7 +652,7 @@ add_executable(vibetoon-qt-krita10-tests
     src/BrushPreset.h
     src/StrokeStepper.cpp
     src/StrokeStepper.h
-    src/CanvasPipeline.cpp
+    src/CanvasPipeline.cpp src/TimelineModel.cpp
     src/CanvasPipeline.h
     src/LayerStack.cpp
     src/LayerStack.h
@@ -690,7 +694,7 @@ add_test(NAME KritaStabilizerAndCurves COMMAND vibetoon-qt-krita10-tests)
 # Тест Блока 11: стек слоёв, транзакции memento Krita и undo/redo штриха.
 add_executable(vibetoon-qt-krita11-tests
     tests/krita_block11_test.cpp
-    src/CanvasPipeline.cpp src/CanvasPipeline.h
+    src/CanvasPipeline.cpp src/TimelineModel.cpp src/CanvasPipeline.h
     src/LayerStack.cpp src/LayerStack.h
     src/UndoStack.cpp src/UndoStack.h
     src/DxgiSwapChain.cpp src/DxgiSwapChain.h
@@ -723,6 +727,11 @@ else()
     target_compile_options(vibetoon-qt-krita11-tests PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME KritaLayersUndoDxgi COMMAND vibetoon-qt-krita11-tests)
+
+add_executable(vibetoon-qt-timeline-tests tests/timeline_model_test.cpp src/TimelineModel.cpp src/TimelineModel.h)
+target_include_directories(vibetoon-qt-timeline-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-timeline-tests PRIVATE Qt6::Core)
+add_test(NAME TimelineModel COMMAND vibetoon-qt-timeline-tests)
 
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)

@@ -25,7 +25,25 @@ internal class ShortcutSystemTest {
         assertEquals(ActionId.REDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true, shift = true)))
         assertEquals(ActionId.TOOL_BRUSH, registry.resolve(chord(KeyEvent.VK_B)))
         assertEquals(ActionId.PLAY_TOGGLE, registry.resolve(chord(KeyEvent.VK_SPACE)))
+        assertEquals(ActionId.HOLD_FRAME, registry.resolve(chord(KeyEvent.VK_F5)))
         assertEquals(ActionId.HELP, registry.resolve(chord(KeyEvent.VK_F1)))
+    }
+
+    @Test
+    fun canvasAndTimelineHotkeysKeepTheirModifierContracts() {
+        val registry = ShortcutRegistry(profilePath = null)
+        assertEquals(ActionId.TOOL_BRUSH, registry.resolve(chord(KeyEvent.VK_B)))
+        assertEquals(ActionId.TOOL_MARKER, registry.resolve(chord(KeyEvent.VK_M)))
+        assertEquals(ActionId.TOOL_ERASER, registry.resolve(chord(KeyEvent.VK_E)))
+        assertEquals(ActionId.TOOL_EYEDROPPER, registry.resolve(chord(KeyEvent.VK_I)))
+        assertEquals(ActionId.BRUSH_SMALLER, registry.resolve(chord(KeyEvent.VK_OPEN_BRACKET)))
+        assertEquals(ActionId.BRUSH_LARGER, registry.resolve(chord(KeyEvent.VK_CLOSE_BRACKET, shift = true)))
+        assertEquals(ActionId.PLAY_TOGGLE, registry.resolve(chord(KeyEvent.VK_SPACE)))
+        assertEquals(ActionId.FRAME_PREV, registry.resolve(chord(KeyEvent.VK_LEFT)))
+        assertEquals(ActionId.FRAME_NEXT, registry.resolve(chord(KeyEvent.VK_RIGHT)))
+        assertEquals(ActionId.UNDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true)))
+        assertEquals(ActionId.REDO, registry.resolve(chord(KeyEvent.VK_Z, ctrl = true, shift = true)))
+        assertNull(registry.resolve(chord(KeyEvent.VK_SPACE, alt = true)))
     }
 
     @Test

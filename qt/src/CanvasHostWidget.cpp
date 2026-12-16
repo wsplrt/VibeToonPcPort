@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "CanvasHostWidget.h"
 
 #include <QKeyEvent>
@@ -58,6 +60,7 @@ void CanvasHostWidget::onGestureChanged(bool active) {
     if (m_gestureActive == active) return;
     m_gestureActive = active;
     emit gestureChanged(active);
+    if (active) presentCached();
     if (!active) {
         // Жест закончился: размер фиксируем сразу, полный кадр — следующим шагом.
         if (m_pendingWidth > 0 && m_pendingHeight > 0) {
@@ -136,7 +139,9 @@ void CanvasHostWidget::finishStrokeAt(const QPointF& screenPos, qreal pressure) 
     // Блок 10: до этого стабилизатор дорисовывает «хвост», иначе последние 20 мс штриха
     // пропали бы (в Krita — `stabilizerEnd()` перед finish-джобом).
     if (m_pipeline.strokeRunning()) {
+        const int completedBefore = m_pipeline.completedStrokes();
         m_pipeline.finishInputStroke(canvasPos, m_pressure, qreal(m_speed.elapsedMs()));
+        if (m_pipeline.completedStrokes() > completedBefore) emit strokeCommitted();
         refreshSpeedStatus(true);
         updateFromPipeline();
     }
@@ -169,6 +174,29 @@ bool CanvasHostWidget::redoStroke() {
         updateFromPipeline();
     }
     return redone;
+}
+
+void CanvasHostWidget::clearUndoHistory() {
+    m_pipeline.clearUndoHistory();
+    refreshSpeedStatus(false);
+    updateFromPipeline();
+}
+
+bool CanvasHostWidget::setTimelineFrame(const vt::TimelineModel* timeline, int frame) {
+    if (!timeline || !m_pipeline.setTimelineFrame(*timeline, frame)) return false;
+    m_timeline = timeline;
+    update();
+    return true;
+}
+
+void CanvasHostWidget::setOnionSkinSettings(const vt::OnionSkinSettings& settings) {
+    m_onionSkin = settings;
+    update();
+}
+
+QColor CanvasHostWidget::sampleColorAtScreenPos(const QPointF& screenPos) const {
+    const QPointF point = m_view.screenToCanvas(screenPos);
+    return m_pipeline.surface().pixelAt(qFloor(point.x()), qFloor(point.y()));
 }
 
 void CanvasHostWidget::setPaintColor(const QColor& color) {
@@ -358,6 +386,14 @@ void CanvasHostWidget::resizeEvent(QResizeEvent* event) {
 
 void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event)
+    if ((m_gestureActive || m_settlePending) && !m_cachedFrame.isNull()) {
+#ifdef _WIN32
+        if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(m_cachedFrame, true)) return;
+#endif
+        QPainter cachedPainter(this);
+        cachedPainter.drawImage(rect(), m_cachedFrame);
+        return;
+    }
     QImage frameImage(size(), QImage::Format_ARGB32);
     frameImage.fill(QColor(0x17, 0x1A, 0x1F));
     QPainter painter(&frameImage);
@@ -373,7 +409,7 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     const QRectF paper = m_view.canvasRectOnScreen(QRectF(visible));
     painter.fillRect(paper, QColor(0xF4, 0xF1, 0xEA));  // «бумага» под прозрачными пикселями
 
-    const QImage frame = m_pipeline.renderImage(visible);
+    const QImage frame = renderCanvasImage(visible);
     if (!frame.isNull()) {
         // При уменьшении сглаживаем, при увеличении — нет: пиксели видны, как в Krita.
         painter.setRenderHint(QPainter::SmoothPixmapTransform, m_view.zoom() < 1.0);
@@ -401,8 +437,9 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignBottom | Qt::AlignRight,
                      QStringLiteral("зум %1 %").arg(m_view.zoom() * 100.0, 0, 'f', 0));
     painter.end();
+    m_cachedFrame = frameImage;
 #ifdef _WIN32
-    if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(frameImage)) return;
+    if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(frameImage, false)) return;
 #endif
     // QPainter path остаётся функциональным fallback (также используется вне Windows).
     QPainter fallback(this);

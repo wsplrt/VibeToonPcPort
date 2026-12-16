@@ -531,6 +531,42 @@ int main() {
         check(nearColor(renderer->pixelAt(20, 20), 255, 255, 255, 4), "cache: hidden layer leaves the composite");
     }
 
+    // Onion sprites do not change when painting the active cel. Their full-canvas composite
+    // must be reused across partial dab redraws instead of clearing/replaying every slot.
+    {
+        renderer->clearLayers();
+        renderer->clearOnion();
+        const int cw = 64, ch = 48;
+        check(renderer->resize(cw, ch, error), "onion cache: resize");
+        renderer->setCanvas(cw, ch);
+        const auto paper = solid(cw, ch, 255, 255, 255, 255);
+        const std::vector<uint8_t> blank(static_cast<size_t>(cw) * ch * 4, 0);
+        check(renderer->uploadLayer(61, cw, ch, paper.data(), static_cast<size_t>(cw) * 4, error), "onion cache: paper");
+        check(renderer->uploadLayer(62, cw, ch, blank.data(), static_cast<size_t>(cw) * 4, error), "onion cache: active");
+        SceneItem paperItem; paperItem.layerId = 61; paperItem.width = cw; paperItem.height = ch;
+        SceneItem activeItem; activeItem.layerId = 62; activeItem.width = cw; activeItem.height = ch;
+        renderer->setScene({paperItem, activeItem});
+        check(renderer->render(true, error), "onion cache: initial render");
+        const auto onionPixels = solid(cw, ch, 0, 0, 255, 255);
+        check(renderer->uploadOnion(0, cw, ch, onionPixels.data(), static_cast<size_t>(cw) * 4, error),
+              "onion cache: upload");
+        vt::d3d11::OnionLayer onion; onion.active = true; onion.alpha = 0.4f;
+        onion.tint[0] = 1.0f; onion.tint[1] = 0.2f; onion.tint[2] = 0.2f;
+        renderer->setOnionSlot(0, onion);
+        check(renderer->render(false, error), "onion cache: composite");
+        const uint64_t composites = renderer->stats().onionComposites;
+        check(renderer->stats().onionLayers == 1, "onion cache: one slot composited");
+        check(renderer->paintDab(62, 20, 20, 4, 0.8f, 0, 0, 1, 1, false, false, error),
+              "onion cache: paint active cel");
+        check(renderer->render(false, error), "onion cache: render stroke");
+        check(renderer->stats().onionComposites == composites,
+              "onion cache: stroke reuses cached overlay (no full-canvas clear/replay)");
+        renderer->setOnionSlot(0, vt::d3d11::OnionLayer{});
+        check(renderer->render(false, error), "onion cache: disable slot");
+        check(renderer->stats().onionComposites == composites + 1, "onion cache: slot change rebuilds once");
+        check(renderer->stats().onionLayers == 0, "onion cache: disabled slot is cleared from output");
+    }
+
     // Большой холст: стоимость мазка определяется областью правки, а не площадью холста.
     // Холст 2400x1600 в 1250 раз больше смоук-холста 64x48; область пересборки при мазке
     // обязана остаться размером с оттиск, иначе на 4800x7000 плавность рисования недостижима.

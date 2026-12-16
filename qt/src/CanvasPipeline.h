@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 // НАШ файл (не из Krita).
 //
 // Сквозное ядро холста без GUI: очередь штрихов Krita (Блок 4) → оттиски движка шага
@@ -15,6 +17,7 @@
 #pragma once
 
 #include <QColor>
+#include <QHash>
 #include <QImage>
 #include <QPair>
 #include <QPointF>
@@ -37,6 +40,7 @@
 #include "TileSurface.h"
 #include "LayerStack.h"
 #include "UndoStack.h"
+#include "TimelineModel.h"
 
 namespace vt {
 
@@ -118,6 +122,7 @@ public:
     bool undoLastStroke();
     bool redoLastStroke();
     bool canRedoStroke() const { return m_undo.canRedo(); }
+    void clearUndoHistory();
 
     bool strokeRunning() const { return m_strategy != nullptr; }
     bool hasOpenedStroke() const { return m_queue.hasOpenedStrokes(); }
@@ -148,6 +153,9 @@ public:
     // --- вывод на экран ------------------------------------------------------------
     /** Кадр: прямоугольник канвы как изображение (прозрачный вне нарисованного). */
     QImage renderImage(const QRect& canvasRect) const;
+    QImage renderTimelineImage(const TimelineModel& timeline, int frame, const QRect& canvasRect,
+                               const struct OnionSkinSettings& onion) const;
+    bool setTimelineFrame(const TimelineModel& timeline, int frame);
 
     /**
      * Накопленная «грязь» — область канвы, которую надо перерисовать (оттиски с прошлого
@@ -159,8 +167,8 @@ public:
     void markAllDirty();
 
     // --- состояние -----------------------------------------------------------------
-    TileSurface& surface() { return *m_layers.activeLayer()->surface; }
-    const TileSurface& surface() const { return *m_layers.activeLayer()->surface; }
+    TileSurface& surface();
+    const TileSurface& surface() const;
     LayerStack& layers() { return m_layers; }
     const LayerStack& layers() const { return m_layers; }
 
@@ -230,6 +238,8 @@ private:
 
     int m_tiledDabs = 0;
     QRect m_dirty;
+    mutable QHash<QString, QImage> m_timelineFrameCache;
+    mutable QStringList m_timelineCacheLru;
 };
 
 }  // namespace vt
