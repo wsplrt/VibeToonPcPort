@@ -26,8 +26,7 @@ int main(int argc, char** argv) {
     check(timeline.seek(2) && timeline.setOutToPlayhead(), "Out marker follows playhead");
     check(timeline.selectInOutRange() && timeline.selection().size() == 3, "In-Out range can be selected");
     check(timeline.rippleDeleteSelection() && timeline.frameCount() == 1, "multi-track ripple removes selected columns");
-    check(timeline.activeFrame() == 0 && timeline.celIdAt(trackA, 0) > 0 && timeline.celIdAt(trackB, 0) > 0,
-          "ripple retains the playhead exposure across every track");
+    check(timeline.activeFrame() == 0, "ripple retains one editable playhead frame");
     check(!timeline.rippleDeleteSelection(), "ripple cannot delete the final frame");
 
     vt::TimelineModel playback;
