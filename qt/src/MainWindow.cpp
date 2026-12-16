@@ -38,6 +38,8 @@
 #include <QStatusBar>
 #include <QTabletEvent>
 #include <QToolButton>
+#include <QTimer>
+#include <QShortcut>
 #include <QTextEdit>
 #include <QTouchEvent>
 #include <QVBoxLayout>
@@ -240,20 +242,58 @@ void MainWindow::buildStudioDocks() {
     m_propertiesDock->setWidget(properties); m_propertiesDock->setMinimumWidth(300);
     addDockWidget(Qt::RightDockWidgetArea, m_propertiesDock);
 
-    // Bottom timeline frame: functional model is added in step 2; this first stage establishes
-    // the Compose-like transport/ruler placement without pretending frames already exist.
+    // Exposure-sheet controls are backed by a UI-independent timeline model.
     auto* timeline = new QWidget(this);
     auto* timelineLayout = new QVBoxLayout(timeline);
     timelineLayout->setContentsMargins(8, 4, 8, 4);
     auto* transport = new QHBoxLayout;
-    for (const QString& label : {QStringLiteral("◀"), QStringLiteral("▶"), QStringLiteral("In"), QStringLiteral("Out"), QStringLiteral("F5 Extend"), QStringLiteral("Ripple")}) {
-        auto* button = new QToolButton(timeline); button->setText(label); button->setEnabled(false); transport->addWidget(button);
-    }
-    transport->addWidget(new QLabel(QStringLiteral("Timeline model подключается следующим шагом"), timeline));
-    transport->addStretch(1); timelineLayout->addLayout(transport);
+    auto makeTransport = [timeline, transport](const QString& label) {
+        auto* button = new QToolButton(timeline); button->setText(label); transport->addWidget(button); return button;
+    };
+    auto* previous = makeTransport(QStringLiteral("◀"));
+    auto* play = makeTransport(QStringLiteral("▶")); play->setCheckable(true);
+    auto* next = makeTransport(QStringLiteral("▶|"));
+    auto* markIn = makeTransport(QStringLiteral("In"));
+    auto* markOut = makeTransport(QStringLiteral("Out"));
+    auto* range = makeTransport(QStringLiteral("Select I–O"));
+    auto* hold = makeTransport(QStringLiteral("F5 Hold"));
+    auto* blank = makeTransport(QStringLiteral("+ Кадр"));
+    auto* ripple = makeTransport(QStringLiteral("Ripple −"));
+    auto* addTrack = makeTransport(QStringLiteral("+ Трек"));
+    auto* timelineInfo = new QLabel(timeline);
+    transport->addWidget(timelineInfo); transport->addStretch(1); timelineLayout->addLayout(transport);
     m_timelineScrubber = new QSlider(Qt::Horizontal, timeline);
-    m_timelineScrubber->setRange(0, 0); m_timelineScrubber->setEnabled(false);
-    timelineLayout->addWidget(m_timelineScrubber);
+    m_timelineScrubber->setRange(0, 0); timelineLayout->addWidget(m_timelineScrubber);
+    m_timeline.addTrack(QStringLiteral("Кадры"));
+    auto syncTimeline = [this, timelineInfo, play] {
+        const QSignalBlocker blocker(m_timelineScrubber);
+        m_timelineScrubber->setRange(0, m_timeline.frameCount() - 1);
+        m_timelineScrubber->setValue(m_timeline.activeFrame());
+        timelineInfo->setText(QStringLiteral("Кадр %1/%2 · In %3 · Out %4 · %5 дорожек")
+            .arg(m_timeline.activeFrame() + 1).arg(m_timeline.frameCount())
+            .arg(m_timeline.inFrame() + 1).arg(m_timeline.outFrame() + 1).arg(m_timeline.tracks().size()));
+        play->setText(play->isChecked() ? QStringLiteral("Ⅱ") : QStringLiteral("▶"));
+    };
+    connect(m_timelineScrubber, &QSlider::valueChanged, this, [this, syncTimeline](int frame) { m_timeline.seek(frame); syncTimeline(); });
+    connect(previous, &QToolButton::clicked, this, [this, syncTimeline] { m_timeline.seek(m_timeline.activeFrame() - 1); syncTimeline(); });
+    connect(next, &QToolButton::clicked, this, [this, syncTimeline] { m_timeline.seek(m_timeline.activeFrame() + 1); syncTimeline(); });
+    connect(markIn, &QToolButton::clicked, this, [this, syncTimeline] { m_timeline.setInToPlayhead(); syncTimeline(); });
+    connect(markOut, &QToolButton::clicked, this, [this, syncTimeline] { m_timeline.setOutToPlayhead(); syncTimeline(); });
+    connect(range, &QToolButton::clicked, this, [this, syncTimeline] { m_timeline.selectInOutRange(); syncTimeline(); });
+    connect(hold, &QToolButton::clicked, this, [this, syncTimeline] { m_timeline.holdFrame(); syncTimeline(); });
+    connect(blank, &QToolButton::clicked, this, [this, syncTimeline] { m_timeline.addBlankFrame(); syncTimeline(); });
+    connect(ripple, &QToolButton::clicked, this, [this, syncTimeline] { m_timeline.rippleDeleteSelection(); syncTimeline(); });
+    connect(addTrack, &QToolButton::clicked, this, [this, syncTimeline] { m_timeline.addTrack(QString()); syncTimeline(); });
+    m_playbackTimer = new QTimer(this); m_playbackTimer->setInterval(100);
+    connect(play, &QToolButton::toggled, this, [this, syncTimeline](bool playing) {
+        if (playing) m_playbackTimer->start(); else m_playbackTimer->stop(); syncTimeline();
+    });
+    connect(m_playbackTimer, &QTimer::timeout, this, [this, play, syncTimeline] {
+        if (!m_timeline.advancePlayback(true)) play->setChecked(false); syncTimeline();
+    });
+    auto* holdShortcut = new QShortcut(QKeySequence(Qt::Key_F5), this);
+    connect(holdShortcut, &QShortcut::activated, hold, &QToolButton::click);
+    syncTimeline();
     m_timelineDock = new QDockWidget(QStringLiteral("Таймлайн"), this);
     m_timelineDock->setObjectName(QStringLiteral("timelineDock")); m_timelineDock->setWidget(timeline);
     addDockWidget(Qt::BottomDockWidgetArea, m_timelineDock);

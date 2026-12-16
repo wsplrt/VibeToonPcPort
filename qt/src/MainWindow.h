@@ -5,6 +5,7 @@
 
 #include "InputRouter.h"
 #include "ShortcutMap.h"
+#include "TimelineModel.h"
 
 class QKeyEvent;
 class CanvasHostWidget;
@@ -12,6 +13,7 @@ class QDockWidget;
 class QTreeWidget;
 class QLabel;
 class QSlider;
+class QTimer;
 namespace vt { class BrushSettingsPanel; }
 class CommandBus;
 class WindowSessionFilter;
@@ -92,5 +94,7 @@ private:
     QLabel* m_diagnostics = nullptr;
     QSlider* m_timelineScrubber = nullptr;
     QSlider* m_layerOpacity = nullptr;
+    QTimer* m_playbackTimer = nullptr;
+    vt::TimelineModel m_timeline;
     QString m_activeTool = QStringLiteral("TOOL_BRUSH");
 };

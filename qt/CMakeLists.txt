@@ -376,6 +376,8 @@ add_executable(vibetoon-qt WIN32
     src/CanvasPipeline.h
     src/LayerStack.cpp
     src/LayerStack.h
+    src/TimelineModel.cpp
+    src/TimelineModel.h
     src/UndoStack.cpp
     src/UndoStack.h
     src/DxgiSwapChain.cpp
@@ -723,6 +725,11 @@ else()
     target_compile_options(vibetoon-qt-krita11-tests PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME KritaLayersUndoDxgi COMMAND vibetoon-qt-krita11-tests)
+
+add_executable(vibetoon-qt-timeline-tests tests/timeline_model_test.cpp src/TimelineModel.cpp src/TimelineModel.h)
+target_include_directories(vibetoon-qt-timeline-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-timeline-tests PRIVATE Qt6::Core)
+add_test(NAME TimelineModel COMMAND vibetoon-qt-timeline-tests)
 
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)

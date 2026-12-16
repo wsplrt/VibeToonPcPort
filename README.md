@@ -4,8 +4,9 @@
 
 - **Основное приложение:** `desktop/` (Compose) + JNI/D3D11 из `app/src/main/cpp/`.
 - **Qt-оболочка:** самостоятельная экспериментальная сборка в `qt/`; она не заменяет
-  portable-релиз. Состояние функций, parity-gap и лицензирование описаны в
-  [`docs/qt/readiness.md`](docs/qt/readiness.md), сборка — в [`qt/README.md`](qt/README.md).
+  portable-релиз. Состояние функций и лицензирование описаны в
+  [`docs/qt/readiness.md`](docs/qt/readiness.md), Compose/Qt parity-gap — в
+  [`docs/qt/parity.md`](docs/qt/parity.md), сборка — в [`qt/README.md`](qt/README.md).
 - **Проверки Qt:** CTest (в том числе Krita-блоки 1–11) выполняется job `Qt skeleton build`
   из `.github/workflows/qt-build.yml`; набор тестов и ручная Windows/GPU-матрица приведены
   в [`docs/qt/readiness.md`](docs/qt/readiness.md).
