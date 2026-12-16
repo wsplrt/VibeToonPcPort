@@ -142,6 +142,8 @@ public:
     // --- отмена и вид ----------------------------------------------------------------
     /** Отменить последний завершённый штрих (Undo). @return false, если отменять нечего. */
     bool undoLastStroke();
+    /** Сбросить стек undo/redo перед изменением состава слоёв. */
+    void clearUndoHistory();
     bool canUndoStroke() const { return m_pipeline.undoableStrokes() > 0; }
     int undoableStrokes() const { return m_pipeline.undoableStrokes(); }
     bool redoStroke();

@@ -249,6 +249,23 @@ int main(int argc, char** argv) {
         checkInt(pipeline.completedStrokes(), 0, "undo: счётчик завершённых штрихов вернулся к нулю");
     }
 
+    // --- 8a. Сброс истории холста перед изменением состава слоёв ---------------------------
+    {
+        vt::CanvasPipeline history;
+        stroke(history, QPointF(40.0, 40.0), QPointF(80.0, 40.0));
+        check(history.surface().pixelAt(60, 40).alpha() > 0,
+              "сброс истории: завершённый штрих остаётся на холсте");
+        check(history.undoLastStroke(), "сброс истории: undo доступен до сброса");
+        check(history.redoLastStroke(), "сброс истории: redo доступен до сброса");
+
+        history.clearUndoHistory();
+        checkInt(history.undoableStrokes(), 0, "сброс истории: завершённые штрихи забыты");
+        check(!history.undoLastStroke(), "сброс истории: undo больше недоступен");
+        check(!history.redoLastStroke(), "сброс истории: redo больше недоступен");
+        check(history.surface().pixelAt(60, 40).alpha() > 0,
+              "сброс истории: очистка undo не удаляет текущие пиксели");
+    }
+
     // --- 9. Вид холста: зум и панорама ---------------------------------------------------
     {
         vt::CanvasView view;

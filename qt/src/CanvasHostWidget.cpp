@@ -176,6 +176,12 @@ bool CanvasHostWidget::redoStroke() {
     return redone;
 }
 
+void CanvasHostWidget::clearUndoHistory() {
+    m_pipeline.clearUndoHistory();
+    refreshSpeedStatus(false);
+    updateFromPipeline();
+}
+
 bool CanvasHostWidget::setTimelineFrame(const vt::TimelineModel* timeline, int frame) {
     if (!timeline || !m_pipeline.setTimelineFrame(*timeline, frame)) return false;
     m_timeline = timeline;

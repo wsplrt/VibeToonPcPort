@@ -43,7 +43,10 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPen>
 #include <QPixmap>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QSlider>
 #include <QStatusBar>
