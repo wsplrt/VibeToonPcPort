@@ -94,7 +94,8 @@ void testTimelineCelBuffersAndOnionCache() {
     const int blankFrame = timeline.activeFrame();
     check(timeline.celIdAt(trackId, blankFrame) == 0, "blank exposure does not alias a neighboring cel");
     check(pipeline.setTimelineFrame(timeline, blankFrame), "blank frame is selected");
-    vt::OnionSkinSettings onion; onion.enabled = true; onion.before = 1;
+    // The edited source exposure is two frames before the blank frame (frame 2 is the duplicate).
+    vt::OnionSkinSettings onion; onion.enabled = true; onion.before = 2;
     const QRect rect(0, 0, 128, 128);
     const QImage onionBefore = pipeline.renderTimelineImage(timeline, blankFrame, rect, onion);
     const QColor warmPixel = onionBefore.pixelColor(50, 50);

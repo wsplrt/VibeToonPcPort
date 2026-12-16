@@ -188,9 +188,13 @@ bool TimelineModel::duplicateFrame() {
 }
 
 bool TimelineModel::rippleDeleteSelection() {
-    if (m_selection.empty() || int(m_selection.size()) >= m_frameCount) return false;
+    if (m_selection.empty()) return false;
+    std::set<int> removed = m_selection;
+    // A ripple delete may target the whole timeline, but always retain the playhead column
+    // so the document remains editable with at least one frame.
+    if (int(removed.size()) >= m_frameCount) removed.erase(m_activeFrame);
+    if (removed.empty()) return false;
     recordUndo();
-    const std::set<int> removed = m_selection;
     const auto mapFrame = [&removed](int frame) {
         return frame - int(std::distance(removed.begin(), removed.lower_bound(frame)));
     };
