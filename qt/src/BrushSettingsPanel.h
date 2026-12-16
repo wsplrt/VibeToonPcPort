@@ -58,6 +58,9 @@ private:
 
     QDoubleSpinBox* m_size = nullptr;
     QDoubleSpinBox* m_spacingPercent = nullptr;
+    QDoubleSpinBox* m_opacity = nullptr;
+    QDoubleSpinBox* m_flow = nullptr;
+    QDoubleSpinBox* m_hardness = nullptr;
     QCheckBox* m_isotropic = nullptr;
     QCheckBox* m_distanceSpacing = nullptr;
     QCheckBox* m_autoSpacing = nullptr;

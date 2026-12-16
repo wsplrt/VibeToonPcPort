@@ -1,7 +1,11 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include <QMainWindow>
 #include <QPointF>
+
+#include <vector>
 
 #include "InputRouter.h"
 #include "ShortcutMap.h"
@@ -11,6 +15,7 @@ class QKeyEvent;
 class CanvasHostWidget;
 class QDockWidget;
 class QTreeWidget;
+class QTableWidget;
 class QLabel;
 class QSlider;
 class QTimer;
@@ -55,7 +60,19 @@ private:
     void buildStatusBar();
     void buildStudioDocks();
     void rebuildLayerTree();
+    void rebuildTimelineGrid();
+    void recordTimelineEdit();
+    void recordStrokeEdit();
+    void resetEditHistoryForLayerChange();
+    bool undoLastEditorAction();
+    bool redoLastEditorAction();
     void setActiveTool(const QString& id);
+    void refreshToolCursor();
+    bool saveProject(bool saveAs = false);
+    bool openProject();
+    bool newProject();
+    bool exportFrames();
+    bool exportVideoOrGif();
     /** Выполняет действие реестра; false — действие есть, но оболочка его пока не умеет. */
     bool runAction(const QString& id);
     /** Идёт ли ввод в текстовом поле — буквенные действия там молчат. */
@@ -91,10 +108,15 @@ private:
     QDockWidget* m_propertiesDock = nullptr;
     QDockWidget* m_timelineDock = nullptr;
     QTreeWidget* m_layerTree = nullptr;
+    QTableWidget* m_timelineGrid = nullptr;
     QLabel* m_diagnostics = nullptr;
     QSlider* m_timelineScrubber = nullptr;
     QSlider* m_layerOpacity = nullptr;
     QTimer* m_playbackTimer = nullptr;
     vt::TimelineModel m_timeline;
+    vt::OnionSkinSettings m_onionSkin;
+    /** true = timeline model operation, false = committed canvas stroke. */
+    std::vector<bool> m_undoKinds, m_redoKinds;
     QString m_activeTool = QStringLiteral("TOOL_BRUSH");
+    QString m_projectPath;
 };

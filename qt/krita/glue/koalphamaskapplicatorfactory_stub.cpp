@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 VibeToon contributors
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 //
 // НАШ файл (не из Krita).
 //

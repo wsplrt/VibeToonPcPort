@@ -4,8 +4,10 @@
 
 - **Основное приложение:** `desktop/` (Compose) + JNI/D3D11 из `app/src/main/cpp/`.
 - **Qt-оболочка:** самостоятельная экспериментальная сборка в `qt/`; она не заменяет
-  portable-релиз. Состояние функций и лицензирование описаны в
-  [`docs/qt/readiness.md`](docs/qt/readiness.md), Compose/Qt parity-gap — в
+  portable-релиз. Сейчас поддерживает тайловые cels/onion skin, основные кистевые инструменты,
+  собственный `.vtp` project round-trip и PNG sequence; PSD доступен только как flattened raster,
+  GIF/MP4 требуют внешний `ffmpeg`. Подробные ограничения и лицензирование описаны в
+  [`docs/qt/readiness.md`](docs/qt/readiness.md), Compose/Qt parity — в
   [`docs/qt/parity.md`](docs/qt/parity.md), сборка — в [`qt/README.md`](qt/README.md).
 - **Проверки Qt:** CTest (в том числе Krita-блоки 1–11) выполняется job `Qt skeleton build`
   из `.github/workflows/qt-build.yml`; набор тестов и ручная Windows/GPU-матрица приведены

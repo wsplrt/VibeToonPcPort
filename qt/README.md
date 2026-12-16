@@ -125,18 +125,35 @@ cmake --build build-qt --config Release
 добавление/удаление, выбор, порядок, видимость и opacity в живом `LayerStack`; последний слой
 защищён. Правая колонка содержит цвет, режим смешивания, дайзеринг, параметры кисти и диагностику.
 
-Таймлайн подключён к `TimelineModel`: есть playhead/scrubbing, In/Out, выбор диапазона, loop
-playback, добавление пустой колонки/дорожки, F5 hold и ripple-delete по всем дорожкам. Модель
-также предоставляет onion-reference/keyframe фильтрацию. Пока дорожки/cels не связаны с
-пер-кадровыми пиксельными данными `TileSurface`: timeline — функциональная модель экспозиций,
-не завершённая анимационная система; onion-skin ещё не композитится на холсте, а playback не
-перерисовывает разные cel-изображения. Полный PSD/document workflow и экспорт также не реализованы.
-Сводная матрица расхождений — `docs/qt/parity.md`.
+Таймлайн связан с `LayerStack` стабильными ID экспозиций: переключение кадра, scrub и playback
+выбирают свой cel-buffer на каждом track; F5 держит существующий buffer, blank/duplicate/ripple
+обновляют ссылки, а кисть пишет в активный cel. Undo/Redo чередует завершённые штрихи и операции
+таймлайна; surface остаётся доступен, пока история может ссылаться на его memento. Таблица кадров
+показывает ключевые cels и удержания. Onion skin композитится перед текущим кадром с тёплым/холодным
+tint, числом соседей, alpha и фильтром keyframes-only; CPU-кэш использует revisions cel surfaces и
+сбрасывается адресно по изменившемуся содержимому. PSD document graph остаётся отдельным gap.
+Собственный `.vtp` project round-trip и PNG sequence экспорт реализованы; GIF/MP4 запускают
+установленный ffmpeg. PSD через Qt image plugin читается только как flattened raster, PSD layer
+metadata/export отсутствуют. Сводная матрица — `docs/qt/parity.md`.
 
 При активном native move/resize холст переиспользует последний кадр и откладывает DXGI
 `ResizeBuffers` до settle/debounce; после смены экрана запрашивается полная перерисовка.
 Реальный перенос между DPI-мониторами, чистое закрытие и измерение плавности требуют ручного
 Windows/GPU прогона; checklist — `docs/qt/parity.md`.
+
+## Файлы и текущие ограничения
+
+- Собственный формат `.vtp` — атомарный JSON через `QSaveFile`; timeline, track/cel exposures,
+  layer order/name/visibility/opacity/blend, active layer и onion settings сохраняются вместе с
+  PNG-буферами cels. `KritaCanvasPipeline` содержит round-trip и PNG sequence тесты.
+- PNG sequence экспортирует `frame_0001.png`, … с композитом активных экспозиций для каждого кадра.
+- GIF/MP4 доступны только если `ffmpeg` найден через `QStandardPaths`; encoder не включается в
+  дистрибутив. Без него интерфейс показывает диагностическое сообщение.
+- PSD import, если установленный Qt image plugin его читает, даёт сведённую картинку и
+  предупреждение. PSD layers, names, visibility, opacity, blend/order и PSD export не поддержаны.
+- Кисть имеет размер/spacing/opacity/flow/hardness; XML-пресеты сохраняют эти значения.
+  Tool rail подключает brush, marker, erase, eyedropper, hand и zoom; selection/transform и
+  временный eraser modifier отсутствуют.
 
 ## Что уже есть в Блоке 1
 
@@ -218,8 +235,8 @@ NaN-давление). Подробности — `docs/qt/krita-blocks.md` §12
 
 | Блок | Содержимое |
 | --- | --- |
-| 2 | Модель документа, слои PSD 4800×7000 / 79 слоёв, жизненный цикл Undo/Redo |
-| 3 | Холст и рендер: D3D11/DXGI (или QRhi), композит, зум/панорама, большой холст — **тайловые слои, композиция, DXGI flip-model с QPainter fallback и stroke undo/redo на memento готовы** (Блок 11); SIMD-композит и полноценная document model — дальше |
-| 4 | Горячие клавиши (профили, контексты, текстовые поля/попапы), инструменты, панели — **реестр, разбор нажатий и матчер Krita готовы** (`ShortcutMap`, `InputRouter`), панели — дальше |
-| 5 | Кисти `.vtbrush`, конструктор с предпросмотром, QR, интерполяция/taper — **стабилизатор и кривые давления/скорости готовы** (раунд 41) |
-| 6 | Стабилизация, тесты, сборка/CI, готовность к переходу — `docs/qt/readiness.md` (переход пока **не** готов: в Qt нет документа, холста, кистей и экспорта) |
+| 2 | PSD node graph (79 слоёв), группы/маски, полноценная история документа — в Qt пока нет |
+| 3 | Тайловые слои/cels, композиция, DXGI flip-model и stroke undo/redo на memento реализованы; SIMD-композит и camera rotation не перенесены |
+| 4 | `ShortcutMap`/`InputRouter`, кисть/маркер/ластик/пипетка/рука/масштаб подключены; selection/transform, временный eraser и UI редактор биндингов остаются gaps |
+| 5 | Размер/spacing/pressure curves/opacity/flow/hardness и XML-пресеты доступны; `.vtbrush`, QR и curve point editor отсутствуют |
+| 6 | `.vtp` round-trip и PNG sequence доступны; GIF/MP4 зависят от ffmpeg; PSD editable layers/export, ZIP/MOV и физическая GPU/DPI проверка не готовы — `docs/qt/readiness.md` |

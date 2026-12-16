@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstdio>
 
 #include "StrokeStepper.h"
@@ -197,6 +198,35 @@ void testStepperSmallSpacing() {
     check(!few.isEmpty(), "вырожденный шаг всё равно даёт оттиски");
 }
 
+void testBrushOpacityFlowHardnessPreset() {
+    vt::BrushSpacingSettings settings;
+    settings.opacity = 0.42;
+    settings.flow = 0.27;
+    settings.hardness = 0.83;
+    vt::BrushPreset preset(settings);
+    vt::StrokeStepper stepper(preset);
+    const auto dabs = stepper.begin(QPointF(3, 4), 0.0, 1.0);
+    check(dabs.size() == 1, "brush settings generate an initial dab");
+    if (!dabs.isEmpty()) {
+        checkNear(dabs.first().opacity, 0.42, "dab carries brush opacity");
+        checkNear(dabs.first().flow, 0.27, "dab carries brush flow");
+        checkNear(dabs.first().hardness, 0.83, "dab carries brush hardness");
+    }
+    const QString xml = preset.toXml();
+    vt::BrushPreset restored;
+    check(restored.fromXml(xml), "brush visual settings round-trip in preset XML");
+    checkNear(restored.settings().opacity, 0.42, "preset opacity restored");
+    checkNear(restored.settings().flow, 0.27, "preset flow restored");
+    checkNear(restored.settings().hardness, 0.83, "preset hardness restored");
+    settings.opacity = 2.0;
+    settings.flow = -1.0;
+    settings.hardness = std::numeric_limits<qreal>::quiet_NaN();
+    const vt::BrushPreset sanitized(settings);
+    checkNear(sanitized.settings().opacity, 1.0, "opacity clamps to 0..1");
+    checkNear(sanitized.settings().flow, 0.0, "flow clamps to 0..1");
+    checkNear(sanitized.settings().hardness, 0.6, "invalid hardness uses safe default");
+}
+
 void testDistanceInfoRegistration() {
     // Прямая проверка движка: paintLine() сам двигает KisDistanceInformation и регистрирует
     // оттиски через registerPaintedDab() — ровно как в настоящей кисти Krita.
@@ -239,6 +269,7 @@ int main() {
     testStepperStraightLine();
     testStepperContinuesAcrossSegments();
     testStepperSmallSpacing();
+    testBrushOpacityFlowHardnessPreset();
     testDistanceInfoRegistration();
     testTimingInformationInStepper();
 

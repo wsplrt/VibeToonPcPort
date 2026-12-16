@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "TileSurface.h"
 
 #include "KoColor.h"
@@ -56,9 +58,11 @@ QVector<QRect> splitRectIntoPatches(const QRect& rect, const QSize& patchSize) {
 }
 
 /** Маска круга: значение 0..255 для каждого пикселя патча (наша функция). */
-QByteArray makeDabMask(const QRect& patch, const QPointF& center, qreal radius) {
+QByteArray makeDabMask(const QRect& patch, const QPointF& center, qreal radius, qreal hardness) {
     QByteArray mask(patch.width() * patch.height(), 0);
     const qreal radiusSquared = radius * radius;
+    hardness = qBound<qreal>(0.0, hardness, 1.0);
+    const qreal innerRadius = radius * hardness;
 
     for (int row = 0; row < patch.height(); ++row) {
         for (int col = 0; col < patch.width(); ++col) {
@@ -67,9 +71,10 @@ QByteArray makeDabMask(const QRect& patch, const QPointF& center, qreal radius) 
             const qreal distanceSquared = dx * dx + dy * dy;
             if (distanceSquared > radiusSquared) continue;
 
-            // Мягкий край в один пиксель, как у круглого оттиска Krita.
-            const qreal edge = radius - std::sqrt(distanceSquared);
-            const qreal coverage = qBound<qreal>(0.0, edge, 1.0);
+            // Hardness controls the radial falloff; retain one-pixel antialiasing at the edge.
+            const qreal distance = std::sqrt(distanceSquared);
+            const qreal falloff = qMax<qreal>(1.0, radius - innerRadius);
+            const qreal coverage = qBound<qreal>(0.0, (radius - distance) / falloff, 1.0);
             mask[row * patch.width() + col] = static_cast<char>(qRound(coverage * 255.0));
         }
     }
@@ -93,6 +98,7 @@ struct TileSurface::Private {
     vt::DitherKind ditherKind = vt::DitherKind::Bayer;
     int lastPatches = 0;
     int totalPatches = 0;
+    quint64 revision = 0;
 };
 
 TileSurface::TileSurface()
@@ -150,19 +156,51 @@ void TileSurface::clear(const QRect& rect, const QColor& color) {
     quint8 pixel[4] = {0, 0, 0, 0};
     if (color.alpha() > 0) d->colorSpace->fromQColor(color, pixel);
     d->manager->clear(rect, pixel);
+    ++d->revision;
 }
 
 void TileSurface::clearAll() {
     d->manager->clear();
     d->lastPatches = 0;
     d->totalPatches = 0;
+    ++d->revision;
 }
 
-int TileSurface::stampDab(const QPointF& pos, qreal radius, const QColor& color, qreal opacity) {
-    return stampDab(pos, radius, KoColor(color, d->colorSpace), opacity);
+bool TileSurface::loadImage(const QImage& source, const QPoint& origin) {
+    if (source.isNull() || source.width() <= 0 || source.height() <= 0) return false;
+    const QImage image = source.convertToFormat(QImage::Format_ARGB32);
+    clearAll();
+    const int stride = image.width() * 4;
+    for (int row = 0; row < image.height(); ++row) {
+        d->manager->writeBytes(image.constScanLine(row), origin.x(), origin.y() + row,
+                               image.width(), 1, stride);
+    }
+    ++d->revision;
+    return true;
 }
 
-int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color, qreal opacity) {
+void TileSurface::copyPixelsFrom(const TileSurface& source) {
+    clearAll();
+    const QRect extent = source.extent();
+    if (!extent.isEmpty()) {
+        const int stride = extent.width() * 4;
+        QByteArray bytes(stride * extent.height(), 0);
+        source.dataManager()->readBytes(reinterpret_cast<quint8*>(bytes.data()), extent.x(), extent.y(),
+                                        extent.width(), extent.height(), stride);
+        d->manager->writeBytes(reinterpret_cast<const quint8*>(bytes.constData()), extent.x(), extent.y(),
+                                extent.width(), extent.height(), stride);
+    }
+    d->dithering = source.ditheringEnabled();
+    d->ditherKind = source.ditherKind();
+    setCompositeOp(source.compositeOpId());
+    ++d->revision;
+}
+
+int TileSurface::stampDab(const QPointF& pos, qreal radius, const QColor& color, qreal opacity, qreal hardness) {
+    return stampDab(pos, radius, KoColor(color, d->colorSpace), opacity, hardness);
+}
+
+int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color, qreal opacity, qreal hardness) {
     if (radius <= 0.0) radius = 1.0;
     opacity = qBound<qreal>(0.0, opacity, 1.0);
     if (opacity <= 0.0) return 0;
@@ -214,7 +252,7 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color
     int touched = 0;
 
     for (const QRect& patch : patches) {
-        QByteArray mask = makeDabMask(patch, pos, radius);
+        QByteArray mask = makeDabMask(patch, pos, radius, hardness);
         bool emptyMask = true;
         for (char value : mask) {
             if (value != 0) { emptyMask = false; break; }
@@ -267,6 +305,7 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color
 
     d->lastPatches = touched;
     d->totalPatches += touched;
+    if (touched > 0) ++d->revision;
     return touched;
 }
 
@@ -359,5 +398,8 @@ QString TileSurface::summary() const {
 int TileSurface::lastDabPatches() const {
     return d->lastPatches;
 }
+
+quint64 TileSurface::revision() const { return d->revision; }
+void TileSurface::touch() { ++d->revision; }
 
 }  // namespace vt

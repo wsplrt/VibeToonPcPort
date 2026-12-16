@@ -58,6 +58,10 @@ KisSpacingInformation KritaDabSink::paintAt(const KisPaintInformation& info) {
     dab.time = info.currentTime();
     if (m_preset) {
         dab.size = m_preset->dabSize(info);
+        const BrushSpacingSettings& settings = m_preset->settings();
+        dab.opacity = settings.opacity;
+        dab.flow = settings.flow;
+        dab.hardness = settings.hardness;
     }
     m_dabs.append(dab);
 

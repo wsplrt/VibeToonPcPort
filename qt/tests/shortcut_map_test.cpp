@@ -75,6 +75,11 @@ int main(int argc, char** argv) {
     checkEqual(map.actionFor(chordOf(89, true), false, false, true), QStringLiteral("REDO"), "Ctrl+Y → повтор");
     checkEqual(map.actionFor(chordOf(90), false, false, true), QStringLiteral("TOOL_ZOOM"), "Z без Ctrl → лупа");
     checkEqual(map.actionFor(chordOf(66), false, false, true), QStringLiteral("TOOL_BRUSH"), "B → кисть");
+    checkEqual(map.actionFor(chordOf(69), false, false, true), QStringLiteral("TOOL_ERASER"), "E → eraser");
+    checkEqual(map.actionFor(chordOf(73), false, false, true), QStringLiteral("TOOL_EYEDROPPER"), "I → eyedropper");
+    checkEqual(map.actionFor(chordOf(219), false, false, true), QStringLiteral("BRUSH_SMALLER"), "[ → smaller brush");
+    checkEqual(map.actionFor(chordOf(221), false, false, true), QStringLiteral("BRUSH_LARGER"), "] → larger brush");
+    checkEqual(map.actionFor(chordOf(69), true, false, true), QString(), "E at text focus remains text input");
     checkEqual(map.actionFor(chordOf(32), false, false, true), QStringLiteral("PLAY_TOGGLE"), "Space → воспроизведение");
     checkEqual(map.actionFor(chordOf(112), false, false, true), QStringLiteral("HELP"), "F1 → справка");
     check(map.shadowed().isEmpty(), "у значений по умолчанию нет перекрытий");

@@ -39,6 +39,9 @@ void BrushPreset::setSettings(const BrushSpacingSettings& settings) {
     m_settings = settings;
     m_settings.dabWidth = sanitizePositive(m_settings.dabWidth, 20.0);
     m_settings.dabHeight = sanitizePositive(m_settings.dabHeight, m_settings.dabWidth);
+    m_settings.opacity = std::clamp(std::isfinite(m_settings.opacity) ? m_settings.opacity : qreal(1.0), qreal(0.0), qreal(1.0));
+    m_settings.flow = std::clamp(std::isfinite(m_settings.flow) ? m_settings.flow : qreal(1.0), qreal(0.0), qreal(1.0));
+    m_settings.hardness = std::clamp(std::isfinite(m_settings.hardness) ? m_settings.hardness : qreal(0.6), qreal(0.0), qreal(1.0));
     if (!std::isfinite(m_settings.spacingValue) || m_settings.spacingValue < 0.0) {
         m_settings.spacingValue = 0.10;
     }
@@ -242,6 +245,9 @@ QString BrushPreset::toXml() const {
     // Имена атрибутов — как в XML кисти Krita там, где они совпадают по смыслу.
     writer.writeAttribute(QStringLiteral("dabWidth"), QString::number(m_settings.dabWidth));
     writer.writeAttribute(QStringLiteral("dabHeight"), QString::number(m_settings.dabHeight));
+    writer.writeAttribute(QStringLiteral("opacity"), QString::number(m_settings.opacity));
+    writer.writeAttribute(QStringLiteral("flow"), QString::number(m_settings.flow));
+    writer.writeAttribute(QStringLiteral("hardness"), QString::number(m_settings.hardness));
     writer.writeAttribute(QStringLiteral("spacing"), QString::number(m_settings.spacingValue));
     writer.writeAttribute(QStringLiteral("distanceSpacing"),
                           m_settings.distanceSpacingEnabled ? QStringLiteral("1") : QStringLiteral("0"));
@@ -316,6 +322,9 @@ bool BrushPreset::fromXml(const QString& xml) {
 
         parsed.dabWidth = real("dabWidth", parsed.dabWidth);
         parsed.dabHeight = real("dabHeight", parsed.dabHeight);
+        parsed.opacity = real("opacity", parsed.opacity);
+        parsed.flow = real("flow", parsed.flow);
+        parsed.hardness = real("hardness", parsed.hardness);
         parsed.spacingValue = real("spacing", parsed.spacingValue);
         parsed.distanceSpacingEnabled = boolean("distanceSpacing", parsed.distanceSpacingEnabled);
         parsed.isotropicSpacing = boolean("isotropicSpacing", parsed.isotropicSpacing);

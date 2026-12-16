@@ -23,10 +23,15 @@
 
 #include "CanvasPipeline.h"
 #include "CanvasView.h"
+#include "ProjectIO.h"
 #include "TileSurface.h"
 
 #include <QColor>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QImage>
+#include <QTemporaryDir>
 #include <QPointF>
 #include <QRect>
 #include <QSize>
@@ -71,8 +76,7 @@ void stroke(vt::CanvasPipeline& pipeline, const QPointF& from, const QPointF& to
 }  // namespace
 
 int main(int argc, char** argv) {
-    Q_UNUSED(argc)
-    Q_UNUSED(argv)
+    QCoreApplication app(argc, argv);
 
     // --- 1. Пустой конвейер ---------------------------------------------------------------
     {
@@ -306,6 +310,55 @@ int main(int argc, char** argv) {
         }
         checkInt(series.undoableStrokes(), 0, "серия: undo очистил все штрихи");
         checkInt(series.surface().extent().isEmpty() ? 0 : 1, 0, "серия: слой пуст после undo всех штрихов");
+    }
+
+    // --- 11. Собственный проект: timeline/cel/layer/onion round-trip + PNG sequence ---
+    {
+        QTemporaryDir temp;
+        vt::LayerStack sourceLayers;
+        const int sourceLayerId = sourceLayers.addLayer(QStringLiteral("Ink"));
+        sourceLayers.setOpacity(sourceLayerId, 0.72);
+        sourceLayers.setVisible(sourceLayerId, true);
+        vt::TimelineModel sourceTimeline;
+        const int trackId = sourceTimeline.addTrack(QStringLiteral("Ink track"), sourceLayerId, false);
+        const int celId = sourceTimeline.celIdAt(trackId, 0);
+        sourceLayers.setActiveCel(sourceLayerId, celId);
+        sourceLayers.ensureCelSurface(sourceLayerId, celId).stampDab(QPointF(12, 9), 3.0,
+                                                                       QColor(210, 40, 80), 1.0, 1.0);
+        vt::OnionSkinSettings onion;
+        onion.enabled = true; onion.before = 2; onion.after = 3;
+        onion.opacity = 0.47f; onion.keyframesOnly = true;
+        const QString projectPath = temp.filePath(QStringLiteral("roundtrip.vtp"));
+        QString error;
+        check(vt::ProjectIO::saveProject(projectPath, sourceLayers, sourceTimeline, onion, &error),
+              "project file saves atomically");
+        vt::LayerStack restoredLayers;
+        vt::TimelineModel restoredTimeline;
+        vt::OnionSkinSettings restoredOnion;
+        int restoredActive = -1;
+        check(vt::ProjectIO::loadProject(projectPath, restoredLayers, restoredTimeline,
+                                         restoredOnion, &restoredActive, &error),
+              "project round-trip loads");
+        check(restoredTimeline.frameCount() == 1 && restoredTimeline.tracks().size() == 1,
+              "project restores timeline tracks and frame count");
+        check(restoredLayers.layerCount() == 1 && restoredLayers.name(restoredActive) == QStringLiteral("Ink"),
+              "project restores layer name and active layer");
+        checkNear(qRound(restoredLayers.opacity(restoredActive) * 100), 72, 1,
+                  "project restores layer opacity");
+        const int restoredCel = restoredTimeline.celIdAt(restoredTimeline.tracks().front().id, 0);
+        const vt::TileSurface* restoredSurface = restoredLayers.celSurface(restoredActive, restoredCel);
+        check(restoredSurface && restoredSurface->pixelAt(12, 9).red() > 190,
+              "project restores cel pixel buffer");
+        check(restoredOnion.enabled && restoredOnion.before == 2 && restoredOnion.after == 3 &&
+                  restoredOnion.keyframesOnly,
+              "project restores onion skin settings");
+        const QString sequenceDir = temp.filePath(QStringLiteral("sequence"));
+        check(vt::ProjectIO::exportPngSequence(sequenceDir, restoredLayers, restoredTimeline, &error),
+              "PNG sequence export succeeds");
+        const QImage exported(QDir(sequenceDir).filePath(QStringLiteral("frame_0001.png")));
+        const QRect exportedBounds = restoredSurface ? restoredSurface->extent() : QRect();
+        check(!exported.isNull() && exported.pixelColor(12 - exportedBounds.x(), 9 - exportedBounds.y()).alpha() > 0,
+              "PNG sequence contains the active cel pixels");
     }
 
     if (g_failures == 0) {

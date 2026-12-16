@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "CanvasHostWidget.h"
 
 #include <QKeyEvent>
@@ -137,7 +139,9 @@ void CanvasHostWidget::finishStrokeAt(const QPointF& screenPos, qreal pressure) 
     // Блок 10: до этого стабилизатор дорисовывает «хвост», иначе последние 20 мс штриха
     // пропали бы (в Krita — `stabilizerEnd()` перед finish-джобом).
     if (m_pipeline.strokeRunning()) {
+        const int completedBefore = m_pipeline.completedStrokes();
         m_pipeline.finishInputStroke(canvasPos, m_pressure, qreal(m_speed.elapsedMs()));
+        if (m_pipeline.completedStrokes() > completedBefore) emit strokeCommitted();
         refreshSpeedStatus(true);
         updateFromPipeline();
     }
@@ -170,6 +174,23 @@ bool CanvasHostWidget::redoStroke() {
         updateFromPipeline();
     }
     return redone;
+}
+
+bool CanvasHostWidget::setTimelineFrame(const vt::TimelineModel* timeline, int frame) {
+    if (!timeline || !m_pipeline.setTimelineFrame(*timeline, frame)) return false;
+    m_timeline = timeline;
+    update();
+    return true;
+}
+
+void CanvasHostWidget::setOnionSkinSettings(const vt::OnionSkinSettings& settings) {
+    m_onionSkin = settings;
+    update();
+}
+
+QColor CanvasHostWidget::sampleColorAtScreenPos(const QPointF& screenPos) const {
+    const QPointF point = m_view.screenToCanvas(screenPos);
+    return m_pipeline.surface().pixelAt(qFloor(point.x()), qFloor(point.y()));
 }
 
 void CanvasHostWidget::setPaintColor(const QColor& color) {
@@ -382,7 +403,7 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     const QRectF paper = m_view.canvasRectOnScreen(QRectF(visible));
     painter.fillRect(paper, QColor(0xF4, 0xF1, 0xEA));  // «бумага» под прозрачными пикселями
 
-    const QImage frame = m_pipeline.renderImage(visible);
+    const QImage frame = renderCanvasImage(visible);
     if (!frame.isNull()) {
         // При уменьшении сглаживаем, при увеличении — нет: пиксели видны, как в Krita.
         painter.setRenderHint(QPainter::SmoothPixmapTransform, m_view.zoom() < 1.0);
