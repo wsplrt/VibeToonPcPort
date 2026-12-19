@@ -147,6 +147,15 @@ void CanvasHostWidget::finishStrokeAt(const QPointF& screenPos, qreal pressure) 
     }
 }
 
+bool CanvasHostWidget::fillAreaAt(const QPointF& screenPos, int tolerance, int grow, qreal opacity) {
+    const QPointF canvas = m_view.screenToCanvas(screenPos);
+    const QPoint seed(qFloor(canvas.x()), qFloor(canvas.y()));
+    if (!m_pipeline.fillArea(seed, m_view.visibleCanvasRect(), tolerance, grow, opacity)) return false;
+    emit strokeCommitted();
+    updateFromPipeline();
+    return true;
+}
+
 bool CanvasHostWidget::cancelCurrentStroke() {
     // Отмена — штатная операция очереди: канцел-джоб откатывает оттиски именно этого штриха,
     // после чего слой перерисовывается по оставшимся оттискам.

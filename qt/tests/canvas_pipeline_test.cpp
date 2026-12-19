@@ -22,12 +22,15 @@
 //  10) серия штрихов подряд не оставляет мусора в очереди, а кадр покрывает все штрихи.
 
 #include "CanvasPipeline.h"
+#include "CanvasHostWidget.h"
 #include "CanvasView.h"
 #include "ProjectIO.h"
 #include "TileSurface.h"
+#include "BucketFill.h"
+#include "TemporaryEraser.h"
 
+#include <QApplication>
 #include <QColor>
-#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QImage>
@@ -76,7 +79,7 @@ void stroke(vt::CanvasPipeline& pipeline, const QPointF& from, const QPointF& to
 }  // namespace
 
 int main(int argc, char** argv) {
-    QCoreApplication app(argc, argv);
+    QApplication app(argc, argv);
 
     // --- 1. Пустой конвейер ---------------------------------------------------------------
     {
@@ -376,6 +379,128 @@ int main(int argc, char** argv) {
         const QRect exportedBounds = restoredSurface ? restoredSurface->extent() : QRect();
         check(!exported.isNull() && exported.pixelColor(12 - exportedBounds.x(), 9 - exportedBounds.y()).alpha() > 0,
               "PNG sequence contains the active cel pixels");
+    }
+
+    // --- 12. Bucket Fill: closed contours, tolerance, grow/shrink and no-op edges ---------
+    {
+        QImage enclosed(16, 16, QImage::Format_ARGB32);
+        enclosed.fill(Qt::white);
+        for (int x = 3; x <= 12; ++x) {
+            enclosed.setPixelColor(x, 3, Qt::black);
+            enclosed.setPixelColor(x, 12, Qt::black);
+        }
+        for (int y = 3; y <= 12; ++y) {
+            enclosed.setPixelColor(3, y, Qt::black);
+            enclosed.setPixelColor(12, y, Qt::black);
+        }
+        const QRect filled = vt::BucketFill::apply(enclosed, QPoint(5, 5), QColor(220, 20, 30));
+        check(!filled.isEmpty() && enclosed.pixelColor(5, 5).red() > 200,
+              "bucket: closed transparent/colored region fills from its seed");
+        check(enclosed.pixelColor(2, 2) == QColor(Qt::white), "bucket: disconnected exterior remains unchanged");
+        check(enclosed.pixelColor(3, 5) == QColor(Qt::black), "bucket: contour boundary stays intact");
+
+        QImage toleranceImage(3, 1, QImage::Format_ARGB32);
+        toleranceImage.setPixelColor(0, 0, QColor(0, 0, 0));
+        toleranceImage.setPixelColor(1, 0, QColor(10, 10, 10));
+        toleranceImage.setPixelColor(2, 0, QColor(25, 25, 25));
+        vt::BucketFill::apply(toleranceImage, QPoint(0, 0), Qt::red, 0);
+        check(toleranceImage.pixelColor(1, 0).red() == 10, "bucket: tolerance 0 preserves adjacent different color");
+        vt::BucketFill::apply(toleranceImage, QPoint(1, 0), Qt::blue, 10);
+        check(toleranceImage.pixelColor(1, 0).blue() > 200 && toleranceImage.pixelColor(2, 0).red() == 25,
+              "bucket: tolerance includes close RGBA colors but stops beyond threshold");
+
+        QImage edgeImage(6, 3, QImage::Format_ARGB32);
+        edgeImage.fill(Qt::black);
+        for (int y = 0; y < 3; ++y) {
+            edgeImage.setPixelColor(1, y, Qt::white);
+            edgeImage.setPixelColor(2, y, Qt::white);
+        }
+        vt::BucketFill::apply(edgeImage, QPoint(1, 1), Qt::red, 0, 1);
+        check(edgeImage.pixelColor(3, 1).red() > 200 && edgeImage.pixelColor(4, 1) == QColor(Qt::black),
+              "bucket: grow dilates the fill mask one pixel only");
+
+        QImage shrinkImage(6, 3, QImage::Format_ARGB32);
+        shrinkImage.fill(Qt::black);
+        for (int y = 0; y < 3; ++y)
+            for (int x = 1; x <= 4; ++x) shrinkImage.setPixelColor(x, y, Qt::white);
+        vt::BucketFill::apply(shrinkImage, QPoint(2, 1), Qt::green, 0, -1);
+        check(shrinkImage.pixelColor(1, 1) == QColor(Qt::white) && shrinkImage.pixelColor(2, 1).green() > 100,
+              "bucket: negative grow erodes the selection edge");
+
+        QImage opacityImage(2, 1, QImage::Format_ARGB32);
+        opacityImage.fill(Qt::white);
+        vt::BucketFill::apply(opacityImage, QPoint(0, 0), QColor(255, 0, 0), 0, 0, 0.5);
+        check(opacityImage.pixelColor(0, 0).red() == 255 &&
+              opacityImage.pixelColor(0, 0).green() >= 126 && opacityImage.pixelColor(0, 0).green() <= 128,
+              "bucket: fill opacity composites over the active cel pixels");
+        check(vt::BucketFill::apply(opacityImage, QPoint(-1, 0), Qt::blue).isEmpty(),
+              "bucket: out-of-image seed is ignored safely");
+        QImage sameColor(3, 3, QImage::Format_ARGB32);
+        sameColor.fill(Qt::red);
+        check(vt::BucketFill::apply(sameColor, QPoint(1, 1), Qt::red).isEmpty(),
+              "bucket: filling an already-identical color is a no-op");
+
+        vt::CanvasPipeline fillPipeline;
+        fillPipeline.setPaintColor(QColor(25, 120, 220));
+        vt::TimelineModel fillTimeline;
+        const int fillLayer = fillPipeline.layers().activeLayerId();
+        const int fillTrack = fillTimeline.addTrack(QStringLiteral("Fill cel"), fillLayer, false);
+        const int fillCel = fillTimeline.celIdAt(fillTrack, 0);
+        check(fillPipeline.setTimelineFrame(fillTimeline, 0), "bucket pipeline: active exposure is bound");
+        check(fillPipeline.fillArea(QPoint(4, 4), QRect(0, 0, 12, 12), 0, 0, 1.0),
+              "bucket pipeline: applies to active cel");
+        const vt::TileSurface* fillSurface = fillPipeline.layers().celSurface(fillLayer, fillCel);
+        check(fillSurface && fillSurface->pixelAt(4, 4).blue() > 200,
+              "bucket pipeline: written pixels are stored in the active cel buffer");
+        check(fillPipeline.renderTimelineImage(fillTimeline, 0, QRect(0, 0, 12, 12), {})
+                      .pixelColor(4, 4).blue() > 200,
+              "bucket pipeline: active cel fill appears in rendered frame");
+        check(fillPipeline.undoLastStroke() && fillSurface->pixelAt(4, 4).alpha() == 0,
+              "bucket pipeline: one Undo restores pre-fill pixels");
+        check(fillPipeline.redoLastStroke() && fillSurface->pixelAt(4, 4).blue() > 200,
+              "bucket pipeline: one Redo reapplies fill pixels");
+    }
+
+    // --- 13. Real widget input adapters: active cel brush + persistent/momentary erase -----
+    {
+        CanvasHostWidget host;
+        const int layerId = host.layerStack().activeLayerId();
+        vt::TimelineModel timeline;
+        const int trackId = timeline.addTrack(QStringLiteral("Active cel"), layerId, false);
+        const int celId = timeline.celIdAt(trackId, 0);
+        check(host.setTimelineFrame(&timeline, 0), "input adapter: timeline selects an editable cel");
+        host.setPaintColor(QColor(30, 170, 210));
+        host.beginStrokeAt(QPointF(48, 48));
+        host.extendStrokeTo(QPointF(56, 48));
+        host.finishStrokeAt(QPointF(64, 48));
+        const vt::TileSurface* cel = host.layerStack().celSurface(layerId, celId);
+        check(cel && cel->pixelAt(56, 48).blue() > 180,
+              "input adapter: brush stroke changes pixels in the active cel");
+        check(host.renderCanvasImage(QRect(0, 0, 100, 100)).pixelColor(56, 48).alpha() > 0,
+              "input adapter: active cel pixels appear in the rendered frame");
+
+        host.setBlendMode(QStringLiteral("erase"));
+        host.beginStrokeAt(QPointF(56, 48));
+        host.finishStrokeAt(QPointF(56, 48));
+        check(cel->pixelAt(56, 48).alpha() == 0, "input adapter: selected eraser clears active cel pixels");
+
+        host.setBlendMode(QStringLiteral("normal"));
+        host.beginStrokeAt(QPointF(64, 48));
+        host.finishStrokeAt(QPointF(64, 48));
+        check(cel->pixelAt(64, 48).alpha() > 0, "input adapter: brush restores the test pixel before temporary erase");
+        vt::TemporaryEraserState temporary;
+        check(temporary.keyPress(false, false), "input adapter: E activates temporary eraser state");
+        host.setBlendMode(temporary.active() ? QStringLiteral("erase") : QStringLiteral("normal"));
+        host.beginStrokeAt(QPointF(64, 48));
+        host.finishStrokeAt(QPointF(64, 48));
+        check(cel->pixelAt(64, 48).alpha() == 0,
+              "input adapter: temporary eraser pipeline does not leave pixels in active cel");
+        temporary.keyRelease(false);
+        host.setBlendMode(temporary.active() ? QStringLiteral("erase") : QStringLiteral("normal"));
+        host.beginStrokeAt(QPointF(80, 48));
+        host.finishStrokeAt(QPointF(80, 48));
+        check(cel->pixelAt(80, 48).alpha() > 0,
+              "input adapter: releasing E restores normal brush rendering");
     }
 
     if (g_failures == 0) {

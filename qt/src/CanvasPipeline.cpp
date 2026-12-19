@@ -3,6 +3,7 @@
 // НАШ файл (не из Krita). Сквозное ядро холста — см. CanvasPipeline.h.
 #include "CanvasPipeline.h"
 
+#include "BucketFill.h"
 #include "KoColorSpace.h"
 #include "StrokeStepper.h"
 #include "kis_tiled_data_manager.h"
@@ -263,6 +264,48 @@ bool CanvasPipeline::cancelStroke() {
     const QRect changed = before.united(surface().extent());
     m_dirty = m_dirty.isNull() ? changed : m_dirty.united(changed);
     return cancelled;
+}
+
+bool CanvasPipeline::fillArea(const QPoint& canvasPos, const QRect& visibleBounds,
+                              int tolerance, int grow, qreal opacity) {
+    if (m_queue.hasOpenedStrokes() || visibleBounds.isEmpty()) return false;
+    TileSurface& targetSurface = surface();
+    QRect bounds = visibleBounds.united(targetSurface.extent());
+    const int margin = qAbs(qBound(-64, grow, 64));
+    if (margin > 0) bounds = bounds.adjusted(-margin, -margin, margin, margin);
+    if (!bounds.contains(canvasPos) || qint64(bounds.width()) * bounds.height() > 16LL * 1024 * 1024)
+        return false;
+
+    QImage edited = targetSurface.toImage(bounds);
+    const QPoint seed = canvasPos - bounds.topLeft();
+    const QRect changed = BucketFill::apply(edited, seed, m_paintColorRgba, tolerance, grow, opacity);
+    if (changed.isEmpty()) return false;
+
+    TileSurface* const surfacePtr = &targetSurface;
+    KisTiledDataManager* const manager = targetSurface.dataManager();
+    const KisMementoSP memento = manager->getMemento();
+    if (!targetSurface.writeImage(edited, bounds.topLeft(), changed)) {
+        manager->rollback(memento);
+        return false;
+    }
+    manager->commit();
+    targetSurface.touch();
+    m_dirty = m_dirty.isNull() ? changed.translated(bounds.topLeft())
+                               : m_dirty.united(changed.translated(bounds.topLeft()));
+    const QRect changedOnCanvas = changed.translated(bounds.topLeft());
+    m_undo.pushExecuted({QStringLiteral("Заливка области"),
+        [manager, memento, surfacePtr, this, changedOnCanvas] {
+            manager->rollback(memento);
+            surfacePtr->touch();
+            m_dirty = m_dirty.isNull() ? changedOnCanvas : m_dirty.united(changedOnCanvas);
+        },
+        [manager, memento, surfacePtr, this, changedOnCanvas] {
+            manager->rollforward(memento);
+            surfacePtr->touch();
+            m_dirty = m_dirty.isNull() ? changedOnCanvas : m_dirty.united(changedOnCanvas);
+        },
+        [manager, memento] { manager->purgeHistory(memento); }});
+    return true;
 }
 
 bool CanvasPipeline::undoLastStroke() {

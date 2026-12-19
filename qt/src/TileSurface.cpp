@@ -170,10 +170,18 @@ bool TileSurface::loadImage(const QImage& source, const QPoint& origin) {
     if (source.isNull() || source.width() <= 0 || source.height() <= 0) return false;
     const QImage image = source.convertToFormat(QImage::Format_ARGB32);
     clearAll();
-    const int stride = image.width() * 4;
-    for (int row = 0; row < image.height(); ++row) {
-        d->manager->writeBytes(image.constScanLine(row), origin.x(), origin.y() + row,
-                               image.width(), 1, stride);
+    return writeImage(image, origin, image.rect());
+}
+
+bool TileSurface::writeImage(const QImage& source, const QPoint& origin, const QRect& imageRect) {
+    if (source.isNull() || imageRect.isEmpty() || !source.rect().contains(imageRect)) return false;
+    const QImage image = source.format() == QImage::Format_ARGB32
+        ? source : source.convertToFormat(QImage::Format_ARGB32);
+    const int stride = imageRect.width() * 4;
+    for (int row = 0; row < imageRect.height(); ++row) {
+        d->manager->writeBytes(image.constScanLine(imageRect.y() + row) + imageRect.x() * 4,
+                               origin.x() + imageRect.x(), origin.y() + imageRect.y() + row,
+                               imageRect.width(), 1, stride);
     }
     ++d->revision;
     return true;

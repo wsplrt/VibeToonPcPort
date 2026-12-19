@@ -86,6 +86,8 @@ public:
     void copyPixelsFrom(const TileSurface& source);
     /** Replace pixels with an ARGB image placed at an explicit canvas origin. */
     bool loadImage(const QImage& image, const QPoint& origin = QPoint());
+    /** Write an ARGB32 region without clearing other tiles; participates in active mementos. */
+    bool writeImage(const QImage& image, const QPoint& origin, const QRect& imageRect);
 
     /**
      * Оттиск кисти: круг радиусом `radius` в точке `pos`, цвет `color`,

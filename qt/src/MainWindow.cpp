@@ -133,7 +133,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     refreshToolCursor();
     // Capture both E down/up globally, including when a dock receives the paired keyup.
     QApplication::instance()->installEventFilter(this);
-    m_canvas->installEventFilter(this);
     setFocusPolicy(Qt::StrongFocus);
 }
 
@@ -146,7 +145,8 @@ void MainWindow::buildStudioDocks() {
     auto* tools = new QGridLayout;
     const struct Tool { const char* id; const char* title; } toolItems[] = {
         {"TOOL_BRUSH", "Кисть"}, {"TOOL_MARKER", "Маркер"}, {"TOOL_ERASER", "Ластик"},
-        {"TOOL_EYEDROPPER", "Пипетка"}, {"TOOL_HAND", "Рука"}, {"TOOL_ZOOM", "Масштаб"},
+        {"TOOL_BUCKET", "Заливка"}, {"TOOL_EYEDROPPER", "Пипетка"},
+        {"TOOL_HAND", "Рука"}, {"TOOL_ZOOM", "Масштаб"},
     };
     for (int i = 0; i < int(std::size(toolItems)); ++i) {
         auto* button = new QToolButton(left);
@@ -275,6 +275,29 @@ m_timeline.addTrack(QStringLiteral("Слой %1").arg(id), id, false);
     m_layerOpacity->setRange(0, 100); m_layerOpacity->setValue(100);
     m_layerOpacity->setToolTip(QStringLiteral("Opacity активного слоя"));
     propLayout->addWidget(m_layerOpacity);
+
+    auto* fillToleranceLabel = new QLabel(QStringLiteral("Bucket tolerance · 0"), properties);
+    m_fillTolerance = new QSlider(Qt::Horizontal, properties);
+    m_fillTolerance->setObjectName(QStringLiteral("bucketTolerance"));
+    m_fillTolerance->setRange(0, 255);
+    m_fillTolerance->setValue(0);
+    m_fillTolerance->setToolTip(QStringLiteral("Допуск по максимальной разнице RGBA-канала (0–255)"));
+    propLayout->addWidget(fillToleranceLabel);
+    propLayout->addWidget(m_fillTolerance);
+    connect(m_fillTolerance, &QSlider::valueChanged, this, [fillToleranceLabel](int value) {
+        fillToleranceLabel->setText(QStringLiteral("Bucket tolerance · %1").arg(value));
+    });
+    auto* fillGrowLabel = new QLabel(QStringLiteral("Bucket grow · 0 px"), properties);
+    m_fillGrow = new QSlider(Qt::Horizontal, properties);
+    m_fillGrow->setObjectName(QStringLiteral("bucketGrow"));
+    m_fillGrow->setRange(-32, 32);
+    m_fillGrow->setValue(0);
+    m_fillGrow->setToolTip(QStringLiteral("Расширение края (>0) / сужение (<0), пиксели"));
+    propLayout->addWidget(fillGrowLabel);
+    propLayout->addWidget(m_fillGrow);
+    connect(m_fillGrow, &QSlider::valueChanged, this, [fillGrowLabel](int value) {
+        fillGrowLabel->setText(QStringLiteral("Bucket grow · %1 px").arg(value));
+    });
     connect(m_layerOpacity, &QSlider::valueChanged, this, [this, opacityLabel](int value) {
         const int id = m_canvas->layerStack().activeLayerId();
         if (m_canvas->layerStack().setOpacity(id, value / 100.0)) {
@@ -497,6 +520,24 @@ void MainWindow::recordStrokeEdit() {
     m_redoKinds.clear();
 }
 
+void MainWindow::ensureActiveExposure() {
+    if (!m_canvas) return;
+    const int layerId = m_canvas->layerStack().activeLayerId();
+    auto track = std::find_if(m_timeline.tracks().begin(), m_timeline.tracks().end(),
+        [layerId](const vt::TimelineModel::Track& item) { return item.layerId == layerId; });
+    if (track == m_timeline.tracks().end()) {
+        m_timeline.addTrack(m_canvas->layerStack().name(layerId), layerId);
+        recordTimelineEdit();
+    } else if (m_timeline.ensureExposure(track->id, m_timeline.activeFrame())) {
+        recordTimelineEdit();
+    }
+    m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
+    rebuildTimelineGrid();
+    if (!m_canvas->layerStack().isVisible(layerId) || m_canvas->layerStack().opacity(layerId) <= 0.0) {
+        statusBar()->showMessage(QStringLiteral("Внимание: активный слой скрыт или прозрачен — правка сохранится, но не будет видна"), 4500);
+    }
+}
+
 void MainWindow::resetEditHistoryForLayerChange() {
     m_canvas->clearUndoHistory();
     m_timeline.clearHistory();
@@ -541,7 +582,8 @@ void MainWindow::refreshToolCursor() {
         m_canvas->setCursor(m_panActive ? Qt::ClosedHandCursor : Qt::OpenHandCursor);
         return;
     }
-    if (!m_temporaryEraser.active() && m_activeTool == QLatin1String("TOOL_EYEDROPPER")) {
+    if (!m_temporaryEraser.active() &&
+        (m_activeTool == QLatin1String("TOOL_EYEDROPPER") || m_activeTool == QLatin1String("TOOL_BUCKET"))) {
         m_canvas->setCursor(Qt::CrossCursor);
         return;
     }
@@ -583,8 +625,9 @@ void MainWindow::setActiveTool(const QString& id) {
     pan.id = QStringLiteral("canvas.pan"); pan.title = QStringLiteral("Панорама холста");
     pan.vk = (id == QLatin1String("TOOL_HAND")) ? 0 : 32;
     pan.button = Qt::LeftButton; pan.priority = 10;
-    m_input.setStrokeShortcuts(id == QLatin1String("TOOL_HAND") ? QVector<vt::InputRouter::StrokeBinding>{pan}
-                                                                  : QVector<vt::InputRouter::StrokeBinding>{paint, pan});
+    m_input.setStrokeShortcuts((id == QLatin1String("TOOL_HAND") || id == QLatin1String("TOOL_BUCKET"))
+        ? QVector<vt::InputRouter::StrokeBinding>{pan}
+        : QVector<vt::InputRouter::StrokeBinding>{paint, pan});
     for (QToolButton* button : findChildren<QToolButton*>()) {
         if (button->property("actionId").toString().isEmpty()) continue;
         button->setChecked(button->property("actionId").toString() == id);
@@ -747,10 +790,14 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         }
     }
 
-    // Холст — отдельный виджет: его события не доходят до окна, поэтому матчер получает их
-    // здесь, ДО обработчиков самого холста (как префильтр KisInputManager в Krita).
-    // Поглощённое событие до холста не доходит: именно поэтому Space+ЛКМ перестаёт рисовать.
-    if (watched == m_canvas) {
+    // The native DXGI child owns a separate HWND. Route events from it and any other
+    // canvas descendants through the same matcher instead of assuming the host is receiver.
+    QWidget* target = qobject_cast<QWidget*>(watched);
+    bool canvasTarget = false;
+    for (QWidget* current = target; current; current = current->parentWidget()) {
+        if (current == m_canvas) { canvasTarget = true; break; }
+    }
+    if (canvasTarget) {
         switch (event->type()) {
         case QEvent::KeyPress:
             m_input.setTextInputActive(textInputActive());
@@ -760,23 +807,65 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             if (m_input.keyRelease(static_cast<QKeyEvent*>(event))) return true;
             break;
         case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick: {
+            const QPointF pos = eventPosition(event);
+            if (m_activeTool == QLatin1String("TOOL_BUCKET")) {
+                if (m_input.mousePress(static_cast<QMouseEvent*>(event))) return true; // Space+ЛКМ остаётся панорамой.
+                ensureActiveExposure();
+                const qreal opacity = m_brushPanel->preset().settings().opacity;
+                const bool changed = m_canvas->fillAreaAt(pos, m_fillTolerance->value(), m_fillGrow->value(), opacity);
+                statusBar()->showMessage(changed ? QStringLiteral("Область залита · Ctrl+Z отменит")
+                                                 : QStringLiteral("Заливка не изменила пиксели"), 2500);
+                return true;
+            }
             if (m_activeTool == QLatin1String("TOOL_ZOOM")) {
                 const auto* mouse = static_cast<QMouseEvent*>(event);
-                m_canvas->zoomAt(mouse->position(), mouse->button() == Qt::RightButton ? -1 : 1);
+                m_canvas->zoomAt(pos, mouse->button() == Qt::RightButton ? -1 : 1);
                 return true;
             }
             if (m_activeTool == QLatin1String("TOOL_EYEDROPPER")) {
-                const QColor sampled = m_canvas->sampleColorAtScreenPos(static_cast<QMouseEvent*>(event)->position());
+                const QColor sampled = m_canvas->sampleColorAtScreenPos(pos);
                 if (sampled.isValid()) m_canvas->setPaintColor(sampled);
                 setActiveTool(QStringLiteral("TOOL_BRUSH"));
                 return true;
             }
             if (m_input.mousePress(static_cast<QMouseEvent*>(event))) return true;
             break;
+        }
         case QEvent::MouseButtonRelease:
             if (m_input.mouseRelease(static_cast<QMouseEvent*>(event))) return true;
             break;
         case QEvent::MouseMove:
+            if (m_input.pointerMoved(event)) return true;
+            break;
+        case QEvent::TabletPress:
+        case QEvent::TabletRelease: {
+            const QPointF pos = eventPosition(event);
+            if (m_activeTool == QLatin1String("TOOL_BUCKET") && event->type() == QEvent::TabletPress) {
+                if (m_input.mousePress(Qt::LeftButton, event)) return true; // Space+перо не теряет панораму.
+                ensureActiveExposure();
+                const qreal opacity = m_brushPanel->preset().settings().opacity;
+                const bool changed = m_canvas->fillAreaAt(pos, m_fillTolerance->value(), m_fillGrow->value(), opacity);
+                statusBar()->showMessage(changed ? QStringLiteral("Область залита · Ctrl+Z отменит")
+                                                 : QStringLiteral("Заливка не изменила пиксели"), 2500);
+                return true;
+            }
+            if (m_activeTool == QLatin1String("TOOL_ZOOM") && event->type() == QEvent::TabletPress) {
+                m_canvas->zoomAt(pos, 1);
+                return true;
+            }
+            if (m_activeTool == QLatin1String("TOOL_EYEDROPPER") && event->type() == QEvent::TabletPress) {
+                const QColor sampled = m_canvas->sampleColorAtScreenPos(pos);
+                if (sampled.isValid()) m_canvas->setPaintColor(sampled);
+                setActiveTool(QStringLiteral("TOOL_BRUSH"));
+                return true;
+            }
+            if (event->type() == QEvent::TabletPress
+                    ? m_input.mousePress(Qt::LeftButton, event)
+                    : m_input.mouseRelease(Qt::LeftButton, event)) return true;
+            break;
+        }
+        case QEvent::TabletMove:
             if (m_input.pointerMoved(event)) return true;
             break;
         case QEvent::Wheel:
@@ -834,12 +923,16 @@ QPointF MainWindow::eventPosition(QEvent* event) const {
     case QEvent::MouseButtonPress:
     case QEvent::MouseButtonDblClick:
     case QEvent::MouseButtonRelease:
-    case QEvent::MouseMove:
-        return static_cast<QMouseEvent*>(event)->position();
+    case QEvent::MouseMove: {
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        return m_canvas ? mouse->globalPosition() - QPointF(m_canvas->mapToGlobal(QPoint(0, 0))) : mouse->position();
+    }
     case QEvent::TabletPress:
     case QEvent::TabletMove:
-    case QEvent::TabletRelease:
-        return static_cast<QTabletEvent*>(event)->position();
+    case QEvent::TabletRelease: {
+        const auto* tablet = static_cast<QTabletEvent*>(event);
+        return m_canvas ? tablet->globalPosition() - QPointF(m_canvas->mapToGlobal(QPoint(0, 0))) : tablet->position();
+    }
     case QEvent::TouchBegin:
     case QEvent::TouchUpdate:
     case QEvent::TouchEnd: {
@@ -867,19 +960,7 @@ void MainWindow::gestureStarted(const QString& id, QEvent* event) {
 
     if (id == QLatin1String("PAINT")) {
         // Resolve/create the active layer's exposure before the stroke memento is captured.
-        if (m_canvas) {
-            const int layerId = m_canvas->layerStack().activeLayerId();
-            auto track = std::find_if(m_timeline.tracks().begin(), m_timeline.tracks().end(),
-                [layerId](const vt::TimelineModel::Track& item) { return item.layerId == layerId; });
-            if (track == m_timeline.tracks().end()) {
-                m_timeline.addTrack(m_canvas->layerStack().name(layerId), layerId);
-                recordTimelineEdit();
-            } else if (m_timeline.ensureExposure(track->id, m_timeline.activeFrame())) {
-                recordTimelineEdit();
-            }
-            m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
-            rebuildTimelineGrid();
-        }
+        ensureActiveExposure();
         // Матчер решил, что это штрих: холст ставит init-джоб в очередь штрихов (Блок 4).
         if (m_canvas) m_canvas->beginStrokeAt(pos, eventPressure(event));
         return;

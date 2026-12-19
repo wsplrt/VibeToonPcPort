@@ -204,6 +204,7 @@ ShortcutMap::ShortcutMap() {
         make(QStringLiteral("HELP"), QStringLiteral("Справка по клавишам"), G, {chord(112)}),
         make(QStringLiteral("TOOL_BRUSH"), QStringLiteral("Кисть"), C, {chord(66)}),
         make(QStringLiteral("TOOL_MARKER"), QStringLiteral("Маркер"), C, {chord(77)}),
+        make(QStringLiteral("TOOL_BUCKET"), QStringLiteral("Заливка области"), C, {chord(71)}),
         // Bare E is momentary; Ctrl+E selects the persistent eraser tool.
         make(QStringLiteral("TOOL_ERASER"), QStringLiteral("Ластик"), C, {chord(69, true)}),
         make(QStringLiteral("TOOL_EYEDROPPER"), QStringLiteral("Пипетка"), C, {chord(73)}),

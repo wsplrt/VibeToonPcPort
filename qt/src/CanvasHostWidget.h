@@ -84,6 +84,8 @@ public:
     void beginStrokeAt(const QPointF& screenPos, qreal pressure);
     void extendStrokeTo(const QPointF& screenPos, qreal pressure);
     void finishStrokeAt(const QPointF& screenPos, qreal pressure);
+    /** Apply one bucket fill at a screen-space point; bounds are finite to the current view/cel. */
+    bool fillAreaAt(const QPointF& screenPos, int tolerance, int grow, qreal opacity);
     bool strokeRunning() const { return m_pipeline.strokeRunning(); }
 
     /**

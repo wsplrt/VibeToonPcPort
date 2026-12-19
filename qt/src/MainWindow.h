@@ -64,6 +64,7 @@ private:
     void rebuildTimelineGrid();
     void recordTimelineEdit();
     void recordStrokeEdit();
+    void ensureActiveExposure();
     void resetEditHistoryForLayerChange();
     bool undoLastEditorAction();
     bool redoLastEditorAction();
@@ -116,6 +117,8 @@ private:
     QLabel* m_diagnostics = nullptr;
     QSlider* m_timelineScrubber = nullptr;
     QSlider* m_layerOpacity = nullptr;
+    QSlider* m_fillTolerance = nullptr;
+    QSlider* m_fillGrow = nullptr;
     QTimer* m_playbackTimer = nullptr;
     vt::TimelineModel m_timeline;
     vt::OnionSkinSettings m_onionSkin;

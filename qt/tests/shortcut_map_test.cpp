@@ -75,6 +75,8 @@ int main(int argc, char** argv) {
     checkEqual(map.actionFor(chordOf(89, true), false, false, true), QStringLiteral("REDO"), "Ctrl+Y → повтор");
     checkEqual(map.actionFor(chordOf(90), false, false, true), QStringLiteral("TOOL_ZOOM"), "Z без Ctrl → лупа");
     checkEqual(map.actionFor(chordOf(66), false, false, true), QStringLiteral("TOOL_BRUSH"), "B → кисть");
+    checkEqual(map.actionFor(chordOf(71), false, false, true), QStringLiteral("TOOL_BUCKET"), "G → bucket fill");
+    checkEqual(map.actionFor(chordOf(71), true, false, true), QString(), "G at text focus remains text input");
     checkEqual(map.actionFor(chordOf(69), false, false, true), QString(), "bare E reserved for momentary eraser");
     checkEqual(map.actionFor(chordOf(69, true), false, false, true), QStringLiteral("TOOL_ERASER"), "Ctrl+E → persistent eraser");
     checkEqual(map.actionFor(chordOf(73), false, false, true), QStringLiteral("TOOL_EYEDROPPER"), "I → eyedropper");

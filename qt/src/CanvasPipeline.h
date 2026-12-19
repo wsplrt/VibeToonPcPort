@@ -79,6 +79,10 @@ public:
      */
     bool cancelStroke();
 
+    /** Fill a connected region in the active cel, bounded by the supplied visible canvas area. */
+    bool fillArea(const QPoint& canvasPos, const QRect& visibleBounds, int tolerance,
+                  int grow, qreal opacity);
+
     // --- Блок 10: стабилизатор штриха ------------------------------------------------------
     /**
      * Стабилизатор Krita: `KisStabilizedEventsSampler` + `KisStabilizerDelayedPaintHelper`.

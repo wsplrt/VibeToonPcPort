@@ -376,6 +376,8 @@ add_executable(vibetoon-qt WIN32
     src/CanvasView.h
     src/CanvasPipeline.cpp
     src/CanvasPipeline.h
+    src/BucketFill.cpp
+    src/BucketFill.h
     src/LayerStack.cpp
     src/LayerStack.h
     src/TimelineModel.cpp
@@ -585,9 +587,13 @@ add_test(NAME KritaIccAndGamut COMMAND vibetoon-qt-krita8-tests)
 # движка шага (Блоки 2–3) → тайловый слой `KisTiledDataManager` (Блок 6) → кадр для экрана
 # (`TileSurface::toImage`, формат ARGB32 = байты RGBA8 Krita) → отмена текущего штриха и
 # undo последнего завершённого. Плюс наш `vt::CanvasView`: зум под курсором и панорама.
-# GUI не нужен: конвейер и вид — чистые классы, окно только вызывает их из обработчиков.
+# Сквозной тест использует offscreen QWidget host для проверки тех же input adapters, что зовёт окно.
 add_executable(vibetoon-qt-canvas-tests
     tests/canvas_pipeline_test.cpp
+    src/CanvasHostWidget.cpp src/CanvasHostWidget.h
+    src/DxgiSwapChain.cpp src/DxgiSwapChain.h
+    src/TemporaryEraser.cpp src/TemporaryEraser.h
+    src/BucketFill.cpp src/BucketFill.h
     src/CanvasPipeline.cpp src/TimelineModel.cpp src/ProjectIO.cpp
     src/CanvasPipeline.h src/ProjectIO.h
     src/LayerStack.cpp
@@ -620,7 +626,17 @@ add_executable(vibetoon-qt-canvas-tests
 )
 target_include_directories(vibetoon-qt-canvas-tests PRIVATE src ${KRITA_BLOCK10_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-canvas-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
+if(WIN32)
+    target_compile_definitions(vibetoon-qt-canvas-tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+    target_link_libraries(vibetoon-qt-canvas-tests PRIVATE d3d11 dxgi user32)
+endif()
 add_test(NAME KritaCanvasPipeline COMMAND vibetoon-qt-canvas-tests)
+set_tests_properties(KritaCanvasPipeline PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# Isolated scanline flood-fill test; cel transaction Undo/Redo is covered by KritaCanvasPipeline.
+add_executable(vibetoon-qt-bucket-fill-tests tests/bucket_fill_test.cpp src/BucketFill.cpp src/BucketFill.h)
+target_link_libraries(vibetoon-qt-bucket-fill-tests PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME BucketFill COMMAND vibetoon-qt-bucket-fill-tests)
 
 # Тест Блока 9: ICC-профили из файлов, дайзеринг Krita и GRAYA/U8.
 # Проверяется: настоящее хранилище профилей Krita вместо заглушки Блока 7; чтение ICC
