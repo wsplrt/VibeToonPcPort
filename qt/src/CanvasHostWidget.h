@@ -6,7 +6,6 @@
 #include <QElapsedTimer>
 #include <QImage>
 #include <QPointF>
-#include <QRectF>
 #include <QStringList>
 #include <QWidget>
 
@@ -47,8 +46,6 @@ public:
     void presentCached();
 
     void setStatusText(const QString& text);
-    void setSelectionRect(const QRectF& canvasRect);
-    QRectF selectionRect() const { return m_selectionRect; }
 
     /** Скорость последнего штриха (px/мс) — считается родным измерителем Krita. */
     qreal strokeSpeed() const { return m_speed.current(); }
@@ -151,7 +148,6 @@ public:
     int undoableStrokes() const { return m_pipeline.undoableStrokes(); }
     bool redoStroke();
     bool canRedoStroke() const { return m_pipeline.canRedoStroke(); }
-    void clearRedoHistory();
     vt::LayerStack& layerStack() { return m_pipeline.layers(); }
 
     /** Панорама: сдвиг вида в пикселях экрана (Space + ЛКМ). */
@@ -200,7 +196,6 @@ private:
     int m_pendingWidth = 0;
     int m_pendingHeight = 0;
     QString m_status;
-    QRectF m_selectionRect;
     /** Last complete CPU frame; used during the modal Win32 move/resize loop. */
     QImage m_cachedFrame;
     /** Блок 10: таймер отложенной отрисовки стабилизатора (в Krita — 20 мс). */

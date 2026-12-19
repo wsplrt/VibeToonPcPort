@@ -17,12 +17,10 @@
 #include "kis_tiled_data_manager.h"
 
 #include <QByteArray>
-#include <QPainter>
 #include <QSize>
 #include <QVector>
 
 #include <cmath>
-#include <limits>
 
 namespace {
 
@@ -176,58 +174,6 @@ bool TileSurface::loadImage(const QImage& source, const QPoint& origin) {
     for (int row = 0; row < image.height(); ++row) {
         d->manager->writeBytes(image.constScanLine(row), origin.x(), origin.y() + row,
                                image.width(), 1, stride);
-    }
-    ++d->revision;
-    return true;
-}
-
-bool TileSurface::movePixels(const QRect& requestedSource, const QPoint& delta) {
-    const QRect sourceRect = requestedSource.normalized().intersected(extent());
-    if (sourceRect.isEmpty() || delta.isNull()) return false;
-    const qint64 left = qint64(sourceRect.x()) + delta.x();
-    const qint64 top = qint64(sourceRect.y()) + delta.y();
-    const qint64 right = left + sourceRect.width() - 1;
-    const qint64 bottom = top + sourceRect.height() - 1;
-    constexpr qint64 kIntMin = std::numeric_limits<int>::min();
-    constexpr qint64 kIntMax = std::numeric_limits<int>::max();
-    if (left < kIntMin || top < kIntMin || right > kIntMax || bottom > kIntMax) return false;
-    const QRect destinationRect(QPoint(int(left), int(top)), sourceRect.size());
-    constexpr qint64 kMaxMovePixels = 64ll * 1024 * 1024;
-    const qint64 movePixels = qint64(sourceRect.width()) * sourceRect.height();
-    if (movePixels <= 0 || movePixels > kMaxMovePixels ||
-        destinationRect.width() != sourceRect.width() || destinationRect.height() != sourceRect.height()) return false;
-
-    const QImage source = toImage(sourceRect).convertToFormat(QImage::Format_ARGB32);
-    bool hasInk = false;
-    for (int y = 0; y < source.height() && !hasInk; ++y) {
-        const auto* pixels = reinterpret_cast<const QRgb*>(source.constScanLine(y));
-        for (int x = 0; x < source.width(); ++x) {
-            if (qAlpha(pixels[x]) != 0) { hasInk = true; break; }
-        }
-    }
-    if (!hasInk) return false;
-
-    // Preserve pixels at the destination. When source and destination overlap, first remove
-    // the moving pixels from that preserved base, then composite the captured selection.
-    const QImage destinationBase = toImage(destinationRect).convertToFormat(QImage::Format_ARGB32);
-    QImage moved = destinationBase.copy();
-    const QRect overlap = sourceRect.intersected(destinationRect);
-    if (!overlap.isEmpty()) {
-        QPainter clearPainter(&moved);
-        clearPainter.setCompositionMode(QPainter::CompositionMode_Clear);
-        clearPainter.fillRect(overlap.translated(-destinationRect.topLeft()), Qt::transparent);
-    }
-    {
-        QPainter painter(&moved);
-        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-        painter.drawImage(QPoint(0, 0), source);
-    }
-
-    clear(sourceRect);
-    const int stride = moved.width() * 4;
-    for (int row = 0; row < moved.height(); ++row) {
-        d->manager->writeBytes(moved.constScanLine(row), destinationRect.x(), destinationRect.y() + row,
-                               moved.width(), 1, stride);
     }
     ++d->revision;
     return true;

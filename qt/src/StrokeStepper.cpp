@@ -59,11 +59,7 @@ KisSpacingInformation KritaDabSink::paintAt(const KisPaintInformation& info) {
     if (m_preset) {
         dab.size = m_preset->dabSize(info);
         const BrushSpacingSettings& settings = m_preset->settings();
-        const qreal pressure = std::clamp(std::isfinite(info.pressure()) ? info.pressure() : qreal(1.0),
-                                          qreal(0.0), qreal(1.0));
-        const qreal pressureAlpha = 1.0 - settings.pressureOpacityStrength +
-                                   settings.pressureOpacityStrength * pressure;
-        dab.opacity = settings.opacity * pressureAlpha;
+        dab.opacity = settings.opacity;
         dab.flow = settings.flow;
         dab.hardness = settings.hardness;
     }

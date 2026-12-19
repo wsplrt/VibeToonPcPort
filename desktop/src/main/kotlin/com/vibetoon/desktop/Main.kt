@@ -210,6 +210,9 @@ fun main(args: Array<String>) {
         var exportFps by remember { mutableIntStateOf(10) }
         // Playback options are declared before the playback effect that reads them.
         var loopPlayback by remember { mutableStateOf(true) }
+        var loopIn by remember { mutableIntStateOf(0) }
+        var loopOut by remember { mutableIntStateOf(EditableSessionModel.MAX_FRAMES - 1) }
+        var measuredPlaybackFps by remember { mutableFloatStateOf(0f) }
 
         if (smoke) {
             LaunchedEffect(preview, startup) {
@@ -632,9 +635,11 @@ fun main(args: Array<String>) {
         }
 
         // Timeline preview playback loop
-        LaunchedEffect(preview, timelinePlaying, exportFps, loopPlayback) {
+        LaunchedEffect(preview, timelinePlaying, exportFps, loopPlayback, loopIn, loopOut) {
             if (!timelinePlaying || preview == null || triangle) return@LaunchedEffect
             val delayMs = (1000L / exportFps.coerceIn(1, 60)).coerceAtLeast(16L)
+            var sampleFrames = preview.framesCompleted
+            var sampleAt = System.nanoTime()
             while (timelinePlaying) {
                 delay(delayMs)
                 val snap = preview.latestTimelineSnapshot
@@ -642,12 +647,24 @@ fun main(args: Array<String>) {
                     setTimelinePlayback(false)
                     break
                 }
-                if (!loopPlayback && snap.activeIndex >= snap.frameCount - 1) {
+                val first = loopIn.coerceIn(0, snap.frameCount - 1)
+                val last = loopOut.coerceIn(0, snap.frameCount - 1)
+                if (first > last) { setTimelinePlayback(false); break }
+                if (!loopPlayback && snap.activeIndex >= last) {
                     setTimelinePlayback(false)
                     break
                 }
                 if (!preview.strokePending() && !preview.latestLayerPanel.selecting) {
-                    SwingUtilities.invokeLater { preview.advancePlayback(loopPlayback) }
+                    SwingUtilities.invokeLater { preview.advancePlayback(loopPlayback, first, last) }
+                }
+                val now = System.nanoTime()
+                val elapsed = (now - sampleAt) / 1_000_000_000f
+                if (elapsed >= 0.5f) {
+                    val completed = preview.framesCompleted
+                    measuredPlaybackFps = ((completed - sampleFrames).coerceAtLeast(0) / elapsed)
+                        .coerceIn(0f, 120f)
+                    sampleFrames = completed
+                    sampleAt = now
                 }
             }
         }
@@ -1137,6 +1154,7 @@ fun main(args: Array<String>) {
                 ActionId.ZOOM_IN -> { p?.zoomBy(1.25f) ?: return false }
                 ActionId.ZOOM_OUT -> { p?.zoomBy(1f / 1.25f) ?: return false }
                 ActionId.PLAY_TOGGLE -> toggleTimelinePlay()
+                ActionId.HOLD_FRAME -> p?.applyTimelineAction(RendererPreview.WorkingTimelineAction.HOLD) ?: return false
                 ActionId.FRAME_PREV -> stepFrame(-1)
                 ActionId.FRAME_NEXT -> stepFrame(1)
             }
@@ -2127,6 +2145,12 @@ fun main(args: Array<String>) {
                                 onionSkin = onionSkin,
                                 loop = loopPlayback,
                                 fps = exportFps,
+                                actualFps = measuredPlaybackFps,
+                                loopIn = loopIn,
+                                loopOut = loopOut,
+                                onMarkIn = { loopIn = timelineSnap?.activeIndex ?: 0 },
+                                onMarkOut = { loopOut = timelineSnap?.activeIndex ?: 0 },
+                                onRippleDelete = { frames -> preview?.rippleDeleteFrames(frames) == true },
                                 onSeek = { index ->
                                     val p = preview
                                     if (p != null && editorReady() && !timelinePlaying) {

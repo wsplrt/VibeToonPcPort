@@ -5,7 +5,6 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPen>
 #include <QResizeEvent>
 #include <QTimer>
 #include <QWheelEvent>
@@ -54,11 +53,6 @@ void CanvasHostWidget::setBrushPreset(const vt::BrushPreset& preset) {
 void CanvasHostWidget::setStatusText(const QString& text) {
     if (m_status == text) return;
     m_status = text;
-    update();
-}
-
-void CanvasHostWidget::setSelectionRect(const QRectF& canvasRect) {
-    m_selectionRect = canvasRect.normalized();
     update();
 }
 
@@ -180,10 +174,6 @@ bool CanvasHostWidget::redoStroke() {
         updateFromPipeline();
     }
     return redone;
-}
-
-void CanvasHostWidget::clearRedoHistory() {
-    m_pipeline.clearRedoHistory();
 }
 
 void CanvasHostWidget::clearUndoHistory() {
@@ -433,15 +423,6 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
         painter.setPen(QColor(0x4A, 0x50, 0x5A));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(m_view.canvasRectOnScreen(QRectF(extent)).adjusted(0, 0, -1, -1));
-    }
-
-    if (!m_selectionRect.isEmpty()) {
-        const QRectF selectionOnScreen = m_view.canvasRectOnScreen(m_selectionRect).intersected(QRectF(rect()));
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(Qt::black, 2.0, Qt::DashLine));
-        painter.drawRect(selectionOnScreen);
-        painter.setPen(QPen(Qt::white, 1.0, Qt::DashLine));
-        painter.drawRect(selectionOnScreen.adjusted(1.0, 1.0, -1.0, -1.0));
     }
 
     painter.setPen(QColor(0x9A, 0x9A, 0x9A));

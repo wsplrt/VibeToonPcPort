@@ -10,8 +10,6 @@
 #include <algorithm>
 #include <QStringList>
 #include <QPainter>
-#include <QLineF>
-#include <QtMath>
 #include <memory>
 #include <utility>
 
@@ -90,54 +88,14 @@ void CanvasPipeline::stabilizerTick() {
 
 void CanvasPipeline::paintStabilizedLine(const KisPaintInformation& from,
                                          const KisPaintInformation& to) {
-    Q_UNUSED(from)
-    appendInterpolatedInput(to.pos(), to.currentTime(), to.pressure());
-}
-
-void CanvasPipeline::appendInterpolatedInput(const QPointF& pos, qreal timeMs, qreal pressure) {
     if (!m_strategy) return;
-    const QString mode = m_stepper.preset().settings().interpolation;
-    auto paintPoint = [this](const QPointF& point, qreal time, qreal pointPressure) {
-        if (!m_strategy) return;
-        m_queue.addJob(m_stroke, m_strategy->createDabData(point, time, pointPressure));
-        m_queue.processQueue();
-        paintNewDabsIntoTiles();
-    };
-    if (mode == QLatin1String("OFF") || !m_hasInterpolationAnchor) {
-        paintPoint(pos, timeMs, pressure);
-        m_interpolationRawPos = pos;
-        m_interpolationCurvePos = pos;
-        m_interpolationPressure = pressure;
-        m_interpolationTimeMs = timeMs;
-        m_hasInterpolationAnchor = true;
-        return;
-    }
 
-    // Quadratic B-spline segment from the previous midpoint to the new midpoint,
-    // controlled by the previous raw pointer sample (same curve as Compose StrokeEngine).
-    const QPointF control = m_interpolationRawPos;
-    const QPointF end = (control + pos) * 0.5;
-    const qreal length = QLineF(m_interpolationCurvePos, end).length();
-    const qreal sampleSpacing = mode == QLatin1String("STRONG") ? 0.75 : 1.5;
-    const int steps = qBound(1, qCeil(length / sampleSpacing), 64);
-    for (int i = 1; i <= steps; ++i) {
-        const qreal t = qreal(i) / steps;
-        const qreal u = 1.0 - t;
-        const QPointF sample = m_interpolationCurvePos * (u * u) + control * (2.0 * u * t) + end * (t * t);
-        paintPoint(sample, m_interpolationTimeMs + (timeMs - m_interpolationTimeMs) * t,
-                   m_interpolationPressure + (pressure - m_interpolationPressure) * t);
-    }
-    m_interpolationRawPos = pos;
-    m_interpolationCurvePos = end;
-    m_interpolationPressure = pressure;
-    m_interpolationTimeMs = timeMs;
-}
-
-void CanvasPipeline::closeInterpolatedInput(const QPointF& pos, qreal timeMs, qreal pressure) {
-    // Compose StrokeEngine::closeChain pushes the same release point twice: the first push
-    // reaches the last midpoint, the second drains the final half of the quadratic curve.
-    appendInterpolatedInput(pos, timeMs, pressure);
-    appendInterpolatedInput(pos, timeMs, pressure);
+    // Одна сглаженная точка = один dab-джоб очереди штрихов: путь остаётся тем же, что в
+    // Блоках 2–9 (init → dab… → finish), только точки теперь приходят из стабилизатора.
+    m_queue.addJob(m_stroke, m_strategy->createDabData(to.pos(), to.currentTime(), to.pressure()));
+    m_queue.processQueue();
+    paintNewDabsIntoTiles();
+    Q_UNUSED(from)
 }
 
 void CanvasPipeline::beginInputStroke(const QPointF& canvasPos, qreal pressure, qreal timeMs) {
@@ -146,11 +104,6 @@ void CanvasPipeline::beginInputStroke(const QPointF& canvasPos, qreal pressure, 
                                           0.0, 0.0, 0.0, 0.0, 1.0, timeMs, 0.0);
     m_hasInputInfo = true;
     m_inputStrokeActive = true;
-    m_hasInterpolationAnchor = true;
-    m_interpolationRawPos = canvasPos;
-    m_interpolationCurvePos = canvasPos;
-    m_interpolationPressure = sanitizedPressure(pressure);
-    m_interpolationTimeMs = timeMs;
 
     if (!m_stabilizer.enabled()) {
         // Старое поведение: точка касания сразу становится первым оттиском.
@@ -172,7 +125,7 @@ void CanvasPipeline::extendInputStroke(const QPointF& canvasPos, qreal pressure,
     m_hasInputInfo = true;
 
     if (!m_stabilizer.enabled()) {
-        appendInterpolatedInput(canvasPos, timeMs, sanitizedPressure(pressure));
+        extendStrokeTo(canvasPos);
         return;
     }
 
@@ -188,14 +141,8 @@ void CanvasPipeline::finishInputStroke(const QPointF& canvasPos, qreal pressure,
     m_hasInputInfo = true;
 
     if (!m_stabilizer.enabled()) {
-        if (m_stepper.preset().settings().interpolation != QLatin1String("OFF")) {
-            closeInterpolatedInput(canvasPos, timeMs, sanitizedPressure(pressure));
-            finishStroke(canvasPos, /*addFinalDab=*/false);
-        } else {
-            finishStroke(canvasPos);
-        }
+        finishStroke(canvasPos);
         m_inputStrokeActive = false;
-        m_hasInterpolationAnchor = false;
         return;
     }
 
@@ -204,12 +151,8 @@ void CanvasPipeline::finishInputStroke(const QPointF& canvasPos, qreal pressure,
     // не нужен: хвост стабилизатора уже дошёл до неё сглаженным путём.
     m_stabilizer.addEvent(m_lastInputInfo);
     m_stabilizer.flush();
-    if (m_stepper.preset().settings().interpolation != QLatin1String("OFF")) {
-        closeInterpolatedInput(canvasPos, timeMs, sanitizedPressure(pressure));
-    }
     finishStroke(canvasPos, /*addFinalDab=*/false);
     m_inputStrokeActive = false;
-    m_hasInterpolationAnchor = false;
 }
 
 CanvasPipeline::~CanvasPipeline() {
@@ -252,37 +195,6 @@ void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab) {
     m_queue.processQueue();
     paintNewDabsIntoTiles();
     m_strategy = nullptr;  // стратегию удалил сам штрих (QScopedPointer в kis_stroke.h)
-
-    // Compose Taper includes an exit tail, so at pointer-up we replay this stroke's
-    // memento once with final endpoint-aware dab radii/alpha. This keeps undo atomic.
-    const BrushSpacingSettings settings = m_stepper.preset().settings();
-    if (m_strokeMemento && settings.taperEnabled && settings.taperStrength > 0.0 &&
-        m_dabs.size() > firstDab) {
-        auto* const manager = surface().dataManager();
-        manager->rollback(m_strokeMemento->value);
-        m_strokeMemento->value = manager->getMemento();
-        qreal totalLength = 0.0;
-        for (int i = firstDab + 1; i < m_dabs.size(); ++i)
-            totalLength += QLineF(m_dabs[i - 1].pos, m_dabs[i].pos).length();
-        const qreal minScale = 1.0 - settings.taperStrength * (1.0 - 0.12);
-        qreal distance = 0.0;
-        for (int i = firstDab; i < m_dabs.size(); ++i) {
-            if (i > firstDab) distance += QLineF(m_dabs[i - 1].pos, m_dabs[i].pos).length();
-            qreal scale = 1.0;
-            if (settings.taperEntryLength > 0.0) {
-                scale = qMin(scale, minScale + (1.0 - minScale) *
-                    qBound<qreal>(0.0, distance / settings.taperEntryLength, 1.0));
-            }
-            if (settings.taperExitLength > 0.0) {
-                scale = qMin(scale, minScale + (1.0 - minScale) *
-                    qBound<qreal>(0.0, (totalLength - distance) / settings.taperExitLength, 1.0));
-            }
-            m_dabs[i].size *= scale;
-            m_dabs[i].opacity *= 1.0 - 0.45 * (1.0 - scale);
-        }
-        m_tiledDabs = firstDab;
-        paintNewDabsIntoTiles();
-    }
 
     // Завершённая транзакция хранит memento тайлов и список оттисков для диагностики.
     // Первый redo не выполняется при push: операция уже применена штрихом.
@@ -335,7 +247,6 @@ bool CanvasPipeline::cancelStroke() {
     if (m_inputStrokeActive) {
         m_stabilizer.cancel();
         m_inputStrokeActive = false;
-        m_hasInterpolationAnchor = false;
     }
     if (!m_queue.hasOpenedStrokes()) return false;
     const QRect before = surface().extent();
@@ -361,10 +272,6 @@ bool CanvasPipeline::undoLastStroke() {
 
 bool CanvasPipeline::redoLastStroke() {
     return m_undo.redo();
-}
-
-void CanvasPipeline::clearRedoHistory() {
-    m_undo.clearRedo();
 }
 
 void CanvasPipeline::clearUndoHistory() {

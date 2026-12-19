@@ -20,7 +20,6 @@
 #include <QTableWidget>
 #include <QHeaderView>
 
-#include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <QCheckBox>
@@ -33,12 +32,12 @@
 #include <QFileInfo>
 #include <QFocusEvent>
 #include <QImageReader>
-#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QMenu>
@@ -57,8 +56,6 @@
 #include <QTimer>
 #include <QShortcut>
 #include <QTextEdit>
-#include <QPlainTextEdit>
-#include <QTemporaryDir>
 #include <QTouchEvent>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -86,18 +83,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     m_commands->registerHandler(QStringLiteral("redo"), [this] { return m_canvas && m_canvas->redoStroke(); });
     setCentralWidget(m_canvas);
     m_brushPanel = new vt::BrushSettingsPanel(this);
-    m_lastAppliedBrushPreset = m_brushPanel->preset();
     connect(m_brushPanel, &vt::BrushSettingsPanel::presetChanged, this, [this](const vt::BrushPreset& preset) {
-        applyBrushPreset(preset);
-        const QString tool = preset.settings().tool;
-        const QString target = tool == QLatin1String("MARKER") ? QStringLiteral("TOOL_MARKER")
-            : tool == QLatin1String("ERASER") ? QStringLiteral("TOOL_ERASER") : QStringLiteral("TOOL_BRUSH");
-        if (target != m_activeTool) setActiveTool(target);
+        m_canvas->setBrushPreset(preset);
+        refreshToolCursor();
     });
     connect(m_brushPanel, &vt::BrushSettingsPanel::statusMessage, this, [this](const QString& message) {
         statusBar()->showMessage(message, 4000);
     });
-    applyBrushPreset(m_brushPanel->preset());
+    m_canvas->setBrushPreset(m_brushPanel->preset());
     connect(m_canvas, &CanvasHostWidget::viewChanged, this, [this](qreal) { refreshToolCursor(); });
 
     buildStudioDocks();
@@ -137,8 +130,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     m_input.setTimelineActive(false);
     m_input.setStrokeShortcuts({paint, pan});
     refreshToolCursor();
-    // The application filter sees key releases even when a child owns focus; this is
-    // essential for a held modifier to unwind when focus moves to docks or text fields.
+    // Capture both E down/up globally, including when a dock receives the paired keyup.
     QApplication::instance()->installEventFilter(this);
     m_canvas->installEventFilter(this);
     setFocusPolicy(Qt::StrongFocus);
@@ -154,7 +146,6 @@ void MainWindow::buildStudioDocks() {
     const struct Tool { const char* id; const char* title; } toolItems[] = {
         {"TOOL_BRUSH", "Кисть"}, {"TOOL_MARKER", "Маркер"}, {"TOOL_ERASER", "Ластик"},
         {"TOOL_EYEDROPPER", "Пипетка"}, {"TOOL_HAND", "Рука"}, {"TOOL_ZOOM", "Масштаб"},
-        {"TOOL_SELECT", "Выделение"},
     };
     for (int i = 0; i < int(std::size(toolItems)); ++i) {
         auto* button = new QToolButton(left);
@@ -187,93 +178,39 @@ void MainWindow::buildStudioDocks() {
     m_layersDock->setMinimumWidth(220);
     addDockWidget(Qt::LeftDockWidgetArea, m_layersDock);
     connect(addLayer, &QPushButton::clicked, this, [this] {
-        const auto before = captureProjectSnapshot();
-        if (!before) return;
-        prepareHistoryForSnapshotMutation();
+        resetEditHistoryForLayerChange();
         const int id = m_canvas->layerStack().addLayer();
         m_canvas->layerStack().setActiveLayer(id);
-        m_timeline.addTrack(QStringLiteral("Слой %1").arg(id), id, false);
+m_timeline.addTrack(QStringLiteral("Слой %1").arg(id), id, false);
         m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
         rebuildLayerTree(); rebuildTimelineGrid();
-        const auto after = captureProjectSnapshot();
-        if (!after) { restoreProjectSnapshot(before); return; }
-        recordHistoryAction({QStringLiteral("Добавление слоя"),
-            [this, before] { return restoreProjectSnapshot(before); },
-            [this, after] { return restoreProjectSnapshot(after); }});
     });
     connect(removeLayer, &QPushButton::clicked, this, [this] {
         const int layerId = m_canvas->layerStack().activeLayerId();
-        if (m_canvas->layerStack().layerCount() <= 1) {
-            statusBar()->showMessage(QStringLiteral("Нельзя удалить последний слой"), 2500);
-            return;
-        }
-        const auto before = captureProjectSnapshot();
-        if (!before) return;
-        prepareHistoryForSnapshotMutation();
+        if (m_canvas->layerStack().layerCount() > 1) resetEditHistoryForLayerChange();
         if (!m_canvas->layerStack().removeLayer(layerId)) {
-            statusBar()->showMessage(QStringLiteral("Не удалось удалить слой"), 2500); return;
+            statusBar()->showMessage(QStringLiteral("Нельзя удалить последний слой"), 2500); return;
         }
         const auto track = std::find_if(m_timeline.tracks().begin(), m_timeline.tracks().end(),
             [layerId](const vt::TimelineModel::Track& t) { return t.layerId == layerId; });
         if (track != m_timeline.tracks().end()) m_timeline.removeTrack(track->id, false);
         m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
         rebuildLayerTree(); rebuildTimelineGrid();
-        const auto after = captureProjectSnapshot();
-        if (!after) { restoreProjectSnapshot(before); return; }
-        recordHistoryAction({QStringLiteral("Удаление слоя"),
-            [this, before] { return restoreProjectSnapshot(before); },
-            [this, after] { return restoreProjectSnapshot(after); }});
     });
-    auto moveLayerWithHistory = [this](int delta) {
-        const int id = m_canvas->layerStack().activeLayerId();
-        if (!m_canvas->layerStack().moveLayer(id, delta)) return;
-        rebuildLayerTree();
-        m_canvas->requestFullFrame();
-        recordHistoryAction({QStringLiteral("Порядок слоёв"),
-            [this, id, delta] {
-                const bool changed = m_canvas->layerStack().moveLayer(id, -delta);
-                if (changed) { rebuildLayerTree(); m_canvas->requestFullFrame(); }
-                return changed;
-            },
-            [this, id, delta] {
-                const bool changed = m_canvas->layerStack().moveLayer(id, delta);
-                if (changed) { rebuildLayerTree(); m_canvas->requestFullFrame(); }
-                return changed;
-            }});
-    };
-    connect(moveUp, &QPushButton::clicked, this, [moveLayerWithHistory] { moveLayerWithHistory(1); });
-    connect(moveDown, &QPushButton::clicked, this, [moveLayerWithHistory] { moveLayerWithHistory(-1); });
-    connect(m_layerTree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int column) {
-        const int id = item->data(0, Qt::UserRole).toInt();
-        if (column == 0) {
-            const QString beforeName = m_canvas->layerStack().name(id);
-            const QString afterName = item->text(0).trimmed().left(96);
-            if (!afterName.isEmpty() && beforeName != afterName && m_canvas->layerStack().setName(id, afterName)) {
-                rebuildLayerTree();
-                m_canvas->requestFullFrame();
-                recordHistoryAction({QStringLiteral("Имя слоя"),
-                    [this, id, beforeName] {
-                        const bool changed = m_canvas->layerStack().setName(id, beforeName);
-                        if (changed) { rebuildLayerTree(); m_canvas->requestFullFrame(); }
-                        return changed;
-                    },
-                    [this, id, afterName] {
-                        const bool changed = m_canvas->layerStack().setName(id, afterName);
-                        if (changed) { rebuildLayerTree(); m_canvas->requestFullFrame(); }
-                        return changed;
-                    }});
-            } else if (beforeName != afterName) {
-                rebuildLayerTree();
-            }
+    connect(moveUp, &QPushButton::clicked, this, [this] {
+        if (m_canvas->layerStack().moveLayer(m_canvas->layerStack().activeLayerId(), 1)) {
+            rebuildLayerTree(); m_canvas->requestFullFrame();
         }
-        if (column == 1) { rebuildLayerTree(); return; }
-        const bool before = m_canvas->layerStack().isVisible(id);
-        const bool after = item->checkState(0) == Qt::Checked;
-        if (before == after) return;
-        applyLayerVisibility(id, after);
-        recordHistoryAction({QStringLiteral("Видимость слоя"),
-            [this, id, before] { applyLayerVisibility(id, before); return true; },
-            [this, id, after] { applyLayerVisibility(id, after); return true; }});
+    });
+    connect(moveDown, &QPushButton::clicked, this, [this] {
+        if (m_canvas->layerStack().moveLayer(m_canvas->layerStack().activeLayerId(), -1)) {
+            rebuildLayerTree(); m_canvas->requestFullFrame();
+        }
+    });
+    connect(m_layerTree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int) {
+        const int id = item->data(0, Qt::UserRole).toInt();
+        m_canvas->layerStack().setVisible(id, item->checkState(0) == Qt::Checked);
+        m_canvas->requestFullFrame();
     });
     connect(m_layerTree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* current) {
         if (!current) return;
@@ -291,25 +228,16 @@ void MainWindow::buildStudioDocks() {
     auto* propLayout = new QVBoxLayout(properties);
     propLayout->setContentsMargins(8, 8, 8, 8);
     auto* colorButton = new QToolButton(properties);
-    colorButton->setObjectName(QStringLiteral("paintColorButton"));
     colorButton->setText(QStringLiteral("Цвет кисти"));
     colorButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     auto applySwatch = [colorButton](const QColor& color) {
         QPixmap swatch(18, 18); swatch.fill(color); colorButton->setIcon(QIcon(swatch));
     };
     applySwatch(m_canvas->paintColor());
-    auto setPaintColorWithHistory = [this, applySwatch](const QColor& color) {
-        const QColor before = m_canvas->paintColor();
-        if (!color.isValid() || color == before) return;
-        m_canvas->setPaintColor(color);
-        applySwatch(color);
-        recordHistoryAction({QStringLiteral("Цвет кисти"),
-            [this, before, applySwatch] { m_canvas->setPaintColor(before); applySwatch(before); return true; },
-            [this, color, applySwatch] { m_canvas->setPaintColor(color); applySwatch(color); return true; }});
-    };
-    connect(colorButton, &QToolButton::clicked, this, [this, setPaintColorWithHistory] {
+    connect(colorButton, &QToolButton::clicked, this, [this, applySwatch] {
         const QColor chosen = QColorDialog::getColor(m_canvas->paintColor(), this, QStringLiteral("Цвет кисти"));
-        if (chosen.isValid()) setPaintColorWithHistory(chosen);
+        if (!chosen.isValid()) return;
+        m_canvas->setPaintColor(chosen); applySwatch(chosen);
     });
     propLayout->addWidget(colorButton);
     auto* palette = new QWidget(properties);
@@ -327,30 +255,17 @@ void MainWindow::buildStudioDocks() {
         swatch->setStyleSheet(QStringLiteral("QToolButton { background:%1; border:1px solid #777; padding:0; }")
                                   .arg(paletteColors[i].name()));
         swatch->setToolTip(paletteColors[i].name(QColor::HexRgb));
-        connect(swatch, &QToolButton::clicked, this, [setPaintColorWithHistory, color = paletteColors[i]] {
-            setPaintColorWithHistory(color);
+        connect(swatch, &QToolButton::clicked, this, [this, applySwatch, color = paletteColors[i]] {
+            m_canvas->setPaintColor(color);
+            applySwatch(color);
         });
         paletteGrid->addWidget(swatch, i / 5, i % 5);
     }
     propLayout->addWidget(palette);
     auto* blend = new QComboBox(properties);
     blend->addItems(m_canvas->availableBlendModes()); blend->setCurrentText(m_canvas->blendMode());
-    connect(blend, &QComboBox::currentTextChanged, this, [this, blend](const QString& mode) {
-        const int id = m_canvas->layerStack().activeLayerId();
-        const QString before = m_canvas->layerStack().blendMode(id);
-        if (before == mode) return;
-        applyLayerBlendMode(id, mode);
-        recordHistoryAction({QStringLiteral("Режим смешивания слоя"),
-            [this, blend, id, before] {
-                applyLayerBlendMode(id, before);
-                const QSignalBlocker blocker(blend); blend->setCurrentText(before);
-                return true;
-            },
-            [this, blend, id, mode] {
-                applyLayerBlendMode(id, mode);
-                const QSignalBlocker blocker(blend); blend->setCurrentText(mode);
-                return true;
-            }});
+    connect(blend, &QComboBox::currentTextChanged, this, [this](const QString& mode) {
+        if (m_canvas->setBlendMode(mode)) m_canvas->requestFullFrame();
     });
     propLayout->addWidget(blend);
     auto* opacityLabel = new QLabel(QStringLiteral("Непрозрачность активного слоя"), properties);
@@ -361,24 +276,10 @@ void MainWindow::buildStudioDocks() {
     propLayout->addWidget(m_layerOpacity);
     connect(m_layerOpacity, &QSlider::valueChanged, this, [this, opacityLabel](int value) {
         const int id = m_canvas->layerStack().activeLayerId();
-        const qreal before = m_canvas->layerStack().opacity(id);
-        const qreal after = value / 100.0;
-        if (qFuzzyCompare(before + 1.0, after + 1.0)) return;
-        applyLayerOpacity(id, after);
-        opacityLabel->setText(QStringLiteral("Непрозрачность активного слоя · %1 %").arg(value));
-        recordHistoryAction({QStringLiteral("Непрозрачность слоя"),
-            [this, opacityLabel, id, before] {
-                applyLayerOpacity(id, before);
-                opacityLabel->setText(QStringLiteral("Непрозрачность активного слоя · %1 %")
-                                          .arg(qRound(before * 100.0)));
-                return true;
-            },
-            [this, opacityLabel, id, after] {
-                applyLayerOpacity(id, after);
-                opacityLabel->setText(QStringLiteral("Непрозрачность активного слоя · %1 %")
-                                          .arg(qRound(after * 100.0)));
-                return true;
-            }});
+        if (m_canvas->layerStack().setOpacity(id, value / 100.0)) {
+            opacityLabel->setText(QStringLiteral("Непрозрачность активного слоя · %1 %").arg(value));
+            m_canvas->requestFullFrame();
+        }
     });
     auto* dither = new QCheckBox(QStringLiteral("Дайзеринг"), properties);
     connect(dither, &QCheckBox::toggled, m_canvas, &CanvasHostWidget::setDitheringEnabled);
@@ -538,8 +439,7 @@ void MainWindow::rebuildLayerTree() {
         item->setText(0, layer->name);
         item->setText(1, layer->id == layers.activeLayerId() ? QStringLiteral("Активен") : QString());
         item->setData(0, Qt::UserRole, layer->id);
-        item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEnabled |
-                       Qt::ItemIsEditable);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable | Qt::ItemIsEnabled);
         item->setCheckState(0, layer->visible ? Qt::Checked : Qt::Unchecked);
         if (layer->id == layers.activeLayerId()) m_layerTree->setCurrentItem(item);
     }
@@ -587,257 +487,44 @@ void MainWindow::rebuildTimelineGrid() {
 }
 
 void MainWindow::recordTimelineEdit() {
-    // A newly applied edit invalidates redo in every subsystem, not just TimelineModel.
-    if (m_canvas) m_canvas->clearRedoHistory();
-    m_redoHistory.clear();
-    recordHistoryAction({QStringLiteral("Изменение таймлайна"),
-        [this] {
-            if (!m_timeline.undo()) return false;
-            m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
-            rebuildTimelineGrid();
-            return true;
-        },
-        [this] {
-            if (!m_timeline.redo()) return false;
-            m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
-            rebuildTimelineGrid();
-            return true;
-        }});
+    m_undoKinds.push_back(true);
+    m_redoKinds.clear();
 }
 
 void MainWindow::recordStrokeEdit() {
-    // Undo of a previous timeline operation must not remain redoable after a new stroke.
-    m_timeline.clearRedoHistory();
-    m_redoHistory.clear();
-    recordHistoryAction({QStringLiteral("Штрих"),
-        [this] { return m_canvas && m_canvas->undoLastStroke(); },
-        [this] { return m_canvas && m_canvas->redoStroke(); }});
-}
-
-void MainWindow::recordHistoryAction(HistoryAction action) {
-    if (!action.undo || !action.redo) return;
-    if (m_canvas) m_canvas->clearRedoHistory();
-    m_timeline.clearRedoHistory();
-    m_redoHistory.clear();
-    m_undoHistory.push_back(std::move(action));
-}
-
-void MainWindow::applyLayerVisibility(int layerId, bool visible) {
-    if (!m_canvas->layerStack().setVisible(layerId, visible)) return;
-    rebuildLayerTree();
-    m_canvas->requestFullFrame();
-}
-
-void MainWindow::applyLayerOpacity(int layerId, qreal opacity) {
-    if (!m_canvas->layerStack().setOpacity(layerId, opacity)) return;
-    if (layerId == m_canvas->layerStack().activeLayerId() && m_layerOpacity) {
-        const QSignalBlocker blocker(m_layerOpacity);
-        m_layerOpacity->setValue(qRound(opacity * 100.0));
-    }
-    rebuildLayerTree();
-    m_canvas->requestFullFrame();
-}
-
-void MainWindow::applyLayerBlendMode(int layerId, const QString& blendMode) {
-    if (!m_canvas->layerStack().setBlendMode(layerId, blendMode)) return;
-    m_canvas->requestFullFrame();
-}
-
-void MainWindow::applyBrushPreset(const vt::BrushPreset& preset) {
-    const vt::BrushPreset before = m_lastAppliedBrushPreset;
-    const auto apply = [this](const vt::BrushPreset& value) {
-        m_canvas->setBrushPreset(value);
-        m_canvas->setStabilizerEnabled(value.settings().stabilizerEnabled);
-        m_canvas->setStabilizerSmoothing(1 + qRound(value.settings().stabilizerStrength * 19.0));
-        m_lastAppliedBrushPreset = value;
-        const QString tool = value.settings().tool == QLatin1String("MARKER") ? QStringLiteral("TOOL_MARKER")
-            : value.settings().tool == QLatin1String("ERASER") ? QStringLiteral("TOOL_ERASER") : QStringLiteral("TOOL_BRUSH");
-        if (m_activeTool != tool) setActiveTool(tool);
-        refreshToolCursor();
-    };
-    apply(preset);
-    if (before.toXml() == preset.toXml()) return;
-    recordHistoryAction({QStringLiteral("Настройки кисти"),
-        [this, before, apply] {
-            m_brushPanel->setPreset(before);
-            apply(before);
-            return true;
-        },
-        [this, preset, apply] {
-            m_brushPanel->setPreset(preset);
-            apply(preset);
-            return true;
-        }});
-}
-
-std::shared_ptr<MainWindow::ProjectSnapshot> MainWindow::captureProjectSnapshot() {
-    auto snapshot = std::make_shared<ProjectSnapshot>();
-    snapshot->storage = std::make_shared<QTemporaryDir>();
-    if (!snapshot->storage->isValid()) return {};
-    snapshot->path = snapshot->storage->filePath(QStringLiteral("history.vtp"));
-    const vt::BrushPreset brush = m_brushPanel->preset();
-    const QColor color = m_canvas->paintColor();
-    QString error;
-    if (!vt::ProjectIO::saveProject(snapshot->path, m_canvas->layerStack(), m_timeline,
-                                    m_onionSkin, &error, &brush, &color)) {
-        statusBar()->showMessage(QStringLiteral("Не удалось сохранить снимок Undo: %1").arg(error), 5000);
-        return {};
-    }
-    return snapshot;
-}
-
-bool MainWindow::restoreProjectSnapshot(const std::shared_ptr<ProjectSnapshot>& snapshot) {
-    if (!snapshot || !snapshot->storage || !snapshot->storage->isValid()) return false;
-    // Release mementos before ProjectIO replaces TileSurface owners.
-    m_canvas->clearUndoHistory();
-    m_timeline.clearHistory();
-    QString error;
-    int activeLayer = -1;
-    vt::BrushPreset brush = m_brushPanel->preset();
-    QColor color = m_canvas->paintColor();
-    if (!vt::ProjectIO::loadProject(snapshot->path, m_canvas->layerStack(), m_timeline,
-                                    m_onionSkin, &activeLayer, &error, &brush, &color)) {
-        statusBar()->showMessage(QStringLiteral("Не удалось восстановить снимок Undo: %1").arg(error), 5000);
-        return false;
-    }
-    m_canvas->layerStack().setActiveLayer(activeLayer);
-    m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
-    m_brushPanel->setPreset(brush);
-    m_lastAppliedBrushPreset = brush;
-    applyBrushPreset(brush);
-    m_canvas->setPaintColor(color);
-    if (auto* colorButton = findChild<QToolButton*>(QStringLiteral("paintColorButton"))) {
-        QPixmap swatch(18, 18);
-        swatch.fill(color);
-        colorButton->setIcon(QIcon(swatch));
-    }
-    m_canvas->setOnionSkinSettings(m_onionSkin);
-    m_timelineScrubber->setRange(0, m_timeline.frameCount() - 1);
-    m_timelineScrubber->setValue(m_timeline.activeFrame());
-    rebuildLayerTree();
-    rebuildTimelineGrid();
-    m_canvas->requestFullFrame();
-    return true;
-}
-
-bool MainWindow::moveSelectionPixels(const QRect& sourceRect, const QPoint& delta) {
-    if (!m_canvas || m_canvas->strokeRunning() || sourceRect.isEmpty() || delta.isNull()) return false;
-    const auto before = captureProjectSnapshot();
-    if (!before) return false;
-    prepareHistoryForSnapshotMutation();
-    if (!m_canvas->surface().movePixels(sourceRect, delta)) {
-        restoreProjectSnapshot(before);
-        return false;
-    }
-    const QRect movedRect = sourceRect.translated(delta);
-    const auto after = captureProjectSnapshot();
-    if (!after) {
-        restoreProjectSnapshot(before);
-        return false;
-    }
-    m_selectionRect = movedRect;
-    m_canvas->setSelectionRect(QRectF(m_selectionRect));
-    m_canvas->requestFullFrame();
-    recordHistoryAction({QStringLiteral("Перемещение выделения"),
-        [this, before, sourceRect] {
-            if (!restoreProjectSnapshot(before)) return false;
-            m_selectionRect = sourceRect;
-            m_canvas->setSelectionRect(QRectF(m_selectionRect));
-            return true;
-        },
-        [this, after, movedRect] {
-            if (!restoreProjectSnapshot(after)) return false;
-            m_selectionRect = movedRect;
-            m_canvas->setSelectionRect(QRectF(m_selectionRect));
-            return true;
-        }});
-    return true;
-}
-
-void MainWindow::beginSelectionGesture(const QPointF& screenPos) {
-    if (!m_canvas) return;
-    const QPointF canvasPos = m_canvas->view().screenToCanvas(screenPos);
-    m_selectionBeforeGesture = m_selectionRect;
-    m_selectionStart = canvasPos;
-    m_selectionMoveDelta = QPoint();
-    if (!m_selectionRect.isEmpty() && m_selectionRect.contains(canvasPos.toPoint())) {
-        m_selectionMoving = true;
-        m_selectionDrawing = false;
-    } else {
-        m_selectionDrawing = true;
-        m_selectionMoving = false;
-        m_selectionRect = QRect();
-        m_canvas->setSelectionRect(QRectF());
-    }
-}
-
-void MainWindow::updateSelectionGesture(const QPointF& screenPos) {
-    if (!m_canvas) return;
-    const QPointF canvasPos = m_canvas->view().screenToCanvas(screenPos);
-    if (m_selectionDrawing) {
-        m_selectionRect = QRectF(m_selectionStart, canvasPos).normalized().toAlignedRect();
-        m_canvas->setSelectionRect(QRectF(m_selectionRect));
-    } else if (m_selectionMoving) {
-        m_selectionMoveDelta = QPoint(qRound(canvasPos.x() - m_selectionStart.x()),
-                                      qRound(canvasPos.y() - m_selectionStart.y()));
-        m_canvas->setSelectionRect(QRectF(m_selectionRect.translated(m_selectionMoveDelta)));
-    }
-}
-
-void MainWindow::finishSelectionGesture(const QPointF& screenPos) {
-    updateSelectionGesture(screenPos);
-    if (m_selectionMoving && !m_selectionMoveDelta.isNull()) {
-        const QRect previous = m_selectionRect;
-        if (!moveSelectionPixels(previous, m_selectionMoveDelta)) {
-            m_canvas->setSelectionRect(QRectF(previous));
-            statusBar()->showMessage(QStringLiteral("Не удалось переместить выбранные пиксели"), 3000);
-        }
-    }
-    m_selectionDrawing = false;
-    m_selectionMoving = false;
-    m_selectionMoveDelta = QPoint();
-    if (m_canvas) m_canvas->setSelectionRect(QRectF(m_selectionRect));
-}
-
-void MainWindow::clearUnsafeHistoryForLayerStructure() {
-    const auto unsafe = [](const HistoryAction& action) {
-        return action.label == QLatin1String("Штрих") ||
-               action.label == QLatin1String("Изменение таймлайна");
-    };
-    std::erase_if(m_undoHistory, unsafe);
-    std::erase_if(m_redoHistory, unsafe);
-}
-
-void MainWindow::prepareHistoryForSnapshotMutation() {
-    clearUnsafeHistoryForLayerStructure();
-    m_redoHistory.clear();
-    m_canvas->clearUndoHistory();
-    m_timeline.clearHistory();
+    m_undoKinds.push_back(false);
+    m_redoKinds.clear();
 }
 
 void MainWindow::resetEditHistoryForLayerChange() {
     m_canvas->clearUndoHistory();
     m_timeline.clearHistory();
-    m_undoHistory.clear();
-    m_redoHistory.clear();
+    m_undoKinds.clear();
+    m_redoKinds.clear();
     statusBar()->showMessage(QStringLiteral("Состав слоёв изменён · история очистена для безопасности буферов"), 3000);
 }
 
 bool MainWindow::undoLastEditorAction() {
     if (m_canvas && m_canvas->strokeRunning()) return m_canvas->cancelCurrentStroke();
-    if (m_undoHistory.empty()) return false;
-    if (!m_undoHistory.back().undo()) return false;
-    m_redoHistory.push_back(std::move(m_undoHistory.back()));
-    m_undoHistory.pop_back();
+    if (m_undoKinds.empty()) return m_canvas && m_canvas->undoLastStroke();
+    const bool timelineEdit = m_undoKinds.back();
+    const bool ok = timelineEdit ? m_timeline.undo() : (m_canvas && m_canvas->undoLastStroke());
+    if (!ok) return false;
+    m_undoKinds.pop_back();
+    m_redoKinds.push_back(timelineEdit);
+    if (timelineEdit) m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
     return true;
 }
 
 bool MainWindow::redoLastEditorAction() {
     if (m_canvas && m_canvas->strokeRunning()) return false;
-    if (m_redoHistory.empty()) return false;
-    if (!m_redoHistory.back().redo()) return false;
-    m_undoHistory.push_back(std::move(m_redoHistory.back()));
-    m_redoHistory.pop_back();
+    if (m_redoKinds.empty()) return m_canvas && m_canvas->redoStroke();
+    const bool timelineEdit = m_redoKinds.back();
+    const bool ok = timelineEdit ? m_timeline.redo() : (m_canvas && m_canvas->redoStroke());
+    if (!ok) return false;
+    m_redoKinds.pop_back();
+    m_undoKinds.push_back(timelineEdit);
+    if (timelineEdit) m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
     return true;
 }
 
@@ -861,10 +548,6 @@ void MainWindow::refreshToolCursor() {
         m_canvas->setCursor(Qt::SizeVerCursor);
         return;
     }
-    if (!m_temporaryEraser.active() && m_activeTool == QLatin1String("TOOL_SELECT")) {
-        m_canvas->setCursor(Qt::CrossCursor);
-        return;
-    }
     const qreal diameter = qBound<qreal>(6.0, m_brushPanel->preset().settings().dabWidth * m_canvas->viewZoom(), 96.0);
     const int side = qMax(16, qCeil(diameter) + 4);
     QPixmap pixmap(side, side);
@@ -883,30 +566,15 @@ void MainWindow::refreshToolCursor() {
 void MainWindow::refreshTemporaryEraserUi() {
     if (!m_canvas) return;
     const bool active = m_temporaryEraser.active();
-    const QString mode = active || m_activeTool == QLatin1String("TOOL_ERASER")
-        ? QStringLiteral("erase") : QStringLiteral("normal");
-    m_canvas->setBlendMode(mode);
+    m_canvas->setBlendMode(active || m_activeTool == QLatin1String("TOOL_ERASER")
+        ? QStringLiteral("erase") : QStringLiteral("normal"));
     refreshToolCursor();
-    if (active) {
-        statusBar()->showMessage(QStringLiteral("Временный ластик · отпустите E / верните перо"), 0);
-    } else {
-        statusBar()->showMessage(QStringLiteral("Инструмент: %1").arg(m_activeTool.mid(5).toLower()), 2000);
-    }
+    if (active) statusBar()->showMessage(QStringLiteral("Временный ластик · отпустите E / верните перо"), 0);
+    else statusBar()->showMessage(QStringLiteral("Инструмент: %1").arg(m_activeTool.mid(5).toLower()), 2000);
 }
 
 void MainWindow::setActiveTool(const QString& id) {
     m_activeTool = id;
-    if (id == QLatin1String("TOOL_BRUSH") || id == QLatin1String("TOOL_MARKER") ||
-        id == QLatin1String("TOOL_ERASER")) {
-        vt::BrushSpacingSettings settings = m_brushPanel->preset().settings();
-        const QString presetTool = id == QLatin1String("TOOL_MARKER") ? QStringLiteral("MARKER")
-            : id == QLatin1String("TOOL_ERASER") ? QStringLiteral("ERASER") : QStringLiteral("BRUSH");
-        if (settings.tool != presetTool) {
-            settings.tool = presetTool;
-            m_brushPanel->setPreset(vt::BrushPreset(settings));
-            applyBrushPreset(m_brushPanel->preset());
-        }
-    }
     vt::InputRouter::StrokeBinding paint;
     paint.id = QStringLiteral("PAINT"); paint.title = QStringLiteral("Рисование");
     paint.button = Qt::LeftButton; paint.priority = 0;
@@ -914,17 +582,24 @@ void MainWindow::setActiveTool(const QString& id) {
     pan.id = QStringLiteral("canvas.pan"); pan.title = QStringLiteral("Панорама холста");
     pan.vk = (id == QLatin1String("TOOL_HAND")) ? 0 : 32;
     pan.button = Qt::LeftButton; pan.priority = 10;
-    m_input.setStrokeShortcuts((id == QLatin1String("TOOL_HAND") || id == QLatin1String("TOOL_SELECT"))
-        ? QVector<vt::InputRouter::StrokeBinding>{pan}
-        : QVector<vt::InputRouter::StrokeBinding>{paint, pan});
+    m_input.setStrokeShortcuts(id == QLatin1String("TOOL_HAND") ? QVector<vt::InputRouter::StrokeBinding>{pan}
+                                                                  : QVector<vt::InputRouter::StrokeBinding>{paint, pan});
     for (QToolButton* button : findChildren<QToolButton*>()) {
         if (button->property("actionId").toString().isEmpty()) continue;
         button->setChecked(button->property("actionId").toString() == id);
     }
-    if (m_temporaryEraser.active() || id == QLatin1String("TOOL_ERASER"))
+    if (m_temporaryEraser.active() || id == QLatin1String("TOOL_ERASER")) {
         m_canvas->setBlendMode(QStringLiteral("erase"));
-    else
+    } else {
         m_canvas->setBlendMode(QStringLiteral("normal"));
+        if (id == QLatin1String("TOOL_MARKER")) {
+            vt::BrushSpacingSettings settings = m_brushPanel->preset().settings();
+            settings.hardness = 1.0;
+            settings.flow = 0.85;
+            m_brushPanel->setPreset(vt::BrushPreset(settings));
+            m_canvas->setBrushPreset(m_brushPanel->preset());
+        }
+    }
     m_commands->trigger(QStringLiteral("tool.") + id.mid(5).toLower());
     refreshToolCursor();
     if (m_temporaryEraser.active())
@@ -941,22 +616,9 @@ bool MainWindow::runAction(const QString& id) {
     // Пока это каркас: часть действий уходит в шину команд, остальные честно не выполняются
     // (и об этом сообщается в строке состояния), а не «молча ничего не делают».
     if (id == QLatin1String("CANCEL_TOOL")) {
-        if (m_selectionDrawing || m_selectionMoving) {
-            m_selectionDrawing = false;
-            m_selectionMoving = false;
-            m_selectionMoveDelta = QPoint();
-            m_selectionRect = m_selectionBeforeGesture;
-            if (m_canvas) m_canvas->setSelectionRect(QRectF(m_selectionRect));
-            statusBar()->showMessage(QStringLiteral("Операция выделения отменена"), 2000);
-            return true;
-        }
-        if (m_activeTool == QLatin1String("TOOL_SELECT") && !m_selectionRect.isEmpty()) {
-            m_selectionRect = QRect();
-            if (m_canvas) m_canvas->setSelectionRect(QRectF());
-            statusBar()->showMessage(QStringLiteral("Выделение снято"), 2000);
-            return true;
-        }
-        // Esc cancels an open paint transaction through Krita's stroke queue.
+        // Блок 5: Esc приходит от матчера как команда профиля (CANCEL_TOOL, контекст «холст»)
+        // и отменяет открытый штрих через очередь Блок 4 — ровно как в Krita, где Esc
+        // останавливает текущий штрих инструмента.
         const bool cancelled = m_canvas && m_canvas->cancelCurrentStroke();
         statusBar()->showMessage(cancelled ? QStringLiteral("Штрих отменён: оттиски этого штриха сняты")
                                            : QStringLiteral("Отменять нечего: открытого штриха нет"),
@@ -1052,26 +714,20 @@ void MainWindow::mouseReleaseEvent(QMouseEvent* event) {
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
-    // Tablet events can target the native DXGI child rather than CanvasHostWidget itself.
-    // Observe any descendant at application scope so pointer inversion works in both paths.
+    // The native DXGI child can receive tablet events itself; observe all canvas descendants.
     if (event->type() == QEvent::TabletPress || event->type() == QEvent::TabletMove ||
         event->type() == QEvent::TabletRelease) {
         QWidget* target = qobject_cast<QWidget*>(watched);
-        bool belongsToCanvas = false;
         for (QWidget* current = target; current; current = current->parentWidget()) {
-            if (current == m_canvas) { belongsToCanvas = true; break; }
-        }
-        if (belongsToCanvas) {
-            const bool eraserPointer = static_cast<QTabletEvent*>(event)->pointerType() == QTabletEvent::Eraser;
-            if (m_temporaryEraser.tabletPointerIsEraser(eraserPointer)) refreshTemporaryEraserUi();
+            if (current == m_canvas) {
+                const bool eraserPointer = static_cast<QTabletEvent*>(event)->pointerType() == QTabletEvent::Eraser;
+                if (m_temporaryEraser.tabletPointerIsEraser(eraserPointer)) refreshTemporaryEraserUi();
+                break;
+            }
         }
     }
-
-    // Install at QApplication level so E press/release is paired even when the canvas is
-    // not the event receiver. FocusOut clears both sources before a lost keyup can stick.
-    if (event->type() == QEvent::FocusOut && m_temporaryEraser.focusLost()) {
-        refreshTemporaryEraserUi();
-    }
+    // Pair keydown/up globally and reset on focus loss, including a focus move into editors.
+    if (event->type() == QEvent::FocusOut && m_temporaryEraser.focusLost()) refreshTemporaryEraserUi();
     if (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease) {
         auto* key = static_cast<QKeyEvent*>(event);
         if (key->key() == Qt::Key_E && event->type() == QEvent::KeyRelease &&
@@ -1102,30 +758,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         case QEvent::KeyRelease:
             if (m_input.keyRelease(static_cast<QKeyEvent*>(event))) return true;
             break;
-        case QEvent::TabletPress:
-            if (m_activeTool == QLatin1String("TOOL_SELECT")) {
-                beginSelectionGesture(eventPosition(event));
-                return true;
-            }
-            break;
-        case QEvent::TabletMove:
-            if (m_selectionDrawing || m_selectionMoving) {
-                updateSelectionGesture(eventPosition(event));
-                return true;
-            }
-            break;
-        case QEvent::TabletRelease:
-            if (m_selectionDrawing || m_selectionMoving) {
-                finishSelectionGesture(eventPosition(event));
-                return true;
-            }
-            break;
         case QEvent::MouseButtonPress:
-            if (m_activeTool == QLatin1String("TOOL_SELECT") &&
-                static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
-                beginSelectionGesture(static_cast<QMouseEvent*>(event)->position());
-                return true;
-            }
             if (m_activeTool == QLatin1String("TOOL_ZOOM")) {
                 const auto* mouse = static_cast<QMouseEvent*>(event);
                 m_canvas->zoomAt(mouse->position(), mouse->button() == Qt::RightButton ? -1 : 1);
@@ -1140,17 +773,9 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             if (m_input.mousePress(static_cast<QMouseEvent*>(event))) return true;
             break;
         case QEvent::MouseButtonRelease:
-            if (m_selectionDrawing || m_selectionMoving) {
-                finishSelectionGesture(static_cast<QMouseEvent*>(event)->position());
-                return true;
-            }
             if (m_input.mouseRelease(static_cast<QMouseEvent*>(event))) return true;
             break;
         case QEvent::MouseMove:
-            if (m_selectionDrawing || m_selectionMoving) {
-                updateSelectionGesture(static_cast<QMouseEvent*>(event)->position());
-                return true;
-            }
             if (m_input.pointerMoved(event)) return true;
             break;
         case QEvent::Wheel:
@@ -1336,10 +961,7 @@ bool MainWindow::saveProject(bool saveAs) {
         if (!path.endsWith(QStringLiteral(".vtp"), Qt::CaseInsensitive)) path += QStringLiteral(".vtp");
     }
     QString error;
-    const vt::BrushPreset brushPreset = m_brushPanel->preset();
-    const QColor paintColor = m_canvas->paintColor();
-    if (!vt::ProjectIO::saveProject(path, m_canvas->layerStack(), m_timeline, m_onionSkin,
-                                    &error, &brushPreset, &paintColor)) {
+    if (!vt::ProjectIO::saveProject(path, m_canvas->layerStack(), m_timeline, m_onionSkin, &error)) {
         QMessageBox::warning(this, QStringLiteral("Сохранение не удалось"), error);
         return false;
     }
@@ -1356,26 +978,12 @@ bool MainWindow::openProject() {
         resetEditHistoryForLayerChange();
         QString error;
         int activeLayer = -1;
-        vt::BrushPreset loadedBrush = m_brushPanel->preset();
-        QColor loadedPaintColor = m_canvas->paintColor();
-        if (!vt::ProjectIO::loadProject(path, m_canvas->layerStack(), m_timeline, m_onionSkin,
-                                        &activeLayer, &error, &loadedBrush, &loadedPaintColor)) {
+        if (!vt::ProjectIO::loadProject(path, m_canvas->layerStack(), m_timeline, m_onionSkin, &activeLayer, &error)) {
             QMessageBox::warning(this, QStringLiteral("Открытие не удалось"), error);
             return false;
         }
-        m_selectionRect = QRect();
-        m_canvas->setSelectionRect(QRectF());
         m_canvas->layerStack().setActiveLayer(activeLayer);
         m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
-        m_brushPanel->setPreset(loadedBrush);
-        m_lastAppliedBrushPreset = loadedBrush;
-        applyBrushPreset(loadedBrush);
-        m_canvas->setPaintColor(loadedPaintColor);
-        if (auto* colorButton = findChild<QToolButton*>(QStringLiteral("paintColorButton"))) {
-            QPixmap swatch(18, 18);
-            swatch.fill(loadedPaintColor);
-            colorButton->setIcon(QIcon(swatch));
-        }
         m_canvas->setOnionSkinSettings(m_onionSkin);
         m_timelineScrubber->setRange(0, m_timeline.frameCount() - 1);
         m_timelineScrubber->setValue(m_timeline.activeFrame());
@@ -1405,8 +1013,6 @@ bool MainWindow::openProject() {
 
 bool MainWindow::newProject() {
     resetEditHistoryForLayerChange();
-    m_selectionRect = QRect();
-    m_canvas->setSelectionRect(QRectF());
     m_canvas->layerStack().reset();
     QJsonObject blank;
     blank.insert(QStringLiteral("frameCount"), 1);
@@ -1444,29 +1050,12 @@ bool MainWindow::exportFrames() {
     return true;
 }
 
-bool MainWindow::exportFramesZip() {
-    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Экспорт кадров в ZIP"),
-        QStringLiteral("animation.zip"), QStringLiteral("PNG frames archive (*.zip)"));
-    if (path.isEmpty()) return false;
-    QString error;
-    if (!vt::ProjectIO::exportPngZip(path, m_canvas->layerStack(), m_timeline, &error)) {
-        QMessageBox::warning(this, QStringLiteral("Экспорт ZIP не удался"), error);
-        return false;
-    }
-    statusBar()->showMessage(QStringLiteral("PNG-кадры упакованы: %1").arg(path), 4000);
-    return true;
-}
-
 bool MainWindow::exportVideoOrGif() {
-    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Экспорт анимации / видео"), {},
-        QStringLiteral("GIF (*.gif);;MP4 video (*.mp4);;QuickTime movie (*.mov)"));
+    const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Экспорт видео или GIF"), {},
+        QStringLiteral("GIF (*.gif);;MP4 video (*.mp4)"));
     if (path.isEmpty()) return false;
-    bool fpsAccepted = false;
-    const int fps = QInputDialog::getInt(this, QStringLiteral("Частота экспорта"),
-        QStringLiteral("Кадров в секунду (1–60):"), 12, 1, 60, 1, &fpsAccepted);
-    if (!fpsAccepted) return false;
     QString error;
-    if (!vt::ProjectIO::exportEncoded(path, m_canvas->layerStack(), m_timeline, fps, &error)) {
+    if (!vt::ProjectIO::exportEncoded(path, m_canvas->layerStack(), m_timeline, 12, &error)) {
         QMessageBox::warning(this, QStringLiteral("Экспорт encoder"), error);
         return false;
     }
@@ -1482,7 +1071,6 @@ void MainWindow::buildMenus() {
     file->addAction(QStringLiteral("Сохранить проект как…"), this, [this] { saveProject(true); });
     file->addSeparator();
     file->addAction(QStringLiteral("Экспорт PNG sequence…"), this, [this] { exportFrames(); });
-    file->addAction(QStringLiteral("Экспорт PNG sequence в ZIP…"), this, [this] { exportFramesZip(); });
     file->addAction(QStringLiteral("Экспорт видео / GIF через ffmpeg…"), this, [this] { exportVideoOrGif(); });
     file->addSeparator();
     file->addAction(QStringLiteral("Экспорт PSD (недоступно)"), this, [this] {

@@ -17,7 +17,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <limits>
 
 namespace vt {
 
@@ -35,14 +34,10 @@ LayerStack::LayerStack() = default;
 LayerStack::~LayerStack() = default;
 
 void LayerStack::reset() {
-    resetEmpty();
-    addLayer(QStringLiteral("Слой 1"));
-}
-
-void LayerStack::resetEmpty() {
     m_layers.clear();
     m_nextId = 1;
     m_activeId = -1;
+    addLayer(QStringLiteral("Слой 1"));
 }
 
 int LayerStack::addLayer(const QString& name) {
@@ -55,21 +50,6 @@ int LayerStack::addLayer(const QString& name) {
     layer->surface = std::make_unique<TileSurface>();
     const int id = layer->id;
     m_layers.push_back(std::move(layer));
-    if (m_activeId < 0) m_activeId = id;
-    return id;
-}
-
-int LayerStack::addLayerWithId(int id, const QString& name) {
-    if (id <= 0 || id == std::numeric_limits<int>::max() || layerById(id)) return -1;
-    auto layer = std::make_unique<Layer>();
-    layer->id = id;
-    layer->name = name.isEmpty() ? QStringLiteral("Слой %1").arg(id) : name;
-    layer->visible = true;
-    layer->opacity = 1.0;
-    layer->blendMode = COMPOSITE_OVER;
-    layer->surface = std::make_unique<TileSurface>();
-    m_layers.push_back(std::move(layer));
-    m_nextId = qMax(m_nextId, id + 1);
     if (m_activeId < 0) m_activeId = id;
     return id;
 }

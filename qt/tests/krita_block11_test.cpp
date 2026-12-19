@@ -37,12 +37,6 @@ void testUndoStack() {
     check(stack.undo() && state == 1, "macro undo runs children in reverse");
     check(stack.redo() && state == 6, "macro redo runs children forward");
     check(stack.canUndo() && !stack.canRedo(), "stack cursor flags");
-
-    stack.undo();
-    check(stack.canRedo(), "redo branch exists after undo");
-    stack.clearRedo();
-    check(stack.canUndo() && !stack.canRedo(), "discarding redo preserves the undo branch");
-    check(!stack.redo(), "discarded command cannot be redone");
 }
 
 void testLayers() {

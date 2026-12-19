@@ -204,17 +204,6 @@ void testBrushPresetXml() {
     s.timingEnabled = true;
     s.timingIntervalMs = 15.0;
     s.pressureControlsSize = false;
-    s.name = QStringLiteral("Soft marker");
-    s.tool = QStringLiteral("MARKER");
-    s.stabilizerEnabled = false;
-    s.stabilizerStrength = 0.72;
-    s.pressureOpacityStrength = 0.83;
-    s.interpolation = QStringLiteral("STRONG");
-    s.taperEnabled = false;
-    s.taperEntryLength = 91.0;
-    s.taperExitLength = 47.0;
-    s.taperStrength = 0.28;
-    s.tiltSizeStrength = 0.4;
     s.rotationRadians = 0.25;
     s.axesFlipped = true;
     vt::BrushPreset original(s);
@@ -237,28 +226,8 @@ void testBrushPresetXml() {
     check(r.timingEnabled, "XML: аэрозоль");
     checkNear(r.timingIntervalMs, 15.0, "XML: интервал аэрозоля");
     check(!r.pressureControlsSize, "XML: связь размера с давлением");
-    check(r.name == QLatin1String("Soft marker") && r.tool == QLatin1String("MARKER"), "XML: имя и инструмент пресета");
-    check(!r.stabilizerEnabled, "XML: стабилизатор");
-    checkNear(r.stabilizerStrength, 0.72, "XML: сила стабилизатора");
-    checkNear(r.pressureOpacityStrength, 0.83, "XML: чувствительность альфы к давлению");
-    check(r.interpolation == QLatin1String("STRONG") && !r.taperEnabled, "XML: динамика интерполяции сохранена");
-    checkNear(r.taperEntryLength, 91.0, "XML: длина входного taper");
-    checkNear(r.taperExitLength, 47.0, "XML: длина выходного taper");
-    checkNear(r.taperStrength, 0.28, "XML: сила taper");
-    checkNear(r.tiltSizeStrength, 0.4, "XML: влияние наклона сохранено");
     checkNear(r.rotationRadians, 0.25, "XML: поворот эллипса");
     check(r.axesFlipped, "XML: отражение осей");
-
-    vt::BrushPreset shared;
-    check(shared.fromVtBrush(original.toVtBrush()), "Compose .vtbrush импортируется в Qt");
-    const auto& sharedSettings = shared.settings();
-    check(sharedSettings.name == s.name && sharedSettings.tool == s.tool, "vtbrush: имя и инструмент round-trip");
-    checkNear(sharedSettings.dabWidth, s.dabWidth, "vtbrush: диаметр");
-    checkNear(sharedSettings.pressureOpacityStrength, s.pressureOpacityStrength, "vtbrush: давление → альфа");
-    check(!sharedSettings.stabilizerEnabled && !sharedSettings.taperEnabled,
-          "vtbrush: стабилизатор/taper round-trip");
-    checkNear(sharedSettings.tiltSizeStrength, s.tiltSizeStrength, "vtbrush: наклон сохранён для совместного обмена");
-    check(!shared.fromVtBrush(QStringLiteral("vtbrush 9\nname=Future")), "неизвестная версия vtbrush отклоняется");
 
     // Чужой/битый XML не должен ломать текущий пресет.
     vt::BrushPreset keep = vt::BrushPreset::defaultPreset();
@@ -282,14 +251,6 @@ void testStepperUsesPresetSpacing() {
         dabs += stepper.stepTo(QPointF(x, 0), x, 1.0);
     }
     check(dabs.size() >= 45 && dabs.size() <= 55, "шаг 2 px на 100 px → около 50 оттисков");
-
-    vt::BrushSpacingSettings pressureAlphaSettings;
-    pressureAlphaSettings.opacity = 0.6;
-    pressureAlphaSettings.pressureOpacityStrength = 0.8;
-    vt::StrokeStepper pressureAlpha{vt::BrushPreset(pressureAlphaSettings)};
-    const QVector<vt::KritaDab> halfPressure = pressureAlpha.begin(QPointF(), 0.0, 0.5);
-    check(!halfPressure.isEmpty(), "pressure-alpha: старт штриха создаёт оттиск");
-    checkNear(halfPressure.front().opacity, 0.36, "pressure-alpha: Compose strength формула применена к альфе");
 
     // Тот же штрих, но кисть вчетверо больше — оттисков примерно вчетверо меньше.
     vt::BrushPreset thick = thin;

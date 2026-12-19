@@ -1,6 +1,8 @@
 #include "desktop/DesktopRenderHost.h"
 
 #include "render/core/ComposeCore.h"
+#include "desktop/ViewportPolicy.h"
+#include <chrono>
 
 #include <algorithm>
 #include <atomic>
@@ -117,11 +119,12 @@ bool DesktopRenderHost::resize(int width, int height, std::string& error) {
     }
     // Нулевой/отрицательный размер — это свёрнутое или ещё не показанное окно (WM_SIZE с 0x0):
     // это не ошибка, ресурсы D3D просто не трогаем, иначе холст падал на ResizeBuffers(0,0).
-    if (width <= 0 || height <= 0) {
-        std::fprintf(stderr, "[resize] пропуск нулевого размера %dx%d\n", width, height);
+    const auto viewportAction = vt::desktop::viewportAction(width, height);
+    if (viewportAction == vt::desktop::ViewportAction::IgnoreMinimized) {
+        std::fprintf(stderr, "[resize] minimized/empty viewport %dx%d ignored\n", width, height);
         return true;
     }
-    if (!validPreviewSize(width, height)) {
+    if (viewportAction == vt::desktop::ViewportAction::Reject || !validPreviewSize(width, height)) {
         error = "invalid preview size (1..8192)";
         return false;
     }
@@ -131,7 +134,10 @@ bool DesktopRenderHost::resize(int width, int height, std::string& error) {
         return false;
     }
     if (width == width_ && height == height_) return true;
-    if (!renderer_->resize(width, height, error)) return false;
+    if (!renderer_->resize(width, height, error)) {
+        renderer_->classifyDeviceLoss(error);
+        return false;
+    }
     width_ = width;
     height_ = height;
     frameValid_ = false;
@@ -497,10 +503,11 @@ bool DesktopRenderHost::setCameraView(float zoom, float panX, float panY, float 
 std::string DesktopRenderHost::frameStats() const {
     if (!renderer_) return "renderer=нет";
     const auto& stats = renderer_->stats();
-    char buffer[384];
+    const uint64_t layerBytes = renderer_->layerTextureBytesForDiagnostics();
+    char buffer[512];
     std::snprintf(buffer, sizeof(buffer),
                   "слоёв=%d отсечено=%d калька=%d групп=%d/плоско=%d регион=%d%s полных=%llu по области=%llu "
-                  "только-вывод=%llu%s readback=%llu present=%llu",
+                  "только-вывод=%llu%s readback=%llu present=%llu ресурсы-слоёв=%llu/%llu KiB frame=%llu us",
                   stats.compositedLayers, stats.skippedLayers, stats.onionLayers, stats.groupBuffers,
                   stats.flatGroups, stats.lastRegionArea, stats.lastRedrawPartial ? "(частично)" : "(полностью)",
                   static_cast<unsigned long long>(stats.fullRedraws),
@@ -508,7 +515,10 @@ std::string DesktopRenderHost::frameStats() const {
                   static_cast<unsigned long long>(stats.presentOnlyFrames),
                   stats.lastPresentOnly ? "(камера)" : "",
                   static_cast<unsigned long long>(stats.readbacks),
-                  static_cast<unsigned long long>(stats.presents));
+                  static_cast<unsigned long long>(stats.presents),
+                  static_cast<unsigned long long>(renderer_->layerTextureCountForDiagnostics()),
+                  static_cast<unsigned long long>(layerBytes / 1024),
+                  static_cast<unsigned long long>(lastFrameMicros_));
     return std::string(buffer);
 }
 
@@ -603,20 +613,23 @@ bool DesktopRenderHost::renderFrame(bool& needsMore, std::string& error) {
     const int back = frontBuffer_ ^ 1;
     bool redrawn = false;
     if (triangleHost_) {
-        if (!renderer_->renderDiagnostic(0.0f, frameBuffers_[back], error)) return false;
+        if (!renderer_->renderDiagnostic(0.0f, frameBuffers_[back], error)) {
+            renderer_->classifyDeviceLoss(error);
+            return false;
+        }
         redrawn = true;
     } else if (presenting) {
         // В режиме окна кадр остаётся на видеокарте: во внутренний буфер пикселей не читаем.
         redrawn = renderer_->render(!frameValid_, error);
-        if (!redrawn && !error.empty()) return false;
+        if (!redrawn && !error.empty()) { renderer_->classifyDeviceLoss(error); return false; }
     } else {
         redrawn = renderer_->render(!frameValid_, frameBuffers_[back], error);
-        if (!redrawn && !error.empty()) return false;
+        if (!redrawn && !error.empty()) { renderer_->classifyDeviceLoss(error); return false; }
     }
     if (presenting) {
         // Даже неизменившийся кадр презентуется: мог сдвинуться курсор кисти, и кольцо
         // рисуется уже в back buffer, не меняя содержимого холста.
-        if (!renderer_->presentFrame(error)) return false;
+        if (!renderer_->presentFrame(error)) { renderer_->classifyDeviceLoss(error); return false; }
         if (redrawn) {
             redrewLastFrame_ = true;
             frameValid_ = true;
@@ -697,9 +710,12 @@ bool DesktopRenderHost::render(std::vector<unsigned char>& pixels, bool& needsMo
         error = "render host called from wrong thread";
         return false;
     }
+    const auto started = std::chrono::steady_clock::now();
     if (!renderFrame(needsMore, error)) return false;
     const std::vector<uint8_t>& frame = frameBuffers_[frontBuffer_];
     pixels.assign(frame.begin(), frame.end());
+    lastFrameMicros_ = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - started).count());
     return true;
 }
 

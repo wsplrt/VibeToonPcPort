@@ -68,6 +68,10 @@ if(WIN32)
     target_include_directories(PresentPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(PresentPolicyTest PRIVATE /UNDEBUG)
     add_test(NAME PresentPolicy COMMAND PresentPolicyTest)
+    add_executable(ViewportPolicyTest ../../test/cpp/ViewportPolicyTest.cpp)
+    target_include_directories(ViewportPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(ViewportPolicyTest PRIVATE /UNDEBUG)
+    add_test(NAME ViewportPolicy COMMAND ViewportPolicyTest)
     # Isolated SDK file adapter smoke: sparse I/O, not a PSD parser test.
     set(PSD_SDK_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/psd_sdk/src)
     add_executable(Win32FileTest ../../test/cpp/Win32FileTest.cpp psd/Win32File.cpp

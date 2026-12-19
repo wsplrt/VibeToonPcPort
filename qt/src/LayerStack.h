@@ -75,11 +75,7 @@ public:
     // --- состав стека -------------------------------------------------------------------
     /** Добавить слой сверху; возвращает его id (> 0). Первый слой становится активным. */
     int addLayer(const QString& name = QString());
-    /** Recreate a persisted layer identity while loading a document snapshot. */
-    int addLayerWithId(int id, const QString& name);
     void reset();
-    /** Remove all layers without creating the default canvas layer. */
-    void resetEmpty();
     /** Удалить слой; если удалён активный — активным становится верхний из оставшихся. */
     bool removeLayer(int id);
     /** Переместить слой на соседнюю позицию; порядок остаётся снизу вверх. */

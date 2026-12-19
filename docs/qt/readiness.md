@@ -47,15 +47,15 @@
 | шина команд с очередью «превью ещё не создано» | да | да (`CommandBus`) |
 | горячие клавиши: контексты, профиль JSON, конфликты | да | да (`ShortcutMap`, общий `shortcuts.json`) |
 | разбор ввода: модификаторы, автоповтор, жесты, фокус | да | да (`KisShortcutMatcher` Krita + `InputRouter`) |
-| инструменты (кисть/маркер/ластик/…) | да | brush/marker/eraser выбор через пресет, прямоугольное выделение и перемещение пикселей, erase composite/eyedropper/hand/zoom подключены; lasso/feather/scale/rotate и временный eraser отсутствуют |
-| документ/PSD | да | `.vtp` с timeline, cels, слоями, порядком, видимостью, opacity, blend, onion, brush preset и цветом; PSD — только flattened через Qt image plugin |
-| слои холста, undo/redo | да | `LayerStack`, cel buffers, Krita tile memento; interleaved history для timeline, штрихов, layer name/order/visibility/opacity/blend, brush preset и цвета; add/remove undoable через snapshot, очищает только native stroke/timeline history |
+| инструменты (кисть/маркер/ластик/…) | да | кисть/маркер/erase composite/eyedropper/hand/zoom подключены; selection/transform и временный eraser отсутствуют |
+| документ/PSD | да | `.vtp` с timeline, cels, слоями, порядком, видимостью, opacity, blend и onion; PSD — только flattened через Qt image plugin |
+| слои холста, undo/redo штрихов | да | `LayerStack`, cel buffers, Krita tile memento; Undo/Redo timeline edit и штрихов чередуются, но не покрывают все свойства |
 | цвет: ICC-профили из файлов, дайзеринг, GRAYA/U8 | да | `vt_icc_profile`, `vt_dither`, `vt_gray_u8_colorspace`; color dialog + swatches; SIMD-композита нет |
 | холст, композит, камера | да (нативно) | тайловые слои, композит, зум/панорама, DXGI flip-model с QPainter fallback |
-| кисти `.vtbrush`, конструктор, QR | да | общий `.vtbrush` import/export и XML, size/spacing/opacity/flow/hardness/pressure/stabilizer, Soft/Strong interpolation и entry/exit taper | QR, tilt response и редактор точек кривых отсутствуют; taper финализируется на pointer-up в атомарном undo-штрихе |
+| кисти `.vtbrush`, конструктор, QR | да | нет `.vtbrush`/QR; есть XML-пресеты и opacity/flow/hardness controls |
 | стабилизатор штриха (окно усреднения, отложенная отрисовка) | да | да (`vt::StrokeStabilizer` на классах Krita; режимов Simple/Weighted/PixelPerfect нет) |
 | кривые давления/скорости | да | да (кривые Krita `KisCubicCurve`; в UI — заготовки, а не редактор точек) |
-| экспорт PNG/ZIP/GIF/MOV | да | PNG sequence и ZIP из PNG-кадров; GIF palette-aware; MP4/MOV H.264 через ffmpeg с FPS control | PSD export отсутствует; video/GIF encoder внешний
+| экспорт PNG/ZIP/GIF/MOV | да | PNG sequence; GIF/MP4 через установленный ffmpeg; ZIP/MOV workflow отсутствует |
 
 Qt уже умеет редактировать тайловые cels, основные инструменты, собственный проект и frame export. Это всё ещё не функциональный parity с Compose и не готовая замена основного приложения: ключевые ограничения — PSD document graph, полноценная история документа, отсутствующие инструменты и непроверенный Windows/GPU путь.
 
@@ -67,8 +67,9 @@ Qt уже умеет редактировать тайловые cels, осно�
   портативного архива. Именно этот прогон кладёт zip в релиз.
 * `Qt skeleton build` — ставит Qt 6.7.2 (MSVC 2019 x64), конфигурирует `qt/`, собирает
   `vibetoon-qt` и тестовые исполняемые файлы, запускает CTest. В `qt/CMakeLists.txt` сейчас
-  зарегистрировано 15 CTest cases; `KritaCanvasPipeline` также проверяет `.vtp` round-trip, PNG sequence/ZIP и stroke dynamics. Самый последний исход CI после новых изменений ещё должен быть проверен; в
-  текущем sandbox `cmake`/Qt отсутствуют, поэтому локальная сборка и CTest не выполнялись; Java также отсутствует, поэтому Gradle-тесты не запускались.
+  зарегистрировано 15 CTest cases; `KritaCanvasPipeline` также проверяет `.vtp` round-trip и
+  PNG sequence. Самый последний исход CI после новых изменений ещё должен быть проверен; в
+  текущем sandbox `cmake`/Qt отсутствуют, поэтому локальная сборка и CTest не выполнялись.
 * `Publish build to repository` — публикация портативного архива в Releases по
   `.github/publish-build.json`.
 
@@ -78,23 +79,24 @@ Qt уже умеет редактировать тайловые cels, осно�
    вопрос **не закрыт** (см. `docs/qt/license-and-qt.md`). Нельзя выдавать это за решённое:
    либо проект принимает LGPL-обязательства целиком, либо Qt-сборка не может быть
    официальной заменой. Пока Qt-сборка не входит в релиз.
-2. **Документ в Qt ограничен.** `.vtp` сохраняет тайловые слои/cels, timeline, onion, brush preset и paint color; PSD 79-layer node graph, группы/маски, colorspace metadata и полная cross-property history ещё не реализованы.
-3. **Холст в Qt частично подключён.** Тайлы `KisTiledDataManager` выводятся через `TileSurface::toImage()` и DXGI/QPainter fallback; доступна interleaved Undo/Redo для штрихов, timeline и ряда свойств. Это ещё не транзакционная история всех операций документа, а реальные GPU/DPI/tablet проверки остаются обязательными.
-4. **Файловые форматы ограничены.** `.vtp` round-trip, PNG sequence и ZIP из кадров реализованы; PSD импорт возможен только как flattened image через доступный Qt plugin. Editable PSD import/export отсутствует. GIF/MP4/MOV требуют установленный `ffmpeg`.
-5. **Проверка на живом железе.** CI на WARP и синтетических указателях есть для предыдущих ревизий, но не подтверждает текущий незакоммиченный diff; реальный GPU, планшеты и DPI-масштабирование в CI не проверяются.
+2. **Документ в Qt ограничен.** `.vtp` сохраняет тайловые слои/cels, timeline и onion settings; PSD 79-layer node graph, группы/маски, brush settings/colorspace metadata и полноценная cross-property history ещё не реализованы.
+3. **Холст в Qt частично подключён.** Тайлы `KisTiledDataManager` выводятся через `TileSurface::toImage()` и DXGI/QPainter fallback; доступны zoom/pan, цвет, blend modes, cel buffers и Undo/Redo штрихов/timeline edits. Это не эквивалент полной Compose history, а реальные GPU/DPI/tablet проверки остаются обязательными.
+4. **Файловые форматы ограничены.** `.vtp` round-trip и PNG sequence реализованы; PSD импорт возможен только как flattened image через доступный Qt plugin. Editable PSD import/export отсутствует. GIF/MP4 требуют установленный `ffmpeg`; ZIP/MOV workflow отсутствует.
+5. **Проверка на живом железе.** Все релизы собраны и проверены в CI на WARP и синтетических
+   указателях; реальный GPU, планшеты и DPI-масштабирование в CI не проверяются.
 
 ## Критерии, при которых переход считается готовым
 
 - [ ] лицензионный вопрос Qt закрыт юридически и зафиксирован в `docs/qt/license-and-qt.md`;
 - [ ] Qt-сборка открывает PSD 4800×7000 / 79 слоёв с редактируемыми PSD-слоями и не падает на бюджете пикселей (сейчас PSD лишь flattened raster через plugin);
-- [~] `.vtp` сохраняет/восстанавливает слои, timeline/cels, onion, brush preset и цвет; interleaved Undo/Redo покрывает add/remove через snapshots и ряд свойств, но структурное изменение очищает native stroke/timeline history и не все операции документа;
-- [~] холст: zoom/pan, compositing layers, DXGI, rectangular selection и pixel move есть; canvas rotation, lasso/feather, scale/rotate/free transform и GPU/DPI validation отсутствуют;
-- [~] обе оболочки читают/пишут общий `.vtbrush`; Qt применяет pressure/spacing/stabilizer/interpolation/taper, но полное совпадение shape и tilt parity не подтверждены; QR отсутствует;
-- [~] PNG sequence/ZIP, GIF, MP4 и MOV доступны; GIF/видео требуют ffmpeg; PSD export отсутствует;
+- [~] собственный `.vtp` сохраняет/восстанавливает слои, timeline/cels и onion; Undo/Redo работает для timeline edits и штрихов, но не для всех свойств/операций документа;
+- [~] холст: zoom/pan, compositing layers и DXGI есть; canvas rotation, selection/transform и GPU/DPI validation отсутствуют;
+- [ ] `.vtbrush` читается обеими оболочками и штрих совпадает по форме;
+- [~] PNG sequence доступна; GIF/MP4 зависит от ffmpeg; PSD export, ZIP/MOV и структурный parity export не готовы;
 - [ ] `Qt skeleton build` зелёный на каждый коммит в `qt/**`;
 - [ ] проверены реальный GPU, планшет и 150 %/200 % DPI на живой Windows-машине.
 
-Юридический вопрос не останавливает запрошенную разработку; официальная замена в релизе всё равно требует отдельного решения проекта. Критерии проверки `.vtbrush`-поведения, полноценного document parity и физической проверки остаются незакрытыми; частичные функции отмечены `~`, а не объявлены полным parity.
+Критерии 1 и 4–7 остаются незакрытыми; частично реализованные функции отмечены `~`, а не объявлены полным parity.
 
 ## Риски, которые уже видны
 
@@ -106,7 +108,7 @@ Qt уже умеет редактировать тайловые cels, осно�
   требование: любое изменение ключей ломает чужой профиль.
 * **Коды клавиш в AWT-виде** в общем профиле — сознательный компромисс: Qt переводит
   `Qt::Key` в AWT-коды таблицей. Новая служебная клавиша должна добавляться в обе таблицы.
-* **Ограниченная локальная валидация.** В этом sandbox отсутствуют `cmake`, Qt SDK и Java; после последних правок C++-сборка/CTest и Gradle-тесты не запускались. Нужен CI-прогон. Физический Windows GPU/DPI/tablet прогон также остаётся ручным.
+* **Ограниченная локальная валидация.** В этом sandbox отсутствуют `cmake` и Qt SDK; после последних правок C++-сборка/CTest не запускались. Нужен CI-прогон. Физический Windows GPU/DPI/tablet прогон также остаётся ручным.
 
 ## Как проверять сейчас
 

@@ -22,12 +22,6 @@ QString defaultPresetDir() {
 }  // namespace
 
 BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
-    m_name = new QLineEdit(this);
-    m_name->setPlaceholderText(QStringLiteral("Имя пресета"));
-    m_tool = new QComboBox(this);
-    m_tool->addItem(QStringLiteral("Кисть"), QStringLiteral("BRUSH"));
-    m_tool->addItem(QStringLiteral("Маркер"), QStringLiteral("MARKER"));
-    m_tool->addItem(QStringLiteral("Ластик"), QStringLiteral("ERASER"));
     m_size = new QDoubleSpinBox(this);
     m_size->setRange(1.0, 500.0);
     m_size->setDecimals(1);
@@ -75,34 +69,7 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
     m_timingInterval->setToolTip(QStringLiteral("Интервальный спейсинг: оттиски по времени, даже если перо стоит"));
 
     m_pressureSize = new QCheckBox(QStringLiteral("Размер от давления"), this);
-    m_pressureSize->setToolTip(QStringLiteral("Давление меняет размер оттиска по кривой"));
-    m_stabilizer = new QCheckBox(QStringLiteral("Стабилизатор"), this);
-    m_stabilizer->setToolTip(QStringLiteral("Включает сэмплер и сглаживание точек пера"));
-    m_stabilizerStrength = makePercent(QStringLiteral("brushStabilizerStrength"));
-    m_stabilizerStrength->setToolTip(QStringLiteral("Сила сглаживания стабилизатора"));
-    m_pressureOpacity = makePercent(QStringLiteral("brushPressureOpacity"));
-    m_pressureOpacity->setToolTip(QStringLiteral("Сила влияния давления на прозрачность (общий формат .vtbrush)"));
-    m_strokeInterpolation = new QComboBox(this);
-    m_strokeInterpolation->addItem(QStringLiteral("Off"), QStringLiteral("OFF"));
-    m_strokeInterpolation->addItem(QStringLiteral("Soft"), QStringLiteral("SOFT"));
-    m_strokeInterpolation->addItem(QStringLiteral("Strong"), QStringLiteral("STRONG"));
-    m_strokeInterpolation->setToolTip(QStringLiteral("Квадратичная B-spline интерполяция редких событий пера"));
-    m_taper = new QCheckBox(QStringLiteral("Taper"), this);
-    m_taper->setToolTip(QStringLiteral("Сужение начала и конца мазка; финальный проход атомарно входит в Undo"));
-    auto makePixels = [this](const QString& name) {
-        auto* box = new QDoubleSpinBox(this);
-        box->setObjectName(name);
-        box->setRange(0.0, 512.0);
-        box->setDecimals(1);
-        box->setSuffix(QStringLiteral(" px"));
-        return box;
-    };
-    m_taperEntry = makePixels(QStringLiteral("brushTaperEntry"));
-    m_taperEntry->setToolTip(QStringLiteral("Длина сужения начала мазка"));
-    m_taperExit = makePixels(QStringLiteral("brushTaperExit"));
-    m_taperExit->setToolTip(QStringLiteral("Длина сужения конца мазка"));
-    m_taperStrength = makePercent(QStringLiteral("brushTaperStrength"));
-    m_taperStrength->setToolTip(QStringLiteral("Сила сужения кончиков мазка"));
+    m_pressureSize->setToolTip(QStringLiteral("Давление меняет размер оттиска (кривые Krita — Блок 7, пока линейно)"));
 
     // Блок 10: кривые давления и скорости. Редактора точек нет (см. пояснение в
     // BrushSettingsPanel.h) — есть заготовки в формате `KisCubicCurve`, сила влияния и
@@ -173,36 +140,20 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
 
     grid->addWidget(new QLabel(QStringLiteral("Порог скорости:"), this), 4, 0);
     grid->addWidget(m_speedNorm, 4, 1);
-    grid->addWidget(m_stabilizer, 4, 2);
-    grid->addWidget(m_stabilizerStrength, 4, 3);
-    grid->addWidget(new QLabel(QStringLiteral("Давление → альфа:"), this), 4, 4);
-    grid->addWidget(m_pressureOpacity, 4, 5);
-
-    grid->addWidget(new QLabel(QStringLiteral("Имя / инструмент:"), this), 5, 0);
-    grid->addWidget(m_name, 5, 1, 1, 3);
-    grid->addWidget(m_tool, 5, 4, 1, 2);
-    grid->addWidget(new QLabel(QStringLiteral("Интерполяция:"), this), 6, 0);
-    grid->addWidget(m_strokeInterpolation, 6, 1);
-    grid->addWidget(m_taper, 6, 2);
-    grid->addWidget(m_taperEntry, 6, 3);
-    grid->addWidget(m_taperExit, 6, 4);
-    grid->addWidget(m_taperStrength, 6, 5);
 
     auto* buttons = new QHBoxLayout;
     buttons->addWidget(saveButton);
     buttons->addWidget(loadButton);
     buttons->addStretch(1);
-    grid->addLayout(buttons, 7, 0, 1, 6);
+    grid->addLayout(buttons, 5, 0, 1, 6);
 
     m_effective = new QLabel(this);
     m_effective->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    grid->addWidget(m_effective, 8, 0, 1, 6);
+    grid->addWidget(m_effective, 6, 0, 1, 6);
 
     setLayout(grid);
     setObjectName(QStringLiteral("brushSettingsPanel"));
 
-    connect(m_name, &QLineEdit::editingFinished, this, &BrushSettingsPanel::onControlsChanged);
-    connect(m_tool, &QComboBox::currentTextChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_size, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_spacingPercent, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_opacity, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
@@ -215,14 +166,6 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
     connect(m_autoSpacing, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_timingEnabled, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_pressureSize, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
-    connect(m_stabilizer, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
-    connect(m_stabilizerStrength, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
-    connect(m_pressureOpacity, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
-    connect(m_strokeInterpolation, &QComboBox::currentIndexChanged, this, &BrushSettingsPanel::onControlsChanged);
-    connect(m_taper, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
-    connect(m_taperEntry, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
-    connect(m_taperExit, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
-    connect(m_taperStrength, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_pressureCurve, &QComboBox::currentIndexChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_pressureStrength, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_speedCurve, &QComboBox::currentIndexChanged, this, &BrushSettingsPanel::onControlsChanged);
@@ -267,8 +210,6 @@ void BrushSettingsPanel::setCurveCombo(QComboBox* combo, QString& extra, const Q
 void BrushSettingsPanel::syncControlsFromPreset() {
     m_updating = true;
     const BrushSpacingSettings& s = m_preset.settings();
-    m_name->setText(s.name);
-    m_tool->setCurrentIndex(qMax(0, m_tool->findData(s.tool)));
     m_size->setValue(s.dabWidth);
     m_spacingPercent->setValue(s.spacingValue * 100.0);
     m_opacity->setValue(s.opacity * 100.0);
@@ -281,14 +222,6 @@ void BrushSettingsPanel::syncControlsFromPreset() {
     m_timingEnabled->setChecked(s.timingEnabled);
     m_timingInterval->setValue(s.timingIntervalMs);
     m_pressureSize->setChecked(s.pressureControlsSize);
-    m_stabilizer->setChecked(s.stabilizerEnabled);
-    m_stabilizerStrength->setValue(s.stabilizerStrength * 100.0);
-    m_pressureOpacity->setValue(s.pressureOpacityStrength * 100.0);
-    m_strokeInterpolation->setCurrentIndex(qMax(0, m_strokeInterpolation->findData(s.interpolation)));
-    m_taper->setChecked(s.taperEnabled);
-    m_taperEntry->setValue(s.taperEntryLength);
-    m_taperExit->setValue(s.taperExitLength);
-    m_taperStrength->setValue(s.taperStrength * 100.0);
     // Блок 10: кривые. Если в пресете нестандартная строка кривой (например, из файла
     // другого автора), временно показываем её как один пункт списка — ровно один, иначе
     // каждый синк добавлял бы новый и список рос бы бесконечно.
@@ -306,8 +239,6 @@ void BrushSettingsPanel::onControlsChanged() {
     if (m_updating) return;
 
     BrushSpacingSettings s = m_preset.settings();
-    s.name = m_name->text();
-    s.tool = m_tool->currentData().toString();
     s.dabWidth = m_size->value();
     s.dabHeight = m_size->value();
     s.spacingValue = m_spacingPercent->value() / 100.0;
@@ -321,14 +252,6 @@ void BrushSettingsPanel::onControlsChanged() {
     s.timingEnabled = m_timingEnabled->isChecked();
     s.timingIntervalMs = m_timingInterval->value();
     s.pressureControlsSize = m_pressureSize->isChecked();
-    s.stabilizerEnabled = m_stabilizer->isChecked();
-    s.stabilizerStrength = m_stabilizerStrength->value() / 100.0;
-    s.pressureOpacityStrength = m_pressureOpacity->value() / 100.0;
-    s.interpolation = m_strokeInterpolation->currentData().toString();
-    s.taperEnabled = m_taper->isChecked();
-    s.taperEntryLength = m_taperEntry->value();
-    s.taperExitLength = m_taperExit->value();
-    s.taperStrength = m_taperStrength->value() / 100.0;
     s.pressureSizeCurve = m_pressureCurve->currentData().toString();
     s.pressureSizeStrength = m_pressureStrength->value();
     s.speedSizeCurve = m_speedCurve->currentData().toString();
@@ -381,13 +304,7 @@ void BrushSettingsPanel::onLoadPreset() {
     if (loaded.loadFromFile(path)) {
         setPreset(loaded);
         emit presetChanged(m_preset);
-        const auto& settings = m_preset.settings();
-        const bool unsupportedDynamics = settings.tiltSizeStrength > 0.0;
-        QString message = QStringLiteral("Пресет загружен: %1").arg(path);
-        if (unsupportedDynamics) {
-            message += QStringLiteral(" · tilt_size сохранён в общем формате, но QTabletEvent tilt ещё не подключён к оттиску");
-        }
-        emit statusMessage(message);
+        emit statusMessage(QStringLiteral("Пресет загружен: %1").arg(path));
     } else {
         emit statusMessage(QStringLiteral("Не удалось прочитать пресет: %1").arg(path));
     }

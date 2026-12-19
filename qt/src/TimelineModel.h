@@ -56,7 +56,6 @@ public:
     bool redo();
     bool canUndo() const { return !m_undo.empty(); }
     bool canRedo() const { return !m_redo.empty(); }
-    void clearRedoHistory() { m_redo.clear(); }
     void clearHistory() { m_undo.clear(); m_redo.clear(); }
     QJsonObject toJson() const;
     bool fromJson(const QJsonObject& json);

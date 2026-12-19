@@ -32,8 +32,6 @@ public:
     bool endMacro();
     bool undo();
     bool redo();
-    /** Discard redo commands and release their mementos without touching undo history. */
-    void clearRedo();
     void clear();
 
     bool canUndo() const { return m_index > 0; }

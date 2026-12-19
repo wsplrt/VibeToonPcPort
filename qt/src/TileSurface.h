@@ -86,8 +86,6 @@ public:
     void copyPixelsFrom(const TileSurface& source);
     /** Replace pixels with an ARGB image placed at an explicit canvas origin. */
     bool loadImage(const QImage& image, const QPoint& origin = QPoint());
-    /** Move a rectangular pixel selection, preserving the source layer underneath at destination. */
-    bool movePixels(const QRect& sourceRect, const QPoint& delta);
 
     /**
      * Оттиск кисти: круг радиусом `radius` в точке `pos`, цвет `color`,

@@ -68,14 +68,6 @@ bool UndoStack::redo() {
     return true;
 }
 
-void UndoStack::clearRedo() {
-    if (!m_macros.empty()) return;
-    while (m_commands.size() > m_index) {
-        dispose(m_commands.back());
-        m_commands.pop_back();
-    }
-}
-
 void UndoStack::clear() {
     for (Entry& entry : m_commands) dispose(entry);
     for (Entry& entry : m_macros) dispose(entry);

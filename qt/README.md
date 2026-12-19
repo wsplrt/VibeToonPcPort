@@ -132,9 +132,9 @@ cmake --build build-qt --config Release
 показывает ключевые cels и удержания. Onion skin композитится перед текущим кадром с тёплым/холодным
 tint, числом соседей, alpha и фильтром keyframes-only; CPU-кэш использует revisions cel surfaces и
 сбрасывается адресно по изменившемуся содержимому. PSD document graph остаётся отдельным gap.
-Собственный `.vtp` project round-trip и PNG sequence экспорт реализованы; GIF/MP4/MOV используют
-найденный `ffmpeg` (GIF palette pipeline, H.264 для видео). PSD через Qt image plugin читается
-только как flattened raster; PSD layer metadata/export отсутствуют. Сводная матрица — `docs/qt/parity.md`.
+Собственный `.vtp` project round-trip и PNG sequence экспорт реализованы; GIF/MP4 запускают
+установленный ffmpeg. PSD через Qt image plugin читается только как flattened raster, PSD layer
+metadata/export отсутствуют. Сводная матрица — `docs/qt/parity.md`.
 
 При активном native move/resize холст переиспользует последний кадр и откладывает DXGI
 `ResizeBuffers` до settle/debounce; после смены экрана запрашивается полная перерисовка.
@@ -144,19 +144,16 @@ Windows/GPU прогона; checklist — `docs/qt/parity.md`.
 ## Файлы и текущие ограничения
 
 - Собственный формат `.vtp` — атомарный JSON через `QSaveFile`; timeline, track/cel exposures,
-  layer order/name/visibility/opacity/blend, active layer, onion settings, brush preset и цвет
-  кисти сохраняются вместе с PNG-буферами cels. `KritaCanvasPipeline` содержит round-trip и PNG sequence тесты.
-- PNG sequence экспортирует `frame_0001.png`, …; ZIP содержит PNG кадры `frame-000000.png`, …
-  в стандартном классическом ZIP archive с атомарной публикацией.
-- GIF/MP4/MOV доступны только если `ffmpeg` найден через `QStandardPaths`; GIF использует общую
-  палитру, видео кодируется H.264/yuv420p с padding нечётных размеров. Encoder не включён в
-  дистрибутив; FPS выбирается в диалоге, без encoder интерфейс показывает диагностическое сообщение.
+  layer order/name/visibility/opacity/blend, active layer и onion settings сохраняются вместе с
+  PNG-буферами cels. `KritaCanvasPipeline` содержит round-trip и PNG sequence тесты.
+- PNG sequence экспортирует `frame_0001.png`, … с композитом активных экспозиций для каждого кадра.
+- GIF/MP4 доступны только если `ffmpeg` найден через `QStandardPaths`; encoder не включается в
+  дистрибутив. Без него интерфейс показывает диагностическое сообщение.
 - PSD import, если установленный Qt image plugin его читает, даёт сведённую картинку и
   предупреждение. PSD layers, names, visibility, opacity, blend/order и PSD export не поддержаны.
-- Кисть имеет size/spacing/opacity/flow/hardness/pressure/stabilizer, интерполяцию Off/Soft/Strong,
-  entry/exit taper и общий `.vtbrush`/XML обмен. Tool rail подключает brush, marker, erase,
-  eyedropper, hand, zoom, rectangular marquee и перемещение выбранных пикселей; lasso/feather,
-  scale/rotate/free transform и временный eraser modifier отсутствуют.
+- Кисть имеет размер/spacing/opacity/flow/hardness; XML-пресеты сохраняют эти значения.
+  Tool rail подключает brush, marker, erase, eyedropper, hand и zoom; selection/transform и
+  временный eraser modifier отсутствуют.
 
 ## Что уже есть в Блоке 1
 
@@ -240,6 +237,6 @@ NaN-давление). Подробности — `docs/qt/krita-blocks.md` §12
 | --- | --- |
 | 2 | PSD node graph (79 слоёв), группы/маски, полноценная история документа — в Qt пока нет |
 | 3 | Тайловые слои/cels, композиция, DXGI flip-model и stroke undo/redo на memento реализованы; SIMD-композит и camera rotation не перенесены |
-| 4 | `ShortcutMap`/`InputRouter`, кисть/маркер/ластик/пипетка/рука/масштаб и прямоугольное выделение с pixel move подключены; advanced transform, временный eraser и UI редактор биндингов остаются gaps |
-| 5 | Общий `.vtbrush`/XML обмен, size/spacing/pressure/opacity/flow/hardness/stabilizer, Soft/Strong interpolation и taper доступны; QR, tilt response и curve point editor отсутствуют |
-| 6 | `.vtp` round-trip, PNG sequence/ZIP доступны; GIF/MP4/MOV зависят от ffmpeg; PSD editable layers/export и физическая GPU/DPI проверка не готовы — `docs/qt/readiness.md` |
+| 4 | `ShortcutMap`/`InputRouter`, кисть/маркер/ластик/пипетка/рука/масштаб подключены; selection/transform, временный eraser и UI редактор биндингов остаются gaps |
+| 5 | Размер/spacing/pressure curves/opacity/flow/hardness и XML-пресеты доступны; `.vtbrush`, QR и curve point editor отсутствуют |
+| 6 | `.vtp` round-trip и PNG sequence доступны; GIF/MP4 зависят от ffmpeg; PSD editable layers/export, ZIP/MOV и физическая GPU/DPI проверка не готовы — `docs/qt/readiness.md` |

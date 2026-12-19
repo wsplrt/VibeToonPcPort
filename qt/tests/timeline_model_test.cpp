@@ -50,9 +50,6 @@ int main(int argc, char** argv) {
     check(linked.undo() && linked.frameCount() == 1, "timeline Undo removes duplicated frame");
     check(linked.redo() && linked.celIdAt(linkedTrack, linked.activeFrame()) == duplicateCel,
           "timeline Redo restores same cel identity for retained buffer");
-    check(linked.undo() && linked.canRedo(), "timeline exposes redo after undo");
-    linked.clearRedoHistory();
-    check(!linked.canRedo() && linked.canUndo(), "timeline clears redo without erasing undo history");
     std::cout << "TimelineModel test passed\n";
     return 0;
 }

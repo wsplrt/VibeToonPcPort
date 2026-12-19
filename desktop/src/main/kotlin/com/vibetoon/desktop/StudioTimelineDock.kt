@@ -442,6 +442,12 @@ internal fun StudioTimelineDock(
     onionSkin: Boolean,
     loop: Boolean,
     fps: Int,
+    actualFps: Float = 0f,
+    loopIn: Int = 0,
+    loopOut: Int = 0,
+    onMarkIn: () -> Unit = {},
+    onMarkOut: () -> Unit = {},
+    onRippleDelete: (Set<Int>) -> Boolean = { false },
     onSeek: (Int) -> Unit,
     onStep: (Int) -> Unit,
     onTogglePlay: () -> Unit,
@@ -481,6 +487,7 @@ internal fun StudioTimelineDock(
     val thumbImages = remember { CelThumbImageCache() }
     var fpsMenuOpen by remember { mutableStateOf(false) }
     var onionMenuOpen by remember { mutableStateOf(false) }
+    var selectedFrames by remember(frameCount) { mutableStateOf(emptySet<Int>()) }
     // Две нижние вкладки: кадры (лента cel'ов) и редактор кривых интерполяции.
     var curvesTab by remember { mutableStateOf(false) }
     // Дорожки повторяют дерево слоёв: папка — своя строка, её дети — с отступом.
@@ -532,6 +539,8 @@ internal fun StudioTimelineDock(
     }
     val horizontal = rememberScrollState()
     val vertical = rememberScrollState()
+    val frameWidthPx = with(LocalDensity.current) { CEL_WIDTH.dp.toPx() }.coerceAtLeast(1f)
+    var scrubIndex by remember(frameCount) { mutableStateOf(-1) }
     Column(Modifier.fillMaxWidth().background(StudioPalette.Sunken).border(1.dp, StudioPalette.Border)) {
         Row(
             // heightIn, а не height: при 125–150 % DPI и крупном системном шрифте строка
@@ -560,6 +569,9 @@ internal fun StudioTimelineDock(
                                     onOnionSettings(onion.copy(enabled = true, before = choice))
                                 }
                             }
+                        }
+                        StudioChip("Keyframes only", onion.keyframesOnly, canEdit) {
+                            onOnionSettings(onion.copy(keyframesOnly = !onion.keyframesOnly))
                         }
                         Text("After", fontSize = 10.sp, color = StudioPalette.TextDisabled)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -615,6 +627,7 @@ internal fun StudioTimelineDock(
             TransportButton("next", canEdit && activeIndex < frameCount - 1) { onStep(1) }
             Spacer(Modifier.width(6.dp))
             Text(sceneName, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = StudioPalette.Text)
+            Text("${"%.1f".format(actualFps)} / $fps fps", fontSize = 10.sp, color = StudioPalette.TextDim)
             Spacer(Modifier.width(8.dp))
             Box {
                 StudioChip("$fps fps ▾", fpsMenuOpen, canEdit) { fpsMenuOpen = true }
@@ -668,6 +681,15 @@ internal fun StudioTimelineDock(
             StudioChip("+ Frame", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onAddBlank() }
             StudioChip("Dup", false, canEdit && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicate() }
             StudioChip("Del", false, canEdit && frameCount > 1) { onDelete() }
+            StudioHairlineVertical()
+            StudioChip("In", false, canEdit) { onMarkIn() }
+            StudioChip("Out", false, canEdit) { onMarkOut() }
+            StudioChip("Select In..Out", selectedFrames.isNotEmpty(), canEdit && loopIn <= loopOut) {
+                selectedFrames = (loopIn.coerceAtLeast(0)..loopOut.coerceAtMost(frameCount - 1)).toSet()
+            }
+            StudioChip("Ripple delete ${selectedFrames.size}", false, canEdit && selectedFrames.isNotEmpty() && selectedFrames.size < frameCount) {
+                if (onRippleDelete(selectedFrames)) selectedFrames = emptySet()
+            }
             StudioHairlineVertical()
             StudioChip("+ Cel", false, canEdit && selectedLayerId != null) { onAddCel() }
             StudioChip("Dup Cel", false, canEdit && selectedLayerId != null && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicateCel() }
@@ -739,15 +761,36 @@ internal fun StudioTimelineDock(
                     }
                 }
                 Column(Modifier.horizontalScroll(horizontal)) {
-                    Row {
+                    Row(
+                        Modifier.pointerInput(canEdit, frameCount, horizontal.value, onSeek) {
+                            if (!canEdit) return@pointerInput
+                            fun seekAt(x: Float) {
+                                val index = ((x + horizontal.value) / frameWidthPx).toInt().coerceIn(0, frameCount - 1)
+                                if (index != scrubIndex) { scrubIndex = index; onSeek(index) }
+                            }
+                            detectDragGestures(
+                                onDragStart = { scrubIndex = -1; seekAt(it.x) },
+                                onDragEnd = { if (scrubIndex >= 0) onSeek(scrubIndex); scrubIndex = -1 },
+                                onDragCancel = { scrubIndex = -1 },
+                            ) { change, _ -> seekAt(change.position.x) }
+                        },
+                    ) {
                         for (index in 0 until frameCount) {
                             val active = index == activeIndex
                             Box(
                                 Modifier.width(CEL_WIDTH.dp).height(22.dp)
                                     .padding(horizontal = 1.dp)
                                     .clip(RoundedCornerShape(3.dp))
-                                    .background(if (active) StudioPalette.AccentCel else Color.Transparent)
-                                    .clickable(enabled = canEdit) { onSeek(index) },
+                                    .background(when {
+                                        active -> StudioPalette.AccentCel
+                                        index in selectedFrames -> StudioPalette.AccentCelSoft
+                                        index == loopIn.coerceIn(0, frameCount - 1) || index == loopOut.coerceIn(0, frameCount - 1) -> StudioPalette.PanelRaised
+                                        else -> Color.Transparent
+                                    })
+                                    .clickable(enabled = canEdit) {
+                                        selectedFrames = if (index in selectedFrames) selectedFrames - index else selectedFrames + index
+                                        onSeek(index)
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(

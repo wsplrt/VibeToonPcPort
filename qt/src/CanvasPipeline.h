@@ -122,7 +122,6 @@ public:
     bool undoLastStroke();
     bool redoLastStroke();
     bool canRedoStroke() const { return m_undo.canRedo(); }
-    void clearRedoHistory();
     void clearUndoHistory();
 
     bool strokeRunning() const { return m_strategy != nullptr; }
@@ -204,19 +203,11 @@ private:
      * стабилизатора и «хвостом» при завершении штриха.
      */
     void paintStabilizedLine(const KisPaintInformation& from, const KisPaintInformation& to);
-    /** Route one input point through the preset's Off/Soft/Strong interpolation mode. */
-    void appendInterpolatedInput(const QPointF& pos, qreal timeMs, qreal pressure);
-    void closeInterpolatedInput(const QPointF& pos, qreal timeMs, qreal pressure);
     /** Подключить колбэки стабилизатора к конвейеру (вызывается в конструкторе). */
     void connectStabilizer();
 
     /** Идёт ли сейчас штрих с давлением через стабилизатор (для finish/cancel). */
     bool m_inputStrokeActive = false;
-    bool m_hasInterpolationAnchor = false;
-    QPointF m_interpolationRawPos;
-    QPointF m_interpolationCurvePos;
-    qreal m_interpolationPressure = 1.0;
-    qreal m_interpolationTimeMs = 0.0;
     /** Последняя точка, пришедшая из ввода — от неё начинается первая линия. */
     KisPaintInformation m_lastInputInfo;
     bool m_hasInputInfo = false;

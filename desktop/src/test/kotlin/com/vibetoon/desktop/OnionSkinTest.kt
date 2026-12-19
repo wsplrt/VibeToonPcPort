@@ -58,4 +58,12 @@ class OnionSkinTest {
         assertEquals(1, model.celExposure(1, 0))
         assertFalse(model.celHasArt(1, 1))
     }
+    @Test fun keyframeOnlyOnionSkipsHeldExposureFrames() {
+        val model = EditableSessionModel.starter(8, 8)
+        assertTrue(model.holdFrame()) // frame 1 is still the cel that began at frame 0
+        assertTrue(model.holdFrame()) // frame 2 also holds the original cel
+        assertEquals(listOf(-2 to 0), model.onionReferenceSlots(before = 2, after = 0, keyframesOnly = true))
+        assertEquals(listOf(-1 to 1, -2 to 0), model.onionReferenceSlots(before = 2, after = 0))
+    }
+
 }
