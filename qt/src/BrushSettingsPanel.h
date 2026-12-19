@@ -56,8 +56,13 @@ private:
     BrushPreset m_preset;
     bool m_updating = false;
 
+    QLineEdit* m_name = nullptr;
+    QComboBox* m_tool = nullptr;
     QDoubleSpinBox* m_size = nullptr;
     QDoubleSpinBox* m_spacingPercent = nullptr;
+    QDoubleSpinBox* m_opacity = nullptr;
+    QDoubleSpinBox* m_flow = nullptr;
+    QDoubleSpinBox* m_hardness = nullptr;
     QCheckBox* m_isotropic = nullptr;
     QCheckBox* m_distanceSpacing = nullptr;
     QCheckBox* m_autoSpacing = nullptr;
@@ -65,6 +70,14 @@ private:
     QCheckBox* m_timingEnabled = nullptr;
     QDoubleSpinBox* m_timingInterval = nullptr;
     QCheckBox* m_pressureSize = nullptr;
+    QCheckBox* m_stabilizer = nullptr;
+    QDoubleSpinBox* m_stabilizerStrength = nullptr;
+    QDoubleSpinBox* m_pressureOpacity = nullptr;
+    QComboBox* m_strokeInterpolation = nullptr;
+    QCheckBox* m_taper = nullptr;
+    QDoubleSpinBox* m_taperEntry = nullptr;
+    QDoubleSpinBox* m_taperExit = nullptr;
+    QDoubleSpinBox* m_taperStrength = nullptr;
 
     // --- Блок 10: кривые давления и скорости ------------------------------------------------
     /**

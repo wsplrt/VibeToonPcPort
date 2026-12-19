@@ -1,6 +1,8 @@
 #include "BrushPreset.h"
 
 #include <QFile>
+#include <QFileInfo>
+#include <QHash>
 #include <QTextStream>
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
@@ -37,8 +39,29 @@ BrushPreset::BrushPreset(const BrushSpacingSettings& settings) : m_settings(sett
 
 void BrushPreset::setSettings(const BrushSpacingSettings& settings) {
     m_settings = settings;
+    m_settings.name = m_settings.name.trimmed().left(48);
+    if (m_settings.name.isEmpty()) m_settings.name = QStringLiteral("Brush");
+    if (m_settings.tool != QLatin1String("BRUSH") && m_settings.tool != QLatin1String("MARKER") &&
+        m_settings.tool != QLatin1String("ERASER")) m_settings.tool = QStringLiteral("BRUSH");
+    m_settings.stabilizerStrength = std::clamp(std::isfinite(m_settings.stabilizerStrength)
+                                                   ? m_settings.stabilizerStrength : qreal(0.45), qreal(0.0), qreal(1.0));
+    if (m_settings.interpolation != QLatin1String("OFF") && m_settings.interpolation != QLatin1String("SOFT") &&
+        m_settings.interpolation != QLatin1String("STRONG")) m_settings.interpolation = QStringLiteral("SOFT");
+    m_settings.taperEntryLength = std::clamp(std::isfinite(m_settings.taperEntryLength)
+                                                 ? m_settings.taperEntryLength : qreal(18.0), qreal(0.0), qreal(512.0));
+    m_settings.taperExitLength = std::clamp(std::isfinite(m_settings.taperExitLength)
+                                                ? m_settings.taperExitLength : qreal(26.0), qreal(0.0), qreal(512.0));
+    m_settings.taperStrength = std::clamp(std::isfinite(m_settings.taperStrength)
+                                              ? m_settings.taperStrength : qreal(0.7), qreal(0.0), qreal(1.0));
+    m_settings.tiltSizeStrength = std::clamp(std::isfinite(m_settings.tiltSizeStrength)
+                                                 ? m_settings.tiltSizeStrength : qreal(0.0), qreal(0.0), qreal(1.0));
+    m_settings.pressureOpacityStrength = std::clamp(std::isfinite(m_settings.pressureOpacityStrength)
+                                                        ? m_settings.pressureOpacityStrength : qreal(0.35), qreal(0.0), qreal(1.0));
     m_settings.dabWidth = sanitizePositive(m_settings.dabWidth, 20.0);
     m_settings.dabHeight = sanitizePositive(m_settings.dabHeight, m_settings.dabWidth);
+    m_settings.opacity = std::clamp(std::isfinite(m_settings.opacity) ? m_settings.opacity : qreal(1.0), qreal(0.0), qreal(1.0));
+    m_settings.flow = std::clamp(std::isfinite(m_settings.flow) ? m_settings.flow : qreal(1.0), qreal(0.0), qreal(1.0));
+    m_settings.hardness = std::clamp(std::isfinite(m_settings.hardness) ? m_settings.hardness : qreal(0.6), qreal(0.0), qreal(1.0));
     if (!std::isfinite(m_settings.spacingValue) || m_settings.spacingValue < 0.0) {
         m_settings.spacingValue = 0.10;
     }
@@ -239,9 +262,23 @@ QString BrushPreset::toXml() const {
     writer.writeStartDocument();
     writer.writeStartElement(QStringLiteral("BrushPreset"));
     writer.writeAttribute(QStringLiteral("version"), QStringLiteral("1"));
+    writer.writeAttribute(QStringLiteral("name"), m_settings.name);
+    writer.writeAttribute(QStringLiteral("tool"), m_settings.tool);
+    writer.writeAttribute(QStringLiteral("stabilizer"), m_settings.stabilizerEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+    writer.writeAttribute(QStringLiteral("stabilizerStrength"), QString::number(m_settings.stabilizerStrength));
+    writer.writeAttribute(QStringLiteral("pressureOpacityStrength"), QString::number(m_settings.pressureOpacityStrength));
+    writer.writeAttribute(QStringLiteral("interpolation"), m_settings.interpolation);
+    writer.writeAttribute(QStringLiteral("taperEnabled"), m_settings.taperEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+    writer.writeAttribute(QStringLiteral("taperEntryLength"), QString::number(m_settings.taperEntryLength));
+    writer.writeAttribute(QStringLiteral("taperExitLength"), QString::number(m_settings.taperExitLength));
+    writer.writeAttribute(QStringLiteral("taperStrength"), QString::number(m_settings.taperStrength));
+    writer.writeAttribute(QStringLiteral("tiltSizeStrength"), QString::number(m_settings.tiltSizeStrength));
     // Имена атрибутов — как в XML кисти Krita там, где они совпадают по смыслу.
     writer.writeAttribute(QStringLiteral("dabWidth"), QString::number(m_settings.dabWidth));
     writer.writeAttribute(QStringLiteral("dabHeight"), QString::number(m_settings.dabHeight));
+    writer.writeAttribute(QStringLiteral("opacity"), QString::number(m_settings.opacity));
+    writer.writeAttribute(QStringLiteral("flow"), QString::number(m_settings.flow));
+    writer.writeAttribute(QStringLiteral("hardness"), QString::number(m_settings.hardness));
     writer.writeAttribute(QStringLiteral("spacing"), QString::number(m_settings.spacingValue));
     writer.writeAttribute(QStringLiteral("distanceSpacing"),
                           m_settings.distanceSpacingEnabled ? QStringLiteral("1") : QStringLiteral("0"));
@@ -314,8 +351,25 @@ bool BrushPreset::fromXml(const QString& xml) {
             return fallback;
         };
 
+        const QString nameValue = attrs.value(QStringLiteral("name")).toString();
+        const QString toolValue = attrs.value(QStringLiteral("tool")).toString();
+        if (!nameValue.isEmpty()) parsed.name = nameValue;
+        if (!toolValue.isEmpty()) parsed.tool = toolValue;
+        parsed.stabilizerEnabled = boolean("stabilizer", parsed.stabilizerEnabled);
+        parsed.stabilizerStrength = real("stabilizerStrength", parsed.stabilizerStrength);
+        parsed.pressureOpacityStrength = real("pressureOpacityStrength", parsed.pressureOpacityStrength);
+        const QString interpolationValue = attrs.value(QStringLiteral("interpolation")).toString();
+        if (!interpolationValue.isEmpty()) parsed.interpolation = interpolationValue;
+        parsed.taperEnabled = boolean("taperEnabled", parsed.taperEnabled);
+        parsed.taperEntryLength = real("taperEntryLength", parsed.taperEntryLength);
+        parsed.taperExitLength = real("taperExitLength", parsed.taperExitLength);
+        parsed.taperStrength = real("taperStrength", parsed.taperStrength);
+        parsed.tiltSizeStrength = real("tiltSizeStrength", parsed.tiltSizeStrength);
         parsed.dabWidth = real("dabWidth", parsed.dabWidth);
         parsed.dabHeight = real("dabHeight", parsed.dabHeight);
+        parsed.opacity = real("opacity", parsed.opacity);
+        parsed.flow = real("flow", parsed.flow);
+        parsed.hardness = real("hardness", parsed.hardness);
         parsed.spacingValue = real("spacing", parsed.spacingValue);
         parsed.distanceSpacingEnabled = boolean("distanceSpacing", parsed.distanceSpacingEnabled);
         parsed.isotropicSpacing = boolean("isotropicSpacing", parsed.isotropicSpacing);
@@ -349,19 +403,118 @@ bool BrushPreset::fromXml(const QString& xml) {
     return true;
 }
 
+QString BrushPreset::toVtBrush() const {
+    const auto& s = m_settings;
+    QString text = QStringLiteral("vtbrush 1\n");
+    auto put = [&text](const QString& key, const QString& value) {
+        text += key + QLatin1Char('=') + value + QLatin1Char('\n');
+    };
+    QString safeName = s.name;
+    safeName.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    safeName.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    put(QStringLiteral("name"), safeName);
+    put(QStringLiteral("tool"), s.tool);
+    put(QStringLiteral("diameter"), QString::number(s.dabWidth, 'g', 15));
+    put(QStringLiteral("opacity"), QString::number(s.opacity, 'g', 15));
+    put(QStringLiteral("hardness"), QString::number(s.hardness, 'g', 15));
+    put(QStringLiteral("spacing"), QString::number(s.spacingValue, 'g', 15));
+    put(QStringLiteral("stabilizer"), s.stabilizerEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+    put(QStringLiteral("stabilizer_strength"), QString::number(s.stabilizerStrength, 'g', 15));
+    // These values round-trip with Compose. The Qt stroke backend currently applies the
+    // pressure-size and pressure-alpha channels; taper, interpolation and tilt remain metadata.
+    put(QStringLiteral("interpolation"), s.interpolation);
+    put(QStringLiteral("taper_enabled"), s.taperEnabled ? QStringLiteral("1") : QStringLiteral("0"));
+    put(QStringLiteral("taper_entry"), QString::number(s.taperEntryLength, 'g', 15));
+    put(QStringLiteral("taper_exit"), QString::number(s.taperExitLength, 'g', 15));
+    put(QStringLiteral("taper_strength"), QString::number(s.taperStrength, 'g', 15));
+    put(QStringLiteral("pressure_size"), QString::number(s.pressureSizeStrength, 'g', 15));
+    put(QStringLiteral("pressure_opacity"), QString::number(s.pressureOpacityStrength, 'g', 15));
+    put(QStringLiteral("tilt_size"), QString::number(s.tiltSizeStrength, 'g', 15));
+    return text;
+}
+
+bool BrushPreset::fromVtBrush(const QString& source) {
+    const QString text = source.startsWith(QChar(0xFEFF)) ? source.mid(1) : source;
+    if (text.size() > 64 * 1024) return false;
+    const QStringList lines = text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    if (lines.isEmpty()) return false;
+    const QStringList header = lines.front().trimmed().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (header.size() != 2 || header[0].compare(QStringLiteral("vtbrush"), Qt::CaseInsensitive) != 0 ||
+        header[1] != QLatin1String("1")) return false;
+
+    QHash<QString, QString> values;
+    for (qsizetype i = 1; i < lines.size(); ++i) {
+        const QString line = lines[i].trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) continue;
+        const qsizetype separator = line.indexOf(QLatin1Char('='));
+        if (separator <= 0) return false;
+        values.insert(line.left(separator).trimmed().toLower(), line.mid(separator + 1).trimmed());
+    }
+
+    BrushSpacingSettings parsed;
+    parsed.name = values.value(QStringLiteral("name"), parsed.name).left(48);
+    parsed.tool = values.value(QStringLiteral("tool"), parsed.tool).toUpper();
+    parsed.interpolation = values.value(QStringLiteral("interpolation"), parsed.interpolation).toUpper();
+    if (parsed.tool != QLatin1String("BRUSH") && parsed.tool != QLatin1String("MARKER") &&
+        parsed.tool != QLatin1String("ERASER")) return false;
+    if (parsed.interpolation != QLatin1String("OFF") && parsed.interpolation != QLatin1String("SOFT") &&
+        parsed.interpolation != QLatin1String("STRONG")) return false;
+    auto number = [&values](const QString& key, qreal fallback, qreal& result) {
+        const auto it = values.constFind(key);
+        if (it == values.cend()) { result = fallback; return true; }
+        bool ok = false;
+        const qreal value = it.value().toDouble(&ok);
+        if (!ok || !std::isfinite(value)) return false;
+        result = value;
+        return true;
+    };
+    auto flag = [&values](const QString& key, bool fallback, bool& result) {
+        const auto it = values.constFind(key);
+        if (it == values.cend()) { result = fallback; return true; }
+        const QString value = it.value().toLower();
+        if (value == QLatin1String("1") || value == QLatin1String("true") || value == QLatin1String("yes") || value == QLatin1String("on")) {
+            result = true; return true;
+        }
+        if (value == QLatin1String("0") || value == QLatin1String("false") || value == QLatin1String("no") || value == QLatin1String("off")) {
+            result = false; return true;
+        }
+        return false;
+    };
+    if (!number(QStringLiteral("diameter"), 18.0, parsed.dabWidth) ||
+        !number(QStringLiteral("opacity"), 1.0, parsed.opacity) ||
+        !number(QStringLiteral("hardness"), 0.6, parsed.hardness) ||
+        !number(QStringLiteral("spacing"), 0.12, parsed.spacingValue) ||
+        !number(QStringLiteral("stabilizer_strength"), 0.45, parsed.stabilizerStrength) ||
+        !number(QStringLiteral("pressure_size"), 0.55, parsed.pressureSizeStrength) ||
+        !number(QStringLiteral("pressure_opacity"), 0.35, parsed.pressureOpacityStrength) ||
+        !number(QStringLiteral("taper_entry"), 18.0, parsed.taperEntryLength) ||
+        !number(QStringLiteral("taper_exit"), 26.0, parsed.taperExitLength) ||
+        !number(QStringLiteral("taper_strength"), 0.7, parsed.taperStrength) ||
+        !number(QStringLiteral("tilt_size"), 0.0, parsed.tiltSizeStrength) ||
+        !flag(QStringLiteral("stabilizer"), true, parsed.stabilizerEnabled) ||
+        !flag(QStringLiteral("taper_enabled"), true, parsed.taperEnabled)) return false;
+    parsed.dabHeight = parsed.dabWidth;
+    parsed.pressureControlsSize = parsed.pressureSizeStrength > 0.0;
+    setSettings(parsed);
+    return true;
+}
+
 bool BrushPreset::saveToFile(const QString& path) const {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return false;
     QTextStream stream(&file);
-    stream << toXml();
-    return true;
+    stream << (QFileInfo(path).suffix().compare(QStringLiteral("vtbrush"), Qt::CaseInsensitive) == 0
+                   ? toVtBrush() : toXml());
+    return file.error() == QFile::NoError;
 }
 
 bool BrushPreset::loadFromFile(const QString& path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
     QTextStream stream(&file);
-    return fromXml(stream.readAll());
+    const QString text = stream.readAll();
+    return text.trimmed().startsWith(QStringLiteral("vtbrush "), Qt::CaseInsensitive)
+        ? fromVtBrush(text) : fromXml(text);
 }
 
 }  // namespace vt

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 // НАШ файл (не из Krita).
 //
 // Слои холста Qt-порта: стек тайловых слоёв (`vt::TileSurface` поверх
@@ -24,11 +26,13 @@
 // `KisTiledDataManager::writeBytesBody()`.
 #pragma once
 
+#include <QHash>
 #include <QImage>
 #include <QRect>
 #include <QString>
 
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 class KoColorSpace;
@@ -56,6 +60,10 @@ public:
         /** id режима наложения Krita (`normal` = OVER, `multiply`, `screen`, …). */
         QString blendMode = QStringLiteral("normal");
         std::unique_ptr<TileSurface> surface;
+        /** Persistent per-cel pixel buffers; never erased while undo history may reference them. */
+        std::unordered_map<int, std::unique_ptr<TileSurface>> celSurfaces;
+        /** -1 selects legacy single-layer pixels, 0 is a blank exposure, >0 is a cel buffer ID. */
+        int activeCelId = -1;
     };
 
     LayerStack();
@@ -67,8 +75,15 @@ public:
     // --- состав стека -------------------------------------------------------------------
     /** Добавить слой сверху; возвращает его id (> 0). Первый слой становится активным. */
     int addLayer(const QString& name = QString());
+    /** Recreate a persisted layer identity while loading a document snapshot. */
+    int addLayerWithId(int id, const QString& name);
+    void reset();
+    /** Remove all layers without creating the default canvas layer. */
+    void resetEmpty();
     /** Удалить слой; если удалён активный — активным становится верхний из оставшихся. */
     bool removeLayer(int id);
+    /** Переместить слой на соседнюю позицию; порядок остаётся снизу вверх. */
+    bool moveLayer(int id, int delta);
     int layerCount() const { return int(m_layers.size()); }
     bool isEmpty() const { return m_layers.empty(); }
     Layer* layerAt(int index);
@@ -76,6 +91,13 @@ public:
     Layer* layerById(int id);
     const Layer* layerById(int id) const;
     int indexOf(int id) const;
+    TileSurface& ensureCelSurface(int layerId, int celId);
+    bool setActiveCel(int layerId, int celId);
+    int activeCelId(int layerId) const;
+    TileSurface* activeSurface(int layerId);
+    const TileSurface* activeSurface(int layerId) const;
+    const TileSurface* celSurface(int layerId, int celId) const;
+    bool copyCelSurface(int layerId, int sourceCelId, int destinationCelId);
 
     int activeLayerId() const { return m_activeId; }
     bool setActiveLayer(int id);
@@ -104,6 +126,8 @@ public:
      * Неизвестный режим наложения трактуется как OVER (`normal`).
      */
     QImage toImage(const QRect& canvasRect) const;
+    /** Render a specific exposure per layer without mutating the active editing cel. */
+    QImage toImage(const QRect& canvasRect, const QHash<int, int>& celBuffers) const;
 
     /**
      * Свести видимые слои в другой тайловый слой (например, во «сплющенный» слой):

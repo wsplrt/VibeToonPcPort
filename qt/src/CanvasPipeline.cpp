@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 // НАШ файл (не из Krita). Сквозное ядро холста — см. CanvasPipeline.h.
 #include "CanvasPipeline.h"
 
@@ -5,8 +7,13 @@
 #include "StrokeStepper.h"
 #include "kis_tiled_data_manager.h"
 
+#include <algorithm>
 #include <QStringList>
+#include <QPainter>
+#include <QLineF>
+#include <QtMath>
 #include <memory>
+#include <utility>
 
 #include <cmath>
 
@@ -83,14 +90,54 @@ void CanvasPipeline::stabilizerTick() {
 
 void CanvasPipeline::paintStabilizedLine(const KisPaintInformation& from,
                                          const KisPaintInformation& to) {
-    if (!m_strategy) return;
-
-    // Одна сглаженная точка = один dab-джоб очереди штрихов: путь остаётся тем же, что в
-    // Блоках 2–9 (init → dab… → finish), только точки теперь приходят из стабилизатора.
-    m_queue.addJob(m_stroke, m_strategy->createDabData(to.pos(), to.currentTime(), to.pressure()));
-    m_queue.processQueue();
-    paintNewDabsIntoTiles();
     Q_UNUSED(from)
+    appendInterpolatedInput(to.pos(), to.currentTime(), to.pressure());
+}
+
+void CanvasPipeline::appendInterpolatedInput(const QPointF& pos, qreal timeMs, qreal pressure) {
+    if (!m_strategy) return;
+    const QString mode = m_stepper.preset().settings().interpolation;
+    auto paintPoint = [this](const QPointF& point, qreal time, qreal pointPressure) {
+        if (!m_strategy) return;
+        m_queue.addJob(m_stroke, m_strategy->createDabData(point, time, pointPressure));
+        m_queue.processQueue();
+        paintNewDabsIntoTiles();
+    };
+    if (mode == QLatin1String("OFF") || !m_hasInterpolationAnchor) {
+        paintPoint(pos, timeMs, pressure);
+        m_interpolationRawPos = pos;
+        m_interpolationCurvePos = pos;
+        m_interpolationPressure = pressure;
+        m_interpolationTimeMs = timeMs;
+        m_hasInterpolationAnchor = true;
+        return;
+    }
+
+    // Quadratic B-spline segment from the previous midpoint to the new midpoint,
+    // controlled by the previous raw pointer sample (same curve as Compose StrokeEngine).
+    const QPointF control = m_interpolationRawPos;
+    const QPointF end = (control + pos) * 0.5;
+    const qreal length = QLineF(m_interpolationCurvePos, end).length();
+    const qreal sampleSpacing = mode == QLatin1String("STRONG") ? 0.75 : 1.5;
+    const int steps = qBound(1, qCeil(length / sampleSpacing), 64);
+    for (int i = 1; i <= steps; ++i) {
+        const qreal t = qreal(i) / steps;
+        const qreal u = 1.0 - t;
+        const QPointF sample = m_interpolationCurvePos * (u * u) + control * (2.0 * u * t) + end * (t * t);
+        paintPoint(sample, m_interpolationTimeMs + (timeMs - m_interpolationTimeMs) * t,
+                   m_interpolationPressure + (pressure - m_interpolationPressure) * t);
+    }
+    m_interpolationRawPos = pos;
+    m_interpolationCurvePos = end;
+    m_interpolationPressure = pressure;
+    m_interpolationTimeMs = timeMs;
+}
+
+void CanvasPipeline::closeInterpolatedInput(const QPointF& pos, qreal timeMs, qreal pressure) {
+    // Compose StrokeEngine::closeChain pushes the same release point twice: the first push
+    // reaches the last midpoint, the second drains the final half of the quadratic curve.
+    appendInterpolatedInput(pos, timeMs, pressure);
+    appendInterpolatedInput(pos, timeMs, pressure);
 }
 
 void CanvasPipeline::beginInputStroke(const QPointF& canvasPos, qreal pressure, qreal timeMs) {
@@ -99,6 +146,11 @@ void CanvasPipeline::beginInputStroke(const QPointF& canvasPos, qreal pressure, 
                                           0.0, 0.0, 0.0, 0.0, 1.0, timeMs, 0.0);
     m_hasInputInfo = true;
     m_inputStrokeActive = true;
+    m_hasInterpolationAnchor = true;
+    m_interpolationRawPos = canvasPos;
+    m_interpolationCurvePos = canvasPos;
+    m_interpolationPressure = sanitizedPressure(pressure);
+    m_interpolationTimeMs = timeMs;
 
     if (!m_stabilizer.enabled()) {
         // Старое поведение: точка касания сразу становится первым оттиском.
@@ -120,7 +172,7 @@ void CanvasPipeline::extendInputStroke(const QPointF& canvasPos, qreal pressure,
     m_hasInputInfo = true;
 
     if (!m_stabilizer.enabled()) {
-        extendStrokeTo(canvasPos);
+        appendInterpolatedInput(canvasPos, timeMs, sanitizedPressure(pressure));
         return;
     }
 
@@ -136,8 +188,14 @@ void CanvasPipeline::finishInputStroke(const QPointF& canvasPos, qreal pressure,
     m_hasInputInfo = true;
 
     if (!m_stabilizer.enabled()) {
-        finishStroke(canvasPos);
+        if (m_stepper.preset().settings().interpolation != QLatin1String("OFF")) {
+            closeInterpolatedInput(canvasPos, timeMs, sanitizedPressure(pressure));
+            finishStroke(canvasPos, /*addFinalDab=*/false);
+        } else {
+            finishStroke(canvasPos);
+        }
         m_inputStrokeActive = false;
+        m_hasInterpolationAnchor = false;
         return;
     }
 
@@ -146,8 +204,12 @@ void CanvasPipeline::finishInputStroke(const QPointF& canvasPos, qreal pressure,
     // не нужен: хвост стабилизатора уже дошёл до неё сглаженным путём.
     m_stabilizer.addEvent(m_lastInputInfo);
     m_stabilizer.flush();
+    if (m_stepper.preset().settings().interpolation != QLatin1String("OFF")) {
+        closeInterpolatedInput(canvasPos, timeMs, sanitizedPressure(pressure));
+    }
     finishStroke(canvasPos, /*addFinalDab=*/false);
     m_inputStrokeActive = false;
+    m_hasInterpolationAnchor = false;
 }
 
 CanvasPipeline::~CanvasPipeline() {
@@ -191,6 +253,37 @@ void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab) {
     paintNewDabsIntoTiles();
     m_strategy = nullptr;  // стратегию удалил сам штрих (QScopedPointer в kis_stroke.h)
 
+    // Compose Taper includes an exit tail, so at pointer-up we replay this stroke's
+    // memento once with final endpoint-aware dab radii/alpha. This keeps undo atomic.
+    const BrushSpacingSettings settings = m_stepper.preset().settings();
+    if (m_strokeMemento && settings.taperEnabled && settings.taperStrength > 0.0 &&
+        m_dabs.size() > firstDab) {
+        auto* const manager = surface().dataManager();
+        manager->rollback(m_strokeMemento->value);
+        m_strokeMemento->value = manager->getMemento();
+        qreal totalLength = 0.0;
+        for (int i = firstDab + 1; i < m_dabs.size(); ++i)
+            totalLength += QLineF(m_dabs[i - 1].pos, m_dabs[i].pos).length();
+        const qreal minScale = 1.0 - settings.taperStrength * (1.0 - 0.12);
+        qreal distance = 0.0;
+        for (int i = firstDab; i < m_dabs.size(); ++i) {
+            if (i > firstDab) distance += QLineF(m_dabs[i - 1].pos, m_dabs[i].pos).length();
+            qreal scale = 1.0;
+            if (settings.taperEntryLength > 0.0) {
+                scale = qMin(scale, minScale + (1.0 - minScale) *
+                    qBound<qreal>(0.0, distance / settings.taperEntryLength, 1.0));
+            }
+            if (settings.taperExitLength > 0.0) {
+                scale = qMin(scale, minScale + (1.0 - minScale) *
+                    qBound<qreal>(0.0, (totalLength - distance) / settings.taperExitLength, 1.0));
+            }
+            m_dabs[i].size *= scale;
+            m_dabs[i].opacity *= 1.0 - 0.45 * (1.0 - scale);
+        }
+        m_tiledDabs = firstDab;
+        paintNewDabsIntoTiles();
+    }
+
     // Завершённая транзакция хранит memento тайлов и список оттисков для диагностики.
     // Первый redo не выполняется при push: операция уже применена штрихом.
     if (m_strokeMemento) {
@@ -206,6 +299,7 @@ void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab) {
                 [this, memento, firstDab, strokeSurface, transactionManager] {
                     const QRect before = strokeSurface->extent();
                     transactionManager->rollback(memento);
+                    strokeSurface->touch();
                     m_dabs.resize(qBound(0, firstDab, int(m_dabs.size())));
                     m_tiledDabs = int(m_dabs.size());
                     if (!m_strokeRanges.isEmpty()) m_strokeRanges.removeLast();
@@ -216,6 +310,7 @@ void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab) {
                 [this, memento, firstDab, strokeDabs, strokeSurface, transactionManager] {
                     const QRect before = strokeSurface->extent();
                     transactionManager->rollforward(memento);
+                    strokeSurface->touch();
                     m_dabs.resize(firstDab);
                     for (const KritaDab& dab : strokeDabs) m_dabs.append(dab);
                     m_tiledDabs = int(m_dabs.size());
@@ -240,6 +335,7 @@ bool CanvasPipeline::cancelStroke() {
     if (m_inputStrokeActive) {
         m_stabilizer.cancel();
         m_inputStrokeActive = false;
+        m_hasInterpolationAnchor = false;
     }
     if (!m_queue.hasOpenedStrokes()) return false;
     const QRect before = surface().extent();
@@ -265,6 +361,19 @@ bool CanvasPipeline::undoLastStroke() {
 
 bool CanvasPipeline::redoLastStroke() {
     return m_undo.redo();
+}
+
+void CanvasPipeline::clearRedoHistory() {
+    m_undo.clearRedo();
+}
+
+void CanvasPipeline::clearUndoHistory() {
+    if (m_queue.hasOpenedStrokes()) cancelStroke();
+    m_undo.clear();
+    m_strokeRanges.clear();
+    m_dabs.clear();
+    m_tiledDabs = 0;
+    m_completedStrokes = 0;
 }
 
 void CanvasPipeline::setPaintColor(const QColor& color) {
@@ -309,6 +418,113 @@ QImage CanvasPipeline::renderImage(const QRect& canvasRect) const {
     return m_layers.toImage(canvasRect);
 }
 
+TileSurface& CanvasPipeline::surface() {
+    LayerStack::Layer* layer = m_layers.activeLayer();
+    Q_ASSERT(layer && layer->surface);
+    if (layer->activeCelId > 0) return m_layers.ensureCelSurface(layer->id, layer->activeCelId);
+    return *layer->surface;
+}
+
+const TileSurface& CanvasPipeline::surface() const {
+    const LayerStack::Layer* layer = m_layers.activeLayer();
+    Q_ASSERT(layer && layer->surface);
+    if (layer->activeCelId > 0) {
+        const TileSurface* cel = m_layers.celSurface(layer->id, layer->activeCelId);
+        if (cel) return *cel;
+    }
+    return *layer->surface;
+}
+
+bool CanvasPipeline::setTimelineFrame(const TimelineModel& timeline, int frame) {
+    if (frame < 0 || frame >= timeline.frameCount() || m_queue.hasOpenedStrokes()) return false;
+    for (int i = 0; i < m_layers.layerCount(); ++i) {
+        const auto* layer = m_layers.layerAt(i);
+        if (layer) m_layers.setActiveCel(layer->id, -1);
+    }
+    const QHash<int, int> buffers = timeline.celBuffersForFrame(frame);
+    for (auto it = buffers.cbegin(); it != buffers.cend(); ++it) {
+        if (!m_layers.setActiveCel(it.key(), it.value())) return false;
+    }
+    markAllDirty();
+    return true;
+}
+
+QImage CanvasPipeline::renderTimelineImage(const TimelineModel& timeline, int frame, const QRect& canvasRect,
+                                           const OnionSkinSettings& requested) const {
+    const OnionSkinSettings onion = requested;
+    const auto frameKey = [this, &timeline, &canvasRect](int frameIndex) {
+        const QHash<int, int> buffers = timeline.celBuffersForFrame(frameIndex);
+        QString key = QStringLiteral("%1:%2,%3,%4,%5|").arg(frameIndex).arg(canvasRect.x()).arg(canvasRect.y())
+            .arg(canvasRect.width()).arg(canvasRect.height());
+        for (int i = 0; i < m_layers.layerCount(); ++i) {
+            const auto* layer = m_layers.layerAt(i);
+            if (!layer) continue;
+            const int celId = buffers.contains(layer->id) ? buffers.value(layer->id) : -1;
+            const TileSurface* pixels = celId < 0 ? m_layers.activeSurface(layer->id) : m_layers.celSurface(layer->id, celId);
+            key += QStringLiteral("%1/%2/%3/%4/%5/%6;").arg(layer->id).arg(celId)
+                .arg(pixels ? pixels->revision() : 0).arg(layer->visible).arg(layer->opacity, 0, 'f', 4).arg(layer->blendMode);
+        }
+        return qMakePair(key, buffers);
+    };
+    const auto cachedFrame = [this, &frameKey, &canvasRect](int frameIndex) {
+        auto [key, buffers] = frameKey(frameIndex);
+        auto found = m_timelineFrameCache.find(key);
+        if (found != m_timelineFrameCache.end()) {
+            m_timelineCacheLru.removeAll(key);
+            m_timelineCacheLru.append(key);
+            return found.value();
+        }
+        QImage image = m_layers.toImage(canvasRect, buffers);
+        if (!image.isNull() && image.sizeInBytes() <= 32 * 1024 * 1024) {
+            m_timelineFrameCache.insert(key, image);
+            m_timelineCacheLru.append(key);
+            qint64 cachedBytes = 0;
+            for (const QImage& cached : std::as_const(m_timelineFrameCache)) cachedBytes += cached.sizeInBytes();
+            while (cachedBytes > 32 * 1024 * 1024 && !m_timelineCacheLru.isEmpty()) {
+                const QString evict = m_timelineCacheLru.takeFirst();
+                cachedBytes -= m_timelineFrameCache.take(evict).sizeInBytes();
+            }
+        }
+        return image;
+    };
+    QImage current = cachedFrame(frame);
+    if (!onion.enabled || current.isNull() || canvasRect.width() <= 0 || canvasRect.height() <= 0 ||
+        qint64(canvasRect.width()) * canvasRect.height() > 4 * 1024 * 1024) return current;
+
+    const QVector<int> references = timeline.onionReferences(onion.before, onion.after, onion.keyframesOnly);
+    if (references.isEmpty()) return current;
+    QImage result(canvasRect.size(), QImage::Format_ARGB32_Premultiplied);
+    result.fill(Qt::transparent);
+    QPainter painter(&result);
+    auto tintFrame = [&painter](const QImage& source, quint32 tint, qreal alpha) {
+        if (source.isNull() || alpha <= 0.0) return;
+        QImage tinted(source.size(), QImage::Format_ARGB32);
+        const int red = (tint >> 16) & 0xff, green = (tint >> 8) & 0xff, blue = tint & 0xff;
+        for (int y = 0; y < source.height(); ++y) {
+            const auto* src = reinterpret_cast<const QRgb*>(source.constScanLine(y));
+            auto* dst = reinterpret_cast<QRgb*>(tinted.scanLine(y));
+            for (int x = 0; x < source.width(); ++x) {
+                const int a = qRound(qAlpha(src[x]) * alpha);
+                dst[x] = qRgba(red, green, blue, a);
+            }
+        }
+        painter.drawImage(0, 0, tinted);
+    };
+    // Composite far references first so the nearest exposure remains visually strongest.
+    QVector<int> ordered = references;
+    std::sort(ordered.begin(), ordered.end(), [frame](int a, int b) { return qAbs(a - frame) > qAbs(b - frame); });
+    for (int reference : ordered) {
+        const int distance = qAbs(reference - frame);
+        qreal alpha = qBound<qreal>(0.0, onion.opacity, 1.0);
+        const qreal falloff = qBound<qreal>(0.0, onion.falloff, 1.0);
+        for (int step = 1; step < distance; ++step) alpha *= 1.0 - falloff;
+        tintFrame(cachedFrame(reference), reference < frame ? onion.previousTint : onion.nextTint, alpha);
+    }
+    painter.drawImage(0, 0, current);
+    painter.end();
+    return result;
+}
+
 QRect CanvasPipeline::takeDirtyRect() {
     const QRect dirty = m_dirty;
     m_dirty = QRect();
@@ -331,7 +547,8 @@ void CanvasPipeline::paintNewDabsIntoTiles() {
         const qreal diameter = qMax(dab.size.x(), dab.size.y());
         if (diameter <= 0.0) continue;
         surface().stampDab(dab.pos, diameter / 2.0, m_paintColor,
-                           qBound<qreal>(0.05, dab.pressure, 1.0));
+                           qBound<qreal>(0.0, dab.pressure * dab.opacity * dab.flow, 1.0),
+                           dab.hardness);
         markDirtyForDab(dab);
     }
 }

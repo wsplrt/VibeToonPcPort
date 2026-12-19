@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 // НАШ файл (не из Krita). Слои холста и их сведение — см. LayerStack.h.
 #include "LayerStack.h"
 
@@ -12,8 +14,10 @@
 
 #include <QByteArray>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace vt {
 
@@ -30,6 +34,17 @@ LayerStack::LayerStack() = default;
 
 LayerStack::~LayerStack() = default;
 
+void LayerStack::reset() {
+    resetEmpty();
+    addLayer(QStringLiteral("Слой 1"));
+}
+
+void LayerStack::resetEmpty() {
+    m_layers.clear();
+    m_nextId = 1;
+    m_activeId = -1;
+}
+
 int LayerStack::addLayer(const QString& name) {
     auto layer = std::make_unique<Layer>();
     layer->id = m_nextId++;
@@ -40,6 +55,21 @@ int LayerStack::addLayer(const QString& name) {
     layer->surface = std::make_unique<TileSurface>();
     const int id = layer->id;
     m_layers.push_back(std::move(layer));
+    if (m_activeId < 0) m_activeId = id;
+    return id;
+}
+
+int LayerStack::addLayerWithId(int id, const QString& name) {
+    if (id <= 0 || id == std::numeric_limits<int>::max() || layerById(id)) return -1;
+    auto layer = std::make_unique<Layer>();
+    layer->id = id;
+    layer->name = name.isEmpty() ? QStringLiteral("Слой %1").arg(id) : name;
+    layer->visible = true;
+    layer->opacity = 1.0;
+    layer->blendMode = COMPOSITE_OVER;
+    layer->surface = std::make_unique<TileSurface>();
+    m_layers.push_back(std::move(layer));
+    m_nextId = qMax(m_nextId, id + 1);
     if (m_activeId < 0) m_activeId = id;
     return id;
 }
@@ -56,11 +86,74 @@ bool LayerStack::removeLayer(int id) {
     return true;
 }
 
+bool LayerStack::moveLayer(int id, int delta) {
+    const int index = indexOf(id);
+    if (index < 0 || (delta != -1 && delta != 1)) return false;
+    const int target = index + delta;
+    if (target < 0 || target >= int(m_layers.size())) return false;
+    std::swap(m_layers[size_t(index)], m_layers[size_t(target)]);
+    return true;
+}
+
 int LayerStack::indexOf(int id) const {
     for (size_t i = 0; i < m_layers.size(); ++i) {
         if (m_layers[i]->id == id) return int(i);
     }
     return -1;
+}
+
+TileSurface& LayerStack::ensureCelSurface(int layerId, int celId) {
+    Layer* layer = layerById(layerId);
+    Q_ASSERT(layer && celId > 0);
+    auto& surface = layer->celSurfaces[celId];
+    if (!surface) surface = std::make_unique<TileSurface>();
+    return *surface;
+}
+
+bool LayerStack::setActiveCel(int layerId, int celId) {
+    Layer* layer = layerById(layerId);
+    if (!layer || celId < -1) return false;
+    layer->activeCelId = celId;
+    if (celId > 0) ensureCelSurface(layerId, celId);
+    return true;
+}
+
+int LayerStack::activeCelId(int layerId) const {
+    const Layer* layer = layerById(layerId);
+    return layer ? layer->activeCelId : -1;
+}
+
+TileSurface* LayerStack::activeSurface(int layerId) {
+    Layer* layer = layerById(layerId);
+    if (!layer) return nullptr;
+    if (layer->activeCelId < 0) return layer->surface.get();
+    if (layer->activeCelId == 0) return nullptr;
+    const auto it = layer->celSurfaces.find(layer->activeCelId);
+    return it == layer->celSurfaces.end() ? nullptr : it->second.get();
+}
+
+const TileSurface* LayerStack::activeSurface(int layerId) const {
+    const Layer* layer = layerById(layerId);
+    if (!layer) return nullptr;
+    if (layer->activeCelId < 0) return layer->surface.get();
+    if (layer->activeCelId == 0) return nullptr;
+    const auto it = layer->celSurfaces.find(layer->activeCelId);
+    return it == layer->celSurfaces.end() ? nullptr : it->second.get();
+}
+
+const TileSurface* LayerStack::celSurface(int layerId, int celId) const {
+    const Layer* layer = layerById(layerId);
+    if (!layer || celId <= 0) return nullptr;
+    const auto it = layer->celSurfaces.find(celId);
+    return it == layer->celSurfaces.end() ? nullptr : it->second.get();
+}
+
+bool LayerStack::copyCelSurface(int layerId, int sourceCelId, int destinationCelId) {
+    if (sourceCelId <= 0 || destinationCelId <= 0) return false;
+    const TileSurface* source = celSurface(layerId, sourceCelId);
+    if (!source) return false;
+    ensureCelSurface(layerId, destinationCelId).copyPixelsFrom(*source);
+    return true;
 }
 
 LayerStack::Layer* LayerStack::layerAt(int index) {
@@ -156,16 +249,22 @@ const KoCompositeOp* LayerStack::compositeOpFor(const KoColorSpace* space, const
 }
 
 QImage LayerStack::toImage(const QRect& canvasRect) const {
+    return toImage(canvasRect, QHash<int, int>{});
+}
+
+QImage LayerStack::toImage(const QRect& canvasRect, const QHash<int, int>& celBuffers) const {
     QImage image(canvasRect.size(), QImage::Format_ARGB32);
     image.fill(Qt::transparent);
     if (canvasRect.isEmpty()) return image;
 
     for (const auto& layerPtr : m_layers) {
         const Layer& layer = *layerPtr;
-        if (!layer.visible || layer.opacity <= 0.0 || !layer.surface) continue;
-        if (layer.surface->extent().isEmpty()) continue;
+        const TileSurface* pixels = celBuffers.contains(layer.id)
+            ? celSurface(layer.id, celBuffers.value(layer.id)) : activeSurface(layer.id);
+        if (!layer.visible || layer.opacity <= 0.0 || !pixels) continue;
+        if (pixels->extent().isEmpty()) continue;
 
-        const QRect region = layer.surface->extent().intersected(canvasRect);
+        const QRect region = pixels->extent().intersected(canvasRect);
         if (region.isEmpty()) continue;
 
         const int width = region.width();
@@ -174,10 +273,10 @@ QImage LayerStack::toImage(const QRect& canvasRect) const {
         QByteArray bytes(stride * height, 0);
         // readBytes не создаёт отсутствующих тайлов (getReadOnlyTileLazy), поэтому чтение
         // слоя не меняет ни его extent, ни историю memento.
-        layer.surface->dataManager()->readBytes(reinterpret_cast<quint8*>(bytes.data()), region.x(),
+        pixels->dataManager()->readBytes(reinterpret_cast<quint8*>(bytes.data()), region.x(),
                                                 region.y(), width, height, stride);
 
-        const KoColorSpace* space = layer.surface->colorSpace();
+        const KoColorSpace* space = pixels->colorSpace();
         const KoCompositeOp* op = compositeOpFor(space, layer.blendMode);
         if (!op) continue;
 
@@ -208,14 +307,15 @@ int LayerStack::compositeOnto(TileSurface& dst, const QRect& rect) const {
 
     for (const auto& layerPtr : m_layers) {
         const Layer& layer = *layerPtr;
-        if (!layer.visible || layer.opacity <= 0.0 || !layer.surface) continue;
-        const QRect region = layer.surface->extent().intersected(rect);
+        const TileSurface* pixels = activeSurface(layer.id);
+        if (!layer.visible || layer.opacity <= 0.0 || !pixels) continue;
+        const QRect region = pixels->extent().intersected(rect);
         if (region.isEmpty()) continue;
 
         const KoCompositeOp* op = compositeOpFor(dstSpace, layer.blendMode);
         if (!op) continue;
 
-        KisTiledDataManager* srcDm = layer.surface->dataManager();
+        KisTiledDataManager* srcDm = pixels->dataManager();
         KisTiledDataManager* dstDm = dst.dataManager();
 
         // Обходим тайлы сеткой 64×64, как это делает композитор Krita: каждый приёмник
@@ -267,8 +367,9 @@ int LayerStack::compositeOnto(TileSurface& dst, const QRect& rect) const {
 QRect LayerStack::extent() const {
     QRect result;
     for (const auto& layerPtr : m_layers) {
-        if (!layerPtr->surface) continue;
-        const QRect e = layerPtr->surface->extent();
+        const TileSurface* pixels = activeSurface(layerPtr->id);
+        if (!pixels) continue;
+        const QRect e = pixels->extent();
         if (e.isEmpty()) continue;
         result = result.isNull() ? e : result.united(e);
     }
@@ -278,8 +379,9 @@ QRect LayerStack::extent() const {
 QRect LayerStack::dirtyRect() const {
     QRect result;
     for (const auto& layerPtr : m_layers) {
-        if (!layerPtr->surface || !layerPtr->visible || layerPtr->opacity <= 0.0) continue;
-        const QRect e = layerPtr->surface->extent();
+        const TileSurface* pixels = activeSurface(layerPtr->id);
+        if (!pixels || !layerPtr->visible || layerPtr->opacity <= 0.0) continue;
+        const QRect e = pixels->extent();
         if (e.isEmpty()) continue;
         result = result.isNull() ? e : result.united(e);
     }
@@ -289,7 +391,7 @@ QRect LayerStack::dirtyRect() const {
 int LayerStack::totalTiles() const {
     int total = 0;
     for (const auto& layerPtr : m_layers) {
-        if (layerPtr->surface) total += layerPtr->surface->tileCount();
+        if (const TileSurface* pixels = activeSurface(layerPtr->id)) total += pixels->tileCount();
     }
     return total;
 }

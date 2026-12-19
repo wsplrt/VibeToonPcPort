@@ -1,6 +1,7 @@
 // НАШ файл (не из Krita).
 // SPDX-FileCopyrightText: 2026 VibeToon
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include <QImage>
@@ -38,7 +39,8 @@ private:
 class DxgiCanvasWidget final : public QWidget {
 public:
     explicit DxgiCanvasWidget(QWidget* parent = nullptr);
-    bool presentFrame(const QImage& frame);
+    /** During a live window resize, keep the last swap-chain buffers and defer ResizeBuffers. */
+    bool presentFrame(const QImage& frame, bool deferResize = false);
 
 protected:
     QPaintEngine* paintEngine() const override { return nullptr; }

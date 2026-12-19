@@ -1,6 +1,7 @@
 // НАШ файл (не из Krita).
 // SPDX-FileCopyrightText: 2026 VibeToon
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "UndoStack.h"
 
 namespace vt {
@@ -65,6 +66,14 @@ bool UndoStack::redo() {
     if (!m_macros.empty() || !canRedo()) return false;
     invokeRedo(m_commands[m_index++]);
     return true;
+}
+
+void UndoStack::clearRedo() {
+    if (!m_macros.empty()) return;
+    while (m_commands.size() > m_index) {
+        dispose(m_commands.back());
+        m_commands.pop_back();
+    }
 }
 
 void UndoStack::clear() {

@@ -34,8 +34,26 @@ namespace vt {
  * (`KisPaintOpUtils::effectiveSpacing()`/`effectiveTiming()`, Блок 3).
  */
 struct BrushSpacingSettings {
+    /** Shared `.vtbrush` metadata (the Compose app uses these same keys). */
+    QString name = QStringLiteral("Ink pen");
+    QString tool = QStringLiteral("BRUSH");
+    bool stabilizerEnabled = true;
+    qreal stabilizerStrength = 0.45;
+    QString interpolation = QStringLiteral("SOFT");
+    bool taperEnabled = true;
+    qreal taperEntryLength = 18.0;
+    qreal taperExitLength = 26.0;
+    qreal taperStrength = 0.7;
+    qreal tiltSizeStrength = 0.0;
+    /** Pressure influence on dab opacity, 0 = off and 1 = full pressure response. */
+    qreal pressureOpacityStrength = 0.35;
     qreal dabWidth = 20.0;
     qreal dabHeight = 20.0;
+    /** Composite alpha and flow, exposed by the Qt Studio controls. */
+    qreal opacity = 1.0;
+    qreal flow = 1.0;
+    /** 0 = soft falloff, 1 = hard edge. */
+    qreal hardness = 0.6;
 
     qreal spacingValue = 0.10;
     bool distanceSpacingEnabled = true;
@@ -151,6 +169,9 @@ public:
 
     QString toXml() const;
     bool fromXml(const QString& xml);
+    /** Compose-compatible portable text format (`vtbrush 1`); unsupported dynamics remain metadata. */
+    QString toVtBrush() const;
+    bool fromVtBrush(const QString& text);
     bool saveToFile(const QString& path) const;
     bool loadFromFile(const QString& path);
 

@@ -1,7 +1,8 @@
 /*
  *  SPDX-FileCopyrightText: 2026 VibeToon
  *
- *  SPDX-License-Identifier: GPL-2.0-or-later
+ * SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+ *  SPDX-License-Identifier: GPL-3.0-or-later
  *
  *  [Блок 8, наш файл] XYZA/F32 для `gamutXYY()`/`estimatedTRCXYY()`.
  *  Матрицы sRGB(D65) → XYZ взяты из стандарта IEC 61966-2-1 (те же, что в

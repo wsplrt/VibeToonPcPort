@@ -331,6 +331,8 @@ add_executable(vibetoon-qt WIN32
     src/main.cpp
     src/MainWindow.cpp
     src/MainWindow.h
+    src/TemporaryEraser.cpp
+    src/TemporaryEraser.h
     src/CanvasHostWidget.cpp
     src/CanvasHostWidget.h
     src/WindowSessionFilter.cpp
@@ -376,6 +378,10 @@ add_executable(vibetoon-qt WIN32
     src/CanvasPipeline.h
     src/LayerStack.cpp
     src/LayerStack.h
+    src/TimelineModel.cpp
+    src/TimelineModel.h
+    src/ProjectIO.cpp
+    src/ProjectIO.h
     src/UndoStack.cpp
     src/UndoStack.h
     src/DxgiSwapChain.cpp
@@ -399,6 +405,15 @@ add_executable(vibetoon-qt-stroke-tests
     src/StrokeSampler.cpp
     src/StrokeSampler.h
 )
+add_executable(vibetoon-qt-temporary-eraser-tests
+    tests/temporary_eraser_test.cpp
+    src/TemporaryEraser.cpp
+    src/TemporaryEraser.h
+)
+target_include_directories(vibetoon-qt-temporary-eraser-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-temporary-eraser-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+add_test(NAME TemporaryEraser COMMAND vibetoon-qt-temporary-eraser-tests)
+set_tests_properties(TemporaryEraser PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 # Тест Блока 1: родной слой Krita (спейсинг/тайминг/измеритель скорости) + наша обёртка.
 # Отдельный исполняемый файл: падение одного теста не скрывает остальные.
 add_executable(vibetoon-qt-krita-tests
@@ -428,7 +443,7 @@ target_link_libraries(vibetoon-qt-krita2-tests PRIVATE Qt6::Core Qt6::Gui Qt6::W
 target_include_directories(vibetoon-qt-krita-tests PRIVATE ${KRITA_BLOCK1_INCLUDE_DIRS})
 # QVector2D (нужен kis_spacing_information.h) живёт в QtGui, а не в QtCore.
 target_link_libraries(vibetoon-qt-krita-tests PRIVATE Qt6::Gui)
-foreach(test_target vibetoon-qt-tests vibetoon-qt-stroke-tests vibetoon-qt-krita-tests)
+foreach(test_target vibetoon-qt-tests vibetoon-qt-stroke-tests vibetoon-qt-krita-tests vibetoon-qt-temporary-eraser-tests)
     target_include_directories(${test_target} PRIVATE src)
     target_link_libraries(${test_target} PRIVATE Qt6::Core)
     # Скопированный из Krita kis_global.h работает с шаблонами, а windows.h (через Qt)
@@ -573,8 +588,8 @@ add_test(NAME KritaIccAndGamut COMMAND vibetoon-qt-krita8-tests)
 # GUI не нужен: конвейер и вид — чистые классы, окно только вызывает их из обработчиков.
 add_executable(vibetoon-qt-canvas-tests
     tests/canvas_pipeline_test.cpp
-    src/CanvasPipeline.cpp
-    src/CanvasPipeline.h
+    src/CanvasPipeline.cpp src/TimelineModel.cpp src/ProjectIO.cpp
+    src/CanvasPipeline.h src/ProjectIO.h
     src/LayerStack.cpp
     src/LayerStack.h
     src/UndoStack.cpp
@@ -648,7 +663,7 @@ add_executable(vibetoon-qt-krita10-tests
     src/BrushPreset.h
     src/StrokeStepper.cpp
     src/StrokeStepper.h
-    src/CanvasPipeline.cpp
+    src/CanvasPipeline.cpp src/TimelineModel.cpp
     src/CanvasPipeline.h
     src/LayerStack.cpp
     src/LayerStack.h
@@ -690,7 +705,7 @@ add_test(NAME KritaStabilizerAndCurves COMMAND vibetoon-qt-krita10-tests)
 # Тест Блока 11: стек слоёв, транзакции memento Krita и undo/redo штриха.
 add_executable(vibetoon-qt-krita11-tests
     tests/krita_block11_test.cpp
-    src/CanvasPipeline.cpp src/CanvasPipeline.h
+    src/CanvasPipeline.cpp src/TimelineModel.cpp src/CanvasPipeline.h
     src/LayerStack.cpp src/LayerStack.h
     src/UndoStack.cpp src/UndoStack.h
     src/DxgiSwapChain.cpp src/DxgiSwapChain.h
@@ -723,6 +738,11 @@ else()
     target_compile_options(vibetoon-qt-krita11-tests PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME KritaLayersUndoDxgi COMMAND vibetoon-qt-krita11-tests)
+
+add_executable(vibetoon-qt-timeline-tests tests/timeline_model_test.cpp src/TimelineModel.cpp src/TimelineModel.h)
+target_include_directories(vibetoon-qt-timeline-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-timeline-tests PRIVATE Qt6::Core)
+add_test(NAME TimelineModel COMMAND vibetoon-qt-timeline-tests)
 
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)
