@@ -721,7 +721,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         QWidget* target = qobject_cast<QWidget*>(watched);
         for (QWidget* current = target; current; current = current->parentWidget()) {
             if (current == m_canvas) {
-                const bool eraserPointer = static_cast<QTabletEvent*>(event)->pointerType() == QPointingDevice::Eraser;
+                const bool eraserPointer = static_cast<QTabletEvent*>(event)->pointerType() == QPointingDevice::PointerType::Eraser;
                 if (m_temporaryEraser.tabletPointerIsEraser(eraserPointer)) refreshTemporaryEraserUi();
                 break;
             }
