@@ -593,6 +593,7 @@ add_executable(vibetoon-qt-canvas-tests
     src/CanvasHostWidget.cpp src/CanvasHostWidget.h
     src/DxgiSwapChain.cpp src/DxgiSwapChain.h
     src/TemporaryEraser.cpp src/TemporaryEraser.h
+    src/StrokeSpeed.cpp src/StrokeSpeed.h
     src/BucketFill.cpp src/BucketFill.h
     src/CanvasPipeline.cpp src/TimelineModel.cpp src/ProjectIO.cpp
     src/CanvasPipeline.h src/ProjectIO.h
@@ -635,6 +636,7 @@ set_tests_properties(KritaCanvasPipeline PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM
 
 # Isolated scanline flood-fill test; cel transaction Undo/Redo is covered by KritaCanvasPipeline.
 add_executable(vibetoon-qt-bucket-fill-tests tests/bucket_fill_test.cpp src/BucketFill.cpp src/BucketFill.h)
+target_include_directories(vibetoon-qt-bucket-fill-tests PRIVATE src)
 target_link_libraries(vibetoon-qt-bucket-fill-tests PRIVATE Qt6::Core Qt6::Gui)
 add_test(NAME BucketFill COMMAND vibetoon-qt-bucket-fill-tests)
 
@@ -681,6 +683,7 @@ add_executable(vibetoon-qt-krita10-tests
     src/StrokeStepper.h
     src/CanvasPipeline.cpp src/TimelineModel.cpp
     src/CanvasPipeline.h
+    src/BucketFill.cpp src/BucketFill.h
     src/LayerStack.cpp
     src/LayerStack.h
     src/UndoStack.cpp
@@ -722,6 +725,7 @@ add_test(NAME KritaStabilizerAndCurves COMMAND vibetoon-qt-krita10-tests)
 add_executable(vibetoon-qt-krita11-tests
     tests/krita_block11_test.cpp
     src/CanvasPipeline.cpp src/TimelineModel.cpp src/CanvasPipeline.h
+    src/BucketFill.cpp src/BucketFill.h
     src/LayerStack.cpp src/LayerStack.h
     src/UndoStack.cpp src/UndoStack.h
     src/DxgiSwapChain.cpp src/DxgiSwapChain.h
