@@ -38,6 +38,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPointingDevice>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QMenu>
@@ -720,7 +721,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         QWidget* target = qobject_cast<QWidget*>(watched);
         for (QWidget* current = target; current; current = current->parentWidget()) {
             if (current == m_canvas) {
-                const bool eraserPointer = static_cast<QTabletEvent*>(event)->pointerType() == QTabletEvent::Eraser;
+                const bool eraserPointer = static_cast<QTabletEvent*>(event)->pointerType() == QPointingDevice::Eraser;
                 if (m_temporaryEraser.tabletPointerIsEraser(eraserPointer)) refreshTemporaryEraserUi();
                 break;
             }
