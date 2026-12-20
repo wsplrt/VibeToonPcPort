@@ -126,9 +126,23 @@ jobs:
               Set-Content -LiteralPath (Join-Path $package 'BUILD-INFO.txt') -Encoding utf8
 
             # Verify the portable package itself, not only the build-tree executable.
-            $required = @('vibetoon-qt.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Xml.dll', 'platforms/qwindows.dll')
+            $required = @('vibetoon-qt.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Network.dll', 'Qt6Svg.dll', 'Qt6Widgets.dll', 'platforms/qwindows.dll')
             $missing = @($required | Where-Object { !(Test-Path -LiteralPath (Join-Path $package $_)) })
             if ($missing.Count -gt 0) { throw "portable package misses required Qt/runtime files: $($missing -join ', ')" }
+            # windeployqt's --compiler-runtime copies vc_redist.x64.exe, but does not install it.
+            # A plain portable zip therefore fails before main() on PCs without the VC runtime.
+            # Bundle the licensed app-local CRT DLLs from Visual Studio's redistributable folder.
+            $crtRoot = Join-Path $env:VCINSTALLDIR 'Redist/MSVC'
+            $crtCandidates = @(Get-ChildItem -LiteralPath $crtRoot -Directory -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '[\\/]x64[\\/]Microsoft\.VC\d+\.CRT$' } |
+              Sort-Object -Property FullName -Descending)
+            if ($crtCandidates.Count -eq 0) { throw "x64 MSVC CRT redist folder not found under $crtRoot" }
+            $crtDir = $crtCandidates[0].FullName
+            $crtFiles = @(Get-ChildItem -LiteralPath $crtDir -File)
+            if (!($crtFiles | Where-Object { $_.Extension -ieq '.dll' })) { throw "No app-local CRT DLLs found in $crtDir" }
+            # Include the CRT assembly manifest as well as its DLLs for app-local activation.
+            $crtFiles | Copy-Item -Destination $package -Force
+            Note "Bundled app-local MSVC CRT files from $crtDir"
             foreach ($runtime in @('VCRUNTIME140.dll', 'MSVCP140.dll')) {
               if (!(Test-Path -LiteralPath (Join-Path $package $runtime))) { throw "portable package misses MSVC runtime: $runtime" }
             }
