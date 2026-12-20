@@ -486,6 +486,10 @@ int main(int argc, char** argv) {
     // --- 13. Real widget input adapters: active cel brush + persistent/momentary erase -----
     {
         CanvasHostWidget host;
+        // Exercise a real native child-window resize: hidden top-level widgets may defer
+        // both resizeEvent delivery and child HWND geometry until they are shown.
+        host.show();
+        app.processEvents();
         host.resize(640, 360);
         app.processEvents();
         check(host.presentationWidgetSize() == QSize(640, 360),
