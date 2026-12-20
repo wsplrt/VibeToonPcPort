@@ -1019,7 +1019,36 @@ bool RendererD3D11::ensureOnionCanvas(std::string& error) {
     }
     onionCanvasReady_ = true;
     onionCanvasHasContent_ = false;
+    onionCanvasDirty_ = true;
     dirty_.markFrame();
+    return true;
+}
+
+uint64_t RendererD3D11::layerTextureCountForDiagnostics() const {
+    uint64_t count = 0;
+    for (const auto& entry : layers_) {
+        if (entry.second.texture.Get() != nullptr) ++count;
+        if (entry.second.mask.Get() != nullptr) ++count;
+    }
+    return count;
+}
+
+uint64_t RendererD3D11::layerTextureBytesForDiagnostics() const {
+    uint64_t bytes = 0;
+    for (const auto& entry : layers_) {
+        const auto& layer = entry.second;
+        if (layer.texture.Get() != nullptr) bytes += static_cast<uint64_t>(layer.width) * layer.height * 4;
+        if (layer.mask.Get() != nullptr) bytes += static_cast<uint64_t>(layer.maskWidth) * layer.maskHeight * 4;
+    }
+    return bytes;
+}
+
+bool RendererD3D11::classifyDeviceLoss(std::string& error) const {
+    if (!device_) return false;
+    const HRESULT reason = device_->GetDeviceRemovedReason();
+    if (SUCCEEDED(reason)) return false;
+    error = "D3D11_DEVICE_LOST: device removed " + hresultText(reason) +
+            (error.empty() ? std::string() : " | " + error);
     return true;
 }
 
@@ -1081,6 +1110,7 @@ void RendererD3D11::setCanvas(int width, int height) {
     if (width == canvasWidth_ && height == canvasHeight_) return;
     canvasWidth_ = width;
     canvasHeight_ = height;
+    onionCanvasDirty_ = true;
     canvasReady_ = false;
     compositeReady_ = false;
     std::string ignored;
@@ -1322,6 +1352,7 @@ bool RendererD3D11::uploadOnion(int slot, int width, int height, const uint8_t* 
     if (maxX < minX || maxY < minY) {
         target.content[0] = target.content[1] = target.content[2] = target.content[3] = 0;
         target.ready = false;   // пустой кадр рисовать нечего
+        onionCanvasDirty_ = true;
         dirty_.markFrame();
         return true;
     }
@@ -1330,6 +1361,7 @@ bool RendererD3D11::uploadOnion(int slot, int width, int height, const uint8_t* 
     target.content[2] = maxX + 1;
     target.content[3] = maxY + 1;
     target.ready = true;
+    onionCanvasDirty_ = true;
     dirty_.markFrame();
     return true;
 }
@@ -1342,11 +1374,13 @@ void RendererD3D11::setOnionParams(const OnionLayer& previous, const OnionLayer&
 void RendererD3D11::setOnionSlot(int slot, const OnionLayer& params) {
     if (slot < 0 || slot >= vt::core::kMaxOnionSlots) return;
     onion_[slot].params = params;
+    onionCanvasDirty_ = true;
     dirty_.markFrame();
 }
 
 void RendererD3D11::clearOnion() {
     for (OnionRes& slot : onion_) slot.ready = false;
+    onionCanvasDirty_ = true;
     dirty_.markFrame();
 }
 
@@ -1994,9 +2028,9 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         // Калька пишется в собственную текстуру (onionCanvas_) и накладывается финальным
         // проходом строго ПОД композит слоёв: так её альфа не зависит от того, сколько раз
         // пересобиралась область, и она масштабируется вместе с холстом.
-        bool onionDrawn = false;
-        stats_.onionLayers = 0;
-        // Текстуру кальки не создаём, пока калька выключена: на холсте 4800x7000 это лишние 134 МБ.
+        // Onion references are immutable while painting the active frame. Cache the blended
+        // overlay and rebuild it only when a slot/image/canvas changes; previously every dab
+        // cleared the full-canvas texture and replayed up to ten passes (e.g. ~134 MiB at 4800x7000).
         bool anyOnionSlot = false;
         for (const auto& slot : onion_) {
             if (slot.ready && slot.params.active && slot.params.alpha > 0.0f) {
@@ -2004,73 +2038,69 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
                 break;
             }
         }
-        if (anyOnionSlot && !ensureOnionCanvas(error)) return false;
-        {
-            // Кальку чистим целиком каждый кадр: финальный проход сэмплит её по всему холсту,
-            // поэтому частичная очистка оставляла бы «призраков» от прошлой раскладки кадров.
-            const float clearOnion[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            if (onionCanvasRtv_) context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
-            onionCanvasHasContent_ = false;
-        }
-        for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
-            const OnionRes& onion = onion_[slot];
-            if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
-
-            // Прямоугольник контента в пикселях холста: текстура кадра растянута на холст.
-            const float scaleX = static_cast<float>(canvasWidth_) / static_cast<float>(onion.width);
-            const float scaleY = static_cast<float>(canvasHeight_) / static_cast<float>(onion.height);
-            const float left = std::max(0.0f, std::floor(onion.content[0] * scaleX));
-            const float top = std::max(0.0f, std::floor(onion.content[1] * scaleY));
-            const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(onion.content[2] * scaleX));
-            const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
-            if (!(right > left) || !(bottom > top)) continue;
-
-            // Калька НЕ режется областью пересборки: она живёт в собственной текстуре, которую
-            // финальный проход читает по всему холсту, и очищается каждый кадр целиком.
-            D3D11_VIEWPORT onionViewport{};
-            onionViewport.TopLeftX = left;
-            onionViewport.TopLeftY = top;
-            onionViewport.Width = right - left;
-            onionViewport.Height = bottom - top;
-            onionViewport.MaxDepth = 1.0f;
-
-            ID3D11RenderTargetView* rtvs[1] = {onionCanvasRtv_.Get()};
-            context_->OMSetRenderTargets(1, rtvs, nullptr);
-            context_->RSSetViewports(1, &onionViewport);
-            context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
-
-            OnionCB cb{};
-            cb.tint[0] = onion.params.tint[0];
-            cb.tint[1] = onion.params.tint[1];
-            cb.tint[2] = onion.params.tint[2];
-            cb.tint[3] = onion.params.alpha;
-            cb.rect[0] = left;
-            cb.rect[1] = top;
-            cb.rect[2] = right - left;
-            cb.rect[3] = bottom - top;
-            cb.canvasSize[0] = static_cast<float>(canvasWidth_);
-            cb.canvasSize[1] = static_cast<float>(canvasHeight_);
-            cb.canvasSize[2] = 0.0f;
-            cb.canvasSize[3] = 0.0f;
-
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-                error = "калька: не удалось обновить константы";
-                return false;
+        if (onionCanvasDirty_) {
+            stats_.onionLayers = 0;
+            if (anyOnionSlot) {
+                if (!ensureOnionCanvas(error)) return false;
+                const float clearOnion[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
             }
-            std::memcpy(mapped.pData, &cb, sizeof(cb));
-            context_->Unmap(presentCb_.Get(), 0);
+            onionCanvasHasContent_ = false;
+            if (anyOnionSlot) {
+                for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
+                    const OnionRes& onion = onion_[slot];
+                    if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
 
-            ID3D11ShaderResourceView* srvs[1] = {onion.srv.Get()};
-            context_->PSSetShaderResources(0, 1, srvs);
-            cbs[0] = presentCb_.Get();
-            context_->PSSetConstantBuffers(0, 1, cbs);
-            context_->PSSetShader(onionPs_.Get(), nullptr, 0);
-            context_->Draw(3, 0);
-            ++stats_.onionLayers;
-            onionDrawn = true;
+                    const float scaleX = static_cast<float>(canvasWidth_) / static_cast<float>(onion.width);
+                    const float scaleY = static_cast<float>(canvasHeight_) / static_cast<float>(onion.height);
+                    const float left = std::max(0.0f, std::floor(onion.content[0] * scaleX));
+                    const float top = std::max(0.0f, std::floor(onion.content[1] * scaleY));
+                    const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(onion.content[2] * scaleX));
+                    const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
+                    if (!(right > left) || !(bottom > top)) continue;
+
+                    D3D11_VIEWPORT onionViewport{};
+                    onionViewport.TopLeftX = left;
+                    onionViewport.TopLeftY = top;
+                    onionViewport.Width = right - left;
+                    onionViewport.Height = bottom - top;
+                    onionViewport.MaxDepth = 1.0f;
+                    ID3D11RenderTargetView* rtvs[1] = {onionCanvasRtv_.Get()};
+                    context_->OMSetRenderTargets(1, rtvs, nullptr);
+                    context_->RSSetViewports(1, &onionViewport);
+                    context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+
+                    OnionCB cb{};
+                    cb.tint[0] = onion.params.tint[0];
+                    cb.tint[1] = onion.params.tint[1];
+                    cb.tint[2] = onion.params.tint[2];
+                    cb.tint[3] = onion.params.alpha;
+                    cb.rect[0] = left;
+                    cb.rect[1] = top;
+                    cb.rect[2] = right - left;
+                    cb.rect[3] = bottom - top;
+                    cb.canvasSize[0] = static_cast<float>(canvasWidth_);
+                    cb.canvasSize[1] = static_cast<float>(canvasHeight_);
+                    D3D11_MAPPED_SUBRESOURCE mapped{};
+                    if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                        error = "калька: не удалось обновить константы";
+                        return false;
+                    }
+                    std::memcpy(mapped.pData, &cb, sizeof(cb));
+                    context_->Unmap(presentCb_.Get(), 0);
+                    ID3D11ShaderResourceView* srvs[1] = {onion.srv.Get()};
+                    context_->PSSetShaderResources(0, 1, srvs);
+                    cbs[0] = presentCb_.Get();
+                    context_->PSSetConstantBuffers(0, 1, cbs);
+                    context_->PSSetShader(onionPs_.Get(), nullptr, 0);
+                    context_->Draw(3, 0);
+                    ++stats_.onionLayers;
+                    onionCanvasHasContent_ = true;
+                }
+            }
+            onionCanvasDirty_ = false;
+            ++stats_.onionComposites;
         }
-        onionCanvasHasContent_ = onionDrawn;
         compositeClipActive_ = !wholeCanvas;
         compositeClip_ = region;
 

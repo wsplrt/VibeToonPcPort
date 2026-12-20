@@ -147,6 +147,7 @@ private:
     bool copyShaderReady_ = false;   // HLSL мазка считается «прогретым» после первого оттиска
     uint64_t frameCounter_ = 0;
     uint64_t frameHash_ = 0;
+    uint64_t lastFrameMicros_ = 0;
     // Двойной буфер кадра: пока EDT рисует один, воркер заполняет второй.
     std::vector<uint8_t> frameBuffers_[2];
     int frontBuffer_ = 0;

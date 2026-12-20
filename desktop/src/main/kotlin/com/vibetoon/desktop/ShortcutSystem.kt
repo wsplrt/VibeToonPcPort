@@ -122,6 +122,7 @@ internal enum class ActionId(
         listOf(KeyChord(KeyEvent.VK_MINUS), KeyChord(KeyEvent.VK_SUBTRACT)),
     ),
     PLAY_TOGGLE(ShortcutContext.TIMELINE, "Воспроизведение", listOf(KeyChord(KeyEvent.VK_SPACE))),
+    HOLD_FRAME(ShortcutContext.TIMELINE, "Продлить кадр", listOf(KeyChord(KeyEvent.VK_F5))),
     FRAME_PREV(ShortcutContext.TIMELINE, "Кадр назад", listOf(KeyChord(KeyEvent.VK_LEFT))),
     FRAME_NEXT(ShortcutContext.TIMELINE, "Кадр вперёд", listOf(KeyChord(KeyEvent.VK_RIGHT))),
     ;

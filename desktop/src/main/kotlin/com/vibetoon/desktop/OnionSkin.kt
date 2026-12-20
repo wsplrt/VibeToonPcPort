@@ -46,6 +46,7 @@ internal data class OnionSkinSettings(
     val falloff: Float = ONION_FALLOFF,
     val previousTint: Int = ONION_PREV_TINT,
     val nextTint: Int = ONION_NEXT_TINT,
+    val keyframesOnly: Boolean = false,
 ) {
     /** Настройки в допустимых пределах: их видит и рендерер, и UI. */
     val clamped: OnionSkinSettings
