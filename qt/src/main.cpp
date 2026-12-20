@@ -10,6 +10,7 @@
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QStandardPaths>
+#include <QTimer>
 
 #include <chrono>
 #include <cstdio>
@@ -258,10 +259,18 @@ int main(int argc, char** argv) {
 
         qInfo() << "Startup stage: creating MainWindow";
         MainWindow window;
-        qInfo() << "Startup stage: MainWindow constructed; showing window";
-        window.show();
-        qInfo() << "Startup stage: show() returned; visible=" << window.isVisible()
-                << "geometry=" << window.geometry();
+        const bool ciSmoke = qEnvironmentVariableIsSet("VIBETOON_CI_SMOKE");
+        if (ciSmoke) {
+            // Hosted Windows runners do not have an interactive desktop/window station.
+            // Construct the real UI, exercise the event loop, but avoid retrying HWND creation.
+            qInfo() << "Startup stage: MainWindow constructed; CI smoke mode skips native window show";
+            QTimer::singleShot(1500, &app, &QCoreApplication::quit);
+        } else {
+            qInfo() << "Startup stage: MainWindow constructed; showing window";
+            window.show();
+            qInfo() << "Startup stage: show() returned; visible=" << window.isVisible()
+                    << "geometry=" << window.geometry();
+        }
         qInfo() << "Startup stage: entering app.exec()";
         const int result = app.exec();
         qInfo() << "Startup stage: app.exec() returned" << result;

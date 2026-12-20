@@ -148,32 +148,32 @@ jobs:
             }
 
             # Smoke-launch from the extracted package directory. This exercises plugin lookup,
-            # runtime DLL resolution and MainWindow initialization outside the build tree. GitHub
-            # Windows runners are non-interactive, so native HWND creation/paint is not a reliable
-            # acceptance criterion there; require the app to reach its event loop instead.
+            # runtime DLL resolution, MainWindow construction and the event loop outside the
+            # build tree. Hosted Windows runners have no interactive desktop, so CI-smoke mode
+            # deliberately skips native HWND creation and exits after the event-loop check.
             # Do not let the installed Qt SDK on the runner satisfy a missing packaged DLL.
             $runnerPath = $env:PATH
+            $oldSmoke = $env:VIBETOON_CI_SMOKE
             $env:PATH = "$package;$env:SystemRoot\System32;$env:SystemRoot"
+            $env:VIBETOON_CI_SMOKE = '1'
             try {
               $smoke = Start-Process -FilePath (Join-Path $package 'vibetoon-qt.exe') -WorkingDirectory $package -PassThru
             } finally {
               $env:PATH = $runnerPath
+              if ($null -eq $oldSmoke) { Remove-Item Env:VIBETOON_CI_SMOKE -ErrorAction SilentlyContinue }
+              else { $env:VIBETOON_CI_SMOKE = $oldSmoke }
             }
             try {
-              Start-Sleep -Seconds 3
+              if (!$smoke.WaitForExit(10000)) { throw 'packaged app did not finish CI-smoke event loop within 10 seconds' }
               $smoke.Refresh()
-              if ($smoke.HasExited) {
-                $failureLog = Join-Path $package 'vibetoon-qt.log'
-                $detail = if (Test-Path -LiteralPath $failureLog) { Get-Content -LiteralPath $failureLog -Raw } else { 'no startup log was produced' }
-                throw "packaged Qt app exited during startup (exit=$($smoke.ExitCode)): $detail"
-              }
               $startupLog = Join-Path $package 'vibetoon-qt.log'
               if (!(Test-Path -LiteralPath $startupLog)) { throw 'packaged app did not create vibetoon-qt.log beside the executable' }
               $startupText = Get-Content -LiteralPath $startupLog -Raw
-              if ($startupText -notmatch 'Startup stage: MainWindow constructed; showing window') { throw "packaged app did not construct MainWindow: $startupText" }
-              if ($startupText -notmatch 'Startup stage: show\(\) returned') { throw "packaged app did not return from QWidget::show(): $startupText" }
+              if ($smoke.ExitCode -ne 0) { throw "packaged app exited with code $($smoke.ExitCode): $startupText" }
+              if ($startupText -notmatch 'Startup stage: MainWindow constructed; CI smoke mode skips native window show') { throw "packaged app did not construct MainWindow in CI-smoke mode: $startupText" }
               if ($startupText -notmatch 'Startup stage: entering app.exec\(\)') { throw "packaged app did not reach QApplication::exec(): $startupText" }
-              Note 'Package smoke-launch: process remained alive through MainWindow construction and app.exec(); Qt plugins/runtime and startup log verified.'
+              if ($startupText -notmatch 'Startup stage: app.exec\(\) returned 0') { throw "packaged app did not cleanly return from QApplication::exec(): $startupText" }
+              Note 'Package smoke-launch: MainWindow constructed and app.exec() returned cleanly; packaged Qt plugins/runtime and startup log verified.'
             } finally {
               if ($smoke -and !$smoke.HasExited) { Stop-Process -Id $smoke.Id -Force -ErrorAction SilentlyContinue }
             }
