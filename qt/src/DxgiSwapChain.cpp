@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "DxgiSwapChain.h"
 
+#include <QDebug>
 #include <QPaintEvent>
 #include <QResizeEvent>
 
@@ -32,6 +33,7 @@ DxgiSwapChain::DxgiSwapChain() : d(std::make_unique<Private>()) {}
 DxgiSwapChain::~DxgiSwapChain() = default;
 
 bool DxgiSwapChain::initialize(void* nativeWindow, int width, int height, QString* error) {
+    qInfo() << "Startup stage: DxgiSwapChain::initialize; HWND=" << nativeWindow << "size=" << width << 'x' << height;
     reset();
 #ifdef _WIN32
     if (!nativeWindow || width <= 0 || height <= 0) {
@@ -52,6 +54,7 @@ bool DxgiSwapChain::initialize(void* nativeWindow, int width, int height, QStrin
     }
     if (FAILED(hr)) {
         if (error) *error = QStringLiteral("D3D11CreateDevice failed (0x%1)").arg(QString::number(static_cast<quint32>(hr), 16).rightJustified(8, QLatin1Char('0')));
+        qWarning().noquote() << "DXGI startup: hardware and WARP device creation failed:" << (error ? *error : QString());
         reset(); return false;
     }
     Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
@@ -74,9 +77,11 @@ bool DxgiSwapChain::initialize(void* nativeWindow, int width, int height, QStrin
     }
     if (FAILED(hr)) {
         if (error) *error = QStringLiteral("DXGI swap-chain creation failed (0x%1)").arg(QString::number(static_cast<quint32>(hr), 16).rightJustified(8, QLatin1Char('0')));
+        qWarning().noquote() << "DXGI startup: CreateSwapChainForHwnd failed:" << (error ? *error : QString());
         reset(); return false;
     }
     factory->MakeWindowAssociation(d->hwnd, DXGI_MWA_NO_ALT_ENTER);
+    qInfo() << "Startup stage: DXGI swap chain initialized successfully; size=" << width << 'x' << height;
     return true;
 #else
     Q_UNUSED(nativeWindow); Q_UNUSED(width); Q_UNUSED(height);
@@ -180,8 +185,12 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame, bool deferResize) {
 #ifdef _WIN32
     if (frame.isNull() || width() <= 0 || height() <= 0) return false;
     if (!m_swapChain.isValid()) {
+        qInfo() << "Startup stage: initializing DXGI child HWND; client size=" << size();
+        const WId nativeId = winId();
+        qInfo() << "Startup stage: DXGI child HWND created:" << reinterpret_cast<void*>(nativeId);
         QString error;
-        if (!m_swapChain.initialize(reinterpret_cast<void*>(winId()), width(), height(), &error)) {
+        if (!m_swapChain.initialize(reinterpret_cast<void*>(nativeId), width(), height(), &error)) {
+            qWarning().noquote() << "DXGI startup failed; retaining the QPainter fallback:" << error;
             hide();
             return false;
         }
@@ -199,6 +208,7 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame, bool deferResize) {
         }
         QString error;
         if (!m_swapChain.resize(width(), height(), &error)) {
+            qWarning().noquote() << "DXGI resize failed; retaining the QPainter fallback:" << error;
             m_swapChain.reset();
             hide();
             return false;
@@ -210,6 +220,7 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame, bool deferResize) {
     raise();
     QString error;
     if (!m_swapChain.present(frame, &error)) {
+        qWarning().noquote() << "DXGI Present failed; retaining the QPainter fallback:" << error;
         m_swapChain.reset();
         hide();
         return false;

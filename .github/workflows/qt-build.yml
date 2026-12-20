@@ -124,6 +124,45 @@ jobs:
             Copy-Item -LiteralPath $ctestLog -Destination (Join-Path $package 'ctest-results.txt') -Force
             @("Commit: $env:GITHUB_SHA", "Qt build run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID") |
               Set-Content -LiteralPath (Join-Path $package 'BUILD-INFO.txt') -Encoding utf8
+
+            # Verify the portable package itself, not only the build-tree executable.
+            $required = @('vibetoon-qt.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Xml.dll', 'platforms/qwindows.dll')
+            $missing = @($required | Where-Object { !(Test-Path -LiteralPath (Join-Path $package $_)) })
+            if ($missing.Count -gt 0) { throw "portable package misses required Qt/runtime files: $($missing -join ', ')" }
+            foreach ($runtime in @('VCRUNTIME140.dll', 'MSVCP140.dll')) {
+              if (!(Test-Path -LiteralPath (Join-Path $package $runtime))) { throw "portable package misses MSVC runtime: $runtime" }
+            }
+
+            # Smoke-launch from the extracted package directory. This exercises plugin lookup,
+            # runtime DLL resolution, MainWindow creation and the first event-loop turn outside
+            # the build tree; the startup log proves the process reached app.exec().
+            # Do not let the installed Qt SDK on the runner satisfy a missing packaged DLL.
+            $runnerPath = $env:PATH
+            $env:PATH = "$package;$env:SystemRoot\System32;$env:SystemRoot"
+            try {
+              $smoke = Start-Process -FilePath (Join-Path $package 'vibetoon-qt.exe') -WorkingDirectory $package -PassThru
+            } finally {
+              $env:PATH = $runnerPath
+            }
+            try {
+              Start-Sleep -Seconds 6
+              $smoke.Refresh()
+              if ($smoke.HasExited) {
+                $failureLog = Join-Path $package 'vibetoon-qt.log'
+                $detail = if (Test-Path -LiteralPath $failureLog) { Get-Content -LiteralPath $failureLog -Raw } else { 'no startup log was produced' }
+                throw "packaged Qt app exited during startup (exit=$($smoke.ExitCode)): $detail"
+              }
+              $startupLog = Join-Path $package 'vibetoon-qt.log'
+              if (!(Test-Path -LiteralPath $startupLog)) { throw 'packaged app did not create vibetoon-qt.log beside the executable' }
+              $startupText = Get-Content -LiteralPath $startupLog -Raw
+              if ($startupText -notmatch 'Startup stage: entering app.exec\(\)') { throw "packaged app did not reach QApplication::exec(): $startupText" }
+              if ($startupText -notmatch 'CanvasHostWidget first paint') { throw "packaged app did not paint its canvas: $startupText" }
+              Note 'Package smoke-launch: process remained alive through app.exec() and first canvas paint; Qt plugins/runtime and startup log verified.'
+            } finally {
+              if ($smoke -and !$smoke.HasExited) { Stop-Process -Id $smoke.Id -Force -ErrorAction SilentlyContinue }
+            }
+            Remove-Item -LiteralPath (Join-Path $package 'vibetoon-qt.log') -Force -ErrorAction SilentlyContinue
+
             $packageZip = Join-Path $env:RUNNER_TEMP 'vibetoon-qt-block11-windows-x64.zip'
             Compress-Archive -Path (Join-Path $package '*') -DestinationPath $packageZip -Force
             Note 'RESULT: Qt-порт собран, shortcut tests и все ctest-группы пройдены; переносимый CI-пакет готов.'

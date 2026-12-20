@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "CanvasHostWidget.h"
 
+#include <QDebug>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -13,6 +14,7 @@
 
 CanvasHostWidget::CanvasHostWidget(QWidget* parent)
     : QWidget(parent) {
+    qInfo() << "Startup stage: CanvasHostWidget constructor entered; initial size=" << size();
     // Нативная поверхность: Блок 3 отдаст winId() в DXGI как HWND для дочернего swap chain.
     setAttribute(Qt::WA_NativeWindow, true);
     setAttribute(Qt::WA_OpaquePaintEvent, true);
@@ -33,6 +35,7 @@ CanvasHostWidget::CanvasHostWidget(QWidget* parent)
         emit settledSizeChanged(m_pendingWidth, m_pendingHeight);
         requestFullFrame();
     });
+    qInfo() << "Startup stage: CanvasHostWidget resize-settle timer initialized; interval=" << kSettleMillis << "ms";
 }
 
 void CanvasHostWidget::requestFullFrame() {
@@ -489,6 +492,11 @@ QImage CanvasHostWidget::composeFrame() const {
 
 void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event)
+    if (!m_firstPaintLogged) {
+        m_firstPaintLogged = true;
+        qInfo() << "Startup stage: CanvasHostWidget first paint; client=" << size()
+                << "DXGI child=" << (m_dxgiCanvas ? m_dxgiCanvas->size() : QSize());
+    }
     if ((m_gestureActive || m_settlePending) && !m_cachedFrame.isNull()) {
 #ifdef _WIN32
         if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(m_cachedFrame, true)) return;

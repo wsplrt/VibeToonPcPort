@@ -198,6 +198,7 @@ private:
 
     bool m_gestureActive = false;
     bool m_settlePending = false;
+    bool m_firstPaintLogged = false;
     int m_pendingWidth = 0;
     int m_pendingHeight = 0;
     QString m_status;

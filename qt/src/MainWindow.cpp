@@ -24,6 +24,7 @@
 #include <iterator>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QDebug>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QCursor>
@@ -64,6 +65,7 @@
 #include <QtMath>
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+    qInfo() << "Startup stage: MainWindow constructor entered; InputRouter member initialized";
     setWindowTitle(QStringLiteral("VibeToon Studio — Qt"));
     resize(1360, 900);
     setDockNestingEnabled(true);
@@ -80,7 +82,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     ));
 
     m_commands = new CommandBus(this);
+    qInfo() << "Startup stage: creating CanvasHostWidget";
     m_canvas = new CanvasHostWidget(this);
+    qInfo() << "Startup stage: CanvasHostWidget constructed; size=" << m_canvas->size()
+            << "native=" << m_canvas->testAttribute(Qt::WA_NativeWindow);
     m_commands->registerHandler(QStringLiteral("undo"), [this] { return m_canvas && m_canvas->undoLastStroke(); });
     m_commands->registerHandler(QStringLiteral("redo"), [this] { return m_canvas && m_canvas->redoStroke(); });
     setCentralWidget(m_canvas);
