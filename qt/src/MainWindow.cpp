@@ -896,7 +896,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             const bool selectionTool = m_activeTool == QLatin1String("TOOL_MARQUEE") ||
                                        m_activeTool == QLatin1String("TOOL_LASSO");
             if (selectionTool && mouse->button() == Qt::LeftButton) {
-                if (m_input.mousePress(mouse)) return true; // Space+ЛКМ сохраняет панораму.
+                if (m_input.mousePress(mouse->button(), event)) return true; // Space+ЛКМ сохраняет панораму.
                 beginSelectionGesture(pos, mouse->modifiers());
                 return true;
             }
@@ -926,7 +926,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
         case QEvent::MouseButtonRelease: {
             const auto* mouse = static_cast<QMouseEvent*>(event);
             if (m_selectionDragging && mouse->button() == Qt::LeftButton) {
-                m_input.mouseRelease(mouse);
+                m_input.mouseRelease(mouse->button(), event);
                 finishSelectionGesture(eventPosition(event));
                 return true;
             }
