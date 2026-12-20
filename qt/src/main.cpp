@@ -196,8 +196,8 @@ void initializeDiagnostics(int argc, char** argv) {
         void* address = exception && exception->ExceptionRecord ? exception->ExceptionRecord->ExceptionAddress : nullptr;
         QByteArray line = timestamp() + " [SEH] Unhandled Windows exception code=0x";
         line += QByteArray::number(code, 16).rightJustified(8, '0');
-        line += " address=";
-        line += QByteArray::asprintf("%p", address);
+        line += " address=0x";
+        line += QByteArray::number(reinterpret_cast<quintptr>(address), 16);
         writeLogLine(line, true);
         Sleep(2200);
         return EXCEPTION_EXECUTE_HANDLER;
