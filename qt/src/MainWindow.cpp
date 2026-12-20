@@ -924,7 +924,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             break;
         }
         case QEvent::MouseButtonRelease: {
-            const auto* mouse = static_cast<QMouseEvent*>(event);
+            auto* mouse = static_cast<QMouseEvent*>(event);
             if (m_selectionDragging && mouse->button() == Qt::LeftButton) {
                 m_input.mouseRelease(mouse->button(), event);
                 finishSelectionGesture(eventPosition(event));
