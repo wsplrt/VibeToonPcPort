@@ -75,6 +75,27 @@ int main(int argc, char** argv) {
     checkEqual(map.actionFor(chordOf(89, true), false, false, true), QStringLiteral("REDO"), "Ctrl+Y → повтор");
     checkEqual(map.actionFor(chordOf(90), false, false, true), QStringLiteral("TOOL_ZOOM"), "Z без Ctrl → лупа");
     checkEqual(map.actionFor(chordOf(66), false, false, true), QStringLiteral("TOOL_BRUSH"), "B → кисть");
+    checkEqual(map.actionFor(chordOf(71), false, false, true), QStringLiteral("TOOL_BUCKET"), "G → bucket fill");
+    checkEqual(map.actionFor(chordOf(77), false, false, true), QStringLiteral("TOOL_MARQUEE"), "M → marquee selection");
+    checkEqual(map.actionFor(chordOf(76), false, false, true), QStringLiteral("TOOL_LASSO"), "L → lasso selection");
+    checkEqual(map.actionFor(chordOf(65, true), false, false, true), QStringLiteral("SELECT_ALL"), "Ctrl+A → select all");
+    checkEqual(map.actionFor(chordOf(68, true), false, false, true), QStringLiteral("DESELECT"), "Ctrl+D → deselect");
+    checkEqual(map.actionFor(chordOf(46), false, false, true), QStringLiteral("CLEAR_SELECTION_PIXELS"), "Delete → clear selected pixels");
+    checkEqual(map.actionFor(chordOf(8, false, false, true), false, false, true), QStringLiteral("FILL_SELECTION"), "Alt+Backspace → fill selection");
+    checkEqual(map.actionFor(chordOf(71), true, false, true), QString(), "G at text focus remains text input");
+    checkEqual(map.actionFor(chordOf(77), true, false, true), QString(), "M at text focus remains text input");
+    checkEqual(map.actionFor(chordOf(76), true, false, true), QString(), "L at text focus remains text input");
+    checkEqual(map.actionFor(chordOf(65, true), true, false, true), QString(), "Ctrl+A at text focus remains text input");
+    checkEqual(map.actionFor(chordOf(68, true), true, false, true), QString(), "Ctrl+D at text focus remains text input");
+    checkEqual(map.actionFor(chordOf(46), true, false, true), QString(), "Delete at text focus remains text input");
+    checkEqual(map.actionFor(chordOf(8, false, false, true), true, false, true), QString(),
+               "Alt+Backspace at text focus remains text input");
+    checkEqual(map.actionFor(chordOf(69), false, false, true), QString(), "bare E reserved for momentary eraser");
+    checkEqual(map.actionFor(chordOf(69, true), false, false, true), QStringLiteral("TOOL_ERASER"), "Ctrl+E → persistent eraser");
+    checkEqual(map.actionFor(chordOf(73), false, false, true), QStringLiteral("TOOL_EYEDROPPER"), "I → eyedropper");
+    checkEqual(map.actionFor(chordOf(219), false, false, true), QStringLiteral("BRUSH_SMALLER"), "[ → smaller brush");
+    checkEqual(map.actionFor(chordOf(221), false, false, true), QStringLiteral("BRUSH_LARGER"), "] → larger brush");
+    checkEqual(map.actionFor(chordOf(69), true, false, true), QString(), "E at text focus remains text input");
     checkEqual(map.actionFor(chordOf(32), false, false, true), QStringLiteral("PLAY_TOGGLE"), "Space → воспроизведение");
     checkEqual(map.actionFor(chordOf(112), false, false, true), QStringLiteral("HELP"), "F1 → справка");
     check(map.shadowed().isEmpty(), "у значений по умолчанию нет перекрытий");

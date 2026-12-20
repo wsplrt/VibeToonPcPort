@@ -1,6 +1,7 @@
 // НАШ файл (не из Krita).
 // SPDX-FileCopyrightText: 2026 VibeToon
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "DxgiSwapChain.h"
 
 #include <QPaintEvent>
@@ -88,6 +89,7 @@ bool DxgiSwapChain::resize(int width, int height, QString* error) {
 #ifdef _WIN32
     if (!isValid() || width <= 0 || height <= 0) return false;
     d->context->OMSetRenderTargets(0, nullptr, nullptr);
+    d->context->Flush();
     HRESULT hr = d->swapChain->ResizeBuffers(0, UINT(width), UINT(height), DXGI_FORMAT_UNKNOWN, 0);
     if (FAILED(hr)) {
         if (error) *error = QStringLiteral("IDXGISwapChain::ResizeBuffers failed (0x%1)").arg(QString::number(static_cast<quint32>(hr), 16).rightJustified(8, QLatin1Char('0')));
@@ -107,12 +109,35 @@ bool DxgiSwapChain::present(const QImage& source, QString* error) {
     HRESULT hr = d->swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
     if (SUCCEEDED(hr)) {
         D3D11_TEXTURE2D_DESC desc{}; backBuffer->GetDesc(&desc);
-        if (int(desc.Width) != frame.width() || int(desc.Height) != frame.height()) {
+        const DxgiBufferLayout layout{QSize(int(desc.Width), int(desc.Height))};
+        if (!layout.acceptsFrame(frame.size())) {
             if (error) *error = QStringLiteral("Frame size does not match swap-chain size");
             return false;
         }
-        d->context->UpdateSubresource(backBuffer.Get(), 0, nullptr, frame.constBits(), UINT(frame.bytesPerLine()), 0);
-        hr = d->swapChain->Present(0, 0);
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+        hr = d->device->CreateRenderTargetView(backBuffer.Get(), nullptr, &rtv);
+        if (SUCCEEDED(hr)) {
+            const QRect pixelViewport = layout.viewport();
+            D3D11_VIEWPORT viewport{};
+            viewport.TopLeftX = static_cast<float>(pixelViewport.x());
+            viewport.TopLeftY = static_cast<float>(pixelViewport.y());
+            viewport.Width = static_cast<float>(pixelViewport.width());
+            viewport.Height = static_cast<float>(pixelViewport.height());
+            viewport.MinDepth = 0.0f; viewport.MaxDepth = 1.0f;
+            d->context->RSSetViewports(1, &viewport);
+            D3D11_RECT scissor{pixelViewport.left(), pixelViewport.top(), pixelViewport.right() + 1, pixelViewport.bottom() + 1};
+            d->context->RSSetScissorRects(1, &scissor);
+            ID3D11RenderTargetView* target = rtv.Get();
+            d->context->OMSetRenderTargets(1, &target, nullptr);
+            const float clearColor[4] = {0.090f, 0.102f, 0.122f, 1.0f};
+            d->context->ClearRenderTargetView(rtv.Get(), clearColor);
+            d->context->OMSetRenderTargets(0, nullptr, nullptr);
+            // The full CPU composite is uploaded every frame; clear first so a partially
+            // invalidated/resized buffer can never expose stale backbuffer pixels.
+            d->context->UpdateSubresource(backBuffer.Get(), 0, nullptr, frame.constBits(), UINT(frame.bytesPerLine()), 0);
+            hr = d->swapChain->Present(0, 0);
+            d->context->OMSetRenderTargets(0, nullptr, nullptr);
+        }
     }
     if (FAILED(hr)) {
         if (error) *error = QStringLiteral("DXGI Present failed (0x%1)").arg(QString::number(static_cast<quint32>(hr), 16).rightJustified(8, QLatin1Char('0')));
@@ -151,7 +176,7 @@ DxgiCanvasWidget::DxgiCanvasWidget(QWidget* parent) : QWidget(parent) {
 #endif
 }
 
-bool DxgiCanvasWidget::presentFrame(const QImage& frame) {
+bool DxgiCanvasWidget::presentFrame(const QImage& frame, bool deferResize) {
 #ifdef _WIN32
     if (frame.isNull() || width() <= 0 || height() <= 0) return false;
     if (!m_swapChain.isValid()) {
@@ -162,6 +187,16 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame) {
         }
         m_chainSize = size();
     } else if (m_chainSize != size()) {
+        // Keep ResizeBuffers out of the interactive splitter/window drag, but repaint the
+        // current complete frame into the existing backbuffer. DXGI stretches that clean
+        // frame to the transient child-HWND client size until the debounced final resize.
+        if (deferResize) {
+            const QImage interim = frame.scaled(m_chainSize, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+            QString error;
+            if (m_swapChain.present(interim, &error)) return true;
+            m_swapChain.reset(); m_chainSize = QSize(); hide();
+            return false;
+        }
         QString error;
         if (!m_swapChain.resize(width(), height(), &error)) {
             m_swapChain.reset();
@@ -170,7 +205,7 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame) {
         }
         m_chainSize = size();
     }
-    if (frame.size() != size()) return false;
+    if (frame.size() != size()) return deferResize;
     if (!isVisible()) show();
     raise();
     QString error;
@@ -188,14 +223,9 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame) {
 
 void DxgiCanvasWidget::paintEvent(QPaintEvent* event) { Q_UNUSED(event) }
 void DxgiCanvasWidget::resizeEvent(QResizeEvent* event) {
+    // Swap-chain resize is driven by presentFrame after the host's size-settle callback;
+    // doing it here would issue one ResizeBuffers per native resize event.
     QWidget::resizeEvent(event);
-#ifdef _WIN32
-    if (m_swapChain.isValid() && event->size().width() > 0 && event->size().height() > 0) {
-        QString error;
-        m_swapChain.resize(event->size().width(), event->size().height(), &error);
-        m_chainSize = event->size();
-    }
-#endif
 }
 
 } // namespace vt

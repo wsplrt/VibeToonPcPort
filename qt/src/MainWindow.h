@@ -1,13 +1,27 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include <QMainWindow>
 #include <QPointF>
+#include <QVector>
+
+#include <vector>
 
 #include "InputRouter.h"
 #include "ShortcutMap.h"
+#include "TimelineModel.h"
+#include "TemporaryEraser.h"
+#include "SelectionMask.h"
 
 class QKeyEvent;
 class CanvasHostWidget;
+class QDockWidget;
+class QTreeWidget;
+class QTableWidget;
+class QLabel;
+class QSlider;
+class QTimer;
 namespace vt { class BrushSettingsPanel; }
 class CommandBus;
 class WindowSessionFilter;
@@ -47,6 +61,23 @@ protected:
 private:
     void buildMenus();
     void buildStatusBar();
+    void buildStudioDocks();
+    void rebuildLayerTree();
+    void rebuildTimelineGrid();
+    void recordTimelineEdit();
+    void recordStrokeEdit();
+    void ensureActiveExposure();
+    void resetEditHistoryForLayerChange();
+    bool undoLastEditorAction();
+    bool redoLastEditorAction();
+    void setActiveTool(const QString& id);
+    void refreshToolCursor();
+    void refreshTemporaryEraserUi();
+    bool saveProject(bool saveAs = false);
+    bool openProject();
+    bool newProject();
+    bool exportFrames();
+    bool exportVideoOrGif();
     /** Выполняет действие реестра; false — действие есть, но оболочка его пока не умеет. */
     bool runAction(const QString& id);
     /** Идёт ли ввод в текстовом поле — буквенные действия там молчат. */
@@ -62,6 +93,9 @@ private:
     void gestureFinished(const QString& id, QEvent* event);
     /** Курсор «готов начать жест» / обычный. */
     void setGestureCursor(const QString& id, bool active);
+    void beginSelectionGesture(const QPointF& screenPos, Qt::KeyboardModifiers modifiers);
+    void updateSelectionGesture(const QPointF& screenPos);
+    void finishSelectionGesture(const QPointF& screenPos);
 
     /** Реестр горячих клавиш: один источник правды для меню, жестов и профиля JSON. */
     vt::ShortcutMap m_shortcuts;
@@ -70,6 +104,8 @@ private:
      * строит привязки из него.
      */
     vt::InputRouter m_input{&m_shortcuts};
+    /** Momentary override tracks input sources without mutating the selected tool or brush preset. */
+    vt::TemporaryEraserState m_temporaryEraser;
     CanvasHostWidget* m_canvas = nullptr;
     /** Блок 3: настройки кисти (размер, шаг, изотропность, аэрозоль) — драйвер спейсинга. */
     vt::BrushSettingsPanel* m_brushPanel = nullptr;
@@ -78,4 +114,25 @@ private:
     /** Панорама (Space + ЛКМ): предыдущая экранная точка жеста. */
     QPointF m_panLastPos;
     bool m_panActive = false;
+    bool m_selectionDragging = false;
+    QPointF m_selectionStart;
+    QVector<QPointF> m_lassoPoints;
+    vt::SelectionCombineMode m_selectionCombine = vt::SelectionCombineMode::Replace;
+    QDockWidget* m_layersDock = nullptr;
+    QDockWidget* m_propertiesDock = nullptr;
+    QDockWidget* m_timelineDock = nullptr;
+    QTreeWidget* m_layerTree = nullptr;
+    QTableWidget* m_timelineGrid = nullptr;
+    QLabel* m_diagnostics = nullptr;
+    QSlider* m_timelineScrubber = nullptr;
+    QSlider* m_layerOpacity = nullptr;
+    QSlider* m_fillTolerance = nullptr;
+    QSlider* m_fillGrow = nullptr;
+    QTimer* m_playbackTimer = nullptr;
+    vt::TimelineModel m_timeline;
+    vt::OnionSkinSettings m_onionSkin;
+    /** true = timeline model operation, false = committed canvas stroke. */
+    std::vector<bool> m_undoKinds, m_redoKinds;
+    QString m_activeTool = QStringLiteral("TOOL_BRUSH");
+    QString m_projectPath;
 };

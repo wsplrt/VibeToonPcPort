@@ -34,6 +34,21 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
     m_spacingPercent->setSuffix(QStringLiteral(" %"));
     m_spacingPercent->setToolTip(QStringLiteral("Шаг оттисков в долях размера (Krita: Spacing/Value)"));
 
+    auto makePercent = [this](const QString& name) {
+        auto* box = new QDoubleSpinBox(this);
+        box->setObjectName(name);
+        box->setRange(0.0, 100.0);
+        box->setDecimals(0);
+        box->setSuffix(QStringLiteral(" %"));
+        return box;
+    };
+    m_opacity = makePercent(QStringLiteral("brushOpacity"));
+    m_opacity->setToolTip(QStringLiteral("Общая непрозрачность кисти"));
+    m_flow = makePercent(QStringLiteral("brushFlow"));
+    m_flow->setToolTip(QStringLiteral("Плотность каждого оттиска; при малом шаге повторные оттиски накапливаются"));
+    m_hardness = makePercent(QStringLiteral("brushHardness"));
+    m_hardness->setToolTip(QStringLiteral("Жёсткость круглого оттиска: 0 — мягкий, 100 — жёсткий"));
+
     m_isotropic = new QCheckBox(QStringLiteral("Изотропный"), this);
     m_isotropic->setToolTip(QStringLiteral("Один шаг на обе оси (Spacing/Isotropic); иначе ширина и высота считаются отдельно"));
 
@@ -102,39 +117,48 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
     grid->addWidget(m_spacingPercent, 0, 3);
     grid->addWidget(m_isotropic, 0, 4);
     grid->addWidget(m_distanceSpacing, 0, 5);
+    grid->addWidget(new QLabel(QStringLiteral("Непрозрачность:"), this), 1, 0);
+    grid->addWidget(m_opacity, 1, 1);
+    grid->addWidget(new QLabel(QStringLiteral("Поток:"), this), 1, 2);
+    grid->addWidget(m_flow, 1, 3);
+    grid->addWidget(new QLabel(QStringLiteral("Жёсткость:"), this), 1, 4);
+    grid->addWidget(m_hardness, 1, 5);
 
-    grid->addWidget(new QLabel(QStringLiteral("Аэрозоль:"), this), 1, 0);
-    grid->addWidget(m_timingEnabled, 1, 1);
-    grid->addWidget(m_timingInterval, 1, 2);
-    grid->addWidget(m_autoSpacing, 1, 3);
-    grid->addWidget(m_autoCoeff, 1, 4);
-    grid->addWidget(m_pressureSize, 1, 5);
+    grid->addWidget(new QLabel(QStringLiteral("Аэрозоль:"), this), 2, 0);
+    grid->addWidget(m_timingEnabled, 2, 1);
+    grid->addWidget(m_timingInterval, 2, 2);
+    grid->addWidget(m_autoSpacing, 2, 3);
+    grid->addWidget(m_autoCoeff, 2, 4);
+    grid->addWidget(m_pressureSize, 2, 5);
 
-    grid->addWidget(new QLabel(QStringLiteral("Кривая давления:"), this), 2, 0);
-    grid->addWidget(m_pressureCurve, 2, 1);
-    grid->addWidget(m_pressureStrength, 2, 2);
-    grid->addWidget(new QLabel(QStringLiteral("Кривая скорости:"), this), 2, 3);
-    grid->addWidget(m_speedCurve, 2, 4);
-    grid->addWidget(m_speedStrength, 2, 5);
+    grid->addWidget(new QLabel(QStringLiteral("Кривая давления:"), this), 3, 0);
+    grid->addWidget(m_pressureCurve, 3, 1);
+    grid->addWidget(m_pressureStrength, 3, 2);
+    grid->addWidget(new QLabel(QStringLiteral("Кривая скорости:"), this), 3, 3);
+    grid->addWidget(m_speedCurve, 3, 4);
+    grid->addWidget(m_speedStrength, 3, 5);
 
-    grid->addWidget(new QLabel(QStringLiteral("Порог скорости:"), this), 3, 0);
-    grid->addWidget(m_speedNorm, 3, 1);
+    grid->addWidget(new QLabel(QStringLiteral("Порог скорости:"), this), 4, 0);
+    grid->addWidget(m_speedNorm, 4, 1);
 
     auto* buttons = new QHBoxLayout;
     buttons->addWidget(saveButton);
     buttons->addWidget(loadButton);
     buttons->addStretch(1);
-    grid->addLayout(buttons, 4, 0, 1, 6);
+    grid->addLayout(buttons, 5, 0, 1, 6);
 
     m_effective = new QLabel(this);
     m_effective->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    grid->addWidget(m_effective, 5, 0, 1, 6);
+    grid->addWidget(m_effective, 6, 0, 1, 6);
 
     setLayout(grid);
     setObjectName(QStringLiteral("brushSettingsPanel"));
 
     connect(m_size, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_spacingPercent, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_opacity, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_flow, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_hardness, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_autoCoeff, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_timingInterval, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_isotropic, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
@@ -188,6 +212,9 @@ void BrushSettingsPanel::syncControlsFromPreset() {
     const BrushSpacingSettings& s = m_preset.settings();
     m_size->setValue(s.dabWidth);
     m_spacingPercent->setValue(s.spacingValue * 100.0);
+    m_opacity->setValue(s.opacity * 100.0);
+    m_flow->setValue(s.flow * 100.0);
+    m_hardness->setValue(s.hardness * 100.0);
     m_isotropic->setChecked(s.isotropicSpacing);
     m_distanceSpacing->setChecked(s.distanceSpacingEnabled);
     m_autoSpacing->setChecked(s.autoSpacingActive);
@@ -215,6 +242,9 @@ void BrushSettingsPanel::onControlsChanged() {
     s.dabWidth = m_size->value();
     s.dabHeight = m_size->value();
     s.spacingValue = m_spacingPercent->value() / 100.0;
+    s.opacity = m_opacity->value() / 100.0;
+    s.flow = m_flow->value() / 100.0;
+    s.hardness = m_hardness->value() / 100.0;
     s.isotropicSpacing = m_isotropic->isChecked();
     s.distanceSpacingEnabled = m_distanceSpacing->isChecked();
     s.autoSpacingActive = m_autoSpacing->isChecked();

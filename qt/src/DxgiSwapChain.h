@@ -1,9 +1,12 @@
 // НАШ файл (не из Krita).
 // SPDX-FileCopyrightText: 2026 VibeToon
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include <QImage>
+#include <QPoint>
+#include <QRect>
 #include <QSize>
 #include <QString>
 #include <memory>
@@ -14,6 +17,14 @@ class QPaintEvent;
 class QResizeEvent;
 
 namespace vt {
+
+/** Pixel-sized backbuffer contract shared by ResizeBuffers, viewport setup and headless tests. */
+struct DxgiBufferLayout {
+    QSize size;
+    bool isValid() const { return size.width() > 0 && size.height() > 0; }
+    bool acceptsFrame(const QSize& frameSize) const { return isValid() && frameSize == size; }
+    QRect viewport() const { return isValid() ? QRect(QPoint(0, 0), size) : QRect(); }
+};
 
 /** Минимальный DXGI flip-model presenter для HWND; на других платформах доступен fallback. */
 class DxgiSwapChain {
@@ -38,7 +49,8 @@ private:
 class DxgiCanvasWidget final : public QWidget {
 public:
     explicit DxgiCanvasWidget(QWidget* parent = nullptr);
-    bool presentFrame(const QImage& frame);
+    /** During a live window resize, keep the last swap-chain buffers and defer ResizeBuffers. */
+    bool presentFrame(const QImage& frame, bool deferResize = false);
 
 protected:
     QPaintEngine* paintEngine() const override { return nullptr; }

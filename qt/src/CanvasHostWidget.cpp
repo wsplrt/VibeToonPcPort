@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "CanvasHostWidget.h"
 
 #include <QKeyEvent>
@@ -21,22 +23,40 @@ CanvasHostWidget::CanvasHostWidget(QWidget* parent)
     m_dxgiCanvas = new vt::DxgiCanvasWidget(this);
     m_dxgiCanvas->setGeometry(rect());
 #endif
-    m_lastResize.start();
     m_view.setViewportSize(size());
+    m_resizeSettleTimer = new QTimer(this);
+    m_resizeSettleTimer->setSingleShot(true);
+    m_resizeSettleTimer->setInterval(kSettleMillis);
+    connect(m_resizeSettleTimer, &QTimer::timeout, this, [this] {
+        m_settlePending = false;
+        if (m_gestureActive || m_pendingWidth <= 0 || m_pendingHeight <= 0) return;
+        emit settledSizeChanged(m_pendingWidth, m_pendingHeight);
+        requestFullFrame();
+    });
 }
 
 void CanvasHostWidget::requestFullFrame() {
-    // Во время жеста перемещения/ресайза полный кадр не считаем: Windows крутит модальный
-    // цикл, кадр всё равно не успеет — вместо этого повторно выводим готовый.
+    // During the native modal move loop only replay the cached image. Otherwise compose and
+    // submit directly: a full-size native DXGI child can occlude the parent's paint region,
+    // so relying on QWidget::update() alone can leave CPU cel edits absent from the backbuffer.
     if (m_gestureActive) {
         presentCached();
         return;
     }
+#ifdef _WIN32
+    const QImage frame = composeFrame();
+    if (!frame.isNull()) {
+        m_cachedFrame = frame;
+        if (m_dxgiCanvas && m_dxgiCanvas->isVisible() && m_dxgiCanvas->presentFrame(frame, m_settlePending)) return;
+    }
+#endif
     update();
 }
 
 void CanvasHostWidget::presentCached() {
-    // В Блоке 3: Present() последнего back buffer без пересборки сцены.
+#ifdef _WIN32
+    if (m_dxgiCanvas && !m_cachedFrame.isNull() && m_dxgiCanvas->presentFrame(m_cachedFrame, true)) return;
+#endif
     repaint();
 }
 
@@ -45,44 +65,43 @@ void CanvasHostWidget::setBrushPreset(const vt::BrushPreset& preset) {
     // Krita, движок (KisDistanceInformation) получает новые KisSpacingInformation/KisTimingInformation.
     m_pipeline.setBrushPreset(preset);
     refreshSpeedStatus(false);
-    update();
+    requestFullFrame();
 }
 
 void CanvasHostWidget::setStatusText(const QString& text) {
     if (m_status == text) return;
     m_status = text;
-    update();
+    requestFullFrame();
 }
 
 void CanvasHostWidget::onGestureChanged(bool active) {
     if (m_gestureActive == active) return;
     m_gestureActive = active;
     emit gestureChanged(active);
+    if (active) presentCached();
     if (!active) {
-        // Жест закончился: размер фиксируем сразу, полный кадр — следующим шагом.
-        if (m_pendingWidth > 0 && m_pendingHeight > 0) {
+        // Жест закончился: cancel any pending debounce and present one fresh full frame.
+        if (m_resizeSettleTimer) m_resizeSettleTimer->stop();
+        m_settlePending = false;
+        if (m_pendingWidth > 0 && m_pendingHeight > 0)
             emit settledSizeChanged(m_pendingWidth, m_pendingHeight);
-        }
         requestFullFrame();
     }
 }
 
 void CanvasHostWidget::onClientResized(int width, int height) {
+    if (width <= 0 || height <= 0) return; // minimized/zero-size clients never resize DXGI buffers
     m_pendingWidth = width;
     m_pendingHeight = height;
-    m_lastResize.restart();
-    if (m_gestureActive) return;  // во время жеста размеры не фиксируем
-    if (m_settlePending) return;
+    if (m_gestureActive) { presentCached(); return; } // final buffer resize stays with the native gesture end
     m_settlePending = true;
-    // Тот же дебаунс, что в Kotlin-версии: буферы трогаем только после 120 мс покоя.
-    QTimer::singleShot(kSettleMillis, this, [this] {
-        m_settlePending = false;
-        if (m_gestureActive || m_lastResize.elapsed() < kSettleMillis) return;
-        if (m_pendingWidth > 0 && m_pendingHeight > 0) {
-            emit settledSizeChanged(m_pendingWidth, m_pendingHeight);
-        }
-        requestFullFrame();
-    });
+    // Immediately repaint the cached composite into the existing backbuffer at its transient
+    // size; this clears stale exposed areas without resizing buffers during the drag.
+    presentCached();
+    // Restart a true trailing-edge debounce on every child/dock resize. A one-shot timer
+    // that merely checked elapsed time could expire during a drag and never schedule the
+    // final render, leaving the last cached frame visible after the dock stopped moving.
+    if (m_resizeSettleTimer) m_resizeSettleTimer->start(kSettleMillis);
 }
 
 // --- ввод: экранные координаты виджета → координаты холста ---------------------------
@@ -136,10 +155,34 @@ void CanvasHostWidget::finishStrokeAt(const QPointF& screenPos, qreal pressure) 
     // Блок 10: до этого стабилизатор дорисовывает «хвост», иначе последние 20 мс штриха
     // пропали бы (в Krita — `stabilizerEnd()` перед finish-джобом).
     if (m_pipeline.strokeRunning()) {
+        const int completedBefore = m_pipeline.completedStrokes();
         m_pipeline.finishInputStroke(canvasPos, m_pressure, qreal(m_speed.elapsedMs()));
+        if (m_pipeline.completedStrokes() > completedBefore) emit strokeCommitted();
         refreshSpeedStatus(true);
         updateFromPipeline();
     }
+}
+
+bool CanvasHostWidget::fillAreaAt(const QPointF& screenPos, int tolerance, int grow, qreal opacity) {
+    const QPointF canvas = m_view.screenToCanvas(screenPos);
+    const QPoint seed(qFloor(canvas.x()), qFloor(canvas.y()));
+    if (!m_pipeline.fillArea(seed, m_view.visibleCanvasRect(), tolerance, grow, opacity)) return false;
+    emit strokeCommitted();
+    updateFromPipeline();
+    return true;
+}
+
+bool CanvasHostWidget::clearSelectionPixels() {
+    if (!m_pipeline.clearSelectedPixels()) return false;
+    emit strokeCommitted();
+    updateFromPipeline();
+    return true;
+}
+
+void CanvasHostWidget::deselect() {
+    if (m_pipeline.selection().isEmpty()) return;
+    m_pipeline.selection().clear();
+    requestFullFrame();
 }
 
 bool CanvasHostWidget::cancelCurrentStroke() {
@@ -171,17 +214,40 @@ bool CanvasHostWidget::redoStroke() {
     return redone;
 }
 
+void CanvasHostWidget::clearUndoHistory() {
+    m_pipeline.clearUndoHistory();
+    refreshSpeedStatus(false);
+    updateFromPipeline();
+}
+
+bool CanvasHostWidget::setTimelineFrame(const vt::TimelineModel* timeline, int frame) {
+    if (!timeline || !m_pipeline.setTimelineFrame(*timeline, frame)) return false;
+    m_timeline = timeline;
+    requestFullFrame();
+    return true;
+}
+
+void CanvasHostWidget::setOnionSkinSettings(const vt::OnionSkinSettings& settings) {
+    m_onionSkin = settings;
+    requestFullFrame();
+}
+
+QColor CanvasHostWidget::sampleColorAtScreenPos(const QPointF& screenPos) const {
+    const QPointF point = m_view.screenToCanvas(screenPos);
+    return m_pipeline.surface().pixelAt(qFloor(point.x()), qFloor(point.y()));
+}
+
 void CanvasHostWidget::setPaintColor(const QColor& color) {
     // Цвет уходит в `KoColor` пространства слоя (конверсия pigment/ICC, Блоки 7–8).
     m_pipeline.setPaintColor(color);
     refreshSpeedStatus(false);
-    update();
+    requestFullFrame();
 }
 
 void CanvasHostWidget::setDitheringEnabled(bool enabled) {
     m_pipeline.setDitheringEnabled(enabled);
     refreshSpeedStatus(false);
-    update();
+    requestFullFrame();
 }
 
 // --- Блок 10: стабилизатор ------------------------------------------------------------
@@ -201,7 +267,7 @@ void CanvasHostWidget::setStabilizerEnabled(bool enabled) {
         m_stabilizerTimer->stop();
     }
     refreshSpeedStatus(false);
-    update();
+    requestFullFrame();
 }
 
 void CanvasHostWidget::setStabilizerDelayedPaint(bool enabled) {
@@ -229,7 +295,7 @@ bool CanvasHostWidget::setBlendMode(const QString& id) {
     const bool ok = m_pipeline.setBlendMode(id);
     if (ok) {
         refreshSpeedStatus(false);
-        update();
+        requestFullFrame();
     }
     return ok;
 }
@@ -238,27 +304,27 @@ bool CanvasHostWidget::setBlendMode(const QString& id) {
 
 void CanvasHostWidget::panBy(const QPointF& screenDelta) {
     m_view.panBy(screenDelta);
-    update();  // сдвиг вида двигает всё изображение, частичной перерисовки тут нет
+    requestFullFrame(); // view changes must reach the native child as well as Qt backing store
 }
 
 void CanvasHostWidget::setZoom(qreal zoom) {
     m_view.setViewportSize(size());
     m_view.setZoom(zoom);
     emit viewChanged(m_view.zoom());
-    update();
+    requestFullFrame();
 }
 
 void CanvasHostWidget::zoomAt(const QPointF& screenAnchor, int wheelSteps) {
     m_view.setViewportSize(size());
     if (!m_view.zoomStep(screenAnchor, wheelSteps)) return;
     emit viewChanged(m_view.zoom());
-    update();
+    requestFullFrame();
 }
 
 void CanvasHostWidget::resetView() {
     m_view.reset();
     emit viewChanged(m_view.zoom());
-    update();
+    requestFullFrame();
 }
 
 void CanvasHostWidget::keyPressEvent(QKeyEvent* event) {
@@ -286,6 +352,11 @@ void CanvasHostWidget::wheelEvent(QWheelEvent* event) {
 
 void CanvasHostWidget::updateFromPipeline() {
     const QRect dirty = m_pipeline.takeDirtyRect();
+#ifdef _WIN32
+    Q_UNUSED(dirty);
+    requestFullFrame();
+    return;
+#endif
     if (dirty.isNull()) {
         update();
         return;
@@ -356,8 +427,7 @@ void CanvasHostWidget::resizeEvent(QResizeEvent* event) {
     onClientResized(event->size().width(), event->size().height());
 }
 
-void CanvasHostWidget::paintEvent(QPaintEvent* event) {
-    Q_UNUSED(event)
+QImage CanvasHostWidget::composeFrame() const {
     QImage frameImage(size(), QImage::Format_ARGB32);
     frameImage.fill(QColor(0x17, 0x1A, 0x1F));
     QPainter painter(&frameImage);
@@ -373,7 +443,7 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     const QRectF paper = m_view.canvasRectOnScreen(QRectF(visible));
     painter.fillRect(paper, QColor(0xF4, 0xF1, 0xEA));  // «бумага» под прозрачными пикселями
 
-    const QImage frame = m_pipeline.renderImage(visible);
+    const QImage frame = renderCanvasImage(visible);
     if (!frame.isNull()) {
         // При уменьшении сглаживаем, при увеличении — нет: пиксели видны, как в Krita.
         painter.setRenderHint(QPainter::SmoothPixmapTransform, m_view.zoom() < 1.0);
@@ -389,6 +459,19 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
         painter.drawRect(m_view.canvasRectOnScreen(QRectF(extent)).adjusted(0, 0, -1, -1));
     }
 
+    // Contrast marching-ants outline stays in canvas coordinates, so zoom/pan transform
+    // and cosmetic pens keep it aligned and one logical pixel wide at any display scale.
+    if (!m_pipeline.selection().isEmpty()) {
+        painter.save();
+        painter.setWorldTransform(m_view.canvasToScreenTransform());
+        const auto edges = m_pipeline.selection().boundarySegments();
+        QPen dark(Qt::black, 1.0, Qt::DashLine); dark.setCosmetic(true); dark.setDashOffset(4.0);
+        QPen light(Qt::white, 1.0, Qt::DashLine); light.setCosmetic(true);
+        painter.setPen(dark); painter.drawLines(edges);
+        painter.setPen(light); painter.drawLines(edges);
+        painter.restore();
+    }
+
     painter.setPen(QColor(0x9A, 0x9A, 0x9A));
     const QString text = m_gestureActive ? QStringLiteral("Холст: жест перемещения/ресайза — только последний кадр")
                                          : QStringLiteral("Холст: тайлы KisTiledDataManager → экран");
@@ -401,8 +484,24 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignBottom | Qt::AlignRight,
                      QStringLiteral("зум %1 %").arg(m_view.zoom() * 100.0, 0, 'f', 0));
     painter.end();
+    return frameImage;
+}
+
+void CanvasHostWidget::paintEvent(QPaintEvent* event) {
+    Q_UNUSED(event)
+    if ((m_gestureActive || m_settlePending) && !m_cachedFrame.isNull()) {
 #ifdef _WIN32
-    if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(frameImage)) return;
+        if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(m_cachedFrame, true)) return;
+#endif
+        QPainter cachedPainter(this);
+        cachedPainter.drawImage(rect(), m_cachedFrame);
+        return;
+    }
+    QImage frameImage = composeFrame();
+    if (frameImage.isNull()) return;
+    m_cachedFrame = frameImage;
+#ifdef _WIN32
+    if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(frameImage, false)) return;
 #endif
     // QPainter path остаётся функциональным fallback (также используется вне Windows).
     QPainter fallback(this);

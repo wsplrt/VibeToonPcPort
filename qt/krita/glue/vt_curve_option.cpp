@@ -1,7 +1,8 @@
 /*
  *  SPDX-FileCopyrightText: 2026 VibeToon
  *
- *  SPDX-License-Identifier: GPL-2.0-or-later
+ * SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+ *  SPDX-License-Identifier: GPL-3.0-or-later
  *
  *  [Блок 10, наш файл] Реализация `vt::CurveOption` — порт математики `KisCurveOption.cpp`
  *  (Krita 3e209ff6, GPL-2.0-or-later). См. vt_curve_option.h: там перечислено, что
