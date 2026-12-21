@@ -25,8 +25,12 @@ compose.desktop { application {
     }
 } }
 
+// Compose lives in `compose/`, while CMake and generated PSD fixtures are rooted at the
+// repository level. Keep JNI tests and process smokes aligned with the Windows workflow paths.
+val repositoryRoot = rootProject.projectDir.parentFile
+
 tasks.withType<JavaExec>().configureEach {
-    val nativeDir = rootProject.layout.projectDirectory.dir("out/native/Release").asFile
+    val nativeDir = repositoryRoot.resolve("out/native/Release")
     systemProperty("vibetoon.native.dir", nativeDir.absolutePath)
     if (System.getProperty("os.name").startsWith("Windows")) {
         environment("PATH", "${nativeDir.absolutePath};${System.getenv("PATH") ?: ""}")
@@ -47,15 +51,15 @@ tasks.register<JavaExec>("psdComposeSmoke") {
     dependsOn(tasks.named("classes"))
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("com.vibetoon.desktop.MainKt")
-    args("--psd-smoke", "--psd=${rootProject.layout.projectDirectory.file("fixtures/psd/stress-60.psd").asFile.absolutePath}")
+    args("--psd-smoke", "--psd=${repositoryRoot.resolve("fixtures/psd/stress-60.psd").absolutePath}")
 }
 
 // Native integration tests use the same local DLL search path as desktop:run.
 tasks.withType<Test>().configureEach {
     testLogging { events("passed", "skipped", "failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
-    val nativeDir = rootProject.layout.projectDirectory.dir("out/native/Release").asFile
+    val nativeDir = repositoryRoot.resolve("out/native/Release")
     systemProperty("vibetoon.native.dir", nativeDir.absolutePath)
-    systemProperty("vibetoon.fixture.dir", rootProject.layout.projectDirectory.dir("fixtures/psd").asFile.absolutePath)
+    systemProperty("vibetoon.fixture.dir", repositoryRoot.resolve("fixtures/psd").absolutePath)
     if (System.getProperty("os.name").startsWith("Windows")) {
         environment("PATH", "${nativeDir.absolutePath};${System.getenv("PATH") ?: ""}")
     }
@@ -66,5 +70,5 @@ tasks.register<JavaExec>("flatPsdPreviewSmoke") {
     dependsOn(tasks.named("classes"))
     classpath = sourceSets.main.get().runtimeClasspath
     mainClass.set("com.vibetoon.desktop.MainKt")
-    args("--flat-preview-smoke", "--psd=${rootProject.layout.projectDirectory.file("fixtures/psd/flat-composite.psd").asFile.absolutePath}")
+    args("--flat-preview-smoke", "--psd=${repositoryRoot.resolve("fixtures/psd/flat-composite.psd").absolutePath}")
 }

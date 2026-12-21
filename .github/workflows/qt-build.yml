@@ -8,6 +8,10 @@ on:
     paths:
       - 'qt/**'
       - '.github/workflows/qt-build.yml'
+  pull_request:
+    paths:
+      - 'qt/**'
+      - '.github/workflows/qt-build.yml'
 permissions:
   contents: read
   checks: write
@@ -88,6 +92,7 @@ jobs:
             if (!(Test-Path -LiteralPath $vcpkgToolchain)) { throw "vcpkg toolchain не найден: $vcpkgToolchain" }
             Run 'cmake configure' { cmake -S qt -B out/qt -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DCMAKE_TOOLCHAIN_FILE=$vcpkgToolchain" "-DVCPKG_INSTALLED_DIR=$vcpkgInstalled" '-DVCPKG_TARGET_TRIPLET=x64-windows' }
             Run 'cmake build vibetoon-qt Release' { cmake --build out/qt --config Release --target vibetoon-qt --parallel 2 }
+            Run 'cmake build vibetoon-qt-dxgi-guard-tests Release' { cmake --build out/qt --config Release --target vibetoon-qt-dxgi-guard-tests --parallel 2 }
             Run 'cmake build all Release targets' { cmake --build out/qt --config Release --parallel 2 }
             Run 'cmake build vibetoon-qt Debug' { cmake --build out/qt --config Debug --target vibetoon-qt --parallel 2 }
             $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"

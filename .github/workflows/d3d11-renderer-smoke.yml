@@ -8,6 +8,13 @@ on:
       - 'compose/app/src/test/cpp/D3D11RendererSmoke.cpp'
       - 'compose/app/src/main/cpp/CMakeLists.txt'
       - '.github/workflows/d3d11-renderer-smoke.yml'
+  pull_request:
+    paths:
+      - 'compose/app/src/main/cpp/render/**'
+      - 'compose/app/src/test/cpp/ComposeCoreTest.cpp'
+      - 'compose/app/src/test/cpp/D3D11RendererSmoke.cpp'
+      - 'compose/app/src/main/cpp/CMakeLists.txt'
+      - '.github/workflows/d3d11-renderer-smoke.yml'
 permissions:
   contents: read
 jobs:
