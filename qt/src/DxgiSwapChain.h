@@ -18,6 +18,30 @@ class QResizeEvent;
 
 namespace vt {
 
+/** Small platform-independent state gate for the native DXGI widget. */
+class DxgiInitializationGuard {
+public:
+    bool beginInitialization() noexcept {
+        if (m_initializingDxgi || m_destroyingDxgi || m_failedDxgi) return false;
+        m_initializingDxgi = true;
+        return true;
+    }
+    void finishInitialization() noexcept { m_initializingDxgi = false; }
+    void disable() noexcept { m_initializingDxgi = false; m_failedDxgi = true; }
+    void beginDestroy() noexcept { m_initializingDxgi = false; m_destroyingDxgi = true; }
+    bool isInitializing() const noexcept { return m_initializingDxgi; }
+    bool isDisabled() const noexcept { return m_failedDxgi || m_destroyingDxgi; }
+    bool needsResize(const QSize& current, const QSize& requested) const noexcept {
+        return !isDisabled() && current.width() > 0 && current.height() > 0 &&
+               requested.width() > 0 && requested.height() > 0 && current != requested;
+    }
+
+private:
+    bool m_initializingDxgi = false;
+    bool m_destroyingDxgi = false;
+    bool m_failedDxgi = false;
+};
+
 /** Pixel-sized backbuffer contract shared by ResizeBuffers, viewport setup and headless tests. */
 struct DxgiBufferLayout {
     QSize size;
@@ -49,6 +73,7 @@ private:
 class DxgiCanvasWidget final : public QWidget {
 public:
     explicit DxgiCanvasWidget(QWidget* parent = nullptr);
+    ~DxgiCanvasWidget() override;
     /** During a live window resize, keep the last swap-chain buffers and defer ResizeBuffers. */
     bool presentFrame(const QImage& frame, bool deferResize = false);
 
@@ -58,7 +83,11 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
+    void disableDxgi(const QString& reason);
+
     DxgiSwapChain m_swapChain;
+    DxgiInitializationGuard m_initializationGuard;
+    WId m_childWindowId = 0;
     QSize m_chainSize;
 };
 

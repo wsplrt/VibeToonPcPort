@@ -181,21 +181,59 @@ DxgiCanvasWidget::DxgiCanvasWidget(QWidget* parent) : QWidget(parent) {
 #endif
 }
 
+DxgiCanvasWidget::~DxgiCanvasWidget() {
+    m_initializationGuard.beginDestroy();
+    m_swapChain.reset();
+    m_childWindowId = 0;
+}
+
+void DxgiCanvasWidget::disableDxgi(const QString& reason) {
+    if (m_initializationGuard.isDisabled()) return;
+    m_initializationGuard.disable();
+    m_swapChain.reset();
+    m_chainSize = QSize();
+    qWarning().noquote() << "DXGI disabled; retaining the QPainter fallback:" << reason;
+    if (isVisible()) hide();
+}
+
 bool DxgiCanvasWidget::presentFrame(const QImage& frame, bool deferResize) {
 #ifdef _WIN32
+    if (m_initializationGuard.isDisabled() || m_initializationGuard.isInitializing()) return false;
     if (frame.isNull() || width() <= 0 || height() <= 0) return false;
     if (!m_swapChain.isValid()) {
+        if (!m_initializationGuard.beginInitialization()) return false;
+
+        // winId() is not a lookup: it may synchronously create this HWND and its native
+        // ancestors. Never call it while Qt is still constructing the top-level QPA window.
+        QWidget* topLevel = window();
+        const WId parentWindowId = topLevel ? topLevel->internalWinId() : WId(0);
+        if (!parentWindowId || !IsWindow(reinterpret_cast<HWND>(parentWindowId))) {
+            m_initializationGuard.finishInitialization();
+            return false; // another exposed/paint event may retry once the parent HWND exists
+        }
+
         qInfo() << "Startup stage: initializing DXGI child HWND; client size=" << size();
-        const WId nativeId = winId();
-        qInfo() << "Startup stage: DXGI child HWND created:" << reinterpret_cast<void*>(nativeId);
+        m_childWindowId = winId();
+        HWND childHwnd = reinterpret_cast<HWND>(m_childWindowId);
+        if (!m_childWindowId || !IsWindow(childHwnd)) {
+            disableDxgi(QStringLiteral("Qt did not create a valid child HWND"));
+            return false;
+        }
+        qInfo() << "Startup stage: DXGI child HWND created:" << static_cast<void*>(childHwnd);
         QString error;
-        if (!m_swapChain.initialize(reinterpret_cast<void*>(nativeId), width(), height(), &error)) {
-            qWarning().noquote() << "DXGI startup failed; retaining the QPainter fallback:" << error;
-            hide();
+        if (!m_swapChain.initialize(static_cast<void*>(childHwnd), width(), height(), &error)) {
+            disableDxgi(error.isEmpty() ? QStringLiteral("swap-chain initialization failed") : error);
             return false;
         }
         m_chainSize = size();
-    } else if (m_chainSize != size()) {
+        // Keep the guard active while show/raise can synchronously dispatch QWidget events.
+        if (!isVisible()) show();
+        raise();
+        m_initializationGuard.finishInitialization();
+    } else if (!m_childWindowId || !IsWindow(reinterpret_cast<HWND>(m_childWindowId))) {
+        disableDxgi(QStringLiteral("the child HWND became invalid"));
+        return false;
+    } else if (m_initializationGuard.needsResize(m_chainSize, size())) {
         // Keep ResizeBuffers out of the interactive splitter/window drag, but repaint the
         // current complete frame into the existing backbuffer. DXGI stretches that clean
         // frame to the transient child-HWND client size until the debounced final resize.
@@ -203,31 +241,26 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame, bool deferResize) {
             const QImage interim = frame.scaled(m_chainSize, Qt::IgnoreAspectRatio, Qt::FastTransformation);
             QString error;
             if (m_swapChain.present(interim, &error)) return true;
-            m_swapChain.reset(); m_chainSize = QSize(); hide();
+            disableDxgi(error.isEmpty() ? QStringLiteral("interim frame presentation failed") : error);
             return false;
         }
         QString error;
         if (!m_swapChain.resize(width(), height(), &error)) {
-            qWarning().noquote() << "DXGI resize failed; retaining the QPainter fallback:" << error;
-            m_swapChain.reset();
-            hide();
+            disableDxgi(error.isEmpty() ? QStringLiteral("swap-chain resize failed") : error);
             return false;
         }
         m_chainSize = size();
     }
     if (frame.size() != size()) return deferResize;
-    if (!isVisible()) show();
-    raise();
     QString error;
     if (!m_swapChain.present(frame, &error)) {
-        qWarning().noquote() << "DXGI Present failed; retaining the QPainter fallback:" << error;
-        m_swapChain.reset();
-        hide();
+        disableDxgi(error.isEmpty() ? QStringLiteral("frame presentation failed") : error);
         return false;
     }
     return true;
 #else
     Q_UNUSED(frame);
+    Q_UNUSED(deferResize);
     return false;
 #endif
 }

@@ -398,6 +398,10 @@ target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::X
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
 # Так C++-часть не остаётся «написанной, но никогда не собранной».
 enable_testing()
+add_executable(vibetoon-qt-dxgi-guard-tests tests/dxgi_initialization_test.cpp)
+target_include_directories(vibetoon-qt-dxgi-guard-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-dxgi-guard-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+add_test(NAME DxgiInitializationGuard COMMAND vibetoon-qt-dxgi-guard-tests)
 # Отдельный исполняемый файл на каждую группу: падение одного не скрывает остальные.
 add_executable(vibetoon-qt-tests
     tests/shortcut_map_test.cpp
