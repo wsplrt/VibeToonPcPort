@@ -768,7 +768,7 @@ void MainWindow::updateLayerDiagnostics() {
     if (m_diagnostics) {
         m_diagnostics->setText(QStringLiteral("Layers: %1\nTiles: %2\nZoom: %3%\n%4")
             .arg(layers.layerCount()).arg(layers.totalTiles())
-            .arg(m_canvas->zoom() * 100.0, 0, 'f', 0).arg(m_canvas->statusText()));
+            .arg(m_canvas->zoom() * 100.0, 0, 'f', 0).arg(m_canvas->diagnosticsText()));
     }
 }
 

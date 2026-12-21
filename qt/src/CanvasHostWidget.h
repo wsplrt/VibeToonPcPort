@@ -46,6 +46,7 @@ public:
     void presentCached();
 
     void setStatusText(const QString& text);
+    QString diagnosticsText() const { return m_pipeline.statusText(); }
 
     /** Скорость последнего штриха (px/мс) — считается родным измерителем Krita. */
     qreal strokeSpeed() const { return m_speed.current(); }
