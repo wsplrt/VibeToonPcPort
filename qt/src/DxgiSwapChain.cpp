@@ -7,6 +7,7 @@
 #include <QDebug>
 #include <QPaintEvent>
 #include <QResizeEvent>
+#include <QtMath>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -19,6 +20,13 @@
 #endif
 
 namespace vt {
+
+QSize DxgiBufferLayout::physicalPixelSize(const QSize& logicalSize, qreal devicePixelRatio) {
+    if (logicalSize.width() <= 0 || logicalSize.height() <= 0 || devicePixelRatio <= 0.0)
+        return QSize();
+    return QSize(qRound(logicalSize.width() * devicePixelRatio),
+                 qRound(logicalSize.height() * devicePixelRatio));
+}
 
 struct DxgiSwapChain::Private {
 #ifdef _WIN32
@@ -221,12 +229,22 @@ void DxgiCanvasWidget::disableDxgi(const QString& reason) {
     m_chainSize = QSize();
     qWarning().noquote() << "DXGI disabled; retaining the QPainter fallback:" << reason;
     if (isVisible()) hide();
+    if (parentWidget()) parentWidget()->update();
+}
+
+void DxgiCanvasWidget::setFrame(const QImage& frame, bool deferResize) {
+    m_frame = frame;
+    m_deferResize = deferResize;
+    // WA_PaintOnScreen excludes this native child from the parent's backing-store flush.
+    // Explicitly invalidate the HWND so its paint cycle always submits the newest frame.
+    if (isVisible() && !m_frame.isNull()) update();
 }
 
 bool DxgiCanvasWidget::presentFrame(const QImage& frame, bool deferResize) {
 #ifdef _WIN32
     if (m_initializationGuard.isDisabled() || m_initializationGuard.isInitializing()) return false;
-    if (frame.isNull() || width() <= 0 || height() <= 0) return false;
+    const QSize requestedBufferSize = DxgiBufferLayout::physicalPixelSize(size(), devicePixelRatioF());
+    if (frame.isNull() || width() <= 0 || height() <= 0 || !requestedBufferSize.isValid()) return false;
     if (!m_swapChain.isValid()) {
         if (!m_initializationGuard.beginInitialization()) return false;
 
@@ -252,36 +270,38 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame, bool deferResize) {
                 << "HWND=" << static_cast<void*>(childHwnd);
         qInfo() << "Startup stage: DXGI child HWND created:" << static_cast<void*>(childHwnd);
         QString error;
-        if (!m_swapChain.initialize(static_cast<void*>(childHwnd), width(), height(), &error)) {
+        if (!m_swapChain.initialize(static_cast<void*>(childHwnd), requestedBufferSize.width(),
+                                    requestedBufferSize.height(), &error)) {
             disableDxgi(error.isEmpty() ? QStringLiteral("swap-chain initialization failed") : error);
             return false;
         }
-        m_chainSize = size();
+        m_chainSize = requestedBufferSize;
         m_initializationGuard.finishInitialization();
     } else if (!m_childWindowId || !IsWindow(reinterpret_cast<HWND>(m_childWindowId))) {
         disableDxgi(QStringLiteral("the child HWND became invalid"));
         return false;
-    } else if (m_initializationGuard.needsResize(m_chainSize, size())) {
-        // Keep ResizeBuffers out of the interactive splitter/window drag, but repaint the
-        // current complete frame into the existing backbuffer. DXGI stretches that clean
-        // frame to the transient child-HWND client size until the debounced final resize.
+    } else if (m_initializationGuard.needsResize(m_chainSize, requestedBufferSize)) {
+        // Keep ResizeBuffers out of the interactive splitter/window drag, but still upload
+        // and present a complete frame in the current backbuffer. It is stretched until the
+        // trailing-edge resize event submits the final physical-pixel dimensions.
         if (deferResize) {
-            const QImage interim = frame.scaled(m_chainSize, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+            const QImage interim = frame.scaled(m_chainSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
             QString error;
             if (m_swapChain.present(interim, &error)) return true;
             disableDxgi(error.isEmpty() ? QStringLiteral("interim frame presentation failed") : error);
             return false;
         }
         QString error;
-        if (!m_swapChain.resize(width(), height(), &error)) {
+        if (!m_swapChain.resize(requestedBufferSize.width(), requestedBufferSize.height(), &error)) {
             disableDxgi(error.isEmpty() ? QStringLiteral("swap-chain resize failed") : error);
             return false;
         }
-        m_chainSize = size();
+        m_chainSize = requestedBufferSize;
     }
-    if (frame.size() != size()) return deferResize;
+    const QImage bufferFrame = frame.size() == m_chainSize
+        ? frame : frame.scaled(m_chainSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
     QString error;
-    if (!m_swapChain.present(frame, &error)) {
+    if (!m_swapChain.present(bufferFrame, &error)) {
         disableDxgi(error.isEmpty() ? QStringLiteral("frame presentation failed") : error);
         return false;
     }
@@ -293,11 +313,18 @@ bool DxgiCanvasWidget::presentFrame(const QImage& frame, bool deferResize) {
 #endif
 }
 
-void DxgiCanvasWidget::paintEvent(QPaintEvent* event) { Q_UNUSED(event) }
+void DxgiCanvasWidget::paintEvent(QPaintEvent* event) {
+    Q_UNUSED(event)
+    // Native child HWNDs are not part of the parent's Qt backing-store flush. Re-present
+    // on every expose/update so uncovering the canvas cannot reveal an obsolete front buffer.
+    if (!m_frame.isNull()) presentFrame(m_frame, m_deferResize);
+}
+
 void DxgiCanvasWidget::resizeEvent(QResizeEvent* event) {
-    // Swap-chain resize is driven by presentFrame after the host's size-settle callback;
-    // doing it here would issue one ResizeBuffers per native resize event.
+    // Defer ResizeBuffers to the queued child paint cycle; the host supplies deferResize
+    // during interactive moves and a full resize after its settle timer.
     QWidget::resizeEvent(event);
+    update();
 }
 
 } // namespace vt

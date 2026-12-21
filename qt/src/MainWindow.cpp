@@ -98,12 +98,18 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         statusBar()->showMessage(message, 4000);
     });
     m_canvas->setBrushPreset(m_brushPanel->preset());
-    connect(m_canvas, &CanvasHostWidget::viewChanged, this, [this](qreal) { refreshToolCursor(); });
+    connect(m_canvas, &CanvasHostWidget::viewChanged, this, [this](qreal) {
+        refreshToolCursor();
+        updateLayerDiagnostics();
+    });
 
     buildStudioDocks();
     buildMenus();
     buildStatusBar();
-    connect(m_canvas, &CanvasHostWidget::strokeCommitted, this, &MainWindow::recordStrokeEdit);
+    connect(m_canvas, &CanvasHostWidget::strokeCommitted, this, [this] {
+        recordStrokeEdit();
+        updateLayerDiagnostics();
+    });
 
     // Жест перемещения/ресайза приходит из Win32-сообщений; во время него canvas держит
     // последний кадр, а пересоздание DXGI-буферов откладывается до стабилизации размера.
@@ -483,7 +489,13 @@ void MainWindow::rebuildLayerTree() {
         item->setCheckState(0, layer->visible ? Qt::Checked : Qt::Unchecked);
         if (layer->id == layers.activeLayerId()) m_layerTree->setCurrentItem(item);
     }
-    if (m_diagnostics) m_diagnostics->setText(QStringLiteral("Слои: %1 · тайлы: %2 · зум: %3 %")
+    updateLayerDiagnostics();
+}
+
+void MainWindow::updateLayerDiagnostics() {
+    if (!m_diagnostics || !m_canvas) return;
+    const auto& layers = m_canvas->layerStack();
+    m_diagnostics->setText(QStringLiteral("Слои: %1 · тайлы: %2 · зум: %3 %")
         .arg(layers.layerCount()).arg(layers.totalTiles()).arg(m_canvas->zoom() * 100.0, 0, 'f', 0));
 }
 
@@ -1087,6 +1099,7 @@ void MainWindow::gestureStarted(const QString& id, QEvent* event) {
         ensureActiveExposure();
         // Матчер решил, что это штрих: холст ставит init-джоб в очередь штрихов (Блок 4).
         if (m_canvas) m_canvas->beginStrokeAt(pos, eventPressure(event));
+        updateLayerDiagnostics();
         return;
     }
     if (id == QLatin1String("canvas.pan")) {
@@ -1108,6 +1121,7 @@ void MainWindow::gestureUpdated(const QString& id, QEvent* event) {
 
     if (id == QLatin1String("PAINT")) {
         if (m_canvas) m_canvas->extendStrokeTo(pos, eventPressure(event));
+        updateLayerDiagnostics();
         return;
     }
     if (id == QLatin1String("canvas.pan")) {

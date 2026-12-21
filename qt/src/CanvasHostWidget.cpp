@@ -41,20 +41,28 @@ CanvasHostWidget::CanvasHostWidget(QWidget* parent)
 
 void CanvasHostWidget::requestFullFrame() {
     // Native message handlers (WM_SIZE/WM_WINDOWPOS*) may call into this path. Compose/cache
-    // only; update() queues paintEvent so DXGI is never presented reentrantly inside WndProc.
-    if (m_gestureActive) {
+    // only; child update() queues paintEvent so DXGI is never presented reentrantly in WndProc.
+    if (m_gestureActive || m_settlePending) {
         presentCached();
         return;
     }
 #ifdef _WIN32
     const QImage frame = composeFrame();
-    if (!frame.isNull()) m_cachedFrame = frame;
+    if (!frame.isNull()) {
+        m_cachedFrame = frame;
+        if (m_dxgiCanvas) m_dxgiCanvas->setFrame(m_cachedFrame, false);
+    }
 #endif
-    update();
+    update(); // QPainter fallback and exposed parent regions
 }
 
 void CanvasHostWidget::presentCached() {
-    // Never call repaint()/Present from resizeEvent or a nativeEventFilter callback.
+    // Native child HWNDs do not repaint when only the parent's backing store is invalidated.
+    // Queue both paths; the child paintEvent presents the cached frame, never from WndProc.
+#ifdef _WIN32
+    if (m_dxgiCanvas && !m_cachedFrame.isNull())
+        m_dxgiCanvas->setFrame(m_cachedFrame, m_gestureActive || m_settlePending);
+#endif
     update();
 }
 
@@ -504,9 +512,11 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
         qInfo() << "Startup stage: CanvasHostWidget first paint; client=" << size()
                 << "DXGI child=" << (m_dxgiCanvas ? m_dxgiCanvas->size() : QSize());
     }
-    if ((m_gestureActive || m_settlePending) && !m_cachedFrame.isNull()) {
+    if (m_gestureActive || m_settlePending) {
+        if (m_cachedFrame.isNull()) m_cachedFrame = composeFrame();
+        if (m_cachedFrame.isNull()) return;
 #ifdef _WIN32
-        if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(m_cachedFrame, true)) return;
+        if (m_dxgiCanvas) m_dxgiCanvas->setFrame(m_cachedFrame, true);
 #endif
         QPainter cachedPainter(this);
         cachedPainter.drawImage(rect(), m_cachedFrame);
@@ -516,9 +526,10 @@ void CanvasHostWidget::paintEvent(QPaintEvent* event) {
     if (frameImage.isNull()) return;
     m_cachedFrame = frameImage;
 #ifdef _WIN32
-    if (m_dxgiCanvas && m_dxgiCanvas->presentFrame(frameImage, false)) return;
+    // DXGI owns a separate native child HWND, outside this widget's backing-store flush.
+    // Submit on that child's queued paint cycle; still paint this backing store as fallback.
+    if (m_dxgiCanvas) m_dxgiCanvas->setFrame(frameImage, false);
 #endif
-    // QPainter path остаётся функциональным fallback (также используется вне Windows).
     QPainter fallback(this);
     fallback.drawImage(rect(), frameImage);
 }

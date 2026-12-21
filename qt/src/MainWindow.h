@@ -63,6 +63,7 @@ private:
     void buildStatusBar();
     void buildStudioDocks();
     void rebuildLayerTree();
+    void updateLayerDiagnostics();
     void rebuildTimelineGrid();
     void recordTimelineEdit();
     void recordStrokeEdit();

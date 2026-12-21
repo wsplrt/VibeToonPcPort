@@ -94,6 +94,12 @@ int main(int argc, char** argv) {
               "DXGI resize: viewport/scissor follow the backbuffer dimensions");
         check(resized.acceptsFrame(QSize(640, 360)) && !resized.acceptsFrame(QSize(640, 359)),
               "DXGI Present requires a full frame matching the resized buffer");
+        check(vt::DxgiBufferLayout::physicalPixelSize(QSize(832, 639), 1.0) == QSize(832, 639),
+              "DXGI buffer dimensions equal logical size at 100% device scale");
+        check(vt::DxgiBufferLayout::physicalPixelSize(QSize(832, 639), 1.5) == QSize(1248, 959),
+              "DXGI buffer dimensions are rounded physical pixels at high DPI");
+        check(vt::DxgiBufferLayout::physicalPixelSize(QSize(832, 639), 0.0).isEmpty(),
+              "DXGI physical dimensions reject a nonpositive device scale");
     }
 
     // --- 1. Пустой конвейер ---------------------------------------------------------------
@@ -129,6 +135,7 @@ int main(int argc, char** argv) {
         checkInt(pipeline.dabCount(), 1, "штрих: первый оттиск в точке касания");
         checkInt(pipeline.tiledDabs(), 1, "штрих: первый оттиск уже в тайлах");
         check(!pipeline.surface().extent().isEmpty(), "штрих: тайловый слой получил extent");
+        check(pipeline.surface().tileCount() > 0, "штрих: физический счётчик занятых тайлов стал больше нуля");
 
         pipeline.extendStrokeTo(QPointF(60.0, 30.0));
         pipeline.finishStroke(QPointF(90.0, 30.0));
@@ -517,6 +524,8 @@ int main(int argc, char** argv) {
         const vt::TileSurface* cel = host.layerStack().celSurface(layerId, celId);
         check(cel && cel->pixelAt(56, 48).blue() > 180,
               "input adapter: brush stroke changes pixels in the active cel");
+        check(cel && cel->tileCount() > 0 && host.layerStack().totalTiles() > 0,
+              "input adapter: active cel allocates tiles after the first brush stroke");
         check(host.renderCanvasImage(QRect(0, 0, 100, 100)).pixelColor(56, 48).alpha() > 0,
               "input adapter: active cel pixels appear in the rendered frame");
 

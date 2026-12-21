@@ -45,6 +45,7 @@ private:
 /** Pixel-sized backbuffer contract shared by ResizeBuffers, viewport setup and headless tests. */
 struct DxgiBufferLayout {
     QSize size;
+    static QSize physicalPixelSize(const QSize& logicalSize, qreal devicePixelRatio);
     bool isValid() const { return size.width() > 0 && size.height() > 0; }
     bool acceptsFrame(const QSize& frameSize) const { return isValid() && frameSize == size; }
     QRect viewport() const { return isValid() ? QRect(QPoint(0, 0), size) : QRect(); }
@@ -74,6 +75,8 @@ class DxgiCanvasWidget final : public QWidget {
 public:
     explicit DxgiCanvasWidget(QWidget* parent = nullptr);
     ~DxgiCanvasWidget() override;
+    /** Queue a complete CPU-composited frame for the native child paint cycle. */
+    void setFrame(const QImage& frame, bool deferResize = false);
     /** During a live window resize, keep the last swap-chain buffers and defer ResizeBuffers. */
     bool presentFrame(const QImage& frame, bool deferResize = false);
 
@@ -89,7 +92,10 @@ private:
     DxgiInitializationGuard m_initializationGuard;
     // Qt-created native child HWND; never created/reparented manually by DXGI code.
     WId m_childWindowId = 0;
+    // Swap-chain dimensions are physical pixels; widget/frame geometry stays Qt logical pixels.
     QSize m_chainSize;
+    QImage m_frame;
+    bool m_deferResize = false;
 };
 
 } // namespace vt
