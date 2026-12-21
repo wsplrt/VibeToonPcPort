@@ -21,6 +21,7 @@ class QTreeWidget;
 class QTableWidget;
 class QLabel;
 class QSlider;
+class QComboBox;
 class QTimer;
 namespace vt { class BrushSettingsPanel; }
 class CommandBus;
@@ -122,9 +123,15 @@ private:
     QPointF m_selectionStart;
     QVector<QPointF> m_lassoPoints;
     vt::SelectionCombineMode m_selectionCombine = vt::SelectionCombineMode::Replace;
+    QDockWidget* m_toolboxDock = nullptr;
     QDockWidget* m_layersDock = nullptr;
     QDockWidget* m_propertiesDock = nullptr;
+    QDockWidget* m_brushesDock = nullptr;
+    QDockWidget* m_paletteDock = nullptr;
+    QDockWidget* m_diagnosticsDock = nullptr;
     QDockWidget* m_timelineDock = nullptr;
+    QLabel* m_statusInfo = nullptr;
+    QComboBox* m_toolBlendMode = nullptr;
     QTreeWidget* m_layerTree = nullptr;
     QTableWidget* m_timelineGrid = nullptr;
     QLabel* m_diagnostics = nullptr;

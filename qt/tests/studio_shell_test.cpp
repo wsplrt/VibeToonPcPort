@@ -39,6 +39,16 @@ int main(int argc, char** argv) {
                      int(didRestore), int(areaRestored), int(visibilityRestored));
         return 1;
     }
-    std::puts("OK: Studio shell geometry and dock layout restore");
+
+    QMainWindow staleLayout;
+    auto* staleDock = new QDockWidget(QStringLiteral("Layers"), &staleLayout);
+    staleDock->setObjectName(QStringLiteral("layersDock"));
+    staleLayout.addDockWidget(Qt::RightDockWidgetArea, staleDock);
+    vt::shell::restoreWindowState(staleLayout, stored, 8); // New layout version rejects old dock state.
+    if (staleLayout.dockWidgetArea(staleDock) != Qt::RightDockWidgetArea) {
+        std::fprintf(stderr, "Studio shell stale layout version was unexpectedly applied\n");
+        return 1;
+    }
+    std::puts("OK: Studio shell geometry and versioned dock layout restore");
     return 0;
 }

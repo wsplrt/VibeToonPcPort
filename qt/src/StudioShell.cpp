@@ -18,7 +18,9 @@ void applyDarkStudioStyle(QWidget* root) {
         "QTreeWidget,QListWidget,QSlider,QTableWidget { background:#22232a; alternate-background-color:#292a32; }"
         "QHeaderView::section { background:#292a33; padding:5px; border:0; min-height:22px; }"
         "QStatusBar { background:#25262e; color:#b8bbc5; }"
-        "QToolBar { spacing:5px; padding:4px; border:0; }"
+        "QToolBar { spacing:3px; padding:2px 4px; border:0; min-height:28px; }"
+        "QToolBar QLabel { padding:0 2px; color:#b8bbc5; }"
+        "QToolBar QDoubleSpinBox,QToolBar QComboBox { min-height:20px; max-height:24px; padding:1px 3px; }"
         "QMenuBar { background:#25262e; } QMenuBar::item:selected { background:#3a3b46; }"
     ));
 }
