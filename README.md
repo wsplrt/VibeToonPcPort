@@ -2,7 +2,7 @@
 
 Порт VibeToon для Windows с Compose Desktop и экспериментальной Qt/C++ оболочкой.
 
-- **Основное приложение:** `desktop/` (Compose) + JNI/D3D11 из `app/src/main/cpp/`.
+- **Основное приложение:** `compose/desktop/` (Compose) + JNI/D3D11 из `compose/app/src/main/cpp/`; корень Gradle-проекта и wrapper — в `compose/`.
 - **Qt-оболочка:** самостоятельная экспериментальная сборка в `qt/`; она не заменяет
   portable-релиз. Сейчас поддерживает тайловые cels/onion skin, основные кистевые инструменты,
   собственный `.vtp` project round-trip и PNG sequence; PSD доступен только как flattened raster,
@@ -17,8 +17,8 @@
 
 Проектные компоненты сохраняют VibeToon Joint License 1.0 и авторство hochykvasik/wsplrt.
 Скопированные исходники Krita находятся отдельно в `qt/krita/`, сохраняют upstream-заголовки
-и лицензируются GPL-3.0-or-later; они не смешиваются с проектным кодом `desktop/` и
-`app/src/main/cpp/`. Смотрите [`docs/qt/license-and-qt.md`](docs/qt/license-and-qt.md),
+и лицензируются GPL-3.0-or-later; они не смешиваются с проектным кодом `compose/desktop/` и
+`compose/app/src/main/cpp/`. Смотрите [`docs/qt/license-and-qt.md`](docs/qt/license-and-qt.md),
 [`docs/qt/krita-blocks.md`](docs/qt/krita-blocks.md) и `THIRD_PARTY_NOTICES.txt`.
 
 Код `qt/` не изменяет Блок 11 или его контракты: `KritaLayersUndoDxgi`,

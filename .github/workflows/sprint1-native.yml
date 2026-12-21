@@ -3,19 +3,19 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'app/src/main/cpp/**'
-      - 'app/src/test/cpp/**'
-      - 'desktop/**'
-      - 'domain/**'
+      - 'compose/app/src/main/cpp/**'
+      - 'compose/app/src/test/cpp/**'
+      - 'compose/desktop/**'
+      - 'compose/domain/**'
       - 'tools/psd/**'
       - 'tools/fixtures/**'
       - 'tools/windows/**'
       - 'THIRD_PARTY_NOTICES.txt'
       - 'docs/windows/fixtures/**'
-      - 'gradle/**'
-      - 'gradlew*'
-      - '*gradle*'
-      - 'vcpkg.json'
+      - 'compose/gradle/**'
+      - 'compose/gradlew*'
+      - 'compose/*gradle*'
+      - 'compose/vcpkg.json'
       - '.github/workflows/sprint1-native.yml'
       - '.gitattributes'
 permissions:
@@ -36,6 +36,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $log = Join-Path $env:RUNNER_TEMP 'sprint1-result.txt'
           $vcpkg = Join-Path $env:RUNNER_TEMP 'vcpkg-sprint1'
+          $composeRoot = Join-Path $env:GITHUB_WORKSPACE 'compose'
           $baseline = 'aa51188912cc6622d21fef9663697914f94e2855'
           function Note([string] $text) { Write-Host $text; Add-Content -Path $log -Value $text -Encoding utf8 }
           function Run([string] $label, [scriptblock] $command) {
@@ -59,10 +60,10 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $head -ne $baseline) { throw "Wrong baseline $head" }
             Note "VCPKG HEAD: $head"
             Run 'bootstrap vcpkg' { & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics }
-            Run 'install vcpkg manifest' { & (Join-Path $vcpkg 'vcpkg.exe') install --triplet x64-windows "--x-manifest-root=$env:GITHUB_WORKSPACE" --disable-metrics }
+            Run 'install vcpkg manifest' { & (Join-Path $vcpkg 'vcpkg.exe') install --triplet x64-windows "--x-manifest-root=$composeRoot" --disable-metrics }
             $installed = Join-Path $env:GITHUB_WORKSPACE 'vcpkg_installed'
             Note 'Native GPU backend: Direct3D 11 (Windows SDK; без внешних GPU-DLL)'
-            Run 'configure' { cmake -S app/src/main/cpp -B out/native -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_MANIFEST_DIR=$env:GITHUB_WORKSPACE" "-DVCPKG_INSTALLED_DIR=$installed" '-DVCPKG_TARGET_TRIPLET=x64-windows' "-DJAVA_HOME=$($env:JAVA_HOME.Replace('\', '/'))" }
+            Run 'configure' { cmake -S compose/app/src/main/cpp -B out/native -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_MANIFEST_DIR=$composeRoot" "-DVCPKG_INSTALLED_DIR=$installed" '-DVCPKG_TARGET_TRIPLET=x64-windows' "-DJAVA_HOME=$($env:JAVA_HOME.Replace('\', '/'))" }
             Run 'build native' { cmake --build out/native --config Release }
             Run 'policy test' { ctest --test-dir out/native -C Release -R '^PaintBackupPolicy$' --output-on-failure --no-tests=error }
             Run 'stroke undo budget policy' { ctest --test-dir out/native -C Release -R '^PaintUndoBudget$' --output-on-failure --no-tests=error }
@@ -87,25 +88,25 @@ jobs:
             $bin = Join-Path $installed 'x64-windows/bin'
             if (Test-Path -LiteralPath $bin) { Copy-Item (Join-Path $bin '*.dll') 'out/native/Release/' }
             $env:PATH = "$env:GITHUB_WORKSPACE/out/native/Release;$env:PATH"
-            Run 'compile JNI Java smoke' { javac -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/NativeSmoke.java }
-            Run 'compile PSD JNI smoke' { javac -encoding UTF-8 -d out/jni-test desktop/jni-smoke/java/com/vibetoon/nativebridge/LayerInfo.java desktop/jni-smoke/java/com/vibetoon/nativebridge/RenderNative.java desktop/jni-smoke/java/com/vibetoon/nativebridge/PsdNative.java desktop/jni-smoke/java/com/vibetoon/desktop/PsdJniSmoke.java }
+            Run 'compile JNI Java smoke' { javac -d out/jni-test compose/desktop/jni-smoke/java/com/vibetoon/desktop/NativeSmoke.java }
+            Run 'compile PSD JNI smoke' { javac -encoding UTF-8 -d out/jni-test compose/desktop/jni-smoke/java/com/vibetoon/nativebridge/LayerInfo.java compose/desktop/jni-smoke/java/com/vibetoon/nativebridge/RenderNative.java compose/desktop/jni-smoke/java/com/vibetoon/nativebridge/PsdNative.java compose/desktop/jni-smoke/java/com/vibetoon/desktop/PsdJniSmoke.java }
             $stressHash = (Get-Content docs/windows/fixtures/stress-60.reference.json -Raw -Encoding utf8 | ConvertFrom-Json).rgba_premultiplied_sha256
             Run 'PSD JNI stress smoke' { java -cp out/jni-test com.vibetoon.desktop.PsdJniSmoke "$env:GITHUB_WORKSPACE/out/native/Release" fixtures/psd/test.psd fixtures/psd/stress-60.psd $stressHash fixtures/psd/stress-60.hashes.txt fixtures/psd/alpha-metadata.psd }
-            Run 'compile PSD host smoke' { javac -encoding UTF-8 -cp out/jni-test -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/PsdHostSmoke.java }
+            Run 'compile PSD host smoke' { javac -encoding UTF-8 -cp out/jni-test -d out/jni-test compose/desktop/jni-smoke/java/com/vibetoon/desktop/PsdHostSmoke.java }
             Run 'PSD host drawFrame smoke' { java -cp out/jni-test com.vibetoon.desktop.PsdHostSmoke "$env:GITHUB_WORKSPACE/out/native/Release" fixtures/psd/stress-60.psd }
-            Run 'compile synthetic pen host smoke' { javac -cp out/jni-test -d out/jni-test desktop/jni-smoke/java/com/vibetoon/desktop/PenHostSmoke.java }
+            Run 'compile synthetic pen host smoke' { javac -cp out/jni-test -d out/jni-test compose/desktop/jni-smoke/java/com/vibetoon/desktop/PenHostSmoke.java }
             Run 'synthetic pen host stroke smoke' { java -cp out/jni-test com.vibetoon.desktop.PenHostSmoke "$env:GITHUB_WORKSPACE/out/native/Release" }
             Run 'JNI ping' { java -cp out/jni-test com.vibetoon.desktop.NativeSmoke "$env:GITHUB_WORKSPACE/out/native/Release" }
             Run 'D3D11 host renderer smoke' { java -cp out/jni-test com.vibetoon.desktop.NativeSmoke "$env:GITHUB_WORKSPACE/out/native/Release" --renderer }
-            Run 'Gradle desktop assemble' { .\gradlew.bat :desktop:assemble --no-daemon }
-            Run 'Domain JVM tests' { .\gradlew.bat :domain:test --no-daemon }
-            Run 'Desktop runtime dependency inventory' { .\gradlew.bat :desktop:dependencies --configuration runtimeClasspath --no-daemon }
-            Run 'Desktop JVM tests' { .\gradlew.bat :desktop:test --no-daemon }
-            Run 'LayerInfo JVM descriptor' { javap -s -classpath desktop/build/classes/kotlin/main com.vibetoon.nativebridge.LayerInfo }
-            $descriptors = & javap -s -classpath desktop/build/classes/kotlin/main com.vibetoon.nativebridge.LayerInfo
+            Run 'Gradle desktop assemble' { .\compose\gradlew.bat -p compose :desktop:assemble --no-daemon }
+            Run 'Domain JVM tests' { .\compose\gradlew.bat -p compose :domain:test --no-daemon }
+            Run 'Desktop runtime dependency inventory' { .\compose\gradlew.bat -p compose :desktop:dependencies --configuration runtimeClasspath --no-daemon }
+            Run 'Desktop JVM tests' { .\compose\gradlew.bat -p compose :desktop:test --no-daemon }
+            Run 'LayerInfo JVM descriptor' { javap -s -classpath compose/desktop/build/classes/kotlin/main com.vibetoon.nativebridge.LayerInfo }
+            $descriptors = & javap -s -classpath compose/desktop/build/classes/kotlin/main com.vibetoon.nativebridge.LayerInfo
             if (!($descriptors -match '\(ILjava/lang/String;IIIIFZIILjava/lang/String;ZZ\)V') -or !($descriptors -match '\(ILjava/lang/String;IIIIFZIILjava/lang/String;Z\)V')) { throw 'LayerInfo JNI or compatibility constructor descriptor mismatch' }
-            Run 'Compose triangle and renderer smoke' { .\gradlew.bat :desktop:triangleComposeSmoke :desktop:rendererComposeSmoke :desktop:psdComposeSmoke --no-daemon }
-            Run 'Read-only flat PSD preview process smoke' { .\gradlew.bat :desktop:flatPsdPreviewSmoke --no-daemon }
+            Run 'Compose triangle and renderer smoke' { .\compose\gradlew.bat -p compose :desktop:triangleComposeSmoke :desktop:rendererComposeSmoke :desktop:psdComposeSmoke --no-daemon }
+            Run 'Read-only flat PSD preview process smoke' { .\compose\gradlew.bat -p compose :desktop:flatPsdPreviewSmoke --no-daemon }
             Run 'Package manifest regression tests' { python tools/windows/test_package_manifest.py }
             # Exercise the capture script's deterministic failure path without requiring a desktop.
             $captureFailure = & pwsh -NoProfile -File tools/windows/capture-preview.ps1 -Exe (Join-Path $env:RUNNER_TEMP 'missing preview.exe') -Psd 'missing.psd' -Output (Join-Path $env:RUNNER_TEMP 'unused.png') 2>&1
@@ -123,7 +124,7 @@ jobs:
               Copy-Item -LiteralPath (Join-Path 'out/native/Release' $dll) -Destination $nativeInput
             }
             Run 'Create experimental portable' { pwsh -NoProfile -File tools/windows/package-portable.ps1 -NativeDir $nativeInput }
-            $portable = Join-Path $env:GITHUB_WORKSPACE 'desktop/build/compose/binaries/main/app/VibeToonPreview'
+            $portable = Join-Path $env:GITHUB_WORKSPACE 'compose/desktop/build/compose/binaries/main/app/VibeToonPreview'
             foreach ($file in @('VibeToonPreview.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.txt', 'runtime/bin/jawt.dll', 'Check-Runtime.ps1', 'README-RUNTIME.txt', 'licenses/PSD-SDK.txt', 'licenses/JCodec.txt', 'licenses/JSR305.txt', 'licenses/Apache-2.0.txt', 'licenses/Commons-Compress-NOTICE.txt', 'SHA256SUMS.txt')) {
               if (!(Test-Path (Join-Path $portable $file))) { throw "Portable missing $file" }
             }
@@ -198,7 +199,7 @@ jobs:
             Run 'Flat PSD portable PNG pixel smoke' { & $python tools/fixtures/check_flat_composite_png.py $flatOutput }
             # Preserve a downloadable experimental portable package. Verify the archive after
             # extraction to a path with spaces; upload only after all required smokes pass.
-            $archiveSource = Join-Path $env:GITHUB_WORKSPACE 'desktop/build/compose/binaries/main/app/VibeToonPreview'
+            $archiveSource = Join-Path $env:GITHUB_WORKSPACE 'compose/desktop/build/compose/binaries/main/app/VibeToonPreview'
             $archive = Join-Path $env:RUNNER_TEMP 'VibeToonPreview-portable-windows-x64.zip'
             $unpacked = Join-Path $env:RUNNER_TEMP 'portable archive verification with spaces'
             Compress-Archive -LiteralPath $archiveSource -DestinationPath $archive -CompressionLevel Optimal -Force

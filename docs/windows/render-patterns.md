@@ -8,7 +8,7 @@
 
 | Паттерн | Референс | Где в коде |
 | --- | --- | --- |
-| Модальный цикл перемещения/ресайза окна Windows блокирует обычный поток сообщений — кадр надо пере-презентовать, а тяжёлый `ResizeBuffers` отложить | GLFW `src/win32_window.c` (обработка `WM_SIZE`, `WM_ENTERSIZEMOVE`), Dear ImGui #3672 | `app/src/main/cpp/desktop/WinPointer.cpp`: `messageHook` (WH_GETMESSAGE для рамки) и `subclass` (WM_ENTERSIZEMOVE=1 / WM_EXITSIZEMOVE=2 / WM_SIZE=3) → `RendererPreview.onNativeWindowSession` |
+| Модальный цикл перемещения/ресайза окна Windows блокирует обычный поток сообщений — кадр надо пере-презентовать, а тяжёлый `ResizeBuffers` отложить | GLFW `src/win32_window.c` (обработка `WM_SIZE`, `WM_ENTERSIZEMOVE`), Dear ImGui #3672 | `compose/app/src/main/cpp/desktop/WinPointer.cpp`: `messageHook` (WH_GETMESSAGE для рамки) и `subclass` (WM_ENTERSIZEMOVE=1 / WM_EXITSIZEMOVE=2 / WM_SIZE=3) → `RendererPreview.onNativeWindowSession` |
 | Жест длится — не пересобирать кадр целиком, а лишь повторно вывести уже готовый кадр (DXGI растянет его сам) | DXGI flip-model practice | `RendererPreview.presentCachedForInteraction` → `VibeToonRendererD3D11::presentStretchedFrame` (копия `frame_` в back buffer + перерисовка кольца, без `ResizeBuffers`) |
 | Ресайз буферов только на «устоявшемся» размере, защита от нулевых и мусорных размеров | DirectXTK `DeviceResources`, GLFW | `ResizeSmoothing` (дебаунс 120 мс + потолок ожидания), `DesktopRenderHost::resize` (нулевой размер — не ошибка) |
 | Ошибки `DXGI_ERROR_DEVICE_REMOVED` / `DEVICE_RESET` — не фатальны: пересоздать устройство и вернуть документ | DirectXTK `DeviceResources::HandleDeviceLost` | `D3D11_DEVICE_LOST:`-префиксы в `VibeToonRendererD3D11.cpp`, `SelectionUploadGuard.isPreviewContextLoss`, `RendererPreview.recoverAfterLoss` |
@@ -47,7 +47,7 @@
 | --- | --- | --- |
 | Статистика кадра в строке «кадры/с»: сколько слоёв собрано, сколько отсечено, полная пересборка или по области, калька, группы, readback/present | Tracy/GPU-зоны (тот же принцип: цифры рядом с кадром) | `RendererD3D11::Stats`, `DesktopRenderHost::frameStats()`, JNI `NativeSmoke.renderStats`, строка `[render] N кадр/с (...)` в `RendererPreview.noteFrameForFpsLog`; читается рабочим потоком не чаще раза в секунду |
 | Отложенные `Ctrl+Z`/`Ctrl+Y` до готовности превью вместо строки «превью ещё не создано» | Godot action queue | `DeferredActionQueue` (лимит 8), `Main.dispatchHistoryAction`, `LaunchedEffect(preview)` в `Main.kt` |
-| Явный UTF-8 для stderr и файла лога, `/utf-8` для MSVC-сборки нативной части | — | `VtLog.install`/`VtLog.encodeRecord`, `app/src/main/cpp/CMakeLists.txt` |
+| Явный UTF-8 для stderr и файла лога, `/utf-8` для MSVC-сборки нативной части | — | `VtLog.install`/`VtLog.encodeRecord`, `compose/app/src/main/cpp/CMakeLists.txt` |
 | Каркас Qt-окна с политикой жеста и дебаунсом ресайза (отдельный проект, вне текущей сборки) | GLFW `win32_window.c` (`WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE`), Dear ImGui #3672 | `qt/src/WindowSessionFilter`, `qt/src/CanvasHostWidget`; лицензия — `docs/qt/license-and-qt.md` |
 
 ## 6. Модель документа, слои и история (Блок 2 перевода на Qt)

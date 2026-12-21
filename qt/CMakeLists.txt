@@ -57,17 +57,51 @@ endif()
 # Eigen3 ищем штатным find_package: vcpkg ставит его конфиг и цель Eigen3::Eigen (заголовки
 # лежат в include/eigen3, поэтому простой find_path(Eigen/Dense) их не находит). Если конфига
 # нет (системный eigen3 в Linux), падаем на поиск каталога с учётом типичного суффикса.
-# lcms2 (Little CMS) — ICC-слой Блока 8. Ищем и через пакет vcpkg, и обычным способом:
-# порт `lcms` кладёт lcms2.lib + lcms2.h в vcpkg-installed, конфиг-файл называется
-# по-разному (LCMS2Config.cmake / lcms2-config.cmake), поэтому надёжнее find_path/find_library.
-find_path(VT_LCMS2_INCLUDE_DIR NAMES lcms2.h)
-find_library(VT_LCMS2_LIBRARY NAMES lcms2 lcms)
+# lcms2 (Little CMS) — ICC-слой Блока 8. vcpkg stores Release and Debug archives separately;
+# selecting a single find_library() result can accidentally link debug/lib/lcms2.lib in Release.
+# Prefer the exact triplet paths and expose a per-configuration imported target. For non-vcpkg
+# installations, fall back to the platform's normal library search.
+set(_VT_LCMS2_VCPKG_PREFIX "")
+if(VCPKG_INSTALLED_DIR AND VCPKG_TARGET_TRIPLET)
+    set(_VT_LCMS2_VCPKG_PREFIX "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
+    find_path(VT_LCMS2_INCLUDE_DIR NAMES lcms2.h
+        PATHS "${_VT_LCMS2_VCPKG_PREFIX}/include" NO_DEFAULT_PATH)
+    find_library(VT_LCMS2_LIBRARY_RELEASE NAMES lcms2 lcms
+        PATHS "${_VT_LCMS2_VCPKG_PREFIX}/lib" NO_DEFAULT_PATH)
+    find_library(VT_LCMS2_LIBRARY_DEBUG NAMES lcms2 lcms
+        PATHS "${_VT_LCMS2_VCPKG_PREFIX}/debug/lib" NO_DEFAULT_PATH)
+else()
+    find_path(VT_LCMS2_INCLUDE_DIR NAMES lcms2.h)
+    find_library(VT_LCMS2_LIBRARY_RELEASE NAMES lcms2 lcms)
+endif()
+
+if(_VT_LCMS2_VCPKG_PREFIX AND VT_LCMS2_INCLUDE_DIR)
+    if(NOT VT_LCMS2_LIBRARY_RELEASE OR NOT VT_LCMS2_LIBRARY_DEBUG)
+        message(FATAL_ERROR "vcpkg lcms2 must provide both lib/ and debug/lib/ libraries for multi-config builds")
+    endif()
+    file(TO_CMAKE_PATH "${VT_LCMS2_LIBRARY_RELEASE}" _VT_LCMS2_RELEASE_NORMALIZED)
+    file(TO_CMAKE_PATH "${VT_LCMS2_LIBRARY_DEBUG}" _VT_LCMS2_DEBUG_NORMALIZED)
+    if(_VT_LCMS2_RELEASE_NORMALIZED MATCHES "/debug/lib/")
+        message(FATAL_ERROR "Release configuration selected the Debug lcms2 archive: ${VT_LCMS2_LIBRARY_RELEASE}")
+    endif()
+    if(NOT _VT_LCMS2_DEBUG_NORMALIZED MATCHES "/debug/lib/")
+        message(FATAL_ERROR "Debug configuration did not select the vcpkg debug/lib lcms2 archive: ${VT_LCMS2_LIBRARY_DEBUG}")
+    endif()
+elseif(NOT VT_LCMS2_LIBRARY_DEBUG)
+    set(VT_LCMS2_LIBRARY_DEBUG "${VT_LCMS2_LIBRARY_RELEASE}")
+endif()
+
 add_library(vt-lcms INTERFACE)
-if(VT_LCMS2_INCLUDE_DIR AND VT_LCMS2_LIBRARY)
-    message(STATUS "VibeToon: lcms2 найден (${VT_LCMS2_LIBRARY}) — ICC-слой включён")
+if(VT_LCMS2_INCLUDE_DIR AND VT_LCMS2_LIBRARY_RELEASE)
     target_include_directories(vt-lcms INTERFACE ${VT_LCMS2_INCLUDE_DIR})
-    target_link_libraries(vt-lcms INTERFACE ${VT_LCMS2_LIBRARY})
     target_compile_definitions(vt-lcms INTERFACE VT_HAVE_LCMS2=1)
+    # CONFIG is evaluated by the generator at build time, including Visual Studio's
+    # multi-config generator: only Debug sees debug/lib; every other configuration uses lib.
+    target_link_libraries(vt-lcms INTERFACE
+        "$<$<CONFIG:Debug>:${VT_LCMS2_LIBRARY_DEBUG}>"
+        "$<$<NOT:$<CONFIG:Debug>>:${VT_LCMS2_LIBRARY_RELEASE}>"
+    )
+    message(STATUS "VibeToon: lcms2 Release=${VT_LCMS2_LIBRARY_RELEASE}; Debug=${VT_LCMS2_LIBRARY_DEBUG} — ICC-слой включён")
 else()
     message(WARNING "VibeToon: lcms2 не найден — ICC-слой Блока 8 выключен (vt::iccAvailable() == false)")
 endif()

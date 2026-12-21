@@ -121,7 +121,7 @@ ctest --test-dir build-qt -C Release --output-on-failure
 
 ```powershell
 # Приложение целиком (Compose-сборка, см. docs/windows/builds.md)
-.\gradlew.bat :desktop:run
+.\compose\gradlew.bat -p compose :desktop:run
 ```
 
 Логи: `%USERPROFILE%\.vibetoon\logs`. Строка `[keys]` показывает маршрутизацию клавиш,

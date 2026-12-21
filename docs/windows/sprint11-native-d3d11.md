@@ -9,17 +9,17 @@
 
 Кадр собирается целиком на видеокарте и один раз читается в память:
 
-1. `render/core/ComposeCore.cpp` — портируемое ядро без GPU: коды режимов
+1. `compose/app/src/main/cpp/render/core/ComposeCore.cpp` — портируемое ядро без GPU: коды режимов
    смешивания студии, индексы HLSL-функций, грязные прямоугольники слоёв,
    планирование кальки, камера (вписывание 95 %, зум, панорама, поворот,
    отражение) и OKLab/OKLCh для будущих градиентов. Собирается и тестируется
    на любой платформе: `ComposeCoreTest`.
-2. `render/d3d11/VibeToonRendererD3D11.cpp` — устройство D3D11 (аппаратное, при
+2. `compose/app/src/main/cpp/render/d3d11/VibeToonRendererD3D11.cpp` — устройство D3D11 (аппаратное, при
    отсутствии GPU автоматически WARP), HLSL-шейдеры композиции, кальки, мазка
    кисти/ластика, режима alpha-lock и диагностического треугольника.
-3. `desktop/DesktopRenderHost.cpp` — владелец устройства и текстур слоёв на
+3. `compose/app/src/main/cpp/desktop/DesktopRenderHost.cpp` — владелец устройства и текстур слоёв на
    рабочем потоке вьюпорта, контракт `NativeSmoke` сохранён.
-4. `desktop/DesktopBridge.cpp` — JNI: `renderHost` (ARGB `int[]` для
+4. `compose/app/src/main/cpp/desktop/DesktopBridge.cpp` — JNI: `renderHost` (ARGB `int[]` для
    диагностики) и `renderHostDirect` (прямой `ByteBuffer` для интерфейса).
 
 ## Память и копии
@@ -143,7 +143,7 @@ touch наклон игнорируют. Хост принимает вызов�
   `libEGL.dll`, `libGLESv2.dll`, `libz.dll` и их лицензии из пакета удалены.
 - `ComposeCoreTest` — портируемое ядро (режимы, зоны, камера, OKLab, очередь
   загрузок); запускается и в Linux-среде разработки.
-- `D3D11RendererSmoke` (`app/src/test/cpp/D3D11RendererSmoke.cpp`) — устройство
+- `D3D11RendererSmoke` (`compose/app/src/test/cpp/D3D11RendererSmoke.cpp`) — устройство
   (WARP в headless CI), текстуры слоёв, композиция двух слоёв с прозрачностью,
   мазок и ластик, аппаратная калька, чтение кадра и фон вне холста, клиппинг
   слоёв, группы (изоляция по непрозрачности и плоская папка) и маски групп

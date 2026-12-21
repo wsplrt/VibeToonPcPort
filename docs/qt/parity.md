@@ -4,7 +4,7 @@
 workflow. Qt остаётся экспериментальной самостоятельной оболочкой, не заменяет portable-релиз.
 «Частично» означает реализованный и ограниченный backend, а не полное Compose-поведение.
 
-| Область | Compose (`desktop/`) | Qt (`qt/`) | Статус / gap |
+| Область | Compose (`compose/desktop/`) | Qt (`qt/`) | Статус / gap |
 |---|---|---|---|
 | Главное окно | Studio workspace с инструментами, холстом, свойствами и нижним таймлайном | Qt docks, тёмная тема, status bar, меню файла/правки/вида | Базовая раскладка; нет полноценного сохранения dock layout и parity настройщика |
 | Холст / resize | viewport policy, resize debounce, DXGI | Canvas pipeline, DXGI swap chain, QPainter fallback; debounced ResizeBuffers with zero-size guard, full viewport/scissor, clear-before-upload, fresh full-frame Present | Исправлен отложенный present старого backbuffer при изменении docks/окна; нужен ручной Windows/GPU/DPI smoke-test |

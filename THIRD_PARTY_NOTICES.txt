@@ -11,10 +11,10 @@ This inventory is incomplete and is not a release-ready licensing audit.
 
 2. vcpkg (build tool only, not distributed) - MIT License.
 
-3. PSD SDK (vendored source, app/src/main/cpp/third_party/psd_sdk)
+3. PSD SDK (vendored source, compose/app/src/main/cpp/third_party/psd_sdk)
    Copyright 2011-2020, Molecular Matters GmbH
    License: BSD 2-Clause. Full license and disclaimer:
-   app/src/main/cpp/third_party/psd_sdk/LICENSE
+   compose/app/src/main/cpp/third_party/psd_sdk/LICENSE
    Preserve that license in source distributions and reproduce its notice,
    conditions and disclaimer in the documentation and/or other materials
    supplied with binary distributions, as required by the license.
@@ -32,35 +32,35 @@ This inventory is incomplete and is not a release-ready licensing audit.
 
 6. Apache Commons Compress 1.26.2 - ZIP staging prototype (JVM dependency).
    Copyright The Apache Software Foundation. Apache License 2.0.
-   License text: desktop/src/main/resources/licenses/apache-2.0/LICENSE
-   Upstream 1.26.2 NOTICE: desktop/src/main/resources/licenses/commons-compress/NOTICE.txt
+   License text: compose/desktop/src/main/resources/licenses/apache-2.0/LICENSE
+   Upstream 1.26.2 NOTICE: compose/desktop/src/main/resources/licenses/commons-compress/NOTICE.txt
    Source: https://github.com/apache/commons-compress/tree/rel/commons-compress-1.26.2
    Windows runtimeClasspath report in CI 47413093118 resolves Commons IO
    2.16.1, Commons Lang 3.14.0 and Commons Codec 1.17.0, Apache License 2.0;
    their version-tagged upstream NOTICE files are included in the respective
-   desktop/src/main/resources/licenses/commons-{io,lang,codec}/ directories.
+   compose/desktop/src/main/resources/licenses/commons-{io,lang,codec}/ directories.
    Verify packaged artifacts and any additional LICENSE/NOTICE before release;
    a dependency report is not a complete license audit.
 
 7. Catppuccin KDE color scheme - MIT License, Copyright (c) 2021 Catppuccin.
    Source: https://github.com/catppuccin/kde/tree/6606b5179cfc1e9ba5c3b6b70e15c468e2dddca2
    Vendored scheme and complete license:
-   desktop/src/main/resources/assets/catppuccin/
+   compose/desktop/src/main/resources/assets/catppuccin/
 
 8. Tabler Icons - MIT License, Copyright (c) 2020-2026 Paweł Kuna.
    Source: https://github.com/tabler/tabler-icons/tree/61253b1946364dd4bb187b423eb43ff5b52ed8fd
    Vendored original SVGs and complete license:
-   desktop/src/main/resources/assets/tabler/
+   compose/desktop/src/main/resources/assets/tabler/
 
 9. JCodec 0.2.3 - pure Java QuickTime container muxing.
    Copyright 2008-2017 JCodecProject. BSD 2-Clause; full text:
-   desktop/src/main/resources/licenses/jcodec/LICENSE
+   compose/desktop/src/main/resources/licenses/jcodec/LICENSE
    JCodec v0.2.3 source includes org/jcodec/common/Preconditions.java,
    Copyright (C) 2007 The Guava Authors, under Apache License 2.0; the license
-   text is in desktop/src/main/resources/licenses/apache-2.0/LICENSE.
+   text is in compose/desktop/src/main/resources/licenses/apache-2.0/LICENSE.
    The upstream 0.2.3 POM declares com.google.code.findbugs:jsr305:3.0.2.
    Its source POM identifies BSD 3-Clause; Copyright 2007-2009 JSR305 expert
-   group. License: desktop/src/main/resources/licenses/jsr305/LICENSE.
+   group. License: compose/desktop/src/main/resources/licenses/jsr305/LICENSE.
    Source: https://github.com/amaembo/jsr-305/tree/d7734b13c61492982784560ed5b4f4bd6cf9bb2c/ri
    CI 47413093118 runtimeClasspath resolves jsr305 3.0.2. Verify the packaged
    artifact and any additional notices before distribution. This is not a complete JCodec or transitive dependency audit.
@@ -107,7 +107,7 @@ This inventory is incomplete and is not a release-ready licensing audit.
         dab rectangles into update patches;
       * libs/ui/canvas/kis_canvas2.cpp - idea of partial canvas updates.
     Our implementations are independent: qt/src/ShortcutMatcher.{h,cpp},
-    qt/src/StrokeSampler.{h,cpp}, desktop/src/main/kotlin/com/vibetoon/desktop/
+    qt/src/StrokeSampler.{h,cpp}, compose/desktop/src/main/kotlin/com/vibetoon/desktop/
     PointerReleasePolicy.kt, and the existing native DirtyTracker. See
     docs/qt/krita-patterns.md for the per-pattern mapping.
     GPL-2.0-or-later/GPLv3 code cannot be copied into this project: the VibeToon
@@ -162,7 +162,7 @@ This inventory is incomplete and is not a release-ready licensing audit.
     License consequence: vibetoon-qt.exe (the Qt port built from qt/) is distributed
     under GPL-3.0-or-later because it contains the files above. Its source is this
     repository, so the GPL source-availability obligation is satisfied. The rest of the
-    project (desktop/, app/src/main/cpp/) contains no Krita code and stays under the
+    project (compose/desktop/, compose/app/src/main/cpp/) contains no Krita code and stays under the
     VibeToon Joint License 1.0.
 
     Note: item 12 above describes the earlier (superseded) policy of studying Krita

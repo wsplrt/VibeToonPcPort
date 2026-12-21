@@ -74,10 +74,9 @@ jobs:
             $vcpkgLog = Join-Path $env:RUNNER_TEMP 'vcpkg-install.txt'
             $vcpkgInstalled = Join-Path $env:RUNNER_TEMP 'vcpkg-installed'
             Note "vcpkg root: $vcpkgRoot"
-            # ВАЖНО: vcpkg запускается НЕ из корня репозитория. Там лежит vcpkg.json (манифест
-            # нативных зависимостей Sprint 1), и vcpkg переходит в manifest-режим, где
-            # «vcpkg install <пакеты>» запрещён («does not support individual package arguments»).
-            # Из временного каталога работает классический режим с явным списком пакетов.
+            # ВАЖНО: Compose-манифест находится в compose/vcpkg.json. Из временного каталога
+            # vcpkg не включает manifest mode, поэтому список Qt-зависимостей можно передать
+            # явно в classic mode (manifest mode запрещает «vcpkg install <пакеты>»).
             Push-Location $env:RUNNER_TEMP
             try {
               # lcms (Little CMS 2) — ICC-слой Блока 8: движок конверсий и профили-конверсии.
@@ -88,11 +87,14 @@ jobs:
             $vcpkgToolchain = Join-Path $vcpkgRoot 'scripts/buildsystems/vcpkg.cmake'
             if (!(Test-Path -LiteralPath $vcpkgToolchain)) { throw "vcpkg toolchain не найден: $vcpkgToolchain" }
             Run 'cmake configure' { cmake -S qt -B out/qt -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DCMAKE_TOOLCHAIN_FILE=$vcpkgToolchain" "-DVCPKG_INSTALLED_DIR=$vcpkgInstalled" '-DVCPKG_TARGET_TRIPLET=x64-windows' }
-            Run 'cmake build' { cmake --build out/qt --config Release --parallel 2 }
+            Run 'cmake build vibetoon-qt Release' { cmake --build out/qt --config Release --target vibetoon-qt --parallel 2 }
+            Run 'cmake build all Release targets' { cmake --build out/qt --config Release --parallel 2 }
+            Run 'cmake build vibetoon-qt Debug' { cmake --build out/qt --config Debug --target vibetoon-qt --parallel 2 }
             $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
             $exe = Join-Path $env:GITHUB_WORKSPACE 'out/qt/Release/vibetoon-qt-tests.exe'
             if (!(Test-Path -LiteralPath $exe)) { throw "тестовый исполняемый файл не собран: $exe" }
             Run 'shortcut map tests' { & $exe }
+            Run 'DXGI HWND guard test' { ctest --test-dir out/qt -C Release -R '^DxgiInitializationGuard$' --output-on-failure --no-tests=error }
             $ctestLog = Join-Path $env:RUNNER_TEMP 'ctest-results.txt'
             Run 'ctest' { ctest --test-dir out/qt -C Release --output-on-failure --no-tests=error --output-log $ctestLog }
 

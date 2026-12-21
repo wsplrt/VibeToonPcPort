@@ -1,7 +1,7 @@
 # Кисти: `.vtbrush`, компактная строка QR, стабилизатор
 
-Блок 5 порта на C++/Qt. Всё описанное — Kotlin/JVM-слой (`desktop/src/main/kotlin/com/vibetoon/desktop`),
-движок штриха нативной части (`app/src/main/cpp/desktop/DesktopStrokeSampler.h`) использует уже
+Блок 5 порта на C++/Qt. Всё описанное — Kotlin/JVM-слой (`compose/desktop/src/main/kotlin/com/vibetoon/desktop`),
+движок штриха нативной части (`compose/app/src/main/cpp/desktop/DesktopStrokeSampler.h`) использует уже
 готовые сэмплы: радиус из Taper, шаг штампов 12 % ширины.
 
 ## Пресет — единица обмена

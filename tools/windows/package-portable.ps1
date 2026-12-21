@@ -12,30 +12,30 @@ $inputs = [ordered]@{
     'THIRD_PARTY_NOTICES.txt' = (Join-Path $root 'THIRD_PARTY_NOTICES.txt')
     'Check-Runtime.ps1' = (Join-Path $root 'tools/windows/Check-Runtime.ps1')
     'README-RUNTIME.txt' = (Join-Path $root 'tools/windows/README-RUNTIME.txt')
-    'licenses/PSD-SDK.txt' = (Join-Path $root 'app/src/main/cpp/third_party/psd_sdk/LICENSE')
-    'licenses/JCodec.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/jcodec/LICENSE')
-    'licenses/JSR305.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/jsr305/LICENSE')
-    'licenses/Apache-2.0.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/apache-2.0/LICENSE')
-    'licenses/Commons-Compress-NOTICE.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/commons-compress/NOTICE.txt')
-    'licenses/Commons-IO-NOTICE.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/commons-io/NOTICE.txt')
-    'licenses/Commons-Lang-NOTICE.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/commons-lang/NOTICE.txt')
-    'licenses/Commons-Codec-NOTICE.txt' = (Join-Path $root 'desktop/src/main/resources/licenses/commons-codec/NOTICE.txt')
-    'licenses/Catppuccin.txt' = (Join-Path $root 'desktop/src/main/resources/assets/catppuccin/LICENSE')
-    'licenses/Tabler.txt' = (Join-Path $root 'desktop/src/main/resources/assets/tabler/LICENSE')
+    'licenses/PSD-SDK.txt' = (Join-Path $root 'compose/app/src/main/cpp/third_party/psd_sdk/LICENSE')
+    'licenses/JCodec.txt' = (Join-Path $root 'compose/desktop/src/main/resources/licenses/jcodec/LICENSE')
+    'licenses/JSR305.txt' = (Join-Path $root 'compose/desktop/src/main/resources/licenses/jsr305/LICENSE')
+    'licenses/Apache-2.0.txt' = (Join-Path $root 'compose/desktop/src/main/resources/licenses/apache-2.0/LICENSE')
+    'licenses/Commons-Compress-NOTICE.txt' = (Join-Path $root 'compose/desktop/src/main/resources/licenses/commons-compress/NOTICE.txt')
+    'licenses/Commons-IO-NOTICE.txt' = (Join-Path $root 'compose/desktop/src/main/resources/licenses/commons-io/NOTICE.txt')
+    'licenses/Commons-Lang-NOTICE.txt' = (Join-Path $root 'compose/desktop/src/main/resources/licenses/commons-lang/NOTICE.txt')
+    'licenses/Commons-Codec-NOTICE.txt' = (Join-Path $root 'compose/desktop/src/main/resources/licenses/commons-codec/NOTICE.txt')
+    'licenses/Catppuccin.txt' = (Join-Path $root 'compose/desktop/src/main/resources/assets/catppuccin/LICENSE')
+    'licenses/Tabler.txt' = (Join-Path $root 'compose/desktop/src/main/resources/assets/tabler/LICENSE')
 }
 foreach ($item in $inputs.GetEnumerator()) {
     if (!(Test-Path -LiteralPath $item.Value -PathType Leaf) -or (Get-Item -LiteralPath $item.Value).Length -eq 0) { throw "Missing or empty input: $($item.Value)" }
 }
 # Delete only these explicitly named generated directories, avoiding stale files from previous builds.
-$resourcesRoot = (Join-Path $root 'desktop/build/package-resources')
-$app = (Join-Path $root 'desktop/build/compose/binaries/main/app/VibeToonPreview')
+$resourcesRoot = (Join-Path $root 'compose/desktop/build/package-resources')
+$app = (Join-Path $root 'compose/desktop/build/compose/binaries/main/app/VibeToonPreview')
 foreach ($generated in @($resourcesRoot, $app)) {
     if (Test-Path -LiteralPath $generated) { Remove-Item -LiteralPath $generated -Recurse -Force }
 }
 $resources = (Join-Path $resourcesRoot 'common')
 New-Item -ItemType Directory -Force $resources | Out-Null
 foreach ($dll in @('vibetoon_native.dll')) { Copy-Item -LiteralPath $inputs[$dll] -Destination (Join-Path $resources $dll) }
-& .\gradlew.bat :desktop:createDistributable --no-daemon
+& .\compose\gradlew.bat -p compose :desktop:createDistributable --no-daemon
 if ($LASTEXITCODE -ne 0) { throw "createDistributable failed: $LASTEXITCODE" }
 $exe = (Join-Path $app 'VibeToonPreview.exe')
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing $exe" }

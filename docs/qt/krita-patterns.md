@@ -11,7 +11,7 @@
 > (`docs/qt/license-and-qt.md` §7, `THIRD_PARTY_NOTICES.txt` пункты 13–17,
 > `docs/qt/krita-blocks.md`). Поэтому абзацы ниже описывают историю решения, а таблица
 > «что взято по образцу» относится к коду, который копией Krita **не** является: Compose-версия
-> (`desktop/`), нативный рендерер (`app/src/main/cpp/`) и те части `qt/`, где реализации Krita
+> (`compose/desktop/`), нативный рендерер (`compose/app/src/main/cpp/`) и те части `qt/`, где реализации Krita
 > ещё нет. Где Krita скопирована, там в таблице так и написано.
 
 * Krita распространяется под **GPL-2.0-or-later** (в файлах `libs/**` стоит SPDX-заголовок
@@ -35,9 +35,9 @@
 | Krita | Наш файл | Что перенесено |
 | --- | --- | --- |
 | `libs/ui/input/kis_shortcut_matcher.{h,cpp}` — `KisShortcutMatcher` | **скопирован** в Блоке 5: `qt/krita/libs/ui/input/kis_shortcut_matcher.*`; оболочка — `qt/src/InputRouter.{h,cpp}`, `qt/src/CommandAction.{h,cpp}` | модель состояний `Idle → Ready → Running` для долгих действий, набор зажатых клавиш как источник истины для модификаторов, автоповтор, `reinitialize()/reinitializeButtons()`, `handlePolledKeys()`, `sanityCheckModifiersCorrectness()`, `lostFocusEvent()`, `suppressAllActions()/suppressAllKeyboardActions()` — теперь на самом коде Krita (до Блока 5 это была наша реализация `qt/src/ShortcutMatcher.*`, она удалена) |
-| `libs/ui/input/kis_input_manager.cpp` — обработка фокуса/захвата | `qt/src/MainWindow.cpp` (`focusIn/focusOut`, фильтр событий холста), `desktop/.../PointerReleasePolicy.kt`, `RendererPreview.finishActiveStrokeOnFocusLoss()`, нативный `app/src/main/cpp/desktop/WinPointer.cpp` | «потерянное отпускание» закрывает активное действие, а не оставляет его висеть |
+| `libs/ui/input/kis_input_manager.cpp` — обработка фокуса/захвата | `qt/src/MainWindow.cpp` (`focusIn/focusOut`, фильтр событий холста), `compose/desktop/.../PointerReleasePolicy.kt`, `RendererPreview.finishActiveStrokeOnFocusLoss()`, нативный `compose/app/src/main/cpp/desktop/WinPointer.cpp` | «потерянное отпускание» закрывает активное действие, а не оставляет его висеть |
 | `libs/image/brushengine/kis_paintop_utils.{h,cpp}` — `effectiveSpacing`, `calcAutoSpacing`, `splitDabsIntoRects` | `qt/src/StrokeSampler.{h,cpp}` | шаг оттисков как доля диаметра с авто-режимом `coeff*sqrt(diameter)`, проверка `lod`, равномерные оттиски между событиями, грязные прямоугольники патчами 128…512 px с шагом 64 и отбрасыванием патчей без оттисков |
-| `libs/ui/canvas/kis_canvas2.cpp`, `KisUpdateScheduler` | `app/src/main/cpp/render/core/ComposeCore.*` (наш `DirtyTracker`), `qt/src/StrokeSampler.cpp` | идея частичного обновления: обновляем только зоны, где были оттиски; полный кадр — только когда изменилось всё |
+| `libs/ui/canvas/kis_canvas2.cpp`, `KisUpdateScheduler` | `compose/app/src/main/cpp/render/core/ComposeCore.*` (наш `DirtyTracker`), `qt/src/StrokeSampler.cpp` | идея частичного обновления: обновляем только зоны, где были оттиски; полный кадр — только когда изменилось всё |
 
 ### Матчер ввода: что изменилось по сравнению с прежним кодом
 
@@ -114,10 +114,10 @@
   интерполяция давления/радиуса, отказ на абсурдных входах, патчи грязных прямоугольников,
   **непрерывность мазка** (шаг ≤ радиуса на всех толщинах — та же формула, что в нативном
   `dabSpacing`).
-* `desktop/src/test/.../PointerReleasePolicyTest.kt` — решение о штрихе при потере фокуса.
-* `desktop/src/test/.../DeferredHistoryDispatchTest.kt` — отложенные `Undo`/`Redo`: порядок,
+* `compose/desktop/src/test/.../PointerReleasePolicyTest.kt` — решение о штрихе при потере фокуса.
+* `compose/desktop/src/test/.../DeferredHistoryDispatchTest.kt` — отложенные `Undo`/`Redo`: порядок,
   сохранение очереди при занятом получателе, переполнение.
-* `desktop/src/test/.../VtLogEncodingTest.kt` — файл строго UTF-8 (+BOM), консоль — в
+* `compose/desktop/src/test/.../VtLogEncodingTest.kt` — файл строго UTF-8 (+BOM), консоль — в
   кодировке консоли (кириллица не превращается в «╨╖╨░╨┐», тире — в «тАФ»).
 * Всё это выполняется в CI: `Qt skeleton build` (`ctest`) и `Sprint 1 Windows build`
-  (`:desktop:test`).
+  (`:desktop:test` from `compose/`).

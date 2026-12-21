@@ -1,6 +1,6 @@
 # VibeToon — Qt-оболочка (Блоки 1–11)
 
-Отдельный проект, **не входящий** в текущую сборку (Gradle + CMake в `app/src/main/cpp`)
+Отдельный проект, **не входящий** в текущую сборку (Gradle + CMake в `compose/app/src/main/cpp`)
 и в текущий portable-релиз. Существующий Kotlin-редактор продолжает работать как раньше;
 перевод идёт блоками, по одному за итерацию.
 
@@ -9,7 +9,7 @@
 В `qt/krita/` лежат **исходники Krita, скопированные из официального репозитория**
 (<https://github.com/KDE/krita>, `master` @ `3e209ff68cdfbfda7826d52fdd0a02d711d628ce`).
 Они собираются только в `vibetoon-qt.exe`, поэтому этот бинарник распространяется под
-**GPL-3.0-or-later**; остальной проект (`desktop/`, `app/src/main/cpp/`) кода Krita не
+**GPL-3.0-or-later**; остальной проект (`compose/desktop/`, `compose/app/src/main/cpp/`) кода Krita не
 содержит и остаётся под VibeToon Joint License 1.0.
 
 Блок 1: `KisSpacingInformation` (шаг оттисков), `KisTimingInformation` (интервальный

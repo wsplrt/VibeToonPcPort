@@ -16,6 +16,13 @@ void check(bool condition, const char* message) {
 }
 
 int main() {
+    struct FakeNativeWindow {};
+    FakeNativeWindow targetWindow;
+    FakeNativeWindow foreignWindow;
+    check(vt::isNativeMessageForWindow(&targetWindow, &targetWindow), "native filter accepts a matching handle type");
+    check(!vt::isNativeMessageForWindow(&foreignWindow, &targetWindow), "native filter rejects a foreign handle");
+    check(!vt::isNativeMessageForWindow(static_cast<FakeNativeWindow*>(nullptr), &targetWindow), "native filter rejects a null handle");
+
     check(vt::isNativeMessageForWindow(0x100, 0x100), "native filter accepts its target HWND");
     check(!vt::isNativeMessageForWindow(0x200, 0x100), "native filter ignores foreign HWND messages");
     check(!vt::isNativeMessageForWindow(0, 0x100), "native filter ignores null message HWND");

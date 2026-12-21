@@ -3,10 +3,10 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'app/src/main/cpp/render/**'
-      - 'app/src/test/cpp/ComposeCoreTest.cpp'
-      - 'app/src/test/cpp/D3D11RendererSmoke.cpp'
-      - 'app/src/main/cpp/CMakeLists.txt'
+      - 'compose/app/src/main/cpp/render/**'
+      - 'compose/app/src/test/cpp/ComposeCoreTest.cpp'
+      - 'compose/app/src/test/cpp/D3D11RendererSmoke.cpp'
+      - 'compose/app/src/main/cpp/CMakeLists.txt'
       - '.github/workflows/d3d11-renderer-smoke.yml'
 permissions:
   contents: read
@@ -45,7 +45,7 @@ jobs:
           $env:JAVA_HOME = $env:JAVA_HOME_17_X64.Replace('\', '/')
           $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
           # vcpkg больше не нужен: Direct3D 11, DXGI и D3DCompiler идут с Windows SDK.
-          Run 'configure' { cmake -S app/src/main/cpp -B out/d3d11 -G 'Visual Studio 17 2022' -A x64 "-DJAVA_HOME=$($env:JAVA_HOME)" }
+          Run 'configure' { cmake -S compose/app/src/main/cpp -B out/d3d11 -G 'Visual Studio 17 2022' -A x64 "-DJAVA_HOME=$($env:JAVA_HOME)" }
           Run 'build native' { cmake --build out/d3d11 --config Release --target D3D11RendererSmoke }
           Run 'build compose core test' { cmake --build out/d3d11 --config Release --target ComposeCoreTest }
           # Портативное ядро: раскладка режимов смешивания, грязные зоны, камера, OKLab.

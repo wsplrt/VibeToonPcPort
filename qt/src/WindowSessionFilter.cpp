@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "WindowSessionFilter.h"
 #include "NativeWindowMessageGuard.h"
 
@@ -18,8 +20,7 @@ bool WindowSessionFilter::nativeEventFilter(const QByteArray& eventType, void* m
     auto* msg = static_cast<MSG*>(message);
     if (!m_targetWindow) return false;
     const WId targetId = m_targetWindow->internalWinId();
-    if (!targetId || !vt::isNativeMessageForWindow(reinterpret_cast<quintptr>(msg->hwnd),
-                                                    reinterpret_cast<quintptr>(targetId))) return false;
+    if (!targetId || !vt::isNativeMessageForWindow(msg->hwnd, targetId)) return false;
     switch (msg->message) {
         case WM_ENTERSIZEMOVE:
             if (!m_active) {

@@ -100,8 +100,8 @@ Qt 6 под LGPLv3 допускает использование в закрыт
 
 | Компонент | Лицензия | Файлы Krita |
 | --- | --- | --- |
-| `desktop/` (Kotlin/Compose) | VibeToon Joint License 1.0 | нет |
-| `app/src/main/cpp/` (нативный D3D11-рендерер) | VibeToon Joint License 1.0 | нет |
+| `compose/desktop/` (Kotlin/Compose) | VibeToon Joint License 1.0 | нет |
+| `compose/app/src/main/cpp/` (нативный D3D11-рендерер) | VibeToon Joint License 1.0 | нет |
 | `qt/` (`vibetoon-qt.exe`) | **GPL-3.0-or-later** (из-за кода Krita) + Qt LGPLv3 | `qt/krita/**` |
 
 GPL-3.0-or-later для `vibetoon-qt.exe` — требование самой GPL: производный материал
