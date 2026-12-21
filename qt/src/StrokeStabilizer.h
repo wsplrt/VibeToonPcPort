@@ -48,6 +48,7 @@
 #include <functional>
 #include <memory>
 
+#include "BrushBehavior.h"
 #include "KisStabilizerDelayedPaintHelper.h"
 #include "kis_paint_information.h"
 #include "kis_stabilized_events_sampler.h"
@@ -63,9 +64,13 @@ public:
     StrokeStabilizer& operator=(const StrokeStabilizer&) = delete;
 
     // --- настройки -------------------------------------------------------------------------
-    /** Включён ли стабилизатор (в Krita: `KisSmoothingOptions::STABILIZER`). */
+    /** Включён ли любой режим сглаживания; Off означает сырой прямой путь. */
     bool enabled() const { return m_enabled; }
     void setEnabled(bool enabled);
+    StrokeSmoothingMode mode() const { return m_mode; }
+    void setMode(StrokeSmoothingMode mode);
+    qreal smoothingStrength() const { return m_smoothingStrength; }
+    void setSmoothingStrength(qreal strength);
 
     /**
      * «Отложенная» отрисовка (`stabilizerDelayedPaint` в Krita). Выключенная — точки уходят
@@ -186,6 +191,8 @@ private:
     void emitPoint(const KisPaintInformation& point, QVector<KisPaintInformation>* delayed);
 
     bool m_enabled = true;
+    StrokeSmoothingMode m_mode = StrokeSmoothingMode::Stabilizer;
+    qreal m_smoothingStrength = 0.5;
     bool m_delayedPaintEnabled = true;
     bool m_stabilizeSensors = false;
     bool m_finishStabilizedCurve = true;

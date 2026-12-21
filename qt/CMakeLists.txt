@@ -10,6 +10,7 @@ project(vibetoon_qt LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Xml)
 
@@ -362,9 +363,12 @@ set(KRITA_BLOCK10_SOURCES
 
 
 add_executable(vibetoon-qt WIN32
+    resources/icons.qrc
     src/main.cpp
     src/MainWindow.cpp
     src/MainWindow.h
+    src/StudioShell.cpp
+    src/StudioShell.h
     src/TemporaryEraser.cpp
     src/TemporaryEraser.h
     src/CanvasHostWidget.cpp
@@ -818,6 +822,20 @@ add_executable(vibetoon-qt-timeline-tests tests/timeline_model_test.cpp src/Time
 target_include_directories(vibetoon-qt-timeline-tests PRIVATE src)
 target_link_libraries(vibetoon-qt-timeline-tests PRIVATE Qt6::Core)
 add_test(NAME TimelineModel COMMAND vibetoon-qt-timeline-tests)
+
+# Shell persistence is isolated from the DXGI canvas: test QMainWindow dock geometry/state and
+# keep the resource-backed UI helper independently linkable.
+add_executable(vibetoon-qt-studio-shell-tests
+    tests/studio_shell_test.cpp
+    src/StudioShell.cpp
+    src/StudioShell.h
+)
+target_include_directories(vibetoon-qt-studio-shell-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-studio-shell-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+add_test(NAME StudioShellPersistence COMMAND vibetoon-qt-studio-shell-tests)
+if(UNIX AND NOT APPLE)
+    set_tests_properties(StudioShellPersistence PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)

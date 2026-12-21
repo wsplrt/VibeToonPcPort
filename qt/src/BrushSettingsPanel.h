@@ -68,6 +68,14 @@ private:
     QCheckBox* m_timingEnabled = nullptr;
     QDoubleSpinBox* m_timingInterval = nullptr;
     QCheckBox* m_pressureSize = nullptr;
+    QComboBox* m_engineMode = nullptr;
+    QDoubleSpinBox* m_smudgeStrength = nullptr;
+    QDoubleSpinBox* m_smudgeLength = nullptr;
+    QComboBox* m_smoothingMode = nullptr;
+    QDoubleSpinBox* m_smoothingStrength = nullptr;
+    QDoubleSpinBox* m_smoothingDistance = nullptr;
+    QDoubleSpinBox* m_stabilizerDelay = nullptr;
+    QCheckBox* m_finishStabilizedCurve = nullptr;
 
     // --- Блок 10: кривые давления и скорости ------------------------------------------------
     /**

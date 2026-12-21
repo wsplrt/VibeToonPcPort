@@ -43,8 +43,24 @@ StrokeStabilizer::StrokeStabilizer()
 StrokeStabilizer::~StrokeStabilizer() = default;
 
 void StrokeStabilizer::setEnabled(bool enabled) {
-    m_enabled = enabled;
-    if (!enabled && m_running) cancel();
+    if (!enabled) {
+        setMode(StrokeSmoothingMode::Off);
+    } else if (m_mode == StrokeSmoothingMode::Off) {
+        setMode(StrokeSmoothingMode::Stabilizer);
+    } else {
+        m_enabled = true;
+    }
+}
+
+void StrokeStabilizer::setMode(StrokeSmoothingMode mode) {
+    if (m_mode == mode && m_enabled == (mode != StrokeSmoothingMode::Off)) return;
+    if (m_running) cancel();
+    m_mode = mode;
+    m_enabled = mode != StrokeSmoothingMode::Off;
+}
+
+void StrokeStabilizer::setSmoothingStrength(qreal strength) {
+    m_smoothingStrength = std::clamp(std::isfinite(strength) ? strength : qreal(0.5), qreal(0.0), qreal(1.0));
 }
 
 void StrokeStabilizer::setDelayedPaintEnabled(bool enabled) {
@@ -90,6 +106,18 @@ void StrokeStabilizer::setUpdateOutlineCallback(std::function<void()> callback) 
 void StrokeStabilizer::start(const KisPaintInformation& info) {
     if (!m_enabled) return;
 
+    if (m_mode == StrokeSmoothingMode::Basic || m_mode == StrokeSmoothingMode::Weighted) {
+        m_deque.clear();
+        m_deque.enqueue(info);
+        m_lastPaintedInfo = info;
+        m_hasPaintedInfo = true;
+        m_paintedLines = 0;
+        m_delayedLines = 0;
+        m_pendingEvents = 0;
+        m_running = true;
+        return;
+    }
+
     // Окно усреднения стартует заполненным копиями первой точки — как `stabilizerStart()`
     // в Krita (`while (m_d->stabilizerDeque.size() < size) enqueue(firstPaintInfo)`).
     m_deque.clear();
@@ -114,6 +142,34 @@ void StrokeStabilizer::start(const KisPaintInformation& info) {
 
 void StrokeStabilizer::addEvent(const KisPaintInformation& info) {
     if (!m_enabled || !m_running) return;
+
+    if (m_mode == StrokeSmoothingMode::Basic || m_mode == StrokeSmoothingMode::Weighted) {
+        qreal weightedX = 0.0;
+        qreal weightedY = 0.0;
+        qreal totalWeight = 0.0;
+        for (int i = 0; i < m_deque.size(); ++i) {
+            const qreal weight = m_mode == StrokeSmoothingMode::Weighted ? qreal(i + 1) : 1.0;
+            weightedX += m_deque.at(i).pos().x() * weight;
+            weightedY += m_deque.at(i).pos().y() * weight;
+            totalWeight += weight;
+        }
+        QPointF target = info.pos();
+        if (totalWeight > 0.0) {
+            const QPointF average(weightedX / totalWeight, weightedY / totalWeight);
+            target = info.pos() * (1.0 - m_smoothingStrength) + average * m_smoothingStrength;
+        }
+        KisPaintInformation smoothed = info;
+        smoothed.setPos(target);
+        if (m_paintLine) {
+            m_paintLine(m_lastPaintedInfo, smoothed);
+            ++m_paintedLines;
+        }
+        m_lastPaintedInfo = smoothed;
+        m_hasPaintedInfo = true;
+        m_deque.enqueue(info);
+        while (m_deque.size() > m_smoothingWindow) m_deque.dequeue();
+        return;
+    }
 
     m_sampler->addEvent(info);
     ++m_pendingEvents;
@@ -216,6 +272,12 @@ int StrokeStabilizer::flush() {
     if (!m_running) return 0;
 
     const int before = m_paintedLines;
+    if (m_mode == StrokeSmoothingMode::Basic || m_mode == StrokeSmoothingMode::Weighted) {
+        m_deque.clear();
+        m_running = false;
+        m_pendingEvents = 0;
+        return 0;
+    }
 
     if (m_finishStabilizedCurve) {
         // upstream `stabilizerEnd()`: сначала последний опрос, затем `addFinishingEvent()` —

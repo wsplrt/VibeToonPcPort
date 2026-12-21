@@ -62,6 +62,9 @@ private:
     void buildMenus();
     void buildStatusBar();
     void buildStudioDocks();
+    void buildStudioToolbar();
+    void restoreStudioSettings();
+    void saveStudioSettings();
     void rebuildLayerTree();
     void updateLayerDiagnostics();
     void rebuildTimelineGrid();

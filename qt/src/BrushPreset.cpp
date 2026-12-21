@@ -42,6 +42,23 @@ void BrushPreset::setSettings(const BrushSpacingSettings& settings) {
     m_settings.opacity = std::clamp(std::isfinite(m_settings.opacity) ? m_settings.opacity : qreal(1.0), qreal(0.0), qreal(1.0));
     m_settings.flow = std::clamp(std::isfinite(m_settings.flow) ? m_settings.flow : qreal(1.0), qreal(0.0), qreal(1.0));
     m_settings.hardness = std::clamp(std::isfinite(m_settings.hardness) ? m_settings.hardness : qreal(0.6), qreal(0.0), qreal(1.0));
+    m_settings.smudgeStrength = std::clamp(std::isfinite(m_settings.smudgeStrength)
+        ? m_settings.smudgeStrength : qreal(0.35), qreal(0.0), qreal(1.0));
+    m_settings.smudgeLength = std::clamp(std::isfinite(m_settings.smudgeLength)
+        ? m_settings.smudgeLength : qreal(1.0), qreal(0.1), qreal(5.0));
+    m_settings.smoothingStrength = std::clamp(std::isfinite(m_settings.smoothingStrength)
+        ? m_settings.smoothingStrength : qreal(0.5), qreal(0.0), qreal(1.0));
+    m_settings.smoothingDistance = std::clamp(std::isfinite(m_settings.smoothingDistance)
+        ? m_settings.smoothingDistance : qreal(8.0), qreal(1.0), qreal(100.0));
+    m_settings.stabilizerDelayMs = std::clamp(std::isfinite(m_settings.stabilizerDelayMs)
+        ? m_settings.stabilizerDelayMs : qreal(20.0), qreal(0.0), qreal(500.0));
+    if (m_settings.smoothingMode != StrokeSmoothingMode::Off &&
+        m_settings.smoothingMode != StrokeSmoothingMode::Basic &&
+        m_settings.smoothingMode != StrokeSmoothingMode::Stabilizer &&
+        m_settings.smoothingMode != StrokeSmoothingMode::Weighted)
+        m_settings.smoothingMode = StrokeSmoothingMode::Off;
+    if (m_settings.engineMode != BrushEngineMode::Paint && m_settings.engineMode != BrushEngineMode::Smudge)
+        m_settings.engineMode = BrushEngineMode::Paint;
     if (!std::isfinite(m_settings.spacingValue) || m_settings.spacingValue < 0.0) {
         m_settings.spacingValue = 0.10;
     }
@@ -248,6 +265,20 @@ QString BrushPreset::toXml() const {
     writer.writeAttribute(QStringLiteral("opacity"), QString::number(m_settings.opacity));
     writer.writeAttribute(QStringLiteral("flow"), QString::number(m_settings.flow));
     writer.writeAttribute(QStringLiteral("hardness"), QString::number(m_settings.hardness));
+    writer.writeAttribute(QStringLiteral("engineMode"), m_settings.engineMode == BrushEngineMode::Smudge
+        ? QStringLiteral("smudge") : QStringLiteral("paint"));
+    writer.writeAttribute(QStringLiteral("smudgeStrength"), QString::number(m_settings.smudgeStrength));
+    writer.writeAttribute(QStringLiteral("smudgeLength"), QString::number(m_settings.smudgeLength));
+    const QString smoothingMode = m_settings.smoothingMode == StrokeSmoothingMode::Basic ? QStringLiteral("basic")
+        : m_settings.smoothingMode == StrokeSmoothingMode::Stabilizer ? QStringLiteral("stabilizer")
+        : m_settings.smoothingMode == StrokeSmoothingMode::Weighted ? QStringLiteral("weighted")
+        : QStringLiteral("off");
+    writer.writeAttribute(QStringLiteral("smoothingMode"), smoothingMode);
+    writer.writeAttribute(QStringLiteral("smoothingStrength"), QString::number(m_settings.smoothingStrength));
+    writer.writeAttribute(QStringLiteral("smoothingDistance"), QString::number(m_settings.smoothingDistance));
+    writer.writeAttribute(QStringLiteral("stabilizerDelayMs"), QString::number(m_settings.stabilizerDelayMs));
+    writer.writeAttribute(QStringLiteral("finishStabilizedCurve"), m_settings.finishStabilizedCurve
+        ? QStringLiteral("1") : QStringLiteral("0"));
     writer.writeAttribute(QStringLiteral("spacing"), QString::number(m_settings.spacingValue));
     writer.writeAttribute(QStringLiteral("distanceSpacing"),
                           m_settings.distanceSpacingEnabled ? QStringLiteral("1") : QStringLiteral("0"));
@@ -325,6 +356,19 @@ bool BrushPreset::fromXml(const QString& xml) {
         parsed.opacity = real("opacity", parsed.opacity);
         parsed.flow = real("flow", parsed.flow);
         parsed.hardness = real("hardness", parsed.hardness);
+        parsed.smudgeStrength = real("smudgeStrength", parsed.smudgeStrength);
+        parsed.smudgeLength = real("smudgeLength", parsed.smudgeLength);
+        parsed.smoothingStrength = real("smoothingStrength", parsed.smoothingStrength);
+        parsed.smoothingDistance = real("smoothingDistance", parsed.smoothingDistance);
+        parsed.stabilizerDelayMs = real("stabilizerDelayMs", parsed.stabilizerDelayMs);
+        parsed.finishStabilizedCurve = boolean("finishStabilizedCurve", parsed.finishStabilizedCurve);
+        const QString engine = attrs.value(QStringLiteral("engineMode")).toString();
+        parsed.engineMode = engine == QLatin1String("smudge") ? BrushEngineMode::Smudge : BrushEngineMode::Paint;
+        const QString smoothing = attrs.value(QStringLiteral("smoothingMode")).toString();
+        parsed.smoothingMode = smoothing == QLatin1String("basic") ? StrokeSmoothingMode::Basic
+            : smoothing == QLatin1String("stabilizer") ? StrokeSmoothingMode::Stabilizer
+            : smoothing == QLatin1String("weighted") ? StrokeSmoothingMode::Weighted
+            : StrokeSmoothingMode::Off;
         parsed.spacingValue = real("spacing", parsed.spacingValue);
         parsed.distanceSpacingEnabled = boolean("distanceSpacing", parsed.distanceSpacingEnabled);
         parsed.isotropicSpacing = boolean("isotropicSpacing", parsed.isotropicSpacing);

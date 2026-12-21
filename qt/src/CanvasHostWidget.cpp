@@ -70,6 +70,8 @@ void CanvasHostWidget::setBrushPreset(const vt::BrushPreset& preset) {
     // Пресет применяется сразу: шаг и тайминг пересчитывает vt::BrushPreset родными функциями
     // Krita, движок (KisDistanceInformation) получает новые KisSpacingInformation/KisTimingInformation.
     m_pipeline.setBrushPreset(preset);
+    if (m_pipeline.stabilizerEnabled() && m_pipeline.strokeRunning()) startStabilizerTimer();
+    else stopStabilizerTimer();
     refreshSpeedStatus(false);
     requestFullFrame();
 }
@@ -126,6 +128,7 @@ void CanvasHostWidget::beginStrokeAt(const QPointF& screenPos, qreal pressure) {
     // Блок 10: точка идёт через конвейер, который при включённом стабилизаторе сначала
     // пропускает её через сэмплер Krita и только потом ставит оттиски.
     m_pipeline.beginInputStroke(canvasPos, m_pressure, qreal(m_speed.elapsedMs()));
+    if (m_pipeline.stabilizerEnabled()) startStabilizerTimer();
     refreshSpeedStatus(false);
     updateFromPipeline();
 }
@@ -162,6 +165,7 @@ void CanvasHostWidget::finishStrokeAt(const QPointF& screenPos, qreal pressure) 
     if (m_pipeline.strokeRunning()) {
         const int completedBefore = m_pipeline.completedStrokes();
         m_pipeline.finishInputStroke(canvasPos, m_pressure, qreal(m_speed.elapsedMs()));
+        stopStabilizerTimer();
         if (m_pipeline.completedStrokes() > completedBefore) emit strokeCommitted();
         refreshSpeedStatus(true);
         updateFromPipeline();
@@ -195,6 +199,7 @@ bool CanvasHostWidget::cancelCurrentStroke() {
     // после чего слой перерисовывается по оставшимся оттискам.
     const bool cancelled = m_pipeline.cancelStroke();
     if (cancelled) {
+        stopStabilizerTimer();
         refreshSpeedStatus(false);
         updateFromPipeline();
     }
@@ -259,20 +264,24 @@ void CanvasHostWidget::setDitheringEnabled(bool enabled) {
 
 void CanvasHostWidget::setStabilizerEnabled(bool enabled) {
     m_pipeline.setStabilizerEnabled(enabled);
-    // Таймер нужен только на время штриха: он «вытягивает» отложенные точки наружу, когда
-    // перо стоит на месте (в Krita — `stabilizerPollTimer` в `KisToolFreehandHelper`).
-    if (enabled) {
-        if (!m_stabilizerTimer) {
-            m_stabilizerTimer = new QTimer(this);
-            m_stabilizerTimer->setInterval(20);
-            connect(m_stabilizerTimer, &QTimer::timeout, this, &CanvasHostWidget::onStabilizerTick);
-        }
-        m_stabilizerTimer->start();
-    } else if (m_stabilizerTimer) {
-        m_stabilizerTimer->stop();
-    }
+    if (enabled && m_pipeline.strokeRunning()) startStabilizerTimer();
+    else stopStabilizerTimer();
     refreshSpeedStatus(false);
     requestFullFrame();
+}
+
+void CanvasHostWidget::startStabilizerTimer() {
+    if (!m_stabilizerTimer) {
+        m_stabilizerTimer = new QTimer(this);
+        connect(m_stabilizerTimer, &QTimer::timeout, this, &CanvasHostWidget::onStabilizerTick);
+    }
+    const int interval = qMax(1, qRound(m_pipeline.brushPreset().settings().stabilizerDelayMs));
+    m_stabilizerTimer->setInterval(interval);
+    if (!m_stabilizerTimer->isActive()) m_stabilizerTimer->start();
+}
+
+void CanvasHostWidget::stopStabilizerTimer() {
+    if (m_stabilizerTimer) m_stabilizerTimer->stop();
 }
 
 void CanvasHostWidget::setStabilizerDelayedPaint(bool enabled) {
@@ -291,7 +300,10 @@ void CanvasHostWidget::onStabilizerTick() {
     // точек отложенной очереди (её в upstream будит собственный таймер помощника 20 мс).
     // Ни один из шагов не отдаёт точку дважды, поэтому вызывать можно на каждый кадр.
     m_pipeline.stabilizerTick();
-    if (!m_pipeline.strokeRunning()) return;
+    if (!m_pipeline.strokeRunning()) {
+        stopStabilizerTimer();
+        return;
+    }
     refreshSpeedStatus(false);
     updateFromPipeline();
 }

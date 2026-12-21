@@ -1,0 +1,20 @@
+<!-- SPDX-FileCopyrightText: 2026 VibeToon -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<RCC>
+  <qresource prefix="/breeze">
+    <file alias="blur.svg">breeze/blur.svg</file>
+    <file alias="color-picker.svg">breeze/color-picker.svg</file>
+    <file alias="document-open.svg">breeze/document-open.svg</file>
+    <file alias="document-save.svg">breeze/document-save.svg</file>
+    <file alias="draw-brush.svg">breeze/draw-brush.svg</file>
+    <file alias="draw-eraser.svg">breeze/draw-eraser.svg</file>
+    <file alias="edit-redo.svg">breeze/edit-redo.svg</file>
+    <file alias="edit-select.svg">breeze/edit-select.svg</file>
+    <file alias="edit-select-lasso.svg">breeze/edit-select-lasso.svg</file>
+    <file alias="edit-undo.svg">breeze/edit-undo.svg</file>
+    <file alias="tool_flood_fill.svg">breeze/tool_flood_fill.svg</file>
+    <file alias="transform-move.svg">breeze/transform-move.svg</file>
+    <file alias="zoom-in.svg">breeze/zoom-in.svg</file>
+    <file alias="zoom-out.svg">breeze/zoom-out.svg</file>
+  </qresource>
+</RCC>

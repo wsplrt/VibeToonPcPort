@@ -71,6 +71,41 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
     m_pressureSize = new QCheckBox(QStringLiteral("Размер от давления"), this);
     m_pressureSize->setToolTip(QStringLiteral("Давление меняет размер оттиска (кривые Krita — Блок 7, пока линейно)"));
 
+    m_engineMode = new QComboBox(this);
+    m_engineMode->addItem(QStringLiteral("Кисть"), int(BrushEngineMode::Paint));
+    m_engineMode->addItem(QStringLiteral("Smudge"), int(BrushEngineMode::Smudge));
+    m_engineMode->setToolTip(QStringLiteral("Обычная кисть или размазывание существующего пигмента активного cel"));
+    m_smudgeStrength = makePercent(QStringLiteral("smudgeStrength"));
+    m_smudgeStrength->setValue(35.0);
+    m_smudgeStrength->setToolTip(QStringLiteral("Сила переноса пигмента Smudge brush"));
+    m_smudgeLength = new QDoubleSpinBox(this);
+    m_smudgeLength->setObjectName(QStringLiteral("smudgeLength"));
+    m_smudgeLength->setRange(0.1, 5.0);
+    m_smudgeLength->setSingleStep(0.1);
+    m_smudgeLength->setValue(1.0);
+    m_smudgeLength->setToolTip(QStringLiteral("Длина pickup-смещения относительно движения кисти"));
+
+    m_smoothingMode = new QComboBox(this);
+    m_smoothingMode->setObjectName(QStringLiteral("strokeSmoothingMode"));
+    m_smoothingMode->addItem(QStringLiteral("Off · без сглаживания"), int(StrokeSmoothingMode::Off));
+    m_smoothingMode->addItem(QStringLiteral("Basic"), int(StrokeSmoothingMode::Basic));
+    m_smoothingMode->addItem(QStringLiteral("Stabilizer"), int(StrokeSmoothingMode::Stabilizer));
+    m_smoothingMode->addItem(QStringLiteral("Weighted"), int(StrokeSmoothingMode::Weighted));
+    m_smoothingMode->setToolTip(QStringLiteral("Off передаёт сырые координаты без задержки и хвоста"));
+    m_smoothingStrength = makePercent(QStringLiteral("smoothingStrength"));
+    m_smoothingStrength->setValue(50.0);
+    m_smoothingDistance = new QDoubleSpinBox(this);
+    m_smoothingDistance->setObjectName(QStringLiteral("smoothingDistance"));
+    m_smoothingDistance->setRange(1.0, 100.0);
+    m_smoothingDistance->setDecimals(0);
+    m_smoothingDistance->setSuffix(QStringLiteral(" samples"));
+    m_stabilizerDelay = new QDoubleSpinBox(this);
+    m_stabilizerDelay->setObjectName(QStringLiteral("stabilizerDelay"));
+    m_stabilizerDelay->setRange(0.0, 500.0);
+    m_stabilizerDelay->setDecimals(0);
+    m_stabilizerDelay->setSuffix(QStringLiteral(" мс"));
+    m_finishStabilizedCurve = new QCheckBox(QStringLiteral("Дотянуть хвост"), this);
+
     // Блок 10: кривые давления и скорости. Редактора точек нет (см. пояснение в
     // BrushSettingsPanel.h) — есть заготовки в формате `KisCubicCurve`, сила влияния и
     // порог нормировки скорости.
@@ -141,15 +176,31 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
     grid->addWidget(new QLabel(QStringLiteral("Порог скорости:"), this), 4, 0);
     grid->addWidget(m_speedNorm, 4, 1);
 
+    grid->addWidget(new QLabel(QStringLiteral("Режим кисти:"), this), 5, 0);
+    grid->addWidget(m_engineMode, 5, 1);
+    grid->addWidget(new QLabel(QStringLiteral("Сила Smudge:"), this), 5, 2);
+    grid->addWidget(m_smudgeStrength, 5, 3);
+    grid->addWidget(new QLabel(QStringLiteral("Длина:"), this), 5, 4);
+    grid->addWidget(m_smudgeLength, 5, 5);
+    grid->addWidget(new QLabel(QStringLiteral("Сглаживание:"), this), 6, 0);
+    grid->addWidget(m_smoothingMode, 6, 1, 1, 2);
+    grid->addWidget(new QLabel(QStringLiteral("Сила:"), this), 6, 3);
+    grid->addWidget(m_smoothingStrength, 6, 4);
+    grid->addWidget(new QLabel(QStringLiteral("Окно:"), this), 7, 0);
+    grid->addWidget(m_smoothingDistance, 7, 1);
+    grid->addWidget(new QLabel(QStringLiteral("Задержка:"), this), 7, 2);
+    grid->addWidget(m_stabilizerDelay, 7, 3);
+    grid->addWidget(m_finishStabilizedCurve, 7, 4, 1, 2);
+
     auto* buttons = new QHBoxLayout;
     buttons->addWidget(saveButton);
     buttons->addWidget(loadButton);
     buttons->addStretch(1);
-    grid->addLayout(buttons, 5, 0, 1, 6);
+    grid->addLayout(buttons, 8, 0, 1, 6);
 
     m_effective = new QLabel(this);
     m_effective->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    grid->addWidget(m_effective, 6, 0, 1, 6);
+    grid->addWidget(m_effective, 9, 0, 1, 6);
 
     setLayout(grid);
     setObjectName(QStringLiteral("brushSettingsPanel"));
@@ -166,6 +217,14 @@ BrushSettingsPanel::BrushSettingsPanel(QWidget* parent) : QWidget(parent) {
     connect(m_autoSpacing, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_timingEnabled, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_pressureSize, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_engineMode, &QComboBox::currentIndexChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_smudgeStrength, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_smudgeLength, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_smoothingMode, &QComboBox::currentIndexChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_smoothingStrength, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_smoothingDistance, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_stabilizerDelay, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
+    connect(m_finishStabilizedCurve, &QCheckBox::toggled, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_pressureCurve, &QComboBox::currentIndexChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_pressureStrength, &QDoubleSpinBox::valueChanged, this, &BrushSettingsPanel::onControlsChanged);
     connect(m_speedCurve, &QComboBox::currentIndexChanged, this, &BrushSettingsPanel::onControlsChanged);
@@ -222,6 +281,14 @@ void BrushSettingsPanel::syncControlsFromPreset() {
     m_timingEnabled->setChecked(s.timingEnabled);
     m_timingInterval->setValue(s.timingIntervalMs);
     m_pressureSize->setChecked(s.pressureControlsSize);
+    m_engineMode->setCurrentIndex(m_engineMode->findData(int(s.engineMode)));
+    m_smudgeStrength->setValue(s.smudgeStrength * 100.0);
+    m_smudgeLength->setValue(s.smudgeLength);
+    m_smoothingMode->setCurrentIndex(m_smoothingMode->findData(int(s.smoothingMode)));
+    m_smoothingStrength->setValue(s.smoothingStrength * 100.0);
+    m_smoothingDistance->setValue(s.smoothingDistance);
+    m_stabilizerDelay->setValue(s.stabilizerDelayMs);
+    m_finishStabilizedCurve->setChecked(s.finishStabilizedCurve);
     // Блок 10: кривые. Если в пресете нестандартная строка кривой (например, из файла
     // другого автора), временно показываем её как один пункт списка — ровно один, иначе
     // каждый синк добавлял бы новый и список рос бы бесконечно.
@@ -252,6 +319,14 @@ void BrushSettingsPanel::onControlsChanged() {
     s.timingEnabled = m_timingEnabled->isChecked();
     s.timingIntervalMs = m_timingInterval->value();
     s.pressureControlsSize = m_pressureSize->isChecked();
+    s.engineMode = static_cast<BrushEngineMode>(m_engineMode->currentData().toInt());
+    s.smudgeStrength = m_smudgeStrength->value() / 100.0;
+    s.smudgeLength = m_smudgeLength->value();
+    s.smoothingMode = static_cast<StrokeSmoothingMode>(m_smoothingMode->currentData().toInt());
+    s.smoothingStrength = m_smoothingStrength->value() / 100.0;
+    s.smoothingDistance = m_smoothingDistance->value();
+    s.stabilizerDelayMs = m_stabilizerDelay->value();
+    s.finishStabilizedCurve = m_finishStabilizedCurve->isChecked();
     s.pressureSizeCurve = m_pressureCurve->currentData().toString();
     s.pressureSizeStrength = m_pressureStrength->value();
     s.speedSizeCurve = m_speedCurve->currentData().toString();

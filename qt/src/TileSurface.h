@@ -106,6 +106,9 @@ public:
      */
     int stampDab(const QPointF& pos, qreal radius, const KoColor& color, qreal opacity, qreal hardness = 1.0,
                  const QImage* clipMask = nullptr, const QPoint& clipMaskOrigin = QPoint());
+    /** Smear source pixels from fromPos along toPos inside a circular brush footprint. */
+    int smudgeDab(const QPointF& fromPos, const QPointF& toPos, qreal radius, qreal strength,
+                  qreal length = 1.0);
 
     /** Пиксель слоя (для тестов и строки состояния). */
     QColor pixelAt(int x, int y) const;

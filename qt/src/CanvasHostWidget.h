@@ -228,5 +228,7 @@ private:
     void onStabilizerTick();
     /** Перерисовать только область «грязи» после оттисков/отмены. */
     void updateFromPipeline();
+    void startStabilizerTimer();
+    void stopStabilizerTimer();
     QImage composeFrame() const;
 };

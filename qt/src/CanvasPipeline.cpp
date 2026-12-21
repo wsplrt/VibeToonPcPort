@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <QStringList>
 #include <QPainter>
+#include <QtMath>
 #include <memory>
 #include <utility>
 
@@ -402,7 +403,16 @@ QStringList CanvasPipeline::availableBlendModes() const {
 }
 
 void CanvasPipeline::setBrushPreset(const BrushPreset& preset) {
+    if (m_inputStrokeActive) cancelStroke();
     m_stepper.applyPreset(preset);
+    const BrushSpacingSettings& settings = preset.settings();
+    m_stabilizer.setMode(settings.smoothingMode);
+    m_stabilizer.setSmoothingStrength(settings.smoothingStrength);
+    m_stabilizer.setSmoothingWindow(qRound(settings.smoothingDistance));
+    m_stabilizer.setSampleTime(qMax(1, qRound(settings.stabilizerDelayMs)));
+    m_stabilizer.setDelayedPaintEnabled(settings.smoothingMode == StrokeSmoothingMode::Stabilizer &&
+                                        settings.stabilizerDelayMs > 0.0);
+    m_stabilizer.setFinishStabilizedCurve(settings.finishStabilizedCurve);
 }
 
 void CanvasPipeline::setDitheringEnabled(bool enabled) {
@@ -545,12 +555,18 @@ void CanvasPipeline::paintNewDabsIntoTiles() {
         const KritaDab& dab = m_dabs.at(m_tiledDabs);
         const qreal diameter = qMax(dab.size.x(), dab.size.y());
         if (diameter <= 0.0) continue;
-        const QImage* selectionMask = m_selection.isEmpty() ? nullptr : &m_selection.image();
-        const QPoint selectionOrigin = m_selection.isEmpty() ? QPoint() : m_selection.origin();
-        surface().stampDab(dab.pos, diameter / 2.0, m_paintColor,
-                           qBound<qreal>(0.0, dab.pressure * dab.opacity * dab.flow, 1.0),
-                           dab.hardness, selectionMask, selectionOrigin);
-        markDirtyForDab(dab);
+        const qreal opacity = qBound<qreal>(0.0, dab.pressure * dab.opacity * dab.flow, 1.0);
+        int touched = 0;
+        if (dab.engineMode == BrushEngineMode::Smudge) {
+            touched = surface().smudgeDab(dab.smudgeFrom, dab.pos, diameter / 2.0,
+                                          opacity * dab.smudgeStrength, dab.smudgeLength);
+        } else {
+            const QImage* selectionMask = m_selection.isEmpty() ? nullptr : &m_selection.image();
+            const QPoint selectionOrigin = m_selection.isEmpty() ? QPoint() : m_selection.origin();
+            touched = surface().stampDab(dab.pos, diameter / 2.0, m_paintColor, opacity,
+                                         dab.hardness, selectionMask, selectionOrigin);
+        }
+        if (touched > 0) markDirtyForDab(dab);
     }
 }
 

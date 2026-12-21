@@ -6,9 +6,11 @@
 #include "CanvasHostWidget.h"
 #include "CommandBus.h"
 #include "ProjectIO.h"
+#include "StudioShell.h"
 #include "WindowSessionFilter.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QDockWidget>
 #include <QFrame>
@@ -54,6 +56,10 @@
 #include <QSpinBox>
 #include <QSlider>
 #include <QStatusBar>
+#include <QSettings>
+#include <QToolBar>
+#include <QDoubleSpinBox>
+#include <functional>
 #include <QTabletEvent>
 #include <QToolButton>
 #include <QTimer>
@@ -69,17 +75,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle(QStringLiteral("VibeToon Studio — Qt"));
     resize(1360, 900);
     setDockNestingEnabled(true);
-    setStyleSheet(QStringLiteral(
-        "QMainWindow,QDockWidget,QWidget { background:#1e1e24; color:#e6e6ec; }"
-        "QDockWidget::title { background:#292a33; padding:7px 10px; font-weight:600; }"
-        "QToolButton,QPushButton { background:#30313b; border:1px solid #41434f; border-radius:4px; padding:5px 8px; }"
-        "QToolButton:hover,QPushButton:hover { background:#3b3d49; }"
-        "QToolButton:checked { background:#4c7187; border-color:#73b8d4; }"
-        "QTreeWidget,QListWidget,QSlider { background:#22232a; alternate-background-color:#292a32; }"
-        "QHeaderView::section { background:#292a33; padding:5px; border:0; }"
-        "QStatusBar { background:#25262e; color:#b8bbc5; }"
-        "QMenuBar { background:#25262e; } QMenuBar::item:selected { background:#3a3b46; }"
-    ));
+    vt::shell::applyDarkStudioStyle(this);
 
     m_commands = new CommandBus(this);
     qInfo() << "Startup stage: creating CanvasHostWidget";
@@ -104,6 +100,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     });
 
     buildStudioDocks();
+    buildStudioToolbar();
     buildMenus();
     buildStatusBar();
     connect(m_canvas, &CanvasHostWidget::strokeCommitted, this, [this] {
@@ -146,10 +143,108 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     pan.vk = 32; pan.button = Qt::LeftButton; pan.priority = 10;
     m_input.setTimelineActive(false);
     m_input.setStrokeShortcuts({paint, pan});
+    restoreStudioSettings();
     refreshToolCursor();
     // Capture both E down/up globally, including when a dock receives the paired keyup.
     QApplication::instance()->installEventFilter(this);
     setFocusPolicy(Qt::StrongFocus);
+}
+
+void MainWindow::buildStudioToolbar() {
+    auto* toolbar = addToolBar(QStringLiteral("Основные инструменты"));
+    toolbar->setObjectName(QStringLiteral("studioMainToolbar"));
+    toolbar->setMovable(false);
+    toolbar->setIconSize(QSize(22, 22));
+    auto addIconAction = [this, toolbar](const QString& title, const QString& resource,
+                                        const std::function<void()>& callback) {
+        QAction* action = toolbar->addAction(QIcon(resource), title);
+        action->setToolTip(title);
+        connect(action, &QAction::triggered, this, callback);
+    };
+    addIconAction(QStringLiteral("Открыть"), QStringLiteral(":/breeze/document-open.svg"), [this] { openProject(); });
+    addIconAction(QStringLiteral("Сохранить"), QStringLiteral(":/breeze/document-save.svg"), [this] { saveProject(false); });
+    toolbar->addSeparator();
+    addIconAction(QStringLiteral("Отменить"), QStringLiteral(":/breeze/edit-undo.svg"), [this] { undoLastEditorAction(); });
+    addIconAction(QStringLiteral("Повторить"), QStringLiteral(":/breeze/edit-redo.svg"), [this] { redoLastEditorAction(); });
+    toolbar->addSeparator();
+    const struct ToolAction { const char* id; const char* title; const char* icon; } toolActions[] = {
+        {"TOOL_BRUSH", "Кисть", ":/breeze/draw-brush.svg"},
+        {"TOOL_SMUDGE", "Smudge", ":/breeze/blur.svg"},
+        {"TOOL_ERASER", "Ластик", ":/breeze/draw-eraser.svg"},
+        {"TOOL_BUCKET", "Заливка", ":/breeze/tool_flood_fill.svg"},
+        {"TOOL_LASSO", "Лассо", ":/breeze/edit-select-lasso.svg"},
+        {"TOOL_EYEDROPPER", "Пипетка", ":/breeze/color-picker.svg"},
+        {"TOOL_HAND", "Панорама", ":/breeze/transform-move.svg"},
+    };
+    auto* group = new QActionGroup(toolbar);
+    group->setExclusive(true);
+    for (const auto& item : toolActions) {
+        QAction* action = toolbar->addAction(QIcon(QString::fromLatin1(item.icon)), QString::fromUtf8(item.title));
+        action->setCheckable(true);
+        action->setData(QString::fromLatin1(item.id));
+        action->setToolTip(QString::fromUtf8(item.title));
+        group->addAction(action);
+        if (m_activeTool == QLatin1String(item.id)) action->setChecked(true);
+    }
+    connect(group, &QActionGroup::triggered, this, [this](QAction* action) {
+        setActiveTool(action->data().toString());
+    });
+    toolbar->addSeparator();
+    addIconAction(QStringLiteral("Увеличить"), QStringLiteral(":/breeze/zoom-in.svg"),
+                  [this] { m_canvas->setZoom(m_canvas->viewZoom() * 1.25); });
+    addIconAction(QStringLiteral("Уменьшить"), QStringLiteral(":/breeze/zoom-out.svg"),
+                  [this] { m_canvas->setZoom(m_canvas->viewZoom() * 0.8); });
+    toolbar->addSeparator();
+    toolbar->addWidget(new QLabel(QStringLiteral("Размер"), toolbar));
+    auto* size = new QDoubleSpinBox(toolbar);
+    size->setObjectName(QStringLiteral("brushSizeToolbar"));
+    size->setRange(1.0, 500.0); size->setDecimals(1); size->setSuffix(QStringLiteral(" px"));
+    size->setValue(m_brushPanel ? m_brushPanel->preset().settings().dabWidth : 20.0);
+    size->setMaximumWidth(105);
+    toolbar->addWidget(size);
+    connect(size, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double value) {
+        auto settings = m_brushPanel->preset().settings();
+        settings.dabWidth = settings.dabHeight = value;
+        m_brushPanel->setPreset(vt::BrushPreset(settings));
+        m_canvas->setBrushPreset(m_brushPanel->preset()); refreshToolCursor();
+    });
+    toolbar->addWidget(new QLabel(QStringLiteral("Непрозрачность"), toolbar));
+    auto* opacity = new QDoubleSpinBox(toolbar);
+    opacity->setObjectName(QStringLiteral("brushOpacityToolbar"));
+    opacity->setRange(0.01, 1.0); opacity->setSingleStep(0.05); opacity->setDecimals(2);
+    opacity->setMaximumWidth(78);
+    opacity->setValue(m_brushPanel ? m_brushPanel->preset().settings().opacity : 1.0);
+    toolbar->addWidget(opacity);
+    connect(opacity, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double value) {
+        auto settings = m_brushPanel->preset().settings(); settings.opacity = value;
+        m_brushPanel->setPreset(vt::BrushPreset(settings)); m_canvas->setBrushPreset(m_brushPanel->preset());
+    });
+    connect(m_brushPanel, &vt::BrushSettingsPanel::presetChanged, this, [size, opacity](const vt::BrushPreset& preset) {
+        const QSignalBlocker sizeBlock(size), opacityBlock(opacity);
+        size->setValue(preset.settings().dabWidth); opacity->setValue(preset.settings().opacity);
+    });
+}
+
+void MainWindow::restoreStudioSettings() {
+    QSettings settings(QStringLiteral("VibeToon"), QStringLiteral("Studio"));
+    vt::shell::restoreWindowState(*this, settings, 1);
+    if (m_brushPanel && settings.contains(QStringLiteral("brush/preset"))) {
+        vt::BrushPreset preset;
+        if (preset.fromXml(settings.value(QStringLiteral("brush/preset")).toString())) {
+            m_brushPanel->setPreset(preset);
+            if (m_canvas) m_canvas->setBrushPreset(preset);
+        }
+    }
+    const QString tool = settings.value(QStringLiteral("brush/tool"), QStringLiteral("TOOL_BRUSH")).toString();
+    if (tool.startsWith(QStringLiteral("TOOL_"))) setActiveTool(tool);
+}
+
+void MainWindow::saveStudioSettings() {
+    QSettings settings(QStringLiteral("VibeToon"), QStringLiteral("Studio"));
+    vt::shell::saveWindowState(*this, settings, 1);
+    if (m_brushPanel) settings.setValue(QStringLiteral("brush/preset"), m_brushPanel->preset().toXml());
+    settings.setValue(QStringLiteral("brush/tool"), m_activeTool);
+    settings.sync();
 }
 
 void MainWindow::buildStudioDocks() {
@@ -160,7 +255,7 @@ void MainWindow::buildStudioDocks() {
     leftLayout->addWidget(new QLabel(QStringLiteral("ИНСТРУМЕНТЫ"), left));
     auto* tools = new QGridLayout;
     const struct Tool { const char* id; const char* title; } toolItems[] = {
-        {"TOOL_BRUSH", "Кисть"}, {"TOOL_MARKER", "Маркер"}, {"TOOL_ERASER", "Ластик"},
+        {"TOOL_BRUSH", "Кисть"}, {"TOOL_SMUDGE", "Smudge"}, {"TOOL_MARKER", "Маркер"}, {"TOOL_ERASER", "Ластик"},
         {"TOOL_BUCKET", "Заливка"}, {"TOOL_MARQUEE", "Marquee"}, {"TOOL_LASSO", "Lasso"},
         {"TOOL_EYEDROPPER", "Пипетка"}, {"TOOL_HAND", "Рука"}, {"TOOL_ZOOM", "Масштаб"},
     };
@@ -646,7 +741,15 @@ void MainWindow::refreshTemporaryEraserUi() {
 }
 
 void MainWindow::setActiveTool(const QString& id) {
+    if (id != m_activeTool && m_canvas && m_canvas->strokeRunning()) m_canvas->cancelCurrentStroke();
     m_activeTool = id;
+    if (m_brushPanel && m_canvas) {
+        vt::BrushSpacingSettings settings = m_brushPanel->preset().settings();
+        settings.engineMode = id == QLatin1String("TOOL_SMUDGE")
+            ? vt::BrushEngineMode::Smudge : vt::BrushEngineMode::Paint;
+        m_brushPanel->setPreset(vt::BrushPreset(settings));
+        m_canvas->setBrushPreset(m_brushPanel->preset());
+    }
     vt::InputRouter::StrokeBinding paint;
     paint.id = QStringLiteral("PAINT"); paint.title = QStringLiteral("Рисование");
     paint.button = Qt::LeftButton; paint.priority = 0;
@@ -662,6 +765,10 @@ void MainWindow::setActiveTool(const QString& id) {
     for (QToolButton* button : findChildren<QToolButton*>()) {
         if (button->property("actionId").toString().isEmpty()) continue;
         button->setChecked(button->property("actionId").toString() == id);
+    }
+    for (QActionGroup* group : findChildren<QActionGroup*>()) {
+        for (QAction* action : group->actions())
+            if (!action->data().toString().isEmpty()) action->setChecked(action->data().toString() == id);
     }
     if (m_temporaryEraser.active() || id == QLatin1String("TOOL_ERASER")) {
         m_canvas->setBlendMode(QStringLiteral("erase"));
@@ -1024,6 +1131,7 @@ void MainWindow::focusOutEvent(QFocusEvent* event) {
     if (m_temporaryEraser.focusLost()) refreshTemporaryEraserUi();
     // Krita (KisShortcutMatcher::lostFocusEvent): потеря фокуса завершает долгое действие
     // и очищает состояние, иначе штрих «висит» на отпускании, которое уже не придёт.
+    if (m_canvas && m_canvas->strokeRunning()) m_canvas->cancelCurrentStroke();
     m_input.lostFocus(m_canvas ? m_canvas->mapFromGlobal(QCursor::pos()) : QPointF());
     QMainWindow::focusOutEvent(event);
 }
@@ -1039,6 +1147,7 @@ void MainWindow::changeEvent(QEvent* event) {
     // Окно перестало быть активным (Alt+Tab): потерянное отпускание не должно оставлять жест открытым.
     if (event->type() == QEvent::ActivationChange && !isActiveWindow()) {
         if (m_temporaryEraser.focusLost()) refreshTemporaryEraserUi();
+        if (m_canvas && m_canvas->strokeRunning()) m_canvas->cancelCurrentStroke();
         m_input.lostFocus(m_canvas ? m_canvas->mapFromGlobal(QCursor::pos()) : QPointF());
     }
     // Qt пересчитывает logical geometry при переходе между экранами; запрос кадра после
@@ -1342,6 +1451,7 @@ void MainWindow::buildStatusBar() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    saveStudioSettings();
     // Закрываем жест до разрушения Qt/DXGI HWND и отключаем нативный фильтр до выхода.
     if (m_canvas && m_canvas->strokeRunning()) m_canvas->cancelCurrentStroke();
     if (m_sessionFilter) QApplication::instance()->removeNativeEventFilter(m_sessionFilter);

@@ -17,9 +17,12 @@
 #include "kis_tiled_data_manager.h"
 
 #include <QByteArray>
+#include <QPainter>
+#include <QPainterPath>
 #include <QSize>
 #include <QVector>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -334,6 +337,41 @@ int TileSurface::stampDab(const QPointF& pos, qreal radius, const KoColor& color
     d->totalPatches += touched;
     if (touched > 0) ++d->revision;
     return touched;
+}
+
+int TileSurface::smudgeDab(const QPointF& fromPos, const QPointF& toPos, qreal radius, qreal strength,
+                           qreal length) {
+    if (!std::isfinite(strength) || strength <= 0.0 || (toPos - fromPos).isNull()) return 0;
+    strength = qBound<qreal>(0.0, strength, 1.0);
+    length = std::clamp(std::isfinite(length) ? length : qreal(1.0), qreal(0.1), qreal(5.0));
+    if (radius <= 0.0) radius = 1.0;
+    const QPointF delta = (toPos - fromPos) * length;
+    const QPointF sourcePos = toPos - delta;
+    const QRect sourceRect = dabRect(sourcePos, radius);
+    const QRect targetRect = dabRect(toPos, radius);
+    const QRect bounds = sourceRect.united(targetRect);
+    if (bounds.isEmpty() || qint64(bounds.width()) * bounds.height() > 4 * 1024 * 1024) return 0;
+
+    // Snapshot first: each destination sample reads the cel as it was before this dab, not
+    // pixels already overwritten earlier in the same loop. This keeps smearing deterministic.
+    const QImage before = toImage(bounds);
+    QImage after = before.copy();
+    QPainter painter(&after);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setOpacity(strength);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    QPainterPath footprint;
+    const QPointF localTarget = toPos - QPointF(bounds.topLeft());
+    footprint.addEllipse(localTarget, radius, radius);
+    painter.setClipPath(footprint);
+    painter.drawImage(delta, before);
+    painter.end();
+
+    const QRect localTargetRect = targetRect.translated(-bounds.topLeft()).intersected(after.rect());
+    if (localTargetRect.isEmpty() || !writeImage(after, bounds.topLeft(), localTargetRect)) return 0;
+    d->lastPatches = splitRectIntoPatches(targetRect, QSize(KisTileData::WIDTH, KisTileData::HEIGHT)).size();
+    d->totalPatches += d->lastPatches;
+    return 1;
 }
 
 QRect TileSurface::dabRect(const QPointF& pos, qreal radius) {
