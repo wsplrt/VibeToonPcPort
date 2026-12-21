@@ -15,6 +15,7 @@
 
 class QKeyEvent;
 class QResizeEvent;
+class QShowEvent;
 class QTimer;
 class QWheelEvent;
 
@@ -188,6 +189,7 @@ public slots:
     void onClientResized(int width, int height);
 
 protected:
+    void showEvent(QShowEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;

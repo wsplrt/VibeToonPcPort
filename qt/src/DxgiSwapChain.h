@@ -87,6 +87,7 @@ private:
 
     DxgiSwapChain m_swapChain;
     DxgiInitializationGuard m_initializationGuard;
+    // Qt-created native child HWND; never created/reparented manually by DXGI code.
     WId m_childWindowId = 0;
     QSize m_chainSize;
 };

@@ -337,6 +337,7 @@ add_executable(vibetoon-qt WIN32
     src/CanvasHostWidget.h
     src/WindowSessionFilter.cpp
     src/WindowSessionFilter.h
+    src/NativeWindowMessageGuard.h
     src/CommandBus.cpp
     src/CommandBus.h
     src/ShortcutMap.cpp

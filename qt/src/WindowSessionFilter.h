@@ -2,6 +2,9 @@
 
 #include <QAbstractNativeEventFilter>
 #include <QObject>
+#include <QPointer>
+
+class QWidget;
 
 /**
  * Жест перемещения/ресайза окна на уровне Win32-сообщений.
@@ -30,5 +33,6 @@ signals:
     void clientResized(int width, int height);
 
 private:
+    QPointer<QWidget> m_targetWindow;
     bool m_active = false;
 };

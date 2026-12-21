@@ -109,8 +109,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // последний кадр, а пересоздание DXGI-буферов откладывается до стабилизации размера.
     m_sessionFilter = new WindowSessionFilter(this);
     QApplication::instance()->installNativeEventFilter(m_sessionFilter);
-    connect(m_sessionFilter, &WindowSessionFilter::gestureChanged, m_canvas, &CanvasHostWidget::onGestureChanged);
-    connect(m_sessionFilter, &WindowSessionFilter::clientResized, m_canvas, &CanvasHostWidget::onClientResized);
+    // Native filters run inside the Win32 dispatch stack. Queue widget work so no repaint,
+    // ResizeBuffers or Present can run reentrantly while QWindowsContext handles that message.
+    connect(m_sessionFilter, &WindowSessionFilter::gestureChanged,
+            m_canvas, &CanvasHostWidget::onGestureChanged, Qt::QueuedConnection);
+    connect(m_sessionFilter, &WindowSessionFilter::clientResized,
+            m_canvas, &CanvasHostWidget::onClientResized, Qt::QueuedConnection);
 
     connect(m_commands, &CommandBus::commandDeferred, this, [this](const QString& name) {
         statusBar()->showMessage(QStringLiteral("Команда «%1» отложена: документ ещё создаётся").arg(name), 4000);

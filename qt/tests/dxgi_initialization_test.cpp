@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 VibeToon
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "DxgiSwapChain.h"
+#include "NativeWindowMessageGuard.h"
 
 #include <cstdio>
 
@@ -15,6 +16,11 @@ void check(bool condition, const char* message) {
 }
 
 int main() {
+    check(vt::isNativeMessageForWindow(0x100, 0x100), "native filter accepts its target HWND");
+    check(!vt::isNativeMessageForWindow(0x200, 0x100), "native filter ignores foreign HWND messages");
+    check(!vt::isNativeMessageForWindow(0, 0x100), "native filter ignores null message HWND");
+    check(!vt::isNativeMessageForWindow(0x100, 0), "native filter ignores an unrealized target HWND");
+
     vt::DxgiInitializationGuard guard;
     check(guard.beginInitialization(), "first DXGI initialization attempt enters");
     check(!guard.beginInitialization(), "reentrant HWND initialization is rejected");

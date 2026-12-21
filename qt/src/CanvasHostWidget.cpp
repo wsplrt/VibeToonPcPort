@@ -7,6 +7,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QShowEvent>
 #include <QTimer>
 #include <QWheelEvent>
 
@@ -15,7 +16,7 @@
 CanvasHostWidget::CanvasHostWidget(QWidget* parent)
     : QWidget(parent) {
     qInfo() << "Startup stage: CanvasHostWidget constructor entered; initial size=" << size();
-    // Нативная поверхность: Блок 3 отдаст winId() в DXGI как HWND для дочернего swap chain.
+    // Нативная поверхность: Qt создаёт/регистрирует дочерний HWND до первого DXGI Present.
     setAttribute(Qt::WA_NativeWindow, true);
     setAttribute(Qt::WA_OpaquePaintEvent, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
@@ -39,28 +40,22 @@ CanvasHostWidget::CanvasHostWidget(QWidget* parent)
 }
 
 void CanvasHostWidget::requestFullFrame() {
-    // During the native modal move loop only replay the cached image. Otherwise compose and
-    // submit directly: a full-size native DXGI child can occlude the parent's paint region,
-    // so relying on QWidget::update() alone can leave CPU cel edits absent from the backbuffer.
+    // Native message handlers (WM_SIZE/WM_WINDOWPOS*) may call into this path. Compose/cache
+    // only; update() queues paintEvent so DXGI is never presented reentrantly inside WndProc.
     if (m_gestureActive) {
         presentCached();
         return;
     }
 #ifdef _WIN32
     const QImage frame = composeFrame();
-    if (!frame.isNull()) {
-        m_cachedFrame = frame;
-        if (m_dxgiCanvas && m_dxgiCanvas->isVisible() && m_dxgiCanvas->presentFrame(frame, m_settlePending)) return;
-    }
+    if (!frame.isNull()) m_cachedFrame = frame;
 #endif
     update();
 }
 
 void CanvasHostWidget::presentCached() {
-#ifdef _WIN32
-    if (m_dxgiCanvas && !m_cachedFrame.isNull() && m_dxgiCanvas->presentFrame(m_cachedFrame, true)) return;
-#endif
-    repaint();
+    // Never call repaint()/Present from resizeEvent or a nativeEventFilter callback.
+    update();
 }
 
 void CanvasHostWidget::setBrushPreset(const vt::BrushPreset& preset) {
@@ -98,8 +93,7 @@ void CanvasHostWidget::onClientResized(int width, int height) {
     m_pendingHeight = height;
     if (m_gestureActive) { presentCached(); return; } // final buffer resize stays with the native gesture end
     m_settlePending = true;
-    // Immediately repaint the cached composite into the existing backbuffer at its transient
-    // size; this clears stale exposed areas without resizing buffers during the drag.
+    // Queue a cached-frame paint after the current WM_SIZE/native dispatch has returned.
     presentCached();
     // Restart a true trailing-edge debounce on every child/dock resize. A one-shot timer
     // that merely checked elapsed time could expire during a drag and never schedule the
@@ -421,6 +415,19 @@ void CanvasHostWidget::refreshSpeedStatus(bool finished) {
                      .arg(m_pipeline.blendMode())
                      .arg(m_pipeline.ditheringEnabled() ? QStringLiteral("вкл") : QStringLiteral("выкл"));
     setStatusText(text + queueText);
+}
+
+void CanvasHostWidget::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+#ifdef _WIN32
+    // Realize the Qt-owned native child during the normal show lifecycle, not from paintEvent.
+    // This ensures QWindowsContext has registered its HWND before DXGI attaches to it.
+    if (m_dxgiCanvas && m_dxgiCanvas->isHidden()) {
+        m_dxgiCanvas->show();
+        qInfo() << "Startup stage: DXGI child widget shown by CanvasHostWidget::showEvent; hwnd="
+                << reinterpret_cast<void*>(m_dxgiCanvas->internalWinId());
+    }
+#endif
 }
 
 void CanvasHostWidget::resizeEvent(QResizeEvent* event) {
