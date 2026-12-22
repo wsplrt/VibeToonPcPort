@@ -160,65 +160,6 @@ void testTimelineCelBuffersAndOnionCache() {
           "new cel content refreshes the onion cache");
 }
 
-void testTimelineCelBuffersAndOnionCache() {
-    vt::CanvasPipeline pipeline;
-    const int layerId = pipeline.layers().activeLayerId();
-    vt::TimelineModel timeline;
-    const int trackId = timeline.addTrack(QStringLiteral("Ink"), layerId);
-    check(pipeline.setTimelineFrame(timeline, 0), "timeline binds the first cel to its layer surface");
-    pipeline.beginStroke(QPointF(50, 50)); pipeline.finishStroke(QPointF(50, 50));
-    const int originalCel = timeline.celIdAt(trackId, 0);
-    check(originalCel > 0 && pipeline.layers().celSurface(layerId, originalCel)->pixelAt(50, 50).alpha() > 0,
-          "paint writes into the active cel buffer");
-
-    check(timeline.holdFrame() && timeline.celIdAt(trackId, 1) == originalCel,
-          "F5 hold exposes the same persistent cel buffer");
-    check(pipeline.setTimelineFrame(timeline, 1), "held frame selects its cel for rendering");
-    const QImage held = pipeline.renderTimelineImage(timeline, 1, QRect(0, 0, 128, 128), {});
-    check(held.pixelColor(50, 50).alpha() > 0, "held exposure renders the real pixel buffer");
-
-    const int sourceFrame = timeline.activeFrame();
-    check(timeline.duplicateFrame(), "duplicate frame inserts a separate cel slot");
-    const int duplicateCel = timeline.celIdAt(trackId, timeline.activeFrame());
-    check(duplicateCel > 0 && duplicateCel != originalCel, "duplicated frame receives its own cel buffer identity");
-    check(pipeline.layers().copyCelSurface(layerId, originalCel, duplicateCel), "duplicate copies pixel content");
-    check(pipeline.setTimelineFrame(timeline, timeline.activeFrame()), "duplicate cel is selected");
-    pipeline.beginStroke(QPointF(82, 50)); pipeline.finishStroke(QPointF(82, 50));
-    check(pipeline.layers().celSurface(layerId, originalCel)->pixelAt(82, 50).alpha() == 0,
-          "editing duplicate does not mutate the held source cel");
-    check(pipeline.undoLastStroke(), "undo reverts paint from duplicated cel");
-    check(pipeline.layers().celSurface(layerId, duplicateCel)->pixelAt(82, 50).alpha() == 0,
-          "cel memento undo restores only the edited frame buffer");
-    check(pipeline.redoLastStroke(), "redo reapplies paint to duplicated cel");
-    check(pipeline.layers().celSurface(layerId, duplicateCel)->pixelAt(82, 50).alpha() > 0,
-          "cel memento redo restores its pixel content");
-
-    check(timeline.addBlankFrame(), "blank frame insertion succeeds");
-    const int blankFrame = timeline.activeFrame();
-    check(timeline.celIdAt(trackId, blankFrame) == 0, "blank exposure does not alias a neighboring cel");
-    check(pipeline.setTimelineFrame(timeline, blankFrame), "blank frame is selected");
-    // The edited source exposure is two frames before the blank frame (frame 2 is the duplicate).
-    vt::OnionSkinSettings onion; onion.enabled = true; onion.before = 2;
-    const QRect rect(0, 0, 128, 128);
-    const QImage onionBefore = pipeline.renderTimelineImage(timeline, blankFrame, rect, onion);
-    const QColor warmPixel = onionBefore.pixelColor(50, 50);
-    check(warmPixel.alpha() > 0 && warmPixel.red() > warmPixel.blue(), "previous cel is composited with warm tint");
-    check(onionBefore.pixelColor(82, 50).alpha() > 0, "onion includes duplicated cel pixels");
-
-    // Surface revisions invalidate just the source-frame cache entry used by onion composition.
-    pipeline.setTimelineFrame(timeline, sourceFrame);
-    pipeline.beginStroke(QPointF(100, 50)); pipeline.finishStroke(QPointF(100, 50));
-    pipeline.undoLastStroke();
-    pipeline.setTimelineFrame(timeline, blankFrame);
-    check(pipeline.renderTimelineImage(timeline, blankFrame, rect, onion).pixelColor(100, 50).alpha() == 0,
-          "undo invalidates the onion frame cache");
-    pipeline.setTimelineFrame(timeline, sourceFrame);
-    pipeline.beginStroke(QPointF(100, 50)); pipeline.finishStroke(QPointF(100, 50));
-    pipeline.setTimelineFrame(timeline, blankFrame);
-    check(pipeline.renderTimelineImage(timeline, blankFrame, rect, onion).pixelColor(100, 50).alpha() > 0,
-          "new cel content refreshes the onion cache");
-}
-
 void testCanvasMementoUndoRedo() {
     vt::CanvasPipeline pipeline;
     pipeline.beginStroke(QPointF(40, 40));
