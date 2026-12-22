@@ -335,6 +335,16 @@ int main(int argc, char** argv) {
 
         view.reset();
         check(view.isIdentity(), "вид: сброс возвращает 1:1");
+
+        // Zoomed-out dirty bounds well beyond the visible scene must not schedule a full repaint.
+        view.setViewportSize(QSize(100, 80));
+        view.setZoom(0.05);
+        view.setPan(QPointF(0.0, 0.0));
+        check(view.visibleScreenRectForCanvasRect(QRect(10000, 10000, 16, 16)).isEmpty(),
+              "вид: zoom-out отсекает грязный прямоугольник вне viewport");
+        const QRect clipped = view.visibleScreenRectForCanvasRect(QRect(-20, -20, 40, 40));
+        check(!clipped.isEmpty() && QRect(QPoint(0, 0), view.viewportSize()).contains(clipped),
+              "вид: zoom-out ограничивает частично видимый dirty rect границами viewport");
     }
 
     // --- 10. Серия штрихов подряд ---------------------------------------------------------
@@ -530,6 +540,11 @@ int main(int argc, char** argv) {
               "input adapter: active cel allocates tiles after the first brush stroke");
         check(host.renderCanvasImage(QRect(0, 0, 100, 100)).pixelColor(56, 48).alpha() > 0,
               "input adapter: active cel pixels appear in the rendered frame");
+        const QColor sampled = host.sampleColorAtScreenPos(QPointF(56, 48));
+        check(sampled.isValid() && sampled.blue() > 150,
+              "eyedropper: samples the visible composited pixel color");
+        check(!host.sampleColorAtScreenPos(QPointF(400, 200)).isValid(),
+              "eyedropper: transparent pixels do not replace the foreground color");
         const QColor beforeLockedStroke = cel->pixelAt(56, 48);
         host.layerStack().setLocked(layerId, true);
         host.beginStrokeAt(QPointF(56, 48));

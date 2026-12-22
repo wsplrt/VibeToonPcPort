@@ -77,9 +77,11 @@ void CanvasHostWidget::setBrushPreset(const vt::BrushPreset& preset) {
 }
 
 void CanvasHostWidget::setStatusText(const QString& text) {
+    // Operational diagnostics belong in the status bar, never painted over the artwork.
     if (m_status == text) return;
     m_status = text;
-    requestFullFrame();
+    // Suppress per-dab diagnostics while a stroke is active; the last summary arrives on commit.
+    if (!m_pipeline.strokeRunning()) emit statusMessageChanged(text);
 }
 
 void CanvasHostWidget::onGestureChanged(bool active) {
@@ -256,7 +258,13 @@ void CanvasHostWidget::setOnionSkinSettings(const vt::OnionSkinSettings& setting
 
 QColor CanvasHostWidget::sampleColorAtScreenPos(const QPointF& screenPos) const {
     const QPointF point = m_view.screenToCanvas(screenPos);
-    return m_pipeline.surface().pixelAt(qFloor(point.x()), qFloor(point.y()));
+    const QRect pixelRect(qFloor(point.x()), qFloor(point.y()), 1, 1);
+    // The sampler reads the visible layer composite, not just the active paint layer.
+    // Transparent pixels have no source color; keep the current foreground in that case.
+    const QImage composite = m_pipeline.renderImage(pixelRect);
+    if (composite.isNull()) return QColor();
+    const QColor sampled = composite.pixelColor(0, 0);
+    return sampled.alpha() == 0 ? QColor() : sampled;
 }
 
 void CanvasHostWidget::setPaintColor(const QColor& color) {
@@ -386,22 +394,19 @@ void CanvasHostWidget::wheelEvent(QWheelEvent* event) {
 
 void CanvasHostWidget::updateFromPipeline() {
     const QRect dirty = m_pipeline.takeDirtyRect();
-#ifdef _WIN32
-    Q_UNUSED(dirty);
-    requestFullFrame();
-    return;
-#endif
     if (dirty.isNull()) {
         update();
         return;
     }
-    // Быстрый путь после оттиска: перерисовываем не весь холст, а прямоугольник оттисков,
-    // переведённый в экранные координаты (как `KisCanvas2::updateCanvas()` в Krita).
-    const QRect screenRect = m_view.screenRectForCanvasRect(dirty).intersected(rect());
-    if (screenRect.isEmpty()) {
-        update();
-        return;
-    }
+    // Быстрый путь после оттиска: отсекаем область оттисков в координатах экрана.
+    // Это важно при zoom-out: штрих за пределами viewport не должен запускать полный render.
+    const QRect screenRect = m_view.visibleScreenRectForCanvasRect(dirty).intersected(rect());
+    if (screenRect.isEmpty()) return;
+#ifdef _WIN32
+    // DXGI presents a complete swap-chain frame, but avoid recomposing it for invisible dabs.
+    requestFullFrame();
+    return;
+#endif
     update(screenRect);
 }
 
@@ -519,17 +524,8 @@ QImage CanvasHostWidget::composeFrame() const {
         painter.restore();
     }
 
-    painter.setPen(QColor(0x9A, 0x9A, 0x9A));
-    const QString text = m_gestureActive ? QStringLiteral("Холст: жест перемещения/ресайза — только последний кадр")
-                                         : QStringLiteral("Холст: тайлы KisTiledDataManager → экран");
-    painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignTop | Qt::TextWordWrap, text);
-    if (!m_status.isEmpty()) {
-        painter.setPen(QColor(0x6E, 0x8A, 0xB0));
-        painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignBottom | Qt::TextWordWrap, m_status);
-    }
-    painter.setPen(QColor(0x8A, 0x8A, 0x8A));
-    painter.drawText(rect().adjusted(16, 16, -16, -16), Qt::AlignBottom | Qt::AlignRight,
-                     QStringLiteral("зум %1 %").arg(m_view.zoom() * 100.0, 0, 'f', 0));
+    // Canvas viewport is artwork-only. Gesture diagnostics, status messages and zoom are
+    // surfaced in the application status bar instead of obscuring the image.
     painter.end();
     return frameImage;
 }

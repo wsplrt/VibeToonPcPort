@@ -10,7 +10,9 @@
 #include <QPointF>
 #include <QString>
 #include <QVector>
+#include <QColor>
 
+#include <functional>
 #include <vector>
 
 #include "InputRouter.h"
@@ -182,6 +184,7 @@ private:
     QUndoStack* m_brushPresetHistory = nullptr;
     QString m_lastBrushPresetXml;
     bool m_applyingBrushHistory = false;
+    std::function<void(const QColor&)> m_applyForegroundColor;
     QSlider* m_layerOpacity = nullptr;
     QSlider* m_fillTolerance = nullptr;
     QSlider* m_fillGrow = nullptr;

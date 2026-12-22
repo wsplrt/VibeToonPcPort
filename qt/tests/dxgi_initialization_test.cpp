@@ -37,6 +37,14 @@ int main() {
     check(!guard.needsResize(QSize(320, 200), QSize(320, 200)), "unchanged client size does not resize DXGI buffers");
     check(guard.needsResize(QSize(320, 200), QSize(640, 360)), "changed positive client size requests one buffer resize");
     check(!guard.needsResize(QSize(320, 200), QSize(0, 0)), "zero-size/minimized client never resizes DXGI buffers");
+    const QSize logicalSize(800, 450);
+    const QSize resizedPixels = vt::DxgiBufferLayout::physicalPixelSize(logicalSize, 1.5);
+    check(resizedPixels == QSize(1200, 675), "DXGI resize converts logical client dimensions to physical pixels");
+    const vt::DxgiBufferLayout resizedLayout{resizedPixels};
+    check(resizedLayout.acceptsFrame(resizedPixels), "post-resize frame matches the physical swap-chain dimensions");
+    check(!resizedLayout.acceptsFrame(logicalSize), "logical-size frame is rejected for a high-DPI swap-chain");
+    check(vt::DxgiBufferLayout::physicalPixelSize(logicalSize, 1.0) == logicalSize,
+          "DPI 1.0 resize keeps logical and physical dimensions identical");
     guard.disable();
     check(guard.isDisabled(), "initialization/resize failure latches QPainter fallback");
     check(!guard.beginInitialization(), "failed HWND/swap-chain setup is never retried on paint");

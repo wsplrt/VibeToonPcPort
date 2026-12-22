@@ -46,6 +46,8 @@ public:
     QRectF canvasRectOnScreen(const QRectF& canvasRect) const;
     /** То же для целых пикселей канвы — область `update()` после оттиска. */
     QRect screenRectForCanvasRect(const QRect& canvasRect) const;
+    /** Dirty canvas bounds clipped to the current viewport; empty means no visible work. */
+    QRect visibleScreenRectForCanvasRect(const QRect& canvasRect) const;
 
     /** Какой прямоугольник канвы виден целиком/частично: его и рендерит холст. */
     QRect visibleCanvasRect() const;

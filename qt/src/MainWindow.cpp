@@ -42,6 +42,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <windowsx.h>
 #endif
 
 #include <algorithm>
@@ -1224,6 +1225,7 @@ void MainWindow::buildStudioDocks() {
         colorPicker->setColor(color, *colorHue);
         colorHistoryTimer->start();
     };
+    m_applyForegroundColor = [applyColor](const QColor& color) { applyColor(color); };
     colorPicker->setColorChanged([applyColor](const QColor& color, int selectedHue) { applyColor(color, selectedHue); });
     auto rebuildRecentColors = std::make_shared<std::function<void()>>();
     *rebuildRecentColors = [this, recentColorRow, recentSection, applyColor] {
@@ -1581,6 +1583,7 @@ void MainWindow::buildStudioDocks() {
     auto* onionRow = new QHBoxLayout;
     auto* onionEnabled = new QCheckBox(QStringLiteral("Onion"), timeline);
     onionEnabled->setObjectName(QStringLiteral("timelineOnionEnabled"));
+    onionEnabled->setChecked(m_onionSkin.enabled);
     m_onionToggle = onionEnabled;
     m_loopToggle = new QCheckBox(QStringLiteral("Loop"), timeline);
     m_loopToggle->setObjectName(QStringLiteral("timelineLoopEnabled"));
@@ -1591,12 +1594,36 @@ void MainWindow::buildStudioDocks() {
     m_playbackFps->setRange(1, 60);
     m_playbackFps->setValue(12);
     auto* onionKeys = new QCheckBox(QStringLiteral("Keyframes Only"), timeline);
-    auto* onionBefore = new QSpinBox(timeline); onionBefore->setRange(0, 5); onionBefore->setValue(1); onionBefore->setPrefix(QStringLiteral("← "));
-    auto* onionAfter = new QSpinBox(timeline); onionAfter->setRange(0, 5); onionAfter->setValue(1); onionAfter->setPrefix(QStringLiteral("→ "));
-    auto* onionOpacity = new QSlider(Qt::Horizontal, timeline); onionOpacity->setRange(0, 100); onionOpacity->setValue(38); onionOpacity->setMaximumWidth(110);
+    onionKeys->setObjectName(QStringLiteral("timelineOnionKeyframesOnly"));
+    onionKeys->setChecked(m_onionSkin.keyframesOnly);
+    auto* onionBefore = new QSpinBox(timeline); onionBefore->setObjectName(QStringLiteral("timelineOnionBefore"));
+    onionBefore->setRange(0, 5); onionBefore->setValue(m_onionSkin.before); onionBefore->setPrefix(QStringLiteral("← "));
+    auto* onionAfter = new QSpinBox(timeline); onionAfter->setObjectName(QStringLiteral("timelineOnionAfter"));
+    onionAfter->setRange(0, 5); onionAfter->setValue(m_onionSkin.after); onionAfter->setPrefix(QStringLiteral("→ "));
+    auto* onionOpacity = new QSlider(Qt::Horizontal, timeline);
+    onionOpacity->setObjectName(QStringLiteral("timelineOnionOpacity"));
+    onionOpacity->setRange(0, 100); onionOpacity->setValue(qRound(m_onionSkin.opacity * 100)); onionOpacity->setMaximumWidth(90);
+    auto* onionFalloff = new QSlider(Qt::Horizontal, timeline);
+    onionFalloff->setObjectName(QStringLiteral("timelineOnionFalloff"));
+    onionFalloff->setRange(0, 100); onionFalloff->setValue(qRound(m_onionSkin.falloff * 100)); onionFalloff->setMaximumWidth(90);
+    auto* previousTint = new QToolButton(timeline);
+    previousTint->setObjectName(QStringLiteral("timelineOnionPreviousTint"));
+    previousTint->setText(QStringLiteral("Prev tint"));
+    auto* nextTint = new QToolButton(timeline);
+    nextTint->setObjectName(QStringLiteral("timelineOnionNextTint"));
+    nextTint->setText(QStringLiteral("Next tint"));
+    auto tintColor = [](quint32 rgb) { return QColor((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff); };
+    auto tintButtonStyle = [tintColor](QToolButton* button, quint32 rgb) {
+        button->setStyleSheet(QStringLiteral("QToolButton { border: 1px solid #555; border-radius: 3px; background: %1; color: white; padding: 3px 7px; }")
+                                  .arg(tintColor(rgb).name()));
+    };
+    tintButtonStyle(previousTint, m_onionSkin.previousTint);
+    tintButtonStyle(nextTint, m_onionSkin.nextTint);
     onionRow->addWidget(onionEnabled); onionRow->addWidget(m_loopToggle); onionRow->addWidget(fpsLabel); onionRow->addWidget(m_playbackFps);
     onionRow->addWidget(onionBefore); onionRow->addWidget(onionAfter);
     onionRow->addWidget(onionKeys); onionRow->addWidget(new QLabel(QStringLiteral("α"), timeline)); onionRow->addWidget(onionOpacity);
+    onionRow->addWidget(new QLabel(QStringLiteral("Falloff"), timeline)); onionRow->addWidget(onionFalloff);
+    onionRow->addWidget(previousTint); onionRow->addWidget(nextTint);
     onionRow->addStretch(1); timelineLayout->addLayout(onionRow);
     m_timeline.addTrack(QStringLiteral("Layer 1"), m_canvas->layerStack().activeLayerId(), false);
     m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
@@ -1773,10 +1800,11 @@ void MainWindow::buildStudioDocks() {
     });
     auto* holdShortcut = new QShortcut(QKeySequence(Qt::Key_F5), this);
     connect(holdShortcut, &QShortcut::activated, hold, &QToolButton::click);
-    auto updateOnion = [this, onionEnabled, onionBefore, onionAfter, onionOpacity, onionKeys] {
+    auto updateOnion = [this, onionEnabled, onionBefore, onionAfter, onionOpacity, onionFalloff, onionKeys] {
         m_onionSkin.enabled = onionEnabled->isChecked();
         m_onionSkin.before = onionBefore->value(); m_onionSkin.after = onionAfter->value();
         m_onionSkin.opacity = onionOpacity->value() / 100.0f;
+        m_onionSkin.falloff = onionFalloff->value() / 100.0f;
         m_onionSkin.keyframesOnly = onionKeys->isChecked();
         m_canvas->setOnionSkinSettings(m_onionSkin);
     };
@@ -1785,6 +1813,23 @@ void MainWindow::buildStudioDocks() {
     connect(onionBefore, qOverload<int>(&QSpinBox::valueChanged), this, updateOnion);
     connect(onionAfter, qOverload<int>(&QSpinBox::valueChanged), this, updateOnion);
     connect(onionOpacity, &QSlider::valueChanged, this, updateOnion);
+    connect(onionFalloff, &QSlider::valueChanged, this, updateOnion);
+    connect(previousTint, &QToolButton::clicked, this, [this, previousTint, tintColor, tintButtonStyle, updateOnion] {
+        const QColor chosen = QColorDialog::getColor(tintColor(m_onionSkin.previousTint), this,
+            QStringLiteral("Previous-frame onion tint"));
+        if (!chosen.isValid()) return;
+        m_onionSkin.previousTint = chosen.rgb() & 0x00ffffff;
+        tintButtonStyle(previousTint, m_onionSkin.previousTint);
+        updateOnion();
+    });
+    connect(nextTint, &QToolButton::clicked, this, [this, nextTint, tintColor, tintButtonStyle, updateOnion] {
+        const QColor chosen = QColorDialog::getColor(tintColor(m_onionSkin.nextTint), this,
+            QStringLiteral("Next-frame onion tint"));
+        if (!chosen.isValid()) return;
+        m_onionSkin.nextTint = chosen.rgb() & 0x00ffffff;
+        tintButtonStyle(nextTint, m_onionSkin.nextTint);
+        updateOnion();
+    });
     syncTimeline(); updateOnion();
     m_timelineDock = new QDockWidget(QStringLiteral("Timeline"), this);
     m_timelineDock->setObjectName(QStringLiteral("timelineDock"));
@@ -2667,7 +2712,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             }
             if (m_activeTool == QLatin1String("TOOL_EYEDROPPER")) {
                 const QColor sampled = m_canvas->sampleColorAtScreenPos(pos);
-                if (sampled.isValid()) m_canvas->setPaintColor(sampled);
+                if (sampled.isValid() && m_applyForegroundColor) m_applyForegroundColor(sampled);
                 setActiveTool(QStringLiteral("TOOL_BRUSH"));
                 return true;
             }
@@ -2721,7 +2766,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
             }
             if (m_activeTool == QLatin1String("TOOL_EYEDROPPER") && event->type() == QEvent::TabletPress) {
                 const QColor sampled = m_canvas->sampleColorAtScreenPos(pos);
-                if (sampled.isValid()) m_canvas->setPaintColor(sampled);
+                if (sampled.isValid() && m_applyForegroundColor) m_applyForegroundColor(sampled);
                 setActiveTool(QStringLiteral("TOOL_BRUSH"));
                 return true;
             }
@@ -2943,6 +2988,30 @@ bool MainWindow::openProjectPath(const QString& path) {
         m_canvas->layerStack().setActiveLayer(activeLayer);
         m_canvas->setTimelineFrame(&m_timeline, m_timeline.activeFrame());
         m_canvas->setOnionSkinSettings(m_onionSkin);
+        auto* onionEnabledUi = findChild<QCheckBox*>(QStringLiteral("timelineOnionEnabled"));
+        auto* onionKeysUi = findChild<QCheckBox*>(QStringLiteral("timelineOnionKeyframesOnly"));
+        auto* onionBeforeUi = findChild<QSpinBox*>(QStringLiteral("timelineOnionBefore"));
+        auto* onionAfterUi = findChild<QSpinBox*>(QStringLiteral("timelineOnionAfter"));
+        auto* onionOpacityUi = findChild<QSlider*>(QStringLiteral("timelineOnionOpacity"));
+        auto* onionFalloffUi = findChild<QSlider*>(QStringLiteral("timelineOnionFalloff"));
+        if (onionEnabledUi && onionKeysUi && onionBeforeUi && onionAfterUi && onionOpacityUi && onionFalloffUi) {
+            const QSignalBlocker b1(onionEnabledUi), b2(onionKeysUi), b3(onionBeforeUi), b4(onionAfterUi),
+                                 b5(onionOpacityUi), b6(onionFalloffUi);
+            onionEnabledUi->setChecked(m_onionSkin.enabled);
+            onionKeysUi->setChecked(m_onionSkin.keyframesOnly);
+            onionBeforeUi->setValue(m_onionSkin.before);
+            onionAfterUi->setValue(m_onionSkin.after);
+            onionOpacityUi->setValue(qRound(m_onionSkin.opacity * 100));
+            onionFalloffUi->setValue(qRound(m_onionSkin.falloff * 100));
+            const QColor previous((m_onionSkin.previousTint >> 16) & 0xff, (m_onionSkin.previousTint >> 8) & 0xff,
+                                  m_onionSkin.previousTint & 0xff);
+            const QColor next((m_onionSkin.nextTint >> 16) & 0xff, (m_onionSkin.nextTint >> 8) & 0xff,
+                              m_onionSkin.nextTint & 0xff);
+            if (auto* button = findChild<QToolButton*>(QStringLiteral("timelineOnionPreviousTint")))
+                button->setStyleSheet(QStringLiteral("QToolButton { border: 1px solid #555; border-radius: 3px; background: %1; color: white; padding: 3px 7px; }").arg(previous.name()));
+            if (auto* button = findChild<QToolButton*>(QStringLiteral("timelineOnionNextTint")))
+                button->setStyleSheet(QStringLiteral("QToolButton { border: 1px solid #555; border-radius: 3px; background: %1; color: white; padding: 3px 7px; }").arg(next.name()));
+        }
         m_timelineScrubber->setRange(0, m_timeline.frameCount() - 1);
         m_timelineScrubber->setValue(m_timeline.activeFrame());
         m_projectPath = path;
@@ -2991,6 +3060,30 @@ bool MainWindow::newProject() {
     m_onionSkin = vt::OnionSkinSettings{};
     m_canvas->setTimelineFrame(&m_timeline, 0);
     m_canvas->setOnionSkinSettings(m_onionSkin);
+    auto* onionEnabledUi = findChild<QCheckBox*>(QStringLiteral("timelineOnionEnabled"));
+    auto* onionKeysUi = findChild<QCheckBox*>(QStringLiteral("timelineOnionKeyframesOnly"));
+    auto* onionBeforeUi = findChild<QSpinBox*>(QStringLiteral("timelineOnionBefore"));
+    auto* onionAfterUi = findChild<QSpinBox*>(QStringLiteral("timelineOnionAfter"));
+    auto* onionOpacityUi = findChild<QSlider*>(QStringLiteral("timelineOnionOpacity"));
+    auto* onionFalloffUi = findChild<QSlider*>(QStringLiteral("timelineOnionFalloff"));
+    if (onionEnabledUi && onionKeysUi && onionBeforeUi && onionAfterUi && onionOpacityUi && onionFalloffUi) {
+        const QSignalBlocker b1(onionEnabledUi), b2(onionKeysUi), b3(onionBeforeUi), b4(onionAfterUi),
+                             b5(onionOpacityUi), b6(onionFalloffUi);
+        onionEnabledUi->setChecked(m_onionSkin.enabled);
+        onionKeysUi->setChecked(m_onionSkin.keyframesOnly);
+        onionBeforeUi->setValue(m_onionSkin.before);
+        onionAfterUi->setValue(m_onionSkin.after);
+        onionOpacityUi->setValue(qRound(m_onionSkin.opacity * 100));
+        onionFalloffUi->setValue(qRound(m_onionSkin.falloff * 100));
+        const QColor previous((m_onionSkin.previousTint >> 16) & 0xff, (m_onionSkin.previousTint >> 8) & 0xff,
+                              m_onionSkin.previousTint & 0xff);
+        const QColor next((m_onionSkin.nextTint >> 16) & 0xff, (m_onionSkin.nextTint >> 8) & 0xff,
+                          m_onionSkin.nextTint & 0xff);
+        if (auto* button = findChild<QToolButton*>(QStringLiteral("timelineOnionPreviousTint")))
+            button->setStyleSheet(QStringLiteral("QToolButton { border: 1px solid #555; border-radius: 3px; background: %1; color: white; padding: 3px 7px; }").arg(previous.name()));
+        if (auto* button = findChild<QToolButton*>(QStringLiteral("timelineOnionNextTint")))
+            button->setStyleSheet(QStringLiteral("QToolButton { border: 1px solid #555; border-radius: 3px; background: %1; color: white; padding: 3px 7px; }").arg(next.name()));
+    }
     m_timelineScrubber->setRange(0, 0);
     m_timelineScrubber->setValue(0);
     m_projectPath.clear();
@@ -3602,6 +3695,9 @@ void MainWindow::buildStatusBar() {
     m_statusInfo->setObjectName(QStringLiteral("canvasStatusInfo"));
     m_statusInfo->setMinimumWidth(0);
     statusBar()->addPermanentWidget(m_statusInfo, 1);
+    connect(m_canvas, &CanvasHostWidget::statusMessageChanged, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 2500);
+    });
     updateLayerDiagnostics();
     connect(m_canvas, &CanvasHostWidget::gestureChanged, this, [this](bool active) {
         m_canvas->setStatusText(active ? QStringLiteral("жест: только последний кадр")
@@ -3617,7 +3713,10 @@ bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr
     Q_UNUSED(eventType);
     MSG* msg = static_cast<MSG*>(message);
     if (msg && msg->message == WM_NCHITTEST && !isMaximized() && !isFullScreen()) {
-        const QPoint local = mapFromGlobal(QCursor::pos());
+        // WM_NCHITTEST carries the pointer position in screen coordinates; use that event
+        // position instead of QCursor::pos(), which can lag on synthetic/native dispatch.
+        const POINT screenPoint{GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam)};
+        const QPoint local = mapFromGlobal(QPoint(screenPoint.x, screenPoint.y));
         const int edge = qMax(5, style()->pixelMetric(QStyle::PM_DefaultFrameWidth));
         const bool left = local.x() < edge;
         const bool right = local.x() >= width() - edge;

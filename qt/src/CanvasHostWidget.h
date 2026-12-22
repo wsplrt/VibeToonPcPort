@@ -184,6 +184,9 @@ signals:
     /** Вид изменился (зум/панорама) — окно обновляет подпись масштаба. */
     void viewChanged(qreal zoom);
 
+    /** Short operational feedback for the application status bar (never canvas overlay). */
+    void statusMessageChanged(const QString& message);
+
 public slots:
     /** Приходит из WindowSessionFilter (WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE). */
     void onGestureChanged(bool active);
