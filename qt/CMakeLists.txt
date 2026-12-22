@@ -3,15 +3,16 @@ project(vibetoon_qt LANGUAGES CXX)
 
 # ВАЖНО (лицензия, см. docs/qt/license-and-qt.md):
 # Qt используется ТОЛЬКО в динамической компоновке и только модулями под LGPLv3
-# (Core, Gui, Widgets). Статическая сборка Qt или модули под GPLv3 в этом
+# (Core, Gui, Widgets, Xml, Svg). Статическая сборка Qt или модули под GPLv3 в этом
 # приложении недопустимы. Готовый билд кладёт рядом Qt6*.dll и плагины Qt,
 # чтобы пользователь мог заменить библиотеку (требование LGPLv3 §4).
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Xml)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Xml Svg)
 
 # --- Блок 1 прямого переноса Krita (см. docs/qt/krita-blocks.md) -------------------------
 # Здесь лежат файлы Krita, скопированные из официального репозитория KDE/krita как есть
@@ -57,17 +58,51 @@ endif()
 # Eigen3 ищем штатным find_package: vcpkg ставит его конфиг и цель Eigen3::Eigen (заголовки
 # лежат в include/eigen3, поэтому простой find_path(Eigen/Dense) их не находит). Если конфига
 # нет (системный eigen3 в Linux), падаем на поиск каталога с учётом типичного суффикса.
-# lcms2 (Little CMS) — ICC-слой Блока 8. Ищем и через пакет vcpkg, и обычным способом:
-# порт `lcms` кладёт lcms2.lib + lcms2.h в vcpkg-installed, конфиг-файл называется
-# по-разному (LCMS2Config.cmake / lcms2-config.cmake), поэтому надёжнее find_path/find_library.
-find_path(VT_LCMS2_INCLUDE_DIR NAMES lcms2.h)
-find_library(VT_LCMS2_LIBRARY NAMES lcms2 lcms)
+# lcms2 (Little CMS) — ICC-слой Блока 8. vcpkg stores Release and Debug archives separately;
+# selecting a single find_library() result can accidentally link debug/lib/lcms2.lib in Release.
+# Prefer the exact triplet paths and expose a per-configuration imported target. For non-vcpkg
+# installations, fall back to the platform's normal library search.
+set(_VT_LCMS2_VCPKG_PREFIX "")
+if(VCPKG_INSTALLED_DIR AND VCPKG_TARGET_TRIPLET)
+    set(_VT_LCMS2_VCPKG_PREFIX "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
+    find_path(VT_LCMS2_INCLUDE_DIR NAMES lcms2.h
+        PATHS "${_VT_LCMS2_VCPKG_PREFIX}/include" NO_DEFAULT_PATH)
+    find_library(VT_LCMS2_LIBRARY_RELEASE NAMES lcms2 lcms
+        PATHS "${_VT_LCMS2_VCPKG_PREFIX}/lib" NO_DEFAULT_PATH)
+    find_library(VT_LCMS2_LIBRARY_DEBUG NAMES lcms2 lcms
+        PATHS "${_VT_LCMS2_VCPKG_PREFIX}/debug/lib" NO_DEFAULT_PATH)
+else()
+    find_path(VT_LCMS2_INCLUDE_DIR NAMES lcms2.h)
+    find_library(VT_LCMS2_LIBRARY_RELEASE NAMES lcms2 lcms)
+endif()
+
+if(_VT_LCMS2_VCPKG_PREFIX AND VT_LCMS2_INCLUDE_DIR)
+    if(NOT VT_LCMS2_LIBRARY_RELEASE OR NOT VT_LCMS2_LIBRARY_DEBUG)
+        message(FATAL_ERROR "vcpkg lcms2 must provide both lib/ and debug/lib/ libraries for multi-config builds")
+    endif()
+    file(TO_CMAKE_PATH "${VT_LCMS2_LIBRARY_RELEASE}" _VT_LCMS2_RELEASE_NORMALIZED)
+    file(TO_CMAKE_PATH "${VT_LCMS2_LIBRARY_DEBUG}" _VT_LCMS2_DEBUG_NORMALIZED)
+    if(_VT_LCMS2_RELEASE_NORMALIZED MATCHES "/debug/lib/")
+        message(FATAL_ERROR "Release configuration selected the Debug lcms2 archive: ${VT_LCMS2_LIBRARY_RELEASE}")
+    endif()
+    if(NOT _VT_LCMS2_DEBUG_NORMALIZED MATCHES "/debug/lib/")
+        message(FATAL_ERROR "Debug configuration did not select the vcpkg debug/lib lcms2 archive: ${VT_LCMS2_LIBRARY_DEBUG}")
+    endif()
+elseif(NOT VT_LCMS2_LIBRARY_DEBUG)
+    set(VT_LCMS2_LIBRARY_DEBUG "${VT_LCMS2_LIBRARY_RELEASE}")
+endif()
+
 add_library(vt-lcms INTERFACE)
-if(VT_LCMS2_INCLUDE_DIR AND VT_LCMS2_LIBRARY)
-    message(STATUS "VibeToon: lcms2 найден (${VT_LCMS2_LIBRARY}) — ICC-слой включён")
+if(VT_LCMS2_INCLUDE_DIR AND VT_LCMS2_LIBRARY_RELEASE)
     target_include_directories(vt-lcms INTERFACE ${VT_LCMS2_INCLUDE_DIR})
-    target_link_libraries(vt-lcms INTERFACE ${VT_LCMS2_LIBRARY})
     target_compile_definitions(vt-lcms INTERFACE VT_HAVE_LCMS2=1)
+    # CONFIG is evaluated by the generator at build time, including Visual Studio's
+    # multi-config generator: only Debug sees debug/lib; every other configuration uses lib.
+    target_link_libraries(vt-lcms INTERFACE
+        "$<$<CONFIG:Debug>:${VT_LCMS2_LIBRARY_DEBUG}>"
+        "$<$<NOT:$<CONFIG:Debug>>:${VT_LCMS2_LIBRARY_RELEASE}>"
+    )
+    message(STATUS "VibeToon: lcms2 Release=${VT_LCMS2_LIBRARY_RELEASE}; Debug=${VT_LCMS2_LIBRARY_DEBUG} — ICC-слой включён")
 else()
     message(WARNING "VibeToon: lcms2 не найден — ICC-слой Блока 8 выключен (vt::iccAvailable() == false)")
 endif()
@@ -328,13 +363,19 @@ set(KRITA_BLOCK10_SOURCES
 
 
 add_executable(vibetoon-qt WIN32
+    resources/icons.qrc
     src/main.cpp
     src/MainWindow.cpp
     src/MainWindow.h
+    src/StudioShell.cpp
+    src/StudioShell.h
+    src/TemporaryEraser.cpp
+    src/TemporaryEraser.h
     src/CanvasHostWidget.cpp
     src/CanvasHostWidget.h
     src/WindowSessionFilter.cpp
     src/WindowSessionFilter.h
+    src/NativeWindowMessageGuard.h
     src/CommandBus.cpp
     src/CommandBus.h
     src/ShortcutMap.cpp
@@ -374,20 +415,45 @@ add_executable(vibetoon-qt WIN32
     src/CanvasView.h
     src/CanvasPipeline.cpp
     src/CanvasPipeline.h
+    src/SelectionMask.cpp
+    src/SelectionMask.h
+    src/BucketFill.cpp
+    src/BucketFill.h
     src/LayerStack.cpp
     src/LayerStack.h
+    src/TimelineModel.cpp
+    src/TimelineModel.h
+    src/ProjectIO.cpp
+    src/ProjectIO.h
     src/UndoStack.cpp
     src/UndoStack.h
     src/DxgiSwapChain.cpp
     src/DxgiSwapChain.h
 )
 
+if(WIN32)
+    configure_file(resources/vibetoon.rc.in ${CMAKE_CURRENT_BINARY_DIR}/vibetoon.rc @ONLY)
+    target_sources(vibetoon-qt PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/vibetoon.rc)
+endif()
+
 target_include_directories(vibetoon-qt PRIVATE src ${KRITA_BLOCK8_INCLUDE_DIRS} ${KRITA_BLOCK10_INCLUDE_DIRS})
-target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
+target_link_libraries(vibetoon-qt PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml Qt6::Svg ${VT_EIGEN_TARGET} vt-lcms)
 
 # Тесты каркаса: реестр горячих клавиш проверяется без GPU и без GUI, только QtCore.
 # Так C++-часть не остаётся «написанной, но никогда не собранной».
 enable_testing()
+add_executable(vibetoon-qt-dxgi-guard-tests tests/dxgi_initialization_test.cpp)
+target_include_directories(vibetoon-qt-dxgi-guard-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-dxgi-guard-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+add_test(NAME DxgiInitializationGuard COMMAND vibetoon-qt-dxgi-guard-tests)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME ComposeResourceManifest COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/compose_resources_test.py ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+add_executable(vibetoon-qt-compose-icon-tests tests/compose_icon_test.cpp resources/icons.qrc)
+target_link_libraries(vibetoon-qt-compose-icon-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg)
+add_test(NAME ComposeQIconResources COMMAND vibetoon-qt-compose-icon-tests)
+set_tests_properties(ComposeQIconResources PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 # Отдельный исполняемый файл на каждую группу: падение одного не скрывает остальные.
 add_executable(vibetoon-qt-tests
     tests/shortcut_map_test.cpp
@@ -399,6 +465,15 @@ add_executable(vibetoon-qt-stroke-tests
     src/StrokeSampler.cpp
     src/StrokeSampler.h
 )
+add_executable(vibetoon-qt-temporary-eraser-tests
+    tests/temporary_eraser_test.cpp
+    src/TemporaryEraser.cpp
+    src/TemporaryEraser.h
+)
+target_include_directories(vibetoon-qt-temporary-eraser-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-temporary-eraser-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+add_test(NAME TemporaryEraser COMMAND vibetoon-qt-temporary-eraser-tests)
+set_tests_properties(TemporaryEraser PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 # Тест Блока 1: родной слой Krita (спейсинг/тайминг/измеритель скорости) + наша обёртка.
 # Отдельный исполняемый файл: падение одного теста не скрывает остальные.
 add_executable(vibetoon-qt-krita-tests
@@ -428,7 +503,7 @@ target_link_libraries(vibetoon-qt-krita2-tests PRIVATE Qt6::Core Qt6::Gui Qt6::W
 target_include_directories(vibetoon-qt-krita-tests PRIVATE ${KRITA_BLOCK1_INCLUDE_DIRS})
 # QVector2D (нужен kis_spacing_information.h) живёт в QtGui, а не в QtCore.
 target_link_libraries(vibetoon-qt-krita-tests PRIVATE Qt6::Gui)
-foreach(test_target vibetoon-qt-tests vibetoon-qt-stroke-tests vibetoon-qt-krita-tests)
+foreach(test_target vibetoon-qt-tests vibetoon-qt-stroke-tests vibetoon-qt-krita-tests vibetoon-qt-temporary-eraser-tests)
     target_include_directories(${test_target} PRIVATE src)
     target_link_libraries(${test_target} PRIVATE Qt6::Core)
     # Скопированный из Krita kis_global.h работает с шаблонами, а windows.h (через Qt)
@@ -570,11 +645,17 @@ add_test(NAME KritaIccAndGamut COMMAND vibetoon-qt-krita8-tests)
 # движка шага (Блоки 2–3) → тайловый слой `KisTiledDataManager` (Блок 6) → кадр для экрана
 # (`TileSurface::toImage`, формат ARGB32 = байты RGBA8 Krita) → отмена текущего штриха и
 # undo последнего завершённого. Плюс наш `vt::CanvasView`: зум под курсором и панорама.
-# GUI не нужен: конвейер и вид — чистые классы, окно только вызывает их из обработчиков.
+# Сквозной тест использует offscreen QWidget host для проверки тех же input adapters, что зовёт окно.
 add_executable(vibetoon-qt-canvas-tests
     tests/canvas_pipeline_test.cpp
-    src/CanvasPipeline.cpp
-    src/CanvasPipeline.h
+    src/CanvasHostWidget.cpp src/CanvasHostWidget.h
+    src/DxgiSwapChain.cpp src/DxgiSwapChain.h
+    src/TemporaryEraser.cpp src/TemporaryEraser.h
+    src/StrokeSpeed.cpp src/StrokeSpeed.h
+    src/BucketFill.cpp src/BucketFill.h
+    src/SelectionMask.cpp src/SelectionMask.h
+    src/CanvasPipeline.cpp src/TimelineModel.cpp src/ProjectIO.cpp
+    src/CanvasPipeline.h src/ProjectIO.h
     src/LayerStack.cpp
     src/LayerStack.h
     src/UndoStack.cpp
@@ -605,7 +686,29 @@ add_executable(vibetoon-qt-canvas-tests
 )
 target_include_directories(vibetoon-qt-canvas-tests PRIVATE src ${KRITA_BLOCK10_INCLUDE_DIRS})
 target_link_libraries(vibetoon-qt-canvas-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Xml ${VT_EIGEN_TARGET} vt-lcms)
+if(WIN32)
+    target_compile_definitions(vibetoon-qt-canvas-tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+    target_link_libraries(vibetoon-qt-canvas-tests PRIVATE d3d11 dxgi user32)
+endif()
 add_test(NAME KritaCanvasPipeline COMMAND vibetoon-qt-canvas-tests)
+set_tests_properties(KritaCanvasPipeline PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# Isolated scanline flood-fill test; cel transaction Undo/Redo is covered by KritaCanvasPipeline.
+add_executable(vibetoon-qt-bucket-fill-tests tests/bucket_fill_test.cpp src/BucketFill.cpp src/BucketFill.h)
+target_include_directories(vibetoon-qt-bucket-fill-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-bucket-fill-tests PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME BucketFill COMMAND vibetoon-qt-bucket-fill-tests)
+
+add_executable(vibetoon-qt-selection-tests
+    tests/selection_mask_test.cpp
+    src/SelectionMask.cpp src/SelectionMask.h
+    src/ShortcutMap.cpp src/ShortcutMap.h
+    src/TemporaryEraser.cpp src/TemporaryEraser.h
+)
+target_include_directories(vibetoon-qt-selection-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-selection-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+add_test(NAME SelectionMask COMMAND vibetoon-qt-selection-tests)
+set_tests_properties(SelectionMask PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # Тест Блока 9: ICC-профили из файлов, дайзеринг Krita и GRAYA/U8.
 # Проверяется: настоящее хранилище профилей Krita вместо заглушки Блока 7; чтение ICC
@@ -648,8 +751,10 @@ add_executable(vibetoon-qt-krita10-tests
     src/BrushPreset.h
     src/StrokeStepper.cpp
     src/StrokeStepper.h
-    src/CanvasPipeline.cpp
+    src/CanvasPipeline.cpp src/TimelineModel.cpp
     src/CanvasPipeline.h
+    src/SelectionMask.cpp src/SelectionMask.h
+    src/BucketFill.cpp src/BucketFill.h
     src/LayerStack.cpp
     src/LayerStack.h
     src/UndoStack.cpp
@@ -690,7 +795,9 @@ add_test(NAME KritaStabilizerAndCurves COMMAND vibetoon-qt-krita10-tests)
 # Тест Блока 11: стек слоёв, транзакции memento Krita и undo/redo штриха.
 add_executable(vibetoon-qt-krita11-tests
     tests/krita_block11_test.cpp
-    src/CanvasPipeline.cpp src/CanvasPipeline.h
+    src/CanvasPipeline.cpp src/TimelineModel.cpp src/CanvasPipeline.h
+    src/BucketFill.cpp src/BucketFill.h
+    src/SelectionMask.cpp src/SelectionMask.h
     src/LayerStack.cpp src/LayerStack.h
     src/UndoStack.cpp src/UndoStack.h
     src/DxgiSwapChain.cpp src/DxgiSwapChain.h
@@ -723,6 +830,30 @@ else()
     target_compile_options(vibetoon-qt-krita11-tests PRIVATE -Wall -Wextra)
 endif()
 add_test(NAME KritaLayersUndoDxgi COMMAND vibetoon-qt-krita11-tests)
+
+add_executable(vibetoon-qt-timeline-tests tests/timeline_model_test.cpp src/TimelineModel.cpp src/TimelineModel.h)
+target_include_directories(vibetoon-qt-timeline-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-timeline-tests PRIVATE Qt6::Core)
+add_test(NAME TimelineModel COMMAND vibetoon-qt-timeline-tests)
+
+add_executable(vibetoon-qt-studio-color-tests tests/studio_color_math_test.cpp src/StudioColorMath.h)
+target_include_directories(vibetoon-qt-studio-color-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-studio-color-tests PRIVATE Qt6::Core)
+add_test(NAME StudioColorMath COMMAND vibetoon-qt-studio-color-tests)
+
+# Shell persistence is isolated from the DXGI canvas: test QMainWindow dock geometry/state and
+# keep the resource-backed UI helper independently linkable.
+add_executable(vibetoon-qt-studio-shell-tests
+    tests/studio_shell_test.cpp
+    src/StudioShell.cpp
+    src/StudioShell.h
+)
+target_include_directories(vibetoon-qt-studio-shell-tests PRIVATE src)
+target_link_libraries(vibetoon-qt-studio-shell-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+add_test(NAME StudioShellPersistence COMMAND vibetoon-qt-studio-shell-tests)
+if(UNIX AND NOT APPLE)
+    set_tests_properties(StudioShellPersistence PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 
 
 add_test(NAME KritaLayer COMMAND vibetoon-qt-krita-tests)

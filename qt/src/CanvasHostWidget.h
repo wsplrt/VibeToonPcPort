@@ -1,7 +1,8 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
 #include <QColor>
-#include <QElapsedTimer>
 #include <QImage>
 #include <QPointF>
 #include <QStringList>
@@ -14,6 +15,7 @@
 
 class QKeyEvent;
 class QResizeEvent;
+class QShowEvent;
 class QTimer;
 class QWheelEvent;
 
@@ -44,6 +46,7 @@ public:
     void presentCached();
 
     void setStatusText(const QString& text);
+    QString diagnosticsText() const { return m_pipeline.statusText(); }
 
     /** Скорость последнего штриха (px/мс) — считается родным измерителем Krita. */
     qreal strokeSpeed() const { return m_speed.current(); }
@@ -82,6 +85,12 @@ public:
     void beginStrokeAt(const QPointF& screenPos, qreal pressure);
     void extendStrokeTo(const QPointF& screenPos, qreal pressure);
     void finishStrokeAt(const QPointF& screenPos, qreal pressure);
+    /** Apply one bucket fill at a screen-space point; bounds are finite to the current view/cel. */
+    bool fillAreaAt(const QPointF& screenPos, int tolerance, int grow, qreal opacity);
+    vt::SelectionMask& selectionMask() { return m_pipeline.selection(); }
+    const vt::SelectionMask& selectionMask() const { return m_pipeline.selection(); }
+    bool clearSelectionPixels();
+    void deselect();
     bool strokeRunning() const { return m_pipeline.strokeRunning(); }
 
     /**
@@ -93,8 +102,15 @@ public:
     vt::TileSurface& surface() { return m_pipeline.surface(); }
     const vt::TileSurface& surface() const { return m_pipeline.surface(); }
 
+    /** Bind the current exposure sheet for frame switching and display-only onion compositing. */
+    bool setTimelineFrame(const vt::TimelineModel* timeline, int frame);
+    void setOnionSkinSettings(const vt::OnionSkinSettings& settings);
+
     /** Кадр холста (прямоугольник канвы) — то, что уходит на экран в `paintEvent`. */
-    QImage renderCanvasImage(const QRect& canvasRect) const { return m_pipeline.renderImage(canvasRect); }
+    QImage renderCanvasImage(const QRect& canvasRect) const {
+        return m_timeline ? m_pipeline.renderTimelineImage(*m_timeline, m_timeline->activeFrame(), canvasRect, m_onionSkin)
+                          : m_pipeline.renderImage(canvasRect);
+    }
 
     // --- стиль: цвет (KoColor) и режим наложения -------------------------------------
     /**
@@ -103,6 +119,9 @@ public:
      */
     void setPaintColor(const QColor& color);
     QColor paintColor() const { return m_pipeline.paintColor(); }
+    void setAlphaLockEnabled(bool enabled);
+    bool alphaLockEnabled() const { return m_pipeline.alphaLockEnabled(); }
+    QColor sampleColorAtScreenPos(const QPointF& screenPos) const;
 
     /**
      * Режим наложения оттисков: id операций Krita (`normal` = OVER, `multiply`, `screen`, …).
@@ -132,6 +151,8 @@ public:
     // --- отмена и вид ----------------------------------------------------------------
     /** Отменить последний завершённый штрих (Undo). @return false, если отменять нечего. */
     bool undoLastStroke();
+    /** Сбросить стек undo/redo перед изменением состава слоёв. */
+    void clearUndoHistory();
     bool canUndoStroke() const { return m_pipeline.undoableStrokes() > 0; }
     int undoableStrokes() const { return m_pipeline.undoableStrokes(); }
     bool redoStroke();
@@ -141,7 +162,9 @@ public:
     /** Панорама: сдвиг вида в пикселях экрана (Space + ЛКМ). */
     void panBy(const QPointF& screenDelta);
     qreal zoom() const { return m_view.zoom(); }
+    QSize presentationWidgetSize() const { return m_dxgiCanvas ? m_dxgiCanvas->size() : size(); }
     void setZoom(qreal zoom);
+    qreal viewZoom() const { return m_view.zoom(); }
     /** Зум колесом с удержанием точки под курсором. */
     void zoomAt(const QPointF& screenAnchor, int wheelSteps);
     /** Сбросить масштаб и панораму к виду по умолчанию. */
@@ -149,6 +172,9 @@ public:
     const vt::CanvasView& view() const { return m_view; }
 
 signals:
+    /** A committed paint transaction, used to interleave timeline edits with stroke Undo/Redo. */
+    void strokeCommitted();
+
     /** Размер устоялся — можно пересоздавать буферы (Блок 3: ResizeBuffers + attach). */
     void settledSizeChanged(int width, int height);
 
@@ -166,6 +192,7 @@ public slots:
     void onClientResized(int width, int height);
 
 protected:
+    void showEvent(QShowEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
@@ -176,18 +203,23 @@ private:
 
     bool m_gestureActive = false;
     bool m_settlePending = false;
-    QElapsedTimer m_lastResize;
+    bool m_firstPaintLogged = false;
     int m_pendingWidth = 0;
     int m_pendingHeight = 0;
     QString m_status;
+    /** Last complete CPU frame; used during the modal Win32 move/resize loop. */
+    QImage m_cachedFrame;
     /** Блок 10: таймер отложенной отрисовки стабилизатора (в Krita — 20 мс). */
     QTimer* m_stabilizerTimer = nullptr;
+    QTimer* m_resizeSettleTimer = nullptr;
     /** Давление пера текущего жеста (мышь — 1.0), для кривой давления. */
     qreal m_pressure = 1.0;
     /** Блок 1: скорость штриха меряет KisStrokeSpeedMeasurer из Krita. */
     vt::StrokeSpeed m_speed;
     /** Блоки 2–8: весь путь «штрих → оттиски → тайлы → кадр» — в конвейере без GUI. */
     vt::CanvasPipeline m_pipeline;
+    const vt::TimelineModel* m_timeline = nullptr;
+    vt::OnionSkinSettings m_onionSkin;
     /** Отображение холста: зум и панорама (наш `CanvasView`, без GUI). */
     vt::CanvasView m_view;
     /** DXGI flip-model child HWND; if device/swap-chain initialization fails QPainter remains active. */
@@ -199,4 +231,7 @@ private:
     void onStabilizerTick();
     /** Перерисовать только область «грязи» после оттисков/отмены. */
     void updateFromPipeline();
+    void startStabilizerTimer();
+    void stopStabilizerTimer();
+    QImage composeFrame() const;
 };

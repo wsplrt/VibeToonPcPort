@@ -1,0 +1,20 @@
+/* Compose Studio graphite tokens from compose/desktop/.../StudioTheme.kt */
+QMainWindow, QDockWidget, QDockWidget > QWidget, QToolBar, QStatusBar, QMenuBar, QLabel, QCheckBox, QRadioButton, QGroupBox, QToolButton, QPushButton, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTreeWidget, QListWidget, QTableWidget { color: #DCDCDC; selection-background-color: #4A6984; selection-color: #F3F3F3; }
+QMainWindow { background: #282828; }
+QDockWidget, QDockWidget > QWidget { background: #313131; }
+QDockWidget::title { background: #2B2B2B; padding: 7px 10px; font-weight: 600; min-height: 20px; }
+QToolButton, QPushButton { background: #313131; border: 1px solid #454545; border-radius: 4px; padding: 5px 8px; min-height: 24px; }
+QToolButton:hover, QPushButton:hover { background: #383838; border-color: #6CB4C8; }
+QToolButton:checked, QPushButton:checked { background: #4A6984; border-color: #6CB4C8; }
+QToolButton:disabled, QPushButton:disabled { color: #666666; background: #2B2B2B; }
+QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid #3F3F3F; background: #1E1E1E; }
+QCheckBox::indicator:checked { background: #4A6984; border-color: #6CB4C8; }
+QRadioButton::indicator { width: 13px; height: 13px; border: 1px solid #3F3F3F; background: #1E1E1E; border-radius: 7px; }
+QRadioButton::indicator:checked { background: #6CB4C8; border-color: #4A6984; }
+QTreeWidget, QListWidget, QTableWidget, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: #1E1E1E; alternate-background-color: #2B2B2B; border: 1px solid #454545; padding: 3px; }
+QHeaderView::section { background: #383838; padding: 5px; border: 0; min-height: 22px; }
+QStatusBar { background: #2B2B2B; color: #9A9A9A; }
+QToolBar { spacing: 5px; padding: 4px 8px; border: 0; background: #313131; min-height: 30px; }
+QToolBar QLabel { padding: 0 3px; color: #9A9A9A; }
+QMenuBar { background: #2B2B2B; } QMenuBar::item:selected, QMenu::item:selected { background: #4A6984; }
+QSlider::groove:horizontal { height: 4px; background: #454545; } QSlider::handle:horizontal { background: #6CB4C8; width: 12px; margin: -5px 0; border-radius: 6px; }

@@ -1,0 +1,6 @@
+Breeze icons bundled in this directory are from KDE/breeze-icons, under LGPL-2.1-or-later.
+Upstream: https://github.com/KDE/breeze-icons
+Pinned upstream commit: 0bb831cc06393ccf43a5428df2d8a7b491569e82
+Source files: icons/actions/22/{blur,color-picker,document-open,document-save,draw-brush,draw-eraser,edit-redo,edit-select,edit-select-lasso,edit-undo,tool_flood_fill,transform-move,zoom-in,zoom-out}.svg
+License text is included at qt/licenses/BREEZE-LICENSE-LGPL-2.1.txt.
+The Qt resource aliases are normalized to the basenames under the :/breeze/ prefix.

@@ -1,6 +1,6 @@
 # Горячие клавиши: маршрутизация, профиль, конфликты
 
-Один реестр на всё приложение: `desktop/src/main/kotlin/com/vibetoon/desktop/ShortcutSystem.kt`.
+Один реестр на всё приложение: `compose/desktop/src/main/kotlin/com/vibetoon/desktop/ShortcutSystem.kt`.
 Меню, инструменты и таймлайн не знают про «свои» клавиши — они получают уже разобранное
 действие (`ActionId`). Это единственный способ, которым перенастройка клавиши действительно
 меняет поведение, а не остаётся украшением в окне справки.
@@ -126,7 +126,7 @@
 
 ## Тесты
 
-`desktop/src/test/kotlin/com/vibetoon/desktop/ShortcutSystemTest.kt`:
+`compose/desktop/src/test/kotlin/com/vibetoon/desktop/ShortcutSystemTest.kt`:
 
 * `reassignmentTakesTheChordFromThePreviousOwner` — отбор клавиши и её возврат при сбросе;
 * `profileWithDuplicateChordsResolvesToOneOwner` — две строки профиля на одну комбинацию;

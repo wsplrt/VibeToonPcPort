@@ -100,8 +100,8 @@ Qt 6 под LGPLv3 допускает использование в закрыт
 
 | Компонент | Лицензия | Файлы Krita |
 | --- | --- | --- |
-| `desktop/` (Kotlin/Compose) | VibeToon Joint License 1.0 | нет |
-| `app/src/main/cpp/` (нативный D3D11-рендерер) | VibeToon Joint License 1.0 | нет |
+| `compose/desktop/` (Kotlin/Compose) | VibeToon Joint License 1.0 | нет |
+| `compose/app/src/main/cpp/` (нативный D3D11-рендерер) | VibeToon Joint License 1.0 | нет |
 | `qt/` (`vibetoon-qt.exe`) | **GPL-3.0-or-later** (из-за кода Krita) + Qt LGPLv3 | `qt/krita/**` |
 
 GPL-3.0-or-later для `vibetoon-qt.exe` — требование самой GPL: производный материал
@@ -274,7 +274,7 @@ Upstream тот же: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711
 **Блок 9 (раунд 33)** добавляет один файл Krita: `libs/pigment/KoColorProfileStorage.{h,cpp}`
 (GPL-2.0-or-later, 2017 Dmitry Kazakov) — настоящее хранилище цветовых профилей вместо нашей
 заглушки `KoColorProfileStorageLite.h` из Блока 7 (заглушка удалена). Остальное — наш код под
-`GPL-2.0-or-later`: `qt/krita/glue/vt_icc_profile.{h,cpp}` (чтение `.icc/.icm` на lcms2),
+`GPL-3.0-or-later`: `qt/krita/glue/vt_icc_profile.{h,cpp}` (чтение `.icc/.icm` на lcms2),
 `qt/krita/glue/vt_dither.{h,cpp}` (связка dither-операций Krita), 
 `qt/krita/glue/vt_gray_u8_colorspace.{h,cpp}` (GRAYA/U8 на шаблонах pigment) и
 `qt/tests/krita_block9_test.cpp`. Подробности — `docs/qt/krita-blocks.md` §10,
@@ -296,7 +296,7 @@ Upstream тот же: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711
   `interpolateLinear()`, строка пресета `toString()`. Скопировано без изменений.
 
 Каталоги повторяют дерево Krita (`libs/ui/tool/`, `libs/image/`), поэтому следующий блок
-можно сравнивать с upstream без догадок. Наш код рядом, SPDX `GPL-2.0-or-later`:
+можно сравнивать с upstream без догадок. Наш код рядом, SPDX `GPL-3.0-or-later`:
 `qt/krita/glue/vt_cubic_curve.h` (адаптер кривой: `vt::CubicCurve` = `KisCubicCurve`, штатная
 обработка пустой строки), `qt/krita/glue/vt_curve_math.h`, `qt/krita/glue/vt_curve_option.{h,cpp}`
 (математика `KisCurveOption`), `qt/krita/glue/vt_dynamic_sensors.{h,cpp}` (формулы сенсоров
@@ -330,7 +330,7 @@ Upstream тот же: `master`, коммит `3e209ff68cdfbfda7826d52fdd0a02d711
 `LGPL-2.1-or-later`, из файла убраны SIMD-фабрика и её специализации; полный текст — в
 `docs/qt/krita-blocks.md` §8).
 
-Наши файлы Блока 8 (SPDX `GPL-2.0-or-later`): `qt/krita/glue/vt_icc.{h,cpp}` (icc-движок на
+Наши файлы Блока 8 (SPDX `GPL-3.0-or-later`): `qt/krita/glue/vt_icc.{h,cpp}` (icc-движок на
 lcms2), `qt/krita/glue/vt_xyz_f32_colorspace.{h,cpp}` (XYZA/F32), `qt/tests/krita_block8_test.cpp`.
 Правки скопированных файлов Krita (`KoColorSpaceRegistry.cpp`, `KoRgbU8/RgbU16/LabColorSpace.cpp`)
 помечены `[Блок 8, наше отклонение от upstream]`.
@@ -342,7 +342,19 @@ lcms2), `qt/krita/glue/vt_xyz_f32_colorspace.{h,cpp}` (XYZA/F32), `qt/tests/krit
 с GPL.
 
 
-**Блок 11 (2026)** — только наш код (SPDX `GPL-2.0-or-later`): `qt/src/LayerStack.{h,cpp}`, `UndoStack.{h,cpp}`, `DxgiSwapChain.{h,cpp}` и `qt/tests/krita_block11_test.cpp`. Новые файлы Krita и внешние зависимости не добавлены. DXGI/D3D11 — системные компоненты Windows, перечисленные в `THIRD_PARTY_NOTICES.txt` п.1; вывод идёт через дочерний HWND, а при сбое swap chain сохраняется QPainter fallback. Подробности — `docs/qt/krita-blocks.md` §14.
+**Блок 11 (2026)** — проектный код Qt (SPDX `GPL-3.0-or-later`): `qt/src/LayerStack.{h,cpp}`, `UndoStack.{h,cpp}`, `DxgiSwapChain.{h,cpp}` и `qt/tests/krita_block11_test.cpp`. Новые файлы Krita и внешние зависимости не добавлены. DXGI/D3D11 — системные компоненты Windows, перечисленные в `THIRD_PARTY_NOTICES.txt` п.1; вывод идёт через дочерний HWND, а при сбое swap chain сохраняется QPainter fallback. Подробности — `docs/qt/krita-blocks.md` §14.
+
+
+**Проектные файлы Qt и файловый workflow (2026)** — код интеграции и UI в `qt/src/`,
+`qt/tests/` и `qt/krita/glue/` распространяется под `GPL-3.0-or-later` (SPDX-заголовки
+указывают `hochykvasik` и Margo). Это включает обновлённые brush/tool controls,
+`TimelineModel` JSON persistence, `ProjectIO.{h,cpp}` (собственный `.vtp` JSON/PNG-пакет,
+PNG sequence и запуск установленного ffmpeg), `SelectionMask.{h,cpp}` (Grayscale8 Marquee/Lasso,
+комбинация/инверсия/контур), а также изменения `MainWindow`, `CanvasHostWidget`,
+`CanvasPipeline`, `DxgiSwapChain`, `LayerStack` и `TileSurface`. Эти файлы написаны для проекта и не содержат копий PSD-кода
+или стороннего encoder; ffmpeg остаётся отдельной системной/пользовательской зависимостью.
+Скопированные исходники Krita в `qt/krita/libs/` сохраняют свои upstream copyright headers
+и лицензии, перечисленные в `THIRD_PARTY_NOTICES.txt`; никакие upstream-заголовки не заменены.
 
 **Что это даёт проекту.** Шаг оттисков и скорость штриха в Qt-порте считает родной код Krita
 (`KisSpacingInformation`, `KisStrokeSpeedMeasurer`), а не наша формула рядом с ним. Жест пера

@@ -1,0 +1,2 @@
+#include <windows.h>
+IDI_ICON1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/resources/icons/vibetoon_icon.ico"

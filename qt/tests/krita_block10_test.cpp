@@ -734,6 +734,30 @@ struct LineRecorder {
 };
 
 void testStrokeStabilizer() {
+    // Basic/Weighted сглаживают позицию сразу на пути события; Off не ставит внутреннюю очередь.
+    for (const auto mode : {vt::StrokeSmoothingMode::Basic, vt::StrokeSmoothingMode::Weighted}) {
+        vt::StrokeStabilizer stabilizer;
+        LineRecorder recorder;
+        recorder.attach(stabilizer);
+        stabilizer.setMode(mode);
+        stabilizer.setSmoothingStrength(1.0);
+        stabilizer.setSmoothingWindow(3);
+        stabilizer.setDelayedPaintEnabled(false);
+        stabilizer.start(makeInfo(QPointF(0, 0), 1.0));
+        stabilizer.addEvent(makeInfo(QPointF(10, 0), 1.0));
+        checkInt(recorder.ends.size(), 1, "Basic/Weighted: событие сразу попадает в paintLine без очереди");
+        if (mode == vt::StrokeSmoothingMode::Basic)
+            checkNear(recorder.ends.last().x(), 0.0, "Basic: среднее по предшествующему окну");
+        else
+            checkNear(recorder.ends.last().x(), 0.0, "Weighted: первый доступный sample");
+        stabilizer.addEvent(makeInfo(QPointF(20, 0), 1.0));
+        if (mode == vt::StrokeSmoothingMode::Basic)
+            checkNear(recorder.ends.last().x(), 5.0, "Basic: равновесное окно сглаживает шум");
+        else
+            checkNear(recorder.ends.last().x(), 20.0 / 3.0, "Weighted: новый sample получает больший вес");
+        stabilizer.flush();
+    }
+
     // Непрерывность: конец каждой линии = начало следующей.
     auto checkContinuous = [](const LineRecorder& recorder, const char* what) {
         bool ok = true;
@@ -1161,8 +1185,23 @@ void testPipelineStabilizer() {
         check(!pipeline.stabilizerEnabled(), "конвейер: стабилизатор по умолчанию выключен");
 
         pipeline.beginInputStroke(QPointF(10, 10), 0.5, 0.0);
+        const int afterRawPress = pipeline.dabCount();
         pipeline.extendInputStroke(QPointF(60, 10), 0.5, 10.0);
+        check(!pipeline.stabilizer().running(), "Off: стабилизатор/таймер не запускается");
+        check(pipeline.dabCount() > afterRawPress, "Off: сырое событие немедленно проходит без задержки");
         pipeline.finishInputStroke(QPointF(60, 10), 0.5, 20.0);
+
+        vt::CanvasPipeline explicitOff;
+        auto offSettings = vt::BrushPreset::defaultPreset().settings();
+        offSettings.smoothingMode = vt::StrokeSmoothingMode::Off;
+        explicitOff.setBrushPreset(vt::BrushPreset(offSettings));
+        explicitOff.beginInputStroke(QPointF(10, 10), 0.5, 0.0);
+        explicitOff.extendInputStroke(QPointF(60, 10), 0.5, 10.0);
+        explicitOff.finishInputStroke(QPointF(60, 10), 0.5, 20.0);
+        bool sameRawPath = pipeline.dabCount() == explicitOff.dabCount();
+        for (int i = 0; sameRawPath && i < pipeline.dabCount(); ++i)
+            sameRawPath = pipeline.dabsForTest().at(i).pos == explicitOff.dabsForTest().at(i).pos;
+        check(sameRawPath, "Off: сырые dab-координаты идентичны отключённому пути без очереди");
 
         check(pipeline.dabCount() > 0, "конвейер без стабилизатора: оттиски есть");
         check(!pipeline.strokeRunning(), "конвейер без стабилизатора: штрих закрыт");
@@ -1245,6 +1284,40 @@ void testPipelineStabilizer() {
 
         check(pipeline.dabCount() > 0, "выключение: оттиски остались");
         check(!pipeline.strokeRunning(), "выключение: штрих закрыт");
+    }
+
+    // Smudge читает активную поверхность тайлов, переносит пигмент и сообщает dirty rect.
+    {
+        vt::CanvasPipeline pipeline;
+        pipeline.setPaintColor(QColor(230, 30, 20, 255));
+        auto settings = vt::BrushPreset::defaultPreset().settings();
+        settings.dabWidth = settings.dabHeight = 12.0;
+        settings.spacingValue = 0.1;
+        pipeline.setBrushPreset(vt::BrushPreset(settings));
+        pipeline.beginInputStroke(QPointF(12, 20), 1.0, 0.0);
+        pipeline.finishInputStroke(QPointF(12, 20), 1.0, 1.0);
+        const QColor sourceBefore = pipeline.surface().pixelAt(12, 20);
+        check(sourceBefore.red() > 150, "Smudge fixture: исходный пигмент закрашен");
+        pipeline.takeDirtyRect();
+
+        settings = pipeline.brushPreset().settings();
+        settings.engineMode = vt::BrushEngineMode::Smudge;
+        settings.smudgeStrength = 1.0;
+        pipeline.setBrushPreset(vt::BrushPreset(settings));
+        pipeline.beginInputStroke(QPointF(12, 20), 1.0, 2.0);
+        pipeline.extendInputStroke(QPointF(36, 20), 1.0, 12.0);
+        pipeline.finishInputStroke(QPointF(36, 20), 1.0, 13.0);
+        check(pipeline.surface().pixelAt(32, 20).red() > 100,
+              "Smudge переносит пигмент по активной cel/поверхности");
+        const QRect dirty = pipeline.takeDirtyRect();
+        check(!dirty.isEmpty() && dirty.contains(QPoint(32, 20)),
+              "Smudge добавляет изменённую область в dirty rect");
+        check(pipeline.undoLastStroke(), "Smudge stroke undo доступен");
+        check(pipeline.surface().pixelAt(32, 20).alpha() == 0,
+              "Undo Smudge восстанавливает исходную поверхность");
+        check(pipeline.redoLastStroke(), "Redo Smudge stroke доступен");
+        check(pipeline.surface().pixelAt(32, 20).red() > 100,
+              "Redo Smudge повторно переносит пигмент");
     }
 
     // Граничные случаи ввода: NaN-давление и штрих из одной точки.

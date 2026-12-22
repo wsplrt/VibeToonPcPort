@@ -1,0 +1,16 @@
+# Source path (Compose) -> Qt resource alias; generated/synchronized from Tabler 1.5 assets.
+compose/desktop/src/main/resources/assets/tabler/arrow-back-up.svg -> :/tabler/arrow-back-up.svg
+compose/desktop/src/main/resources/assets/tabler/arrow-forward-up.svg -> :/tabler/arrow-forward-up.svg
+compose/desktop/src/main/resources/assets/tabler/brush.svg -> :/tabler/brush.svg
+compose/desktop/src/main/resources/assets/tabler/device-floppy.svg -> :/tabler/device-floppy.svg
+compose/desktop/src/main/resources/assets/tabler/eraser.svg -> :/tabler/eraser.svg
+compose/desktop/src/main/resources/assets/tabler/eye-off.svg -> :/tabler/eye-off.svg
+compose/desktop/src/main/resources/assets/tabler/eye.svg -> :/tabler/eye.svg
+compose/desktop/src/main/resources/assets/tabler/eyedropper.svg -> :/tabler/eyedropper.svg
+compose/desktop/src/main/resources/assets/tabler/focus-2.svg -> :/tabler/focus-2.svg
+compose/desktop/src/main/resources/assets/tabler/marker.svg -> :/tabler/marker.svg
+compose/desktop/src/main/resources/assets/tabler/player-pause.svg -> :/tabler/player-pause.svg
+compose/desktop/src/main/resources/assets/tabler/player-play.svg -> :/tabler/player-play.svg
+compose/desktop/src/main/resources/assets/tabler/rotate-ccw.svg -> :/tabler/rotate-ccw.svg
+compose/desktop/src/main/resources/assets/tabler/rotate-cw.svg -> :/tabler/rotate-cw.svg
+compose/desktop/src/main/resources/assets/tabler/stack-2.svg -> :/tabler/stack-2.svg

@@ -1,12 +1,19 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 // НАШ файл (не из Krita). Сквозное ядро холста — см. CanvasPipeline.h.
 #include "CanvasPipeline.h"
 
+#include "BucketFill.h"
 #include "KoColorSpace.h"
 #include "StrokeStepper.h"
 #include "kis_tiled_data_manager.h"
 
+#include <algorithm>
 #include <QStringList>
+#include <QPainter>
+#include <QtMath>
 #include <memory>
+#include <utility>
 
 #include <cmath>
 
@@ -90,7 +97,7 @@ void CanvasPipeline::paintStabilizedLine(const KisPaintInformation& from,
     m_queue.addJob(m_stroke, m_strategy->createDabData(to.pos(), to.currentTime(), to.pressure()));
     m_queue.processQueue();
     paintNewDabsIntoTiles();
-    Q_UNUSED(from)
+    Q_UNUSED(from);
 }
 
 void CanvasPipeline::beginInputStroke(const QPointF& canvasPos, qreal pressure, qreal timeMs) {
@@ -102,13 +109,13 @@ void CanvasPipeline::beginInputStroke(const QPointF& canvasPos, qreal pressure, 
 
     if (!m_stabilizer.enabled()) {
         // Старое поведение: точка касания сразу становится первым оттиском.
-        beginStroke(canvasPos);
+        beginStroke(canvasPos, pressure);
         return;
     }
 
     // Со стабилизатором первый оттиск ставит сам штрих в точке касания, а дальше точки
     // приходят из сглаженного потока (как `stabilizerStart()` в Krita).
-    beginStroke(canvasPos);
+    beginStroke(canvasPos, pressure);
     m_stabilizer.start(m_lastInputInfo);
 }
 
@@ -120,7 +127,7 @@ void CanvasPipeline::extendInputStroke(const QPointF& canvasPos, qreal pressure,
     m_hasInputInfo = true;
 
     if (!m_stabilizer.enabled()) {
-        extendStrokeTo(canvasPos);
+        extendStrokeTo(canvasPos, pressure);
         return;
     }
 
@@ -136,7 +143,7 @@ void CanvasPipeline::finishInputStroke(const QPointF& canvasPos, qreal pressure,
     m_hasInputInfo = true;
 
     if (!m_stabilizer.enabled()) {
-        finishStroke(canvasPos);
+        finishStroke(canvasPos, true, pressure);
         m_inputStrokeActive = false;
         return;
     }
@@ -156,7 +163,7 @@ CanvasPipeline::~CanvasPipeline() {
     m_undo.clear();
 }
 
-void CanvasPipeline::beginStroke(const QPointF& canvasPos) {
+void CanvasPipeline::beginStroke(const QPointF& canvasPos, qreal pressure) {
     // Страховка от потерянного отпускания кнопки: незакрытый штрих стоял бы стеной перед новым.
     if (m_queue.hasOpenedStrokes()) cancelStroke();
 
@@ -164,28 +171,28 @@ void CanvasPipeline::beginStroke(const QPointF& canvasPos) {
     m_currentStrokeFirstDab = int(m_dabs.size());
     m_strokeMemento = std::make_shared<MementoHolder>();
     m_strokeMemento->value = surface().dataManager()->getMemento();
-    m_strategy = new PaintStrokeStrategy(&m_stepper, &m_dabs, &m_result, canvasPos, 0.0);
+    m_strategy = new PaintStrokeStrategy(&m_stepper, &m_dabs, &m_result, canvasPos, 0.0, sanitizedPressure(pressure));
     m_stroke = m_queue.startStroke(m_strategy);
     m_queue.processQueue();
     paintNewDabsIntoTiles();
 }
 
-void CanvasPipeline::extendStrokeTo(const QPointF& canvasPos) {
+void CanvasPipeline::extendStrokeTo(const QPointF& canvasPos, qreal pressure) {
     // Одно событие пера — один dab-джоб: очередь решает, когда его выполнить.
     if (!m_strategy) return;
-    m_queue.addJob(m_stroke, m_strategy->createDabData(canvasPos, 0.0));
+    m_queue.addJob(m_stroke, m_strategy->createDabData(canvasPos, 0.0, sanitizedPressure(pressure)));
     m_queue.processQueue();
     paintNewDabsIntoTiles();
 }
 
-void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab) {
+void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab, qreal pressure) {
     if (!m_strategy) return;
     // Диапазон undo начинается с первого оттиска этого штриха (запомнен в beginStroke).
     const int firstDab = m_currentStrokeFirstDab;
     // Со стабилизатором последняя точка уже дорисована его «хвостом» (усреднённая по окну
     // и поставленная через тот же движок) — отдельный «сырой» оттиск в конце сломал бы
     // сглаженную траекторию рывком к курсору.
-    if (addFinalDab) m_queue.addJob(m_stroke, m_strategy->createDabData(canvasPos, 0.0));
+    if (addFinalDab) m_queue.addJob(m_stroke, m_strategy->createDabData(canvasPos, 0.0, sanitizedPressure(pressure)));
     m_queue.endStroke(m_stroke);
     m_queue.processQueue();
     paintNewDabsIntoTiles();
@@ -206,6 +213,7 @@ void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab) {
                 [this, memento, firstDab, strokeSurface, transactionManager] {
                     const QRect before = strokeSurface->extent();
                     transactionManager->rollback(memento);
+                    strokeSurface->touch();
                     m_dabs.resize(qBound(0, firstDab, int(m_dabs.size())));
                     m_tiledDabs = int(m_dabs.size());
                     if (!m_strokeRanges.isEmpty()) m_strokeRanges.removeLast();
@@ -216,6 +224,7 @@ void CanvasPipeline::finishStroke(const QPointF& canvasPos, bool addFinalDab) {
                 [this, memento, firstDab, strokeDabs, strokeSurface, transactionManager] {
                     const QRect before = strokeSurface->extent();
                     transactionManager->rollforward(memento);
+                    strokeSurface->touch();
                     m_dabs.resize(firstDab);
                     for (const KritaDab& dab : strokeDabs) m_dabs.append(dab);
                     m_tiledDabs = int(m_dabs.size());
@@ -258,6 +267,97 @@ bool CanvasPipeline::cancelStroke() {
     return cancelled;
 }
 
+bool CanvasPipeline::fillArea(const QPoint& canvasPos, const QRect& visibleBounds,
+                              int tolerance, int grow, qreal opacity) {
+    if (m_queue.hasOpenedStrokes() || visibleBounds.isEmpty()) return false;
+    TileSurface& targetSurface = surface();
+    QRect bounds = visibleBounds.united(targetSurface.extent());
+    if (!m_selection.isEmpty()) bounds = bounds.united(m_selection.bounds());
+    const int margin = qAbs(qBound(-64, grow, 64));
+    if (margin > 0) bounds = bounds.adjusted(-margin, -margin, margin, margin);
+    if (!bounds.contains(canvasPos) || qint64(bounds.width()) * bounds.height() > 16LL * 1024 * 1024)
+        return false;
+
+    QImage edited = targetSurface.toImage(bounds);
+    const QPoint seed = canvasPos - bounds.topLeft();
+    const QImage* selectionMask = m_selection.isEmpty() ? nullptr : &m_selection.image();
+    const QPoint selectionOffset = selectionMask ? bounds.topLeft() - m_selection.origin() : QPoint();
+    const QRect changed = BucketFill::apply(edited, seed, m_paintColorRgba, tolerance, grow, opacity,
+                                           selectionMask, selectionOffset);
+    if (changed.isEmpty()) return false;
+
+    TileSurface* const surfacePtr = &targetSurface;
+    KisTiledDataManager* const manager = targetSurface.dataManager();
+    const KisMementoSP memento = manager->getMemento();
+    if (!targetSurface.writeImage(edited, bounds.topLeft(), changed)) {
+        manager->rollback(memento);
+        return false;
+    }
+    manager->commit();
+    targetSurface.touch();
+    m_dirty = m_dirty.isNull() ? changed.translated(bounds.topLeft())
+                               : m_dirty.united(changed.translated(bounds.topLeft()));
+    const QRect changedOnCanvas = changed.translated(bounds.topLeft());
+    m_undo.pushExecuted({QStringLiteral("Заливка области"),
+        [manager, memento, surfacePtr, this, changedOnCanvas] {
+            manager->rollback(memento);
+            surfacePtr->touch();
+            m_dirty = m_dirty.isNull() ? changedOnCanvas : m_dirty.united(changedOnCanvas);
+        },
+        [manager, memento, surfacePtr, this, changedOnCanvas] {
+            manager->rollforward(memento);
+            surfacePtr->touch();
+            m_dirty = m_dirty.isNull() ? changedOnCanvas : m_dirty.united(changedOnCanvas);
+        },
+        [manager, memento] { manager->purgeHistory(memento); }});
+    return true;
+}
+
+bool CanvasPipeline::clearSelectedPixels() {
+    if (m_selection.isEmpty() || m_queue.hasOpenedStrokes()) return false;
+    TileSurface& targetSurface = surface();
+    const QRect selectionBounds = m_selection.bounds();
+    if (selectionBounds.isEmpty() || qint64(selectionBounds.width()) * selectionBounds.height() > 16LL * 1024 * 1024)
+        return false;
+    QImage edited = targetSurface.toImage(selectionBounds);
+    int minX = edited.width(), minY = edited.height(), maxX = -1, maxY = -1;
+    for (int y = 0; y < edited.height(); ++y) {
+        auto* line = reinterpret_cast<QRgb*>(edited.scanLine(y));
+        for (int x = 0; x < edited.width(); ++x) {
+            const int coverage = m_selection.coverageAt(selectionBounds.x() + x, selectionBounds.y() + y);
+            if (!coverage || qAlpha(line[x]) == 0) continue;
+            const int alpha = (qAlpha(line[x]) * (255 - coverage) + 127) / 255;
+            if (alpha == qAlpha(line[x])) continue;
+            line[x] = qRgba(qRed(line[x]), qGreen(line[x]), qBlue(line[x]), alpha);
+            minX = qMin(minX, x); minY = qMin(minY, y); maxX = qMax(maxX, x); maxY = qMax(maxY, y);
+        }
+    }
+    if (maxX < minX) return false;
+    const QRect changed(QPoint(minX, minY), QPoint(maxX, maxY));
+    KisTiledDataManager* const manager = targetSurface.dataManager();
+    const KisMementoSP memento = manager->getMemento();
+    if (!targetSurface.writeImage(edited, selectionBounds.topLeft(), changed)) {
+        manager->rollback(memento);
+        return false;
+    }
+    manager->commit();
+    TileSurface* const surfacePtr = &targetSurface;
+    const QRect changedOnCanvas = changed.translated(selectionBounds.topLeft());
+    surfacePtr->touch();
+    m_dirty = m_dirty.isNull() ? changedOnCanvas : m_dirty.united(changedOnCanvas);
+    m_undo.pushExecuted({QStringLiteral("Очистить выделение"),
+        [this, manager, memento, surfacePtr, changedOnCanvas] {
+            manager->rollback(memento); surfacePtr->touch();
+            m_dirty = m_dirty.isNull() ? changedOnCanvas : m_dirty.united(changedOnCanvas);
+        },
+        [this, manager, memento, surfacePtr, changedOnCanvas] {
+            manager->rollforward(memento); surfacePtr->touch();
+            m_dirty = m_dirty.isNull() ? changedOnCanvas : m_dirty.united(changedOnCanvas);
+        },
+        [manager, memento] { manager->purgeHistory(memento); }});
+    return true;
+}
+
 bool CanvasPipeline::undoLastStroke() {
     if (m_queue.hasOpenedStrokes()) return cancelStroke();
     return m_undo.undo();
@@ -265,6 +365,15 @@ bool CanvasPipeline::undoLastStroke() {
 
 bool CanvasPipeline::redoLastStroke() {
     return m_undo.redo();
+}
+
+void CanvasPipeline::clearUndoHistory() {
+    if (m_queue.hasOpenedStrokes()) cancelStroke();
+    m_undo.clear();
+    m_strokeRanges.clear();
+    m_dabs.clear();
+    m_tiledDabs = 0;
+    m_completedStrokes = 0;
 }
 
 void CanvasPipeline::setPaintColor(const QColor& color) {
@@ -294,7 +403,16 @@ QStringList CanvasPipeline::availableBlendModes() const {
 }
 
 void CanvasPipeline::setBrushPreset(const BrushPreset& preset) {
+    if (m_inputStrokeActive) cancelStroke();
     m_stepper.applyPreset(preset);
+    const BrushSpacingSettings& settings = preset.settings();
+    m_stabilizer.setMode(settings.smoothingMode);
+    m_stabilizer.setSmoothingStrength(settings.smoothingStrength);
+    m_stabilizer.setSmoothingWindow(qRound(settings.smoothingDistance));
+    m_stabilizer.setSampleTime(qMax(1, qRound(settings.stabilizerDelayMs)));
+    m_stabilizer.setDelayedPaintEnabled(settings.smoothingMode == StrokeSmoothingMode::Stabilizer &&
+                                        settings.stabilizerDelayMs > 0.0);
+    m_stabilizer.setFinishStabilizedCurve(settings.finishStabilizedCurve);
 }
 
 void CanvasPipeline::setDitheringEnabled(bool enabled) {
@@ -307,6 +425,113 @@ bool CanvasPipeline::ditheringEnabled() const {
 
 QImage CanvasPipeline::renderImage(const QRect& canvasRect) const {
     return m_layers.toImage(canvasRect);
+}
+
+TileSurface& CanvasPipeline::surface() {
+    LayerStack::Layer* layer = m_layers.activeLayer();
+    Q_ASSERT(layer && layer->surface);
+    if (layer->activeCelId > 0) return m_layers.ensureCelSurface(layer->id, layer->activeCelId);
+    return *layer->surface;
+}
+
+const TileSurface& CanvasPipeline::surface() const {
+    const LayerStack::Layer* layer = m_layers.activeLayer();
+    Q_ASSERT(layer && layer->surface);
+    if (layer->activeCelId > 0) {
+        const TileSurface* cel = m_layers.celSurface(layer->id, layer->activeCelId);
+        if (cel) return *cel;
+    }
+    return *layer->surface;
+}
+
+bool CanvasPipeline::setTimelineFrame(const TimelineModel& timeline, int frame) {
+    if (frame < 0 || frame >= timeline.frameCount() || m_queue.hasOpenedStrokes()) return false;
+    for (int i = 0; i < m_layers.layerCount(); ++i) {
+        const auto* layer = m_layers.layerAt(i);
+        if (layer) m_layers.setActiveCel(layer->id, -1);
+    }
+    const QHash<int, int> buffers = timeline.celBuffersForFrame(frame);
+    for (auto it = buffers.cbegin(); it != buffers.cend(); ++it) {
+        if (!m_layers.setActiveCel(it.key(), it.value())) return false;
+    }
+    markAllDirty();
+    return true;
+}
+
+QImage CanvasPipeline::renderTimelineImage(const TimelineModel& timeline, int frame, const QRect& canvasRect,
+                                           const OnionSkinSettings& requested) const {
+    const OnionSkinSettings onion = requested;
+    const auto frameKey = [this, &timeline, &canvasRect](int frameIndex) {
+        const QHash<int, int> buffers = timeline.celBuffersForFrame(frameIndex);
+        QString key = QStringLiteral("%1:%2,%3,%4,%5|").arg(frameIndex).arg(canvasRect.x()).arg(canvasRect.y())
+            .arg(canvasRect.width()).arg(canvasRect.height());
+        for (int i = 0; i < m_layers.layerCount(); ++i) {
+            const auto* layer = m_layers.layerAt(i);
+            if (!layer) continue;
+            const int celId = buffers.contains(layer->id) ? buffers.value(layer->id) : -1;
+            const TileSurface* pixels = celId < 0 ? m_layers.activeSurface(layer->id) : m_layers.celSurface(layer->id, celId);
+            key += QStringLiteral("%1/%2/%3/%4/%5/%6;").arg(layer->id).arg(celId)
+                .arg(pixels ? pixels->revision() : 0).arg(layer->visible).arg(layer->opacity, 0, 'f', 4).arg(layer->blendMode);
+        }
+        return qMakePair(key, buffers);
+    };
+    const auto cachedFrame = [this, &frameKey, &canvasRect](int frameIndex) {
+        auto [key, buffers] = frameKey(frameIndex);
+        auto found = m_timelineFrameCache.find(key);
+        if (found != m_timelineFrameCache.end()) {
+            m_timelineCacheLru.removeAll(key);
+            m_timelineCacheLru.append(key);
+            return found.value();
+        }
+        QImage image = m_layers.toImage(canvasRect, buffers);
+        if (!image.isNull() && image.sizeInBytes() <= 32 * 1024 * 1024) {
+            m_timelineFrameCache.insert(key, image);
+            m_timelineCacheLru.append(key);
+            qint64 cachedBytes = 0;
+            for (const QImage& cached : std::as_const(m_timelineFrameCache)) cachedBytes += cached.sizeInBytes();
+            while (cachedBytes > 32 * 1024 * 1024 && !m_timelineCacheLru.isEmpty()) {
+                const QString evict = m_timelineCacheLru.takeFirst();
+                cachedBytes -= m_timelineFrameCache.take(evict).sizeInBytes();
+            }
+        }
+        return image;
+    };
+    QImage current = cachedFrame(frame);
+    if (!onion.enabled || current.isNull() || canvasRect.width() <= 0 || canvasRect.height() <= 0 ||
+        qint64(canvasRect.width()) * canvasRect.height() > 4 * 1024 * 1024) return current;
+
+    const QVector<int> references = timeline.onionReferences(onion.before, onion.after, onion.keyframesOnly);
+    if (references.isEmpty()) return current;
+    QImage result(canvasRect.size(), QImage::Format_ARGB32_Premultiplied);
+    result.fill(Qt::transparent);
+    QPainter painter(&result);
+    auto tintFrame = [&painter](const QImage& source, quint32 tint, qreal alpha) {
+        if (source.isNull() || alpha <= 0.0) return;
+        QImage tinted(source.size(), QImage::Format_ARGB32);
+        const int red = (tint >> 16) & 0xff, green = (tint >> 8) & 0xff, blue = tint & 0xff;
+        for (int y = 0; y < source.height(); ++y) {
+            const auto* src = reinterpret_cast<const QRgb*>(source.constScanLine(y));
+            auto* dst = reinterpret_cast<QRgb*>(tinted.scanLine(y));
+            for (int x = 0; x < source.width(); ++x) {
+                const int a = qRound(qAlpha(src[x]) * alpha);
+                dst[x] = qRgba(red, green, blue, a);
+            }
+        }
+        painter.drawImage(0, 0, tinted);
+    };
+    // Composite far references first so the nearest exposure remains visually strongest.
+    QVector<int> ordered = references;
+    std::sort(ordered.begin(), ordered.end(), [frame](int a, int b) { return qAbs(a - frame) > qAbs(b - frame); });
+    for (int reference : ordered) {
+        const int distance = qAbs(reference - frame);
+        qreal alpha = qBound<qreal>(0.0, onion.opacity, 1.0);
+        const qreal falloff = qBound<qreal>(0.0, onion.falloff, 1.0);
+        for (int step = 1; step < distance; ++step) alpha *= 1.0 - falloff;
+        tintFrame(cachedFrame(reference), reference < frame ? onion.previousTint : onion.nextTint, alpha);
+    }
+    painter.drawImage(0, 0, current);
+    painter.end();
+    return result;
 }
 
 QRect CanvasPipeline::takeDirtyRect() {
@@ -330,9 +555,19 @@ void CanvasPipeline::paintNewDabsIntoTiles() {
         const KritaDab& dab = m_dabs.at(m_tiledDabs);
         const qreal diameter = qMax(dab.size.x(), dab.size.y());
         if (diameter <= 0.0) continue;
-        surface().stampDab(dab.pos, diameter / 2.0, m_paintColor,
-                           qBound<qreal>(0.05, dab.pressure, 1.0));
-        markDirtyForDab(dab);
+        const qreal opacity = qBound<qreal>(0.0, dab.pressure * dab.opacity * dab.flow, 1.0);
+        int touched = 0;
+        if (dab.engineMode == BrushEngineMode::Smudge) {
+            touched = surface().smudgeDab(dab.smudgeFrom, dab.pos, diameter / 2.0,
+                                          opacity * dab.smudgeStrength, dab.smudgeLength);
+        } else {
+            const QImage* selectionMask = m_selection.isEmpty() ? nullptr : &m_selection.image();
+            const QPoint selectionOrigin = m_selection.isEmpty() ? QPoint() : m_selection.origin();
+            const bool alphaLock = m_alphaLock && surface().compositeOpId() != QLatin1String("erase");
+            touched = surface().stampDab(dab.pos, diameter / 2.0, m_paintColor, opacity,
+                                         dab.hardness, selectionMask, selectionOrigin, alphaLock);
+        }
+        if (touched > 0) markDirtyForDab(dab);
     }
 }
 

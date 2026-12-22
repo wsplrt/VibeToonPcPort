@@ -7,6 +7,7 @@
 #include "kis_single_action_shortcut.h"
 #include "kis_stroke_shortcut.h"
 
+#include <QDebug>
 #include <QEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -17,6 +18,7 @@ namespace vt {
 InputRouter::InputRouter(const ShortcutMap* map)
     : m_map(map)
     , m_matcher(new KisShortcutMatcher) {
+    qInfo() << "Startup stage: InputRouter/KisShortcutMatcher initialized; shortcut map=" << static_cast<const void*>(map);
     // Маска групп действий Krita: пока все группы разрешены, ограничивать будет только
     // реестр (`ShortcutMap::actionFor`) — у него про контексты и попапы больше информации.
     m_matcher->setInputActionGroupsMaskCallback([]() { return KisInputActionGroupsMask(AllActionGroup); });

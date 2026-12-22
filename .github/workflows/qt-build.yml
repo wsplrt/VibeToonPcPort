@@ -8,6 +8,10 @@ on:
     paths:
       - 'qt/**'
       - '.github/workflows/qt-build.yml'
+  pull_request:
+    paths:
+      - 'qt/**'
+      - '.github/workflows/qt-build.yml'
 permissions:
   contents: read
   checks: write
@@ -74,10 +78,9 @@ jobs:
             $vcpkgLog = Join-Path $env:RUNNER_TEMP 'vcpkg-install.txt'
             $vcpkgInstalled = Join-Path $env:RUNNER_TEMP 'vcpkg-installed'
             Note "vcpkg root: $vcpkgRoot"
-            # ВАЖНО: vcpkg запускается НЕ из корня репозитория. Там лежит vcpkg.json (манифест
-            # нативных зависимостей Sprint 1), и vcpkg переходит в manifest-режим, где
-            # «vcpkg install <пакеты>» запрещён («does not support individual package arguments»).
-            # Из временного каталога работает классический режим с явным списком пакетов.
+            # ВАЖНО: Compose-манифест находится в compose/vcpkg.json. Из временного каталога
+            # vcpkg не включает manifest mode, поэтому список Qt-зависимостей можно передать
+            # явно в classic mode (manifest mode запрещает «vcpkg install <пакеты>»).
             Push-Location $env:RUNNER_TEMP
             try {
               # lcms (Little CMS 2) — ICC-слой Блока 8: движок конверсий и профили-конверсии.
@@ -88,11 +91,15 @@ jobs:
             $vcpkgToolchain = Join-Path $vcpkgRoot 'scripts/buildsystems/vcpkg.cmake'
             if (!(Test-Path -LiteralPath $vcpkgToolchain)) { throw "vcpkg toolchain не найден: $vcpkgToolchain" }
             Run 'cmake configure' { cmake -S qt -B out/qt -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DCMAKE_TOOLCHAIN_FILE=$vcpkgToolchain" "-DVCPKG_INSTALLED_DIR=$vcpkgInstalled" '-DVCPKG_TARGET_TRIPLET=x64-windows' }
-            Run 'cmake build' { cmake --build out/qt --config Release --parallel 2 }
+            Run 'cmake build vibetoon-qt Release' { cmake --build out/qt --config Release --target vibetoon-qt --parallel 2 }
+            Run 'cmake build vibetoon-qt-dxgi-guard-tests Release' { cmake --build out/qt --config Release --target vibetoon-qt-dxgi-guard-tests --parallel 2 }
+            Run 'cmake build all Release targets' { cmake --build out/qt --config Release --parallel 2 }
+            Run 'cmake build vibetoon-qt Debug' { cmake --build out/qt --config Debug --target vibetoon-qt --parallel 2 }
             $env:PATH = "$env:QT_ROOT_DIR\bin;$env:PATH"
             $exe = Join-Path $env:GITHUB_WORKSPACE 'out/qt/Release/vibetoon-qt-tests.exe'
             if (!(Test-Path -LiteralPath $exe)) { throw "тестовый исполняемый файл не собран: $exe" }
             Run 'shortcut map tests' { & $exe }
+            Run 'DXGI HWND guard test' { ctest --test-dir out/qt -C Release -R '^DxgiInitializationGuard$' --output-on-failure --no-tests=error }
             $ctestLog = Join-Path $env:RUNNER_TEMP 'ctest-results.txt'
             Run 'ctest' { ctest --test-dir out/qt -C Release --output-on-failure --no-tests=error --output-log $ctestLog }
 
@@ -121,9 +128,66 @@ jobs:
             Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'qt/licenses/LICENSE.LGPLv3') -Destination $package -Force
             Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'qt/licenses/QT-NOTICE.txt') -Destination $package -Force
             Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'THIRD_PARTY_NOTICES.txt') -Destination $package -Force
+            Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'qt/licenses/TABLER-LICENSE-MIT.txt') -Destination $package -Force
+            Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'qt/licenses/CATPPUCCIN-LICENSE-MIT.txt') -Destination $package -Force
             Copy-Item -LiteralPath $ctestLog -Destination (Join-Path $package 'ctest-results.txt') -Force
             @("Commit: $env:GITHUB_SHA", "Qt build run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID") |
               Set-Content -LiteralPath (Join-Path $package 'BUILD-INFO.txt') -Encoding utf8
+
+            # Verify the portable package itself, not only the build-tree executable.
+            $required = @('vibetoon-qt.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Network.dll', 'Qt6Svg.dll', 'Qt6Widgets.dll', 'platforms/qwindows.dll')
+            $missing = @($required | Where-Object { !(Test-Path -LiteralPath (Join-Path $package $_)) })
+            if ($missing.Count -gt 0) { throw "portable package misses required Qt/runtime files: $($missing -join ', ')" }
+            # windeployqt's --compiler-runtime copies vc_redist.x64.exe, but does not install it.
+            # A plain portable zip therefore fails before main() on PCs without the VC runtime.
+            # Bundle the licensed app-local CRT DLLs from Visual Studio's redistributable folder.
+            $crtRoot = Join-Path $env:VCINSTALLDIR 'Redist/MSVC'
+            $crtCandidates = @(Get-ChildItem -LiteralPath $crtRoot -Directory -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '[\\/]x64[\\/]Microsoft\.VC\d+\.CRT$' } |
+              Sort-Object -Property FullName -Descending)
+            if ($crtCandidates.Count -eq 0) { throw "x64 MSVC CRT redist folder not found under $crtRoot" }
+            $crtDir = $crtCandidates[0].FullName
+            $crtFiles = @(Get-ChildItem -LiteralPath $crtDir -File)
+            if (!($crtFiles | Where-Object { $_.Extension -ieq '.dll' })) { throw "No app-local CRT DLLs found in $crtDir" }
+            # Include the CRT assembly manifest as well as its DLLs for app-local activation.
+            $crtFiles | Copy-Item -Destination $package -Force
+            Note "Bundled app-local MSVC CRT files from $crtDir"
+            foreach ($runtime in @('VCRUNTIME140.dll', 'MSVCP140.dll')) {
+              if (!(Test-Path -LiteralPath (Join-Path $package $runtime))) { throw "portable package misses MSVC runtime: $runtime" }
+            }
+
+            # Smoke-launch from the extracted package directory. This exercises plugin lookup,
+            # runtime DLL resolution, MainWindow construction and the event loop outside the
+            # build tree. Hosted Windows runners have no interactive desktop, so CI-smoke mode
+            # deliberately skips native HWND creation and exits after the event-loop check.
+            # Do not let the installed Qt SDK on the runner satisfy a missing packaged DLL.
+            $runnerPath = $env:PATH
+            $oldSmoke = $env:VIBETOON_CI_SMOKE
+            $env:PATH = "$package;$env:SystemRoot\System32;$env:SystemRoot"
+            $env:VIBETOON_CI_SMOKE = '1'
+            try {
+              $smoke = Start-Process -FilePath (Join-Path $package 'vibetoon-qt.exe') -WorkingDirectory $package -PassThru
+            } finally {
+              $env:PATH = $runnerPath
+              if ($null -eq $oldSmoke) { Remove-Item Env:VIBETOON_CI_SMOKE -ErrorAction SilentlyContinue }
+              else { $env:VIBETOON_CI_SMOKE = $oldSmoke }
+            }
+            try {
+              if (!$smoke.WaitForExit(10000)) { throw 'packaged app did not finish CI-smoke event loop within 10 seconds' }
+              $smoke.Refresh()
+              $startupLog = Join-Path $package 'vibetoon-qt.log'
+              if (!(Test-Path -LiteralPath $startupLog)) { throw 'packaged app did not create vibetoon-qt.log beside the executable' }
+              $startupText = Get-Content -LiteralPath $startupLog -Raw
+              if ($smoke.ExitCode -ne 0) { throw "packaged app exited with code $($smoke.ExitCode): $startupText" }
+              if ($startupText -notmatch 'Startup stage: MainWindow constructed; CI smoke mode skips native window show') { throw "packaged app did not construct MainWindow in CI-smoke mode: $startupText" }
+              if ($startupText -notmatch 'Startup stage: entering app.exec\(\)') { throw "packaged app did not reach QApplication::exec(): $startupText" }
+              if ($startupText -notmatch 'Startup stage: app.exec\(\) returned 0') { throw "packaged app did not cleanly return from QApplication::exec(): $startupText" }
+              Note 'Package smoke-launch: MainWindow constructed and app.exec() returned cleanly; packaged Qt plugins/runtime and startup log verified.'
+            } finally {
+              if ($smoke -and !$smoke.HasExited) { Stop-Process -Id $smoke.Id -Force -ErrorAction SilentlyContinue }
+            }
+            Remove-Item -LiteralPath (Join-Path $package 'vibetoon-qt.log') -Force -ErrorAction SilentlyContinue
+
             $packageZip = Join-Path $env:RUNNER_TEMP 'vibetoon-qt-block11-windows-x64.zip'
             Compress-Archive -Path (Join-Path $package '*') -DestinationPath $packageZip -Force
             Note 'RESULT: Qt-порт собран, shortcut tests и все ctest-группы пройдены; переносимый CI-пакет готов.'
