@@ -322,8 +322,9 @@ private:
 
 class HierarchicalLayerTreeWidget final : public QTreeWidget {
 public:
+    enum class DropPosition { Viewport, OnItem, AboveItem, BelowItem };
     using QTreeWidget::QTreeWidget;
-    std::function<bool(int, int, QAbstractItemView::DropIndicatorPosition, bool)> onLayerDrop;
+    std::function<bool(int, int, DropPosition, bool)> onLayerDrop;
 protected:
     void startDrag(Qt::DropActions supportedActions) override {
         m_draggedId = currentItem() ? currentItem()->data(0, Qt::UserRole).toInt() : -1;
@@ -336,9 +337,18 @@ protected:
         if (!source || !onLayerDrop) { event->ignore(); return; }
         const int sourceId = m_draggedId > 0 ? m_draggedId : source->data(0, Qt::UserRole).toInt();
         const int targetId = target ? target->data(0, Qt::UserRole).toInt() : -1;
-        const QAbstractItemView::DropIndicatorPosition indicator = target ? dropIndicatorPosition() : QAbstractItemView::OnViewport;
+        const auto indicator = target ? dropIndicatorPosition() : QAbstractItemView::OnViewport;
+        DropPosition position = DropPosition::Viewport;
+        if (target) {
+            switch (indicator) {
+            case QAbstractItemView::OnItem: position = DropPosition::OnItem; break;
+            case QAbstractItemView::AboveItem: position = DropPosition::AboveItem; break;
+            case QAbstractItemView::BelowItem: position = DropPosition::BelowItem; break;
+            case QAbstractItemView::OnViewport: break;
+            }
+        }
         const bool above = target && event->position().y() < visualItemRect(target).center().y();
-        if (onLayerDrop(sourceId, targetId, indicator, above)) event->acceptProposedAction();
+        if (onLayerDrop(sourceId, targetId, position, above)) event->acceptProposedAction();
         else event->ignore();
     }
 private:
@@ -882,15 +892,16 @@ void MainWindow::buildStudioDocks() {
     m_layerTree->setDropIndicatorShown(true);
     m_layerTree->setDragDropMode(QAbstractItemView::InternalMove);
     m_layerTree->setDefaultDropAction(Qt::MoveAction);
-    hierarchyTree->onLayerDrop = [this](int sourceId, int targetId, QAbstractItemView::DropIndicatorPosition position, bool above) {
+    hierarchyTree->onLayerDrop = [this](int sourceId, int targetId, HierarchicalLayerTreeWidget::DropPosition position, bool above) {
         bool moved = false;
-        if (position == QAbstractItemView::OnViewport || targetId < 0) {
+        if (position == HierarchicalLayerTreeWidget::DropPosition::Viewport || targetId < 0) {
             moved = m_canvas->layerStack().reparentLayer(sourceId, -1);
-        } else if (position == QAbstractItemView::OnItem && m_canvas->layerStack().isGroup(targetId)) {
+        } else if (position == HierarchicalLayerTreeWidget::DropPosition::OnItem && m_canvas->layerStack().isGroup(targetId)) {
             moved = m_canvas->layerStack().reparentLayer(sourceId, targetId);
         } else {
             moved = m_canvas->layerStack().moveLayerRelativeTo(sourceId, targetId,
-                position == QAbstractItemView::AboveItem || (position == QAbstractItemView::OnItem && above));
+                position == HierarchicalLayerTreeWidget::DropPosition::AboveItem ||
+                    (position == HierarchicalLayerTreeWidget::DropPosition::OnItem && above));
         }
         if (!moved) return false;
         recordStructureEdit();
@@ -1681,7 +1692,7 @@ void MainWindow::buildStudioDocks() {
     });
     connect(m_timelineGrid, &QTableWidget::itemSelectionChanged, this, [this, syncTimeline] {
         if (!m_timelineGrid || m_canvas->strokeRunning()) return;
-        const auto selected = m_timelineGrid->selectedIndexes();
+        const auto selected = m_timelineGrid->selectionModel()->selectedIndexes();
         if (selected.isEmpty()) return;
         int first = m_timeline.frameCount(), last = -1;
         for (const QModelIndex& index : selected) {
