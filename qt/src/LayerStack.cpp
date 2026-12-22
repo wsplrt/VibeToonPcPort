@@ -343,6 +343,11 @@ bool LayerStack::moveLayerRelativeTo(int id, int targetId, bool above) {
     const QVector<int> movingSubtree = subtreeIds(id);
     QSet<int> members;
     for (int member : movingSubtree) members.insert(member);
+    int targetSubtreeSize = 0;
+    for (int member : subtreeIds(targetId)) if (!members.contains(member)) ++targetSubtreeSize;
+    // Capture while every entry in m_layers still owns its Layer. The move into the
+    // temporary vectors below leaves null unique_ptrs in m_layers until it is replaced.
+    recordStructureUndo();
     std::vector<std::unique_ptr<Layer>> moved;
     std::vector<std::unique_ptr<Layer>> remaining;
     moved.reserve(movingSubtree.size());
@@ -357,10 +362,7 @@ bool LayerStack::moveLayerRelativeTo(int id, int targetId, bool above) {
     auto targetInRemaining = std::find_if(remaining.begin(), remaining.end(), [targetId](const auto& layer) { return layer->id == targetId; });
     if (targetInRemaining == remaining.end()) return false;
     const int targetIndex = int(std::distance(remaining.begin(), targetInRemaining));
-    int targetSubtreeSize = 1;
-    for (const auto& layer : remaining) if (isDescendantOf(layer->id, targetId)) ++targetSubtreeSize;
     const int insertion = targetIndex + (above ? targetSubtreeSize : 0);
-    recordStructureUndo();
     m_layers = std::move(remaining);
     auto position = m_layers.begin() + insertion;
     for (auto& layer : moved) position = m_layers.insert(position, std::move(layer)) + 1;

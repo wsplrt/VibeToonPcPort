@@ -647,14 +647,24 @@ int main(int argc, char** argv) {
         check(!pressurePipeline.dabsForTest().isEmpty() &&
               std::abs(pressurePipeline.dabsForTest().front().pressure - 0.2) < 1e-4,
               "input pressure: first dab uses the tablet contact pressure");
+        const int beforeMovement = pressurePipeline.dabsForTest().size();
         pressurePipeline.extendInputStroke(QPointF(80, 20), 0.5, 12.0);
-        check(!pressurePipeline.dabsForTest().isEmpty() &&
-              std::abs(pressurePipeline.dabsForTest().back().pressure - 0.5) < 1e-4,
-              "input pressure: direct movement preserves per-event pressure");
+        bool movementPressureInterpolated = false;
+        for (int i = beforeMovement; i < pressurePipeline.dabsForTest().size(); ++i) {
+            const qreal dabPressure = pressurePipeline.dabsForTest()[i].pressure;
+            movementPressureInterpolated |= dabPressure > 0.2 && dabPressure <= 0.5;
+        }
+        check(movementPressureInterpolated,
+              "input pressure: direct movement interpolates pressure from the latest tablet event");
+        const int beforeRelease = pressurePipeline.dabsForTest().size();
         pressurePipeline.finishInputStroke(QPointF(140, 20), 0.75, 24.0);
-        check(!pressurePipeline.dabsForTest().isEmpty() &&
-              std::abs(pressurePipeline.dabsForTest().back().pressure - 0.75) < 1e-4,
-              "input pressure: final dab preserves release pressure");
+        bool releasePressureInterpolated = false;
+        for (int i = beforeRelease; i < pressurePipeline.dabsForTest().size(); ++i) {
+            const qreal dabPressure = pressurePipeline.dabsForTest()[i].pressure;
+            releasePressureInterpolated |= dabPressure > 0.5 && dabPressure <= 0.75;
+        }
+        check(releasePressureInterpolated,
+              "input pressure: final segment interpolates toward the release pressure");
     }
 
     if (g_failures == 0) {

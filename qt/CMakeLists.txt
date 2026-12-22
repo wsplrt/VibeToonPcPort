@@ -448,7 +448,7 @@ target_link_libraries(vibetoon-qt-dxgi-guard-tests PRIVATE Qt6::Core Qt6::Gui Qt
 add_test(NAME DxgiInitializationGuard COMMAND vibetoon-qt-dxgi-guard-tests)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
-    add_test(NAME ComposeResourceManifest COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/compose_resources_test.py ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME ComposeResourceManifest COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/compose_resources_test.py ${CMAKE_CURRENT_SOURCE_DIR}/..)
 endif()
 add_executable(vibetoon-qt-compose-icon-tests tests/compose_icon_test.cpp resources/icons.qrc)
 target_link_libraries(vibetoon-qt-compose-icon-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg)
