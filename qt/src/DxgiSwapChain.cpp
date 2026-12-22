@@ -21,13 +21,6 @@
 
 namespace vt {
 
-QSize DxgiBufferLayout::physicalPixelSize(const QSize& logicalSize, qreal devicePixelRatio) {
-    if (logicalSize.width() <= 0 || logicalSize.height() <= 0 || devicePixelRatio <= 0.0)
-        return QSize();
-    return QSize(qRound(logicalSize.width() * devicePixelRatio),
-                 qRound(logicalSize.height() * devicePixelRatio));
-}
-
 struct DxgiSwapChain::Private {
 #ifdef _WIN32
     HWND hwnd = nullptr;

@@ -11,6 +11,7 @@
 #include <QString>
 #include <memory>
 #include <QWidget>
+#include <QtMath>
 
 class QPaintEngine;
 class QPaintEvent;
@@ -45,7 +46,12 @@ private:
 /** Pixel-sized backbuffer contract shared by ResizeBuffers, viewport setup and headless tests. */
 struct DxgiBufferLayout {
     QSize size;
-    static QSize physicalPixelSize(const QSize& logicalSize, qreal devicePixelRatio);
+    static QSize physicalPixelSize(const QSize& logicalSize, qreal devicePixelRatio) {
+        if (logicalSize.width() <= 0 || logicalSize.height() <= 0 || devicePixelRatio <= 0.0)
+            return QSize();
+        return QSize(qRound(logicalSize.width() * devicePixelRatio),
+                     qRound(logicalSize.height() * devicePixelRatio));
+    }
     bool isValid() const { return size.width() > 0 && size.height() > 0; }
     bool acceptsFrame(const QSize& frameSize) const { return isValid() && frameSize == size; }
     QRect viewport() const { return isValid() ? QRect(QPoint(0, 0), size) : QRect(); }
