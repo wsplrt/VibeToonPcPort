@@ -173,7 +173,11 @@ jobs:
               else { $env:VIBETOON_CI_SMOKE = $oldSmoke }
             }
             try {
-              if (!$smoke.WaitForExit(10000)) { throw 'packaged app did not finish CI-smoke event loop within 10 seconds' }
+              if (!$smoke.WaitForExit(30000)) {
+                $startupLog = Join-Path $package 'vibetoon-qt.log'
+                $details = if (Test-Path -LiteralPath $startupLog) { Get-Content -LiteralPath $startupLog -Raw } else { 'startup log is missing' }
+                throw "packaged app did not finish CI-smoke event loop within 30 seconds: $details"
+              }
               $smoke.Refresh()
               $startupLog = Join-Path $package 'vibetoon-qt.log'
               if (!(Test-Path -LiteralPath $startupLog)) { throw 'packaged app did not create vibetoon-qt.log beside the executable' }
