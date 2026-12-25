@@ -3,6 +3,9 @@
 #include "render/core/ComposeCore.h"
 #include "desktop/ViewportPolicy.h"
 #include <chrono>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -99,7 +102,21 @@ bool DesktopRenderHost::lostFailure(std::string& error) {
     return false;
 }
 
+namespace {
+/**
+ * Консоль Windows по умолчанию печатает в OEM-кодировке (CP866/CP1251), поэтому UTF-8-строки
+ * журнала превращались в «╨╕╨╖…» — в первую очередь строки `[warmup]`. Переключаем вывод
+ * консоли на UTF-8 один раз, до прогрева: остальной журнал (файл) уже пишется в UTF-8.
+ */
+void ensureUtf8ConsoleOutput() {
+#ifdef _WIN32
+    if (::GetConsoleOutputCP() != CP_UTF8) ::SetConsoleOutputCP(CP_UTF8);
+#endif
+}
+}  // namespace
+
 bool DesktopRenderHost::initialize(int width, int height, std::string& error, bool triangle) {
+    ensureUtf8ConsoleOutput();
     if (!validPreviewSize(width, height)) {
         error = "invalid preview size (1..8192)";
         return false;
@@ -534,13 +551,15 @@ std::string DesktopRenderHost::frameStats() const {
     if (!renderer_) return "renderer=нет";
     const auto& stats = renderer_->stats();
     const uint64_t layerBytes = renderer_->layerTextureBytesForDiagnostics();
-    char buffer[512];
+    char buffer[896];
     std::snprintf(buffer, sizeof(buffer),
                   "слоёв=%d отсечено=%d калька=%d групп=%d/плоско=%d регион=%d%s полных=%llu по области=%llu "
                   "только-вывод=%llu%s readback=%llu layer-readback=%llu history-readback=%llu "
                   "snapshot-poll=%llu штрих-readback=%llu кэш-слоя=%llu промах-кэша=%llu "
                   "чужой-поток=%llu без-Undo=%llu калька-вывод=%llu калька-полных=%llu "
-                  "подготовка=%llu us прогрев=%llu us present=%llu ресурсы-слоёв=%llu/%llu KiB frame=%llu us",
+                  "подготовка=%llu us прогрев=%llu us present=%llu ресурсы-слоёв=%llu/%llu KiB "
+                  "живой-забор=%llu живой-оттисков=%d полных-причин=force:%llu/новый:%llu/кадр:%llu/область:%llu "
+                  "frame=%llu us",
                   stats.compositedLayers, stats.skippedLayers, stats.onionLayers, stats.groupBuffers,
                   stats.flatGroups, stats.lastRegionArea, stats.lastRedrawPartial ? "(частично)" : "(полностью)",
                   static_cast<unsigned long long>(stats.fullRedraws),
@@ -563,6 +582,12 @@ std::string DesktopRenderHost::frameStats() const {
                   static_cast<unsigned long long>(stats.presents),
                   static_cast<unsigned long long>(renderer_->layerTextureCountForDiagnostics()),
                   static_cast<unsigned long long>(layerBytes / 1024),
+                  static_cast<unsigned long long>(smudgeLiveCells_),
+                  liveStamps_.size(),
+                  static_cast<unsigned long long>(stats.fullRedrawForced),
+                  static_cast<unsigned long long>(stats.fullRedrawNewCanvas),
+                  static_cast<unsigned long long>(stats.fullRedrawFrame),
+                  static_cast<unsigned long long>(stats.fullRedrawRegion),
                   static_cast<unsigned long long>(lastFrameMicros_));
     return std::string(buffer);
 }
@@ -1005,9 +1030,15 @@ void DesktopRenderHost::smudgePickup(float x, float y, float radius) {
     if (strokeLayer_ < 0) return;
     LayerMirror* mirror = mirrorFor(strokeLayer_);
     if (!mirror) return;
-    if (!vt::smudge::pickUp(mirror->pixels.data(), mirror->width, mirror->height, x, y, radius, smudgeGrid_)) {
+    // Забор идёт из CPU-копии слоя **плюс** журнал оттисков текущего штриха: повторный
+    // проход по уже размазанному месту обязан видеть собственную работу кисти, но читать
+    // слой с GPU для этого нельзя (readback=0 на всём цикле штриха).
+    int liveCells = 0;
+    if (!vt::smudge::pickUpLive(mirror->pixels.data(), mirror->width, mirror->height, x, y, radius,
+                                liveStamps_, smudgeGrid_, &liveCells)) {
         return;
     }
+    smudgeLiveCells_ += static_cast<uint64_t>(std::max(0, liveCells));
     if (!smudgeStarted_) {
         // Первый забор: кисть набирает пигмент под собой. Дальше он тащится по траектории.
         smudgeCarrier_.set(smudgeGrid_);
@@ -1033,6 +1064,9 @@ bool DesktopRenderHost::captureStrokeBefore(std::string& error) {
     // Смоук стартует с забора пигмента из-под кисти на первом оттиске.
     smudgeStarted_ = false;
     smudgeCarrier_.reset();
+    // Новый штрих — новый журнал оттисков: копия слоя на этот момент актуальна.
+    liveStamps_.clear();
+    smudgeLiveCells_ = 0;
     return true;
 }
 
@@ -1275,6 +1309,7 @@ bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float 
             const float target = std::clamp(dab.alpha, 0.0f, 1.0f);
             dab.accumulation = target > 1e-4f ? (1.0f - std::pow(1.0f - target, 1.0f / coverage)) / target : 0.0f;
         }
+        recordLiveStamp(dab, vt::smudge::StampKind::Paint);
         strokeDabs_.push_back(dab);
         return strokeDabs_.size() >= kMaxDabsPerBatch ? flushStrokeDabs(error) : true;
     }
@@ -1303,8 +1338,39 @@ bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float 
                                ? (1.0f - std::pow(1.0f - target, 1.0f / coverage)) / target
                                : 0.0f;
     }
+    // Журнал ведётся и для кисти/ластика: инструмент в штрихе не меняется, но забор пигмента
+    // должен видеть покрытие слоя штрихом при любой комбинации (ластик → смоук в новой
+    // сессии, alpha-lock и т. п.).
+    const vt::smudge::StampKind kind = strokeTool_ == 1
+                                           ? vt::smudge::StampKind::Erase
+                                           : (paintAlphaLock_ ? vt::smudge::StampKind::AlphaLock
+                                                              : vt::smudge::StampKind::Paint);
+    recordLiveStamp(dab, kind);
     strokeDabs_.push_back(dab);
     return strokeDabs_.size() >= kMaxDabsPerBatch ? flushStrokeDabs(error) : true;
+}
+
+/**
+ * Оттиск попадает в журнал «живого» носителя ровно в том виде, в каком уйдёт в шейдер:
+ * та же геометрия (полуоси, жёсткость), та же альфа и та же поправка на перекрытие.
+ * Поэтому композит на CPU совпадает с картинкой на GPU, а чтения слоя не требуется.
+ */
+void DesktopRenderHost::recordLiveStamp(const vt::d3d11::RendererD3D11::DabInstance& dab,
+                                        vt::smudge::StampKind kind) {
+    vt::smudge::Stamp stamp;
+    stamp.x = dab.center[0];
+    stamp.y = dab.center[1];
+    stamp.radiusX = dab.radius;
+    const float scale = std::isfinite(dab.verticalScale) ? std::clamp(dab.verticalScale, 0.05f, 4.0f) : 1.0f;
+    stamp.radiusY = dab.radius * scale;
+    stamp.alpha = dab.alpha;
+    stamp.accumulation = dab.accumulation;
+    stamp.r = dab.color[0];
+    stamp.g = dab.color[1];
+    stamp.b = dab.color[2];
+    stamp.hardness = dab.hardness;
+    stamp.kind = kind;
+    liveStamps_.push(stamp);
 }
 
 bool DesktopRenderHost::flushStrokeDabs(std::string& error) {

@@ -51,6 +51,23 @@ internal class StrokeStabilizer {
     }
 
     /**
+     * Режим `Off`: точка проходит **как есть**, без EMA и без каких-либо буферов.
+     *
+     * Отличается от `filterPoint(..., enabled = false)` только тем, что не считает EMA-ветку
+     * вовсе, но состояние разгона ([warmup]) не трогает: если пользователь включит
+     * стабилизатор посреди штриха, разгон начнётся с нуля, а не с унаследованного веса.
+     * [smoothX]/[smoothY] при этом остаются равны перу — включение не даёт «прыжка» из
+     * точки касания.
+     */
+    fun passthrough(x: Float, y: Float) {
+        outX = x
+        outY = y
+        if (!x.isFinite() || !y.isFinite()) return
+        smoothX = x
+        smoothY = y
+    }
+
+    /**
      * Filters an incoming MOVE point when [enabled] is true and [strength] in 0..1.
      * Higher [strength] increases stabilization (lower EMA alpha); the first samples after
      * the touch use a larger alpha, so the stroke follows the pen immediately.

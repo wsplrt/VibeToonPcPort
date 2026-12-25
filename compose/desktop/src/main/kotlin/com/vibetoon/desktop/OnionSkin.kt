@@ -62,6 +62,129 @@ internal data class OnionSkinSettings(
         get() = onionSlotPlan(before, after, opacity, falloff, previousTint, nextTint)
 }
 
+/**
+ * Быстрый пресет кальки: подпись, подсказка и настройки **без** флага включённости.
+ *
+ * Включённость кальки — отдельный тумблер (и отдельный пункт меню), поэтому пресет не должен
+ * молча её переключать: он меняет только параметры отображения (кадры до/после, прозрачность,
+ * затухание, тинты, «только ключевые кадры»). Пресеты считаются на CPU и уходят в тот же
+ * D3D11-контур кальки через `setOnionSettings` — ни чтения слоя, ни `flush` на EDT здесь нет.
+ */
+internal data class OnionPreset(
+    val id: String,
+    val label: String,
+    val hint: String,
+    val settings: OnionSkinSettings,
+) {
+    /** Пресет в допустимых пределах: его видит и UI, и рендерер. */
+    fun sanitized(): OnionPreset = copy(settings = settings.clamped)
+}
+
+/**
+ * Пресеты кальки — четыре самых частых сценария анимации.
+ *
+ * Порядок фиксирован (это порядок чипов в меню), идентификаторы стабильны: они попадают в
+ * журнал и в отчёт, поэтому переименование id — это изменение поведения, а не косметика.
+ */
+internal val ONION_PRESETS: List<OnionPreset> = listOf(
+    OnionPreset(
+        id = "pair",
+        label = "1/1",
+        hint = "соседний кадр с каждой стороны",
+        settings = OnionSkinSettings(
+            enabled = true,
+            before = 1,
+            after = 1,
+            opacity = ONION_ALPHA,
+            falloff = ONION_FALLOFF,
+            previousTint = ONION_PREV_TINT,
+            nextTint = ONION_NEXT_TINT,
+        ),
+    ),
+    OnionPreset(
+        id = "pair2",
+        label = "2/2",
+        hint = "две пары кадров, чуть бледнее",
+        settings = OnionSkinSettings(
+            enabled = true,
+            before = 2,
+            after = 2,
+            opacity = 0.32f,
+            falloff = 0.55f,
+            previousTint = ONION_PREV_TINT,
+            nextTint = ONION_NEXT_TINT,
+        ),
+    ),
+    OnionPreset(
+        id = "prev-only",
+        label = "Prev only",
+        hint = "только прошлые кадры — проверка движения",
+        settings = OnionSkinSettings(
+            enabled = true,
+            before = 2,
+            after = 0,
+            opacity = 0.44f,
+            falloff = 0.5f,
+            previousTint = ONION_PREV_TINT,
+            nextTint = ONION_NEXT_TINT,
+        ),
+    ),
+    OnionPreset(
+        id = "keyframes",
+        label = "Keyframes",
+        hint = "широкий охват, только ключевые кадры",
+        settings = OnionSkinSettings(
+            enabled = true,
+            before = 3,
+            after = 3,
+            opacity = 0.26f,
+            falloff = 0.62f,
+            previousTint = ONION_PREV_TINTS[1].first,
+            nextTint = ONION_NEXT_TINTS[2].first,
+            keyframesOnly = true,
+        ),
+    ),
+).map { it.sanitized() }
+
+/** Ищет пресет по идентификатору (журнал, восстановление настроек). */
+internal fun onionPresetById(id: String): OnionPreset? = ONION_PRESETS.firstOrNull { it.id == id }
+
+/**
+ * Применяет параметры пресета, **сохраняя** текущую включённость кальки.
+ *
+ * Тумблер «Onion» — отдельное состояние; чип пресета не должен его переключать, иначе
+ * выключенная калька «сама включается» от нажатия на пресет и это выглядит как сбой.
+ */
+internal fun OnionSkinSettings.applyPreset(preset: OnionPreset): OnionSkinSettings {
+    val clean = preset.settings.clamped
+    return copy(
+        before = clean.before,
+        after = clean.after,
+        opacity = clean.opacity,
+        falloff = clean.falloff,
+        previousTint = clean.previousTint,
+        nextTint = clean.nextTint,
+        keyframesOnly = clean.keyframesOnly,
+    )
+}
+
+/**
+ * Пресет, параметры которого совпадают с текущими настройками (для подсветки чипа).
+ *
+ * Включённость не учитывается: чип показывает «какие параметры выбраны», а не «включена ли
+ * калька». `null` — настройки собраны вручную.
+ */
+internal fun OnionSkinSettings.matchingPreset(): OnionPreset? = ONION_PRESETS.firstOrNull { preset ->
+    val clean = preset.settings
+    before == clean.before &&
+        after == clean.after &&
+        kotlin.math.abs(opacity - clean.opacity) < 1e-3f &&
+        kotlin.math.abs(falloff - clean.falloff) < 1e-3f &&
+        previousTint == clean.previousTint &&
+        nextTint == clean.nextTint &&
+        keyframesOnly == clean.keyframesOnly
+}
+
 /** Один слот кальки: номер в рендерере, смещение в кадрах, итоговая альфа и тинт. */
 internal data class OnionSlotPlan(val slot: Int, val offset: Int, val alpha: Float, val tint: Int)
 

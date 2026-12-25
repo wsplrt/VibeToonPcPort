@@ -1453,6 +1453,7 @@ class RendererPreview(
     internal fun setStrokeInterpolation(mode: StrokeInterpolation) {
         check(SwingUtilities.isEventDispatchThread())
         strokeEngine.interpolation = mode
+        publishStrokeInputPlan()
     }
 
     /** Жёсткость края оттиска 0..1: мягкая кисть или резкий маркер. */
@@ -1513,6 +1514,7 @@ class RendererPreview(
     internal fun setStrokeTaper(taper: StrokeTaper) {
         check(SwingUtilities.isEventDispatchThread())
         strokeEngine.taper = taper
+        publishStrokeInputPlan()
     }
 
     /** Forward-only stroke stabilizer; committed stamps are never altered retroactively. */
@@ -1520,8 +1522,65 @@ class RendererPreview(
         check(SwingUtilities.isEventDispatchThread())
         stabilizerEnabled = enabled
         if (strength.isFinite()) stabilizerStrength = strength.coerceIn(0f, 1f)
+        // Off обязан быть честным: ни состояния EMA, ни разгона с прошлого штриха.
         if (!enabled) stabilizer.reset()
+        publishStrokeInputPlan()
     }
+
+    /**
+     * Бюджет входной цепочки штриха: перо → EMA → дуги → хвост Taper → [StrokeInputPipeline].
+     *
+     * Разложение печатается в журнал при каждом изменении настроек, поэтому «Off» проверяется
+     * по логу, а не на ощупь: в режиме Off вклад EMA равен нулю, а если запаздывание всё-таки
+     * есть, в строке видно его источник (дуги пресета или придержанный хвост Taper).
+     */
+    private fun currentStrokeInputPlan(): StrokeInputPlan = StrokeInputSmoothing.resolve(
+        stabilizerEnabled,
+        stabilizerStrength,
+        strokeEngine.interpolation,
+        strokeEngine.taper,
+    )
+
+    /**
+     * Публикация режима входной цепочки: **по смене режима**, а не по каждому вызову сеттера.
+     *
+     * Почему так. Раньше сравнивался сам [StrokeInputPlan] (в нём `Float`-поля), и стоило
+     * силе сглаживания дрогнуть на тысячную — план считался другим, а строка
+     * `[input] ввод: ...` уходила в журнал прямо из EDT. На быстром пере и при перетаскивании
+     * окна это давало запись каждые 4–6 мс: лишняя работа на UI-потоке плюс запись на диск
+     * во время рисования. Теперь ключ — округлённое описание режима ([StrokeInputPlan.describe]
+     * печатает проценты и пиксели целыми), поэтому «дрожание» настроек ничего не пишет, а
+     * смена режима (raw ⇄ EMA ⇄ дуги ⇄ хвост) видна в логе сразу.
+     *
+     * Частые смены (протяжка слайдера) ограничены интервалом [InputPlanLogThrottle];
+     * отложенная строка досылается один раз в начале следующего штриха, чтобы в журнале
+     * остался именно тот режим, с которым рисовали.
+     */
+    private fun publishStrokeInputPlan() {
+        val plan = currentStrokeInputPlan()
+        lastStrokeInputPlan = plan
+        val key = plan.describe()
+        if (inputPlanLogThrottle.submit(key, System.nanoTime())) VtLog.i("input", key)
+    }
+
+    /** Досылает отложенную строку режима: раз в штрих, а не на каждый сэмпл пера. */
+    private fun flushStrokeInputPlanLog() {
+        val pending = inputPlanLogThrottle.takePending(System.nanoTime()) ?: return
+        VtLog.i("input", pending)
+    }
+
+    /** Работает ли EMA прямо сейчас: включён и сила выше порога. */
+    private fun stabilizerActive(): Boolean =
+        stabilizerEnabled && stabilizerStrength.isFinite() &&
+            stabilizerStrength > StrokeInputSmoothing.MIN_STRENGTH
+
+    /** Последний опубликованный бюджет ввода (диагностика и проверки пайплайна). */
+    internal fun strokeInputPlan(): StrokeInputPlan = lastStrokeInputPlan ?: currentStrokeInputPlan()
+
+    private var lastStrokeInputPlan: StrokeInputPlan? = null
+
+    /** Троттлинг журнала режима ввода: строка пишется по смене режима, а не на каждый сэмпл. */
+    private val inputPlanLogThrottle = InputPlanLogThrottle()
 
     /** Выдаёт готовые сэмплы движка в очередь: первый получает [firstPhase], остальные — MOVE. */
     private fun drainStrokeEngine(firstPhase: PenPhase): Boolean {
@@ -1766,6 +1825,8 @@ class RendererPreview(
         strokeEngine.brushRadius = brushRadius
         when (phase) {
             PenPhase.DOWN -> {
+                // Режим ввода, с которым начинается штрих: одна запись на штрих, не на сэмпл.
+                flushStrokeInputPlanLog()
                 // Касание проходит стабилизатор без фильтра: старт мазка ровно под пером.
                 stabilizer.beginPoint(rawX, rawY)
                 strokeEngine.begin(stabilizer.outX, stabilizer.outY, lastPressure)
@@ -1785,12 +1846,22 @@ class RendererPreview(
                 }
             }
             PenPhase.MOVE -> {
-                stabilizer.filterPoint(rawX, rawY, stabilizerEnabled, stabilizerStrength)
+                // Off — это действительно Off: в режиме без стабилизатора точка идёт в движок
+                // как есть, ни EMA, ни разгона, ни промежуточного буфера.
+                if (stabilizerActive()) {
+                    stabilizer.filterPoint(rawX, rawY, true, stabilizerStrength)
+                } else {
+                    stabilizer.passthrough(rawX, rawY)
+                }
                 strokeEngine.move(stabilizer.outX, stabilizer.outY, lastPressure)
                 drainStrokeEngine(PenPhase.MOVE)
             }
             PenPhase.UP -> {
-                stabilizer.finishPoint(rawX, rawY, stabilizerEnabled, stabilizerStrength)
+                if (stabilizerActive()) {
+                    stabilizer.finishPoint(rawX, rawY, true, stabilizerStrength)
+                } else {
+                    stabilizer.passthrough(rawX, rawY)
+                }
                 strokeEngine.end(stabilizer.outX, stabilizer.outY, lastPressure)
                 drainStrokeEngine(PenPhase.MOVE)
                 // UP терминален: пайплайн сохраняет его даже под переполнением, а отмена

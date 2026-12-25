@@ -3,6 +3,7 @@
 // Запускается на раннере windows-2022 без GPU: устройство создаётся через WARP.
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -529,6 +530,31 @@ int main() {
         check(nearColor(renderer->pixelAt(52, 42), 255, 255, 255, 4),
               "cache: pixels outside the region keep the previous composite");
 
+        // Undo/Redo заливает прямоугольник слоя (uploadLayerRegion). Это правка ОБЛАСТИ, а не
+        // структуры сцены: кадр обязан остаться частичным. Раньше uploadLayerRegion вызывал
+        // markFrame(), и каждый Undo пересобирал холст целиком — это и есть лишние «полных=».
+        {
+            std::vector<uint8_t> patch(static_cast<size_t>(8) * 8 * 4, 128);
+            for (size_t p = 3; p < patch.size(); p += 4) patch[p] = 255;
+            const uint64_t partialU = renderer->stats().partialRedraws;
+            const uint64_t fullU = renderer->stats().fullRedraws;
+            const uint64_t frameFullU = renderer->stats().fullRedrawFrame;
+            check(renderer->uploadLayerRegion(32, 40, 30, 8, 8, patch.data(), static_cast<size_t>(8) * 4, error),
+                  std::string("undo: region upload: " + error).c_str());
+            check(renderer->render(false, error), std::string("undo: frame: " + error).c_str());
+            check(renderer->stats().partialRedraws == partialU + 1,
+                  "undo: region upload uses a partial redraw");
+            check(renderer->stats().fullRedraws == fullU,
+                  "undo: region upload does not rebuild the whole canvas");
+            check(renderer->stats().fullRedrawFrame == frameFullU,
+                  "undo: region upload does not mark the frame full");
+            std::printf("полных-причин: force=%llu/новый=%llu/кадр=%llu/область=%llu\n",
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawForced),
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawNewCanvas),
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawFrame),
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawRegion));
+        }
+
         // Смена сцены (скрыли активный слой) — структура изменилась, кадр полный.
         renderer->setScene({paper});
         const uint64_t fullBefore = renderer->stats().fullRedraws;
@@ -727,9 +753,12 @@ int main() {
         // 2. Запись прямоугольника (Undo/Redo) не читает слой насквозь.
         const std::vector<uint8_t> blueRect = solid(10, 6, 0, 0, 255, 255);
         const uint64_t layerReadbacksBeforeBlit = renderer->stats().layerReadbacks;
+        const uint64_t regionUploadsBeforeBlit = renderer->stats().regionUploads;
         check(renderer->uploadLayerRegion(7, 40, 10, 10, 6, blueRect.data(), static_cast<size_t>(10) * 4, error),
               std::string("snapshot: region upload: " + error).c_str());
-        check(renderer->stats().regionUploads == 1, "snapshot: region upload counted");
+        // Прирост, а не абсолютное «1»: раньше счётчик был нулевым только потому, что ни один
+        // предыдущий блок smoke не писал прямоугольник слоя.
+        check(renderer->stats().regionUploads == regionUploadsBeforeBlit + 1, "snapshot: region upload counted");
         check(renderer->stats().layerReadbacks == layerReadbacksBeforeBlit,
               "snapshot: region upload needs no readback");
         std::vector<uint8_t> afterBlit;
@@ -853,6 +882,135 @@ int main() {
             for (int x = 24; x < 72; ++x) redone += alphaAt(x, 16) > 8 ? 1 : 0;
             check(redone == painted, "smudge: redo restores the smudged pixels");
         }
+        // ---- повторный проход внутри одного штриха: «живой» носитель пигмента ----
+        //
+        // Копия слоя — это состояние ДО штриха. Возврат кисти по уже размазанному месту
+        // раньше брал предштриховой цвет, и перенос «не видел» собственной работы. Теперь
+        // штрих ведёт журнал оттисков, а забор компонирует их поверх копии на CPU.
+        {
+            // Свежий слой: красная краска слева (x < 20), справа прозрачно. Старт смоука —
+            // на краске, поэтому кисть сразу набирает пигмент, а не идёт пустой.
+            const int rlw = 96, rlh = 32;
+            std::vector<uint8_t> fresh(static_cast<size_t>(rlw) * rlh * 4, 0);
+            for (int y = 0; y < rlh; ++y) {
+                for (int x = 0; x < 20; ++x) {
+                    uint8_t* texel = fresh.data() + (static_cast<size_t>(y) * rlw + x) * 4;
+                    texel[0] = 255;
+                    texel[1] = 0;
+                    texel[2] = 0;
+                    texel[3] = 255;
+                }
+            }
+            check(host.showLayer(11, rlw, rlh, fresh.data(), static_cast<size_t>(rlw) * 4, error),
+                  std::string("smudge repeat: showLayer: " + error).c_str());
+            // Умеренная сила: первый проход не насыщает альфу до 255, иначе второй проход
+            // физически не может «добавить пигмент» и проверка ничего не доказывает.
+            check(host.setSmudgeParams(0.35f, 4096.0f, 0.0f, 0.5f, error),
+                  std::string("smudge repeat: params: " + error).c_str());
+            bool more11 = false;
+            check(host.renderFrame(more11, error), std::string("smudge repeat: frame: " + error).c_str());
+
+            std::vector<uint8_t> before;
+            int bw = 0, bh = 0;
+            check(host.readLayerPixels(11, before, bw, bh, error),
+                  std::string("smudge repeat: baseline read: " + error).c_str());
+            const uint64_t readbacksBeforeRepeat = host.strokeReadbacks();
+
+            // Штрих: старт на краске (16,16), ход вправо до (60,16), затем возврат влево
+            // по только что размазанному следу — тот самый повторный проход.
+            check(host.penEvent(0, 1, 1, 3, 16.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error),
+                  std::string("smudge repeat: down: " + error).c_str());
+            std::vector<float> outbound;
+            for (int step = 1; step <= 44; ++step) {
+                outbound.insert(outbound.end(), {16.0f + static_cast<float>(step), 16.0f, 1.0f, 6.0f});
+            }
+            check(host.penMoveBatch(outbound.data(), 44, error),
+                  std::string("smudge repeat: outbound: " + error).c_str());
+            std::vector<float> back;
+            for (int step = 1; step <= 30; ++step) {
+                back.insert(back.end(), {60.0f - static_cast<float>(step), 16.0f, 1.0f, 6.0f});
+            }
+            check(host.penMoveBatch(back.data(), 30, error),
+                  std::string("smudge repeat: return pass: " + error).c_str());
+            check(host.penEvent(2, 1, 1, 3, 30.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error),
+                  std::string("smudge repeat: up: " + error).c_str());
+
+            // Приёмка 1: журнал очищается на каждом DOWN, поэтому > 0 оттисков — это оттиски
+            // именно текущего штриха, а живой забор реально их использовал.
+            check(host.smudgeLiveStamps() > 10, "smudge repeat: stroke keeps a live stamp log");
+            check(host.smudgeLiveCells() > 0,
+                  "smudge repeat: pickup composites the live stamps of the current stroke");
+            // Приёмка 2: за весь цикл ни одного чтения слоя с GPU.
+            check(host.strokeReadbacks() == readbacksBeforeRepeat,
+                  "smudge repeat: readback=0 across the repeated pass");
+
+            // Приёмка 3: возврат по размазанному следу добавил пигмент в области, где
+            // CPU-копия слоя всё ещё прозрачна (x > 20). Без живого носителя забор вернул бы
+            // прозрачность, заряд обнулился бы и второй проход ничего не оставил.
+            std::vector<uint8_t> after;
+            int aw = 0, ah = 0;
+            check(host.readLayerPixels(11, after, aw, ah, error),
+                  std::string("smudge repeat: read after: " + error).c_str());
+            int denser = 0;
+            int painted = 0;
+            for (int x = 26; x < 58; ++x) {
+                const size_t index = (static_cast<size_t>(16) * aw + x) * 4 + 3;
+                if (after[index] > 8) ++painted;
+                if (after[index] > before[index] + 4) ++denser;
+            }
+            check(painted > 20, "smudge repeat: the outbound pass painted the transparent strip");
+            check(denser > 10, "smudge repeat: the return pass deposits more pigment on the smeared trail");
+
+            // Приёмка 4: Undo/Redo ровно восстанавливает слой (побайтово).
+            for (int attempt = 0; host.strokePatchPending() && attempt < 200; ++attempt) {
+                check(host.pollStrokePatch(error), std::string("smudge repeat: poll: " + error).c_str());
+                if (host.strokePatchPending()) std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+            const std::vector<uint8_t> repeatPatch = host.takeStrokePatch();
+            check(repeatPatch.size() > 16, "smudge repeat: undo patch is available");
+            if (repeatPatch.size() > 16) {
+                const auto readInt2 = [&](size_t offset) {
+                    return int(uint32_t(repeatPatch[offset]) | (uint32_t(repeatPatch[offset + 1]) << 8) |
+                               (uint32_t(repeatPatch[offset + 2]) << 16) |
+                               (uint32_t(repeatPatch[offset + 3]) << 24));
+                };
+                const int px2 = readInt2(0), py2 = readInt2(4), pw2 = readInt2(8), ph2 = readInt2(12);
+                const size_t rowBytes2 = static_cast<size_t>(pw2) * 4;
+                const size_t planeBytes2 = rowBytes2 * static_cast<size_t>(ph2);
+                check(repeatPatch.size() == 16 + planeBytes2 * 2, "smudge repeat: patch planes");
+                const uint8_t* beforePlane = repeatPatch.data() + 16;
+                const uint8_t* afterPlane = beforePlane + planeBytes2;
+                bool matchesBaseline = true;
+                for (int y = 0; y < ph2 && matchesBaseline; ++y) {
+                    const size_t src = (static_cast<size_t>(py2 + y) * aw + px2) * 4;
+                    if (std::memcmp(before.data() + src, beforePlane + static_cast<size_t>(y) * rowBytes2,
+                                    rowBytes2) != 0) {
+                        matchesBaseline = false;
+                    }
+                }
+                check(matchesBaseline, "smudge repeat: patch 'before' equals the pre-stroke layer");
+                check(host.restoreStrokePatch(host.layerGeneration(11), px2, py2, pw2, ph2, beforePlane,
+                                              planeBytes2, error),
+                      std::string("smudge repeat: undo: " + error).c_str());
+                std::vector<uint8_t> undone2;
+                int uw = 0, uh = 0;
+                check(host.readLayerPixels(11, undone2, uw, uh, error), "smudge repeat: read after undo");
+                check(undone2 == before, "smudge repeat: undo restores the layer byte-for-byte");
+                std::vector<uint8_t> redo2(afterPlane, afterPlane + planeBytes2);
+                check(host.restoreStrokePatch(host.layerGeneration(11), px2, py2, pw2, ph2, redo2.data(),
+                                              redo2.size(), error),
+                      std::string("smudge repeat: redo: " + error).c_str());
+                std::vector<uint8_t> redone2;
+                int rw2 = 0, rh2 = 0;
+                check(host.readLayerPixels(11, redone2, rw2, rh2, error), "smudge repeat: read after redo");
+                check(redone2 == after, "smudge repeat: redo restores the smudged layer byte-for-byte");
+            }
+            std::printf("smudge repeat: живой-забор=%llu оттисков=%d штрих-readback=%llu\n",
+                        static_cast<unsigned long long>(host.smudgeLiveCells()),
+                        host.smudgeLiveStamps(),
+                        static_cast<unsigned long long>(host.strokeReadbacks()));
+        }
+
         // Кэш слоя (CPU-копия) не читает GPU: промахов не было, потому что слой загружен.
         std::printf("smudge: штрих-readback=%llu, история-снимков=%llu, кэш=%s\n",
                     static_cast<unsigned long long>(host.strokeReadbacks()),

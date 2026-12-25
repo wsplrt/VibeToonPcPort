@@ -9,8 +9,6 @@ import java.awt.RenderingHints
 import java.awt.Window
 import java.awt.geom.Arc2D
 import java.awt.geom.Ellipse2D
-import java.awt.image.BufferedImage
-import javax.imageio.ImageIO
 import javax.swing.JComponent
 import javax.swing.JWindow
 import javax.swing.SwingUtilities
@@ -325,7 +323,7 @@ private class PieMenuCanvas(private val controller: PieMenuController) : JCompon
                 g.draw(Arc2D.Double(cx - r, cy - r, r * 2, r * 2, 90.0, -controller.gestureDegrees.toDouble(), Arc2D.OPEN))
             }
 
-            // Иконки секторов: те же ассеты, что в панелях редактора.
+            // Иконки секторов: те же ассеты, что и в левой панели инструментов (StudioIcons).
             val iconSize = ((PieMenuController.OUTER_DP - PieMenuController.INNER_DP) * controller.scale * 0.5f)
                 .toInt().coerceAtLeast(12)
             val radius = (inner + outer) / 2.0
@@ -350,92 +348,7 @@ private class PieMenuCanvas(private val controller: PieMenuController) : JCompon
     }
 
     private fun drawIcon(g: Graphics2D, action: PieAction, x: Double, y: Double, sizePx: Int) {
-        val icon = PieIcons.icon(action.icon, sizePx, controller.hovered == action) ?: return
+        val icon = StudioIcons.icon(action.icon, sizePx, controller.hovered == action) ?: return
         g.drawImage(icon, (x - sizePx / 2.0).toInt(), (y - sizePx / 2.0).toInt(), null)
-    }
-}
-
-/**
- * SVG-иконки колеса, растрированные через Skia и перекрашенные в цвет панели.
- *
- * Иконка сначала рисуется с запасом (3x), затем обрезается по непрозрачным пикселям и
- * вписывается в квадрат нужного размера. Без этого tabler-иконки с полями 24x24
- * прижимались к левому верхнему углу картинки и казались «съехавшими» с сектора.
- */
-private object PieIcons {
-    private val rasterized = HashMap<String, BufferedImage?>()
-    private val tinted = HashMap<Int, BufferedImage?>()
-
-    fun icon(path: String, sizePx: Int, active: Boolean): BufferedImage? {
-        val rgb = if (active) 0xF3F3F3 else 0x9A9A9A
-        val key = path.hashCode() * 31 + sizePx
-        return tinted.getOrPut(key * 31 + rgb) {
-            val mono = rasterized.getOrPut("$path@$sizePx") { runCatching { rasterize(path, sizePx) }.getOrNull() }
-            mono?.let { paint(it, rgb) }
-        }
-    }
-
-    private fun paint(source: BufferedImage, rgb: Int): BufferedImage {
-        val out = BufferedImage(source.width, source.height, BufferedImage.TYPE_INT_ARGB)
-        for (y in 0 until source.height) {
-            for (x in 0 until source.width) {
-                val alpha = (source.getRGB(x, y) ushr 24) and 0xFF
-                out.setRGB(x, y, (alpha shl 24) or rgb)
-            }
-        }
-        return out
-    }
-
-    private fun rasterize(path: String, sizePx: Int): BufferedImage? {
-        val stream = PieIcons::class.java.getResourceAsStream("/$path") ?: return null
-        val bytes = stream.use { it.readBytes() }
-        val renderSize = (sizePx * 3).coerceAtLeast(24)
-        val dom = org.jetbrains.skia.svg.SVGDOM(org.jetbrains.skia.Data.makeFromBytes(bytes))
-        // В skiko размер контейнера svg задаётся точкой (ширина, высота).
-        dom.setContainerSize(org.jetbrains.skia.Point(renderSize.toFloat(), renderSize.toFloat()))
-        val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(renderSize, renderSize)
-        surface.canvas.clear(0x00000000)
-        dom.render(surface.canvas)
-        val data = surface.makeImageSnapshot().encodeToData() ?: return null
-        val image = ImageIO.read(java.io.ByteArrayInputStream(data.bytes)) ?: return null
-        surface.close()
-        return normalize(image, sizePx)
-    }
-
-    /** Обрезает прозрачные поля и вписывает содержимое в квадрат [sizePx] по центру. */
-    private fun normalize(source: BufferedImage, sizePx: Int): BufferedImage {
-        var minX = source.width
-        var minY = source.height
-        var maxX = -1
-        var maxY = -1
-        for (y in 0 until source.height) {
-            for (x in 0 until source.width) {
-                if (((source.getRGB(x, y) ushr 24) and 0xFF) <= 8) continue
-                if (x < minX) minX = x
-                if (y < minY) minY = y
-                if (x > maxX) maxX = x
-                if (y > maxY) maxY = y
-            }
-        }
-        val out = BufferedImage(sizePx, sizePx, BufferedImage.TYPE_INT_ARGB)
-        if (maxX < minX || maxY < minY) return out
-        val boxW = maxX - minX + 1
-        val boxH = maxY - minY + 1
-        val fit = minOf(sizePx.toDouble() / boxW, sizePx.toDouble() / boxH) * 0.94
-        val drawW = (boxW * fit).toInt().coerceAtLeast(1)
-        val drawH = (boxH * fit).toInt().coerceAtLeast(1)
-        val g = out.createGraphics()
-        try {
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-            g.drawImage(
-                source,
-                (sizePx - drawW) / 2, (sizePx - drawH) / 2, (sizePx - drawW) / 2 + drawW, (sizePx - drawH) / 2 + drawH,
-                minX, minY, maxX + 1, maxY + 1,
-                null,
-            )
-        } finally {
-            g.dispose()
-        }
-        return out
     }
 }
