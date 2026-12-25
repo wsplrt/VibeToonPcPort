@@ -58,6 +58,19 @@ public:
     RendererD3D11(const RendererD3D11&) = delete;
     RendererD3D11& operator=(const RendererD3D11&) = delete;
 
+    /**
+     * Фоновый прогрев шейдеров, состояний и тяжёлых GPU-ресурсов сразу после создания
+     * устройства.
+     *
+     * D3D11 создаёт pipeline state (PSO) лениво — на первом draw каждого шейдера и
+     * состояния смешивания. Без прогрева этот первый draw приходится на открытие
+     * документа и на первый оттиск мазка: в журнале это «ступор» в начале штриха.
+     * Здесь все ветки (композит слоя, оттиск кисти, калька, финальный проход) один раз
+     * прогоняются на 8x8 холсте, а staging-текстуры и цели кадра создаются заранее.
+     */
+    bool warmup(std::string& error);
+    bool warmedUp() const { return warmedUp_; }
+    uint64_t warmupMicros() const { return warmupMicros_; }
     bool valid() const { return device_ != nullptr; }
     bool usingWarp() const { return warp_; }
     const std::string& adapterName() const { return adapterName_; }
@@ -228,6 +241,15 @@ public:
         uint64_t dabBatches = 0;
         uint64_t dabInstances = 0;
         uint64_t onionComposites = 0;
+        // Кадры, где калька перестроена БЕЗ пересборки слоёв: менялась только накладка
+        // (новый соседний кадр/тинт), значит достаточно перерисовать кальку и финальный
+        // проход. Раньше это шло через полную пересборку холста.
+        uint64_t onionOverlayFrames = 0;
+        // Полные пересборки холста при активной кальке. Критерий приёмки: при локальном
+        // мазке с включённой калькой счётчик не растёт.
+        uint64_t onionFullRepaints = 0;
+        /** Сколько раз выполнялся прогрев шейдеров/состояний (для smoke и журнала). */
+        uint64_t warmups = 0;
         // Инкрементальная пересборка холста: сколько кадров было полными, сколько — по области.
         uint64_t fullRedraws = 0;
         uint64_t partialRedraws = 0;
@@ -282,6 +304,23 @@ private:
     bool createQuad(std::string& error);
     bool ensureCanvasTargets(std::string& error);
     bool ensureOnionCanvas(std::string& error);
+    /**
+     * Перестраивает накладку кальки (onionCanvas_), если она помечена грязной.
+     *
+     * Вынесено из ветки пересборки слоёв: калька живёт в собственной текстуре, поэтому её
+     * обновление не требует композита слоёв — достаточно перерисовать накладку и финальный
+     * проход. Возвращает true, если что-то перерисовано.
+     */
+    bool rebuildOnionOverlay(std::string& error, bool& rebuilt);
+    /** Дожидается завершения команд прогрева: PSO создаются драйвером именно на Flush. */
+    void flushGpuForWarmup();
+    /** Есть ли активный слот кальки (для счётчика полных пересборок при включённой кальке). */
+    bool hasActiveOnion() const {
+        for (const OnionRes& slot : onion_) {
+            if (slot.ready && slot.params.active && slot.params.alpha > 0.0f) return true;
+        }
+        return false;
+    }
     bool ensureFrameTarget(std::string& error);
     bool ensureStaging(std::string& error);
     bool ensureScratch(int width, int height, std::string& error);
@@ -410,6 +449,8 @@ private:
     ComPtr<ID3D11RenderTargetView> onionCanvasRtv_;
     ComPtr<ID3D11ShaderResourceView> onionCanvasSrv_;
     bool onionCanvasReady_ = false;
+    bool warmedUp_ = false;
+    uint64_t warmupMicros_ = 0;
     bool onionCanvasHasContent_ = false;
     bool onionCanvasDirty_ = true;
     // Аккумуляторы холста держат композит прошлого кадра: вне области перерисовки

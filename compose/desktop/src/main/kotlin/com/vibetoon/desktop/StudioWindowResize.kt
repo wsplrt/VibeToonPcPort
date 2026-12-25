@@ -229,6 +229,11 @@ private fun StudioResizeStrip(window: AwtWindow, edge: StudioResizeEdge, modifie
                 // pointer, so a window-local delta would feed back into itself.
                 var startBounds: Rectangle? = null
                 var startPointer: Point? = null
+                // Геометрия применяется не чаще кадра: иначе каждый пиксель движения рамки
+                // пересобирал всё Compose-дерево и упирался в Skia-Present на EDT.
+                val throttle = WindowGeometryThrottle(apply = { _, bounds ->
+                    if (bounds != null && window.isDisplayable && bounds != window.bounds) window.bounds = bounds
+                })
                 detectDragGestures(
                     onDragStart = {
                         startBounds = null
@@ -236,6 +241,7 @@ private fun StudioResizeStrip(window: AwtWindow, edge: StudioResizeEdge, modifie
                         if (!isFrameMaximized(window as? Frame)) {
                             startBounds = window.bounds
                             startPointer = MouseInfo.getPointerInfo()?.location
+                            WindowGestureState.begin(2)
                         }
                     },
                     onDrag = { change, _ ->
@@ -249,15 +255,19 @@ private fun StudioResizeStrip(window: AwtWindow, edge: StudioResizeEdge, modifie
                             delta = Point(pointer.x - anchor.x, pointer.y - anchor.y),
                             minimum = effectiveMinimumSize(window.minimumSize),
                         )
-                        if (next != window.bounds) window.bounds = next
+                        throttle.submit(bounds = next)
                     },
                     onDragEnd = {
                         startBounds = null
                         startPointer = null
+                        throttle.flush()
+                        WindowGestureState.end()
                     },
                     onDragCancel = {
                         startBounds = null
                         startPointer = null
+                        throttle.flush()
+                        WindowGestureState.end()
                     },
                 )
             },

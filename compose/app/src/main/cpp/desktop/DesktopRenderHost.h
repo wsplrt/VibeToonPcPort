@@ -114,6 +114,22 @@ public:
      * статистике кадра, а не выглядело потерей истории.
      */
     uint64_t historySkipped() const { return historySkipped_; }
+    /** Чтения слоя целиком с GPU (промахи CPU-копии): критерий — не растут на штрихе. */
+    uint64_t layerReadbacks() const;
+    /** Длительность фонового прогрева шейдеров/состояний (us); 0 — прогрев не выполнялся. */
+    uint64_t warmupMicros() const { return warmupMicros_; }
+    /** Сколько микросекунд заняла подготовка «before» в последнем нажатии пера. */
+    uint64_t lastStrokePrepMicros() const { return lastStrokePrepMicros_; }
+    /**
+     * Заранее снимает CPU-копию слоя («before» для Undo и пигмент смоука).
+     *
+     * Вызывается на рабочем потоке в спокойный момент (конец штриха, переключение слоя),
+     * чтобы нажатие пера не платило за чтение слоя с GPU: раньше `ensureMirror` мог
+     * выполниться прямо в `penEvent(DOWN)` и дать микролаг в начале мазка.
+     *
+     * @return true, если копия готова (или уже была)
+     */
+    bool prefetchStrokeMirror(int layerId, std::string& error);
     /** Вызовы нативного хоста не с рабочего потока (их не должно быть вовсе). */
     uint64_t wrongThreadCalls() const { return wrongThreadCalls_; }
     /** Смоук: сила, длина переноса, spacing и влияние давления. */
@@ -243,6 +259,13 @@ private:
     // Патч штриха: before берётся из CPU-копии, after — из отложенного снимка GPU.
     std::vector<uint8_t> pendingPatch_;
     std::vector<uint8_t> patchBefore_;
+    /**
+     * Слой, для которого нужно заранее снять CPU-копию после кадра (-1 — не нужно).
+     *
+     * Чтение слоя с GPU не должно попадать ни в нажатие пера, ни в кадр: снимаем копию
+     * в конце ближайшей задачи рендера, когда картинка уже презентована.
+     */
+    int pendingMirrorPrefetch_ = -1;
     vt::core::Rect patchRect_{};
     int patchLayer_ = -1;
     int patchWidth_ = 0;
@@ -256,6 +279,10 @@ private:
     uint64_t mirrorTick_ = 0;
     uint64_t mirrorFallbacks_ = 0;
     uint64_t historySkipped_ = 0;
+    /** Длительность фонового прогрева шейдеров/состояний при создании хоста (us). */
+    uint64_t warmupMicros_ = 0;
+    /** Время подготовки штриха (CPU-копия + выделение буферов патча) в микросекундах. */
+    uint64_t lastStrokePrepMicros_ = 0;
 
     vt::d3d11::OnionLayer onionSlots_[vt::core::kMaxOnionSlots]{};
 

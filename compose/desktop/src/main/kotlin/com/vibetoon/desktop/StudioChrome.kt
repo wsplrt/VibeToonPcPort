@@ -219,6 +219,13 @@ internal fun StudioTitleBar(
         maximized = nowMaximized
     }
     val dragAnchor = remember { arrayOfNulls<TitleDragAnchor>(1) }
+    // Геометрия окна пишется не чаще кадра: каждое `window.location = …` — это relayout
+    // Compose и Skia-Present на EDT, а событий за жест приходит десятки.
+    val dragThrottle = remember(window) {
+        WindowGeometryThrottle(apply = { location, _ ->
+            if (location != null && window.isDisplayable) window.location = location
+        })
+    }
     Row(
         Modifier.fillMaxWidth().height(StudioTitleHeight).background(StudioPalette.Surface)
             .pointerInput(window) {
@@ -229,15 +236,18 @@ internal fun StudioTitleBar(
                         if (isFrameMaximized(frame)) return@detectDragGestures
                         val pointer = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
                         dragAnchor[0] = TitleDragAnchor(window.location, pointer)
+                        WindowGestureState.begin(1)
                     },
                     onDrag = { change, _ ->
                         change.consume()
                         val anchor = dragAnchor[0] ?: return@detectDragGestures
                         val pointerNow = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
-                        window.location = draggedWindowLocation(anchor.windowStart, anchor.pointerStart, pointerNow)
+                        dragThrottle.submit(
+                            location = draggedWindowLocation(anchor.windowStart, anchor.pointerStart, pointerNow),
+                        )
                     },
-                    onDragEnd = { dragAnchor[0] = null },
-                    onDragCancel = { dragAnchor[0] = null },
+                    onDragEnd = { dragAnchor[0] = null; dragThrottle.flush(); WindowGestureState.end() },
+                    onDragCancel = { dragAnchor[0] = null; dragThrottle.flush(); WindowGestureState.end() },
                 )
             }
             .pointerInput(window) { detectTapGestures(onDoubleTap = { toggleMaximize() }) },

@@ -897,6 +897,126 @@ bool RendererD3D11::ensureCanvasTargets(std::string& error) {
     return true;
 }
 
+/**
+ * Прогрев шейдеров, состояний и тяжёлых ресурсов.
+ *
+ * D3D11 создаёт PSO лениво: первый draw каждого шейдера и первого состояния смешивания
+ * компилируется драйвером в момент вызова. Без прогрева это попадало на открытие документа
+ * и на первый оттиск (ступор в начале мазка). Здесь один раз прогоняются все ветки:
+ * композит слоя, оттиск кисти (instanced), калька и финальный проход — на крошечном
+ * 8x8 холсте, плюс заранее создаются цели кадра, staging и текстура кальки.
+ *
+ * Прогрев идёт на потоке рендера во время старта приложения (пока виден стартовый экран) и
+ * ничего не меняет в состоянии документа: холст/сцена/калька восстанавливаются как были, а
+ * временный слой удаляется.
+ */
+bool RendererD3D11::warmup(std::string& error) {
+    if (warmedUp_) return true;
+    if (!device_ || !context_) {
+        error = "прогрев: устройство не создано";
+        return false;
+    }
+    const uint64_t start = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+
+    // 1. Цели кадра и staging: их создание на первом кадре — ещё одна невидимая пауза.
+    if (!ensureFrameTarget(error)) return false;
+    if (!ensureStaging(error)) return false;
+
+    const int savedCanvasW = canvasWidth_;
+    const int savedCanvasH = canvasHeight_;
+    const std::vector<SceneItem> savedScene = scene_;
+    const bool savedCanvasValid = canvasValid_;
+
+    // 2. Крошечный холст и слой: композит, оттиск, калька и финальный проход на 8x8.
+    setCanvas(8, 8);
+    const int warmLayer = 0x7FFF0001;
+    std::vector<uint8_t> pixels(static_cast<size_t>(8) * 8 * 4, 64);
+    if (!uploadLayer(warmLayer, 8, 8, pixels.data(), 32, error)) {
+        setCanvas(savedCanvasW, savedCanvasH);
+        return false;
+    }
+    {
+        SceneItem item;
+        item.layerId = warmLayer;
+        item.width = 8.0f;
+        item.height = 8.0f;
+        item.opacity = 1.0f;
+        std::vector<SceneItem> warmScene;
+        warmScene.push_back(item);
+        scene_ = std::move(warmScene);
+        dirty_.markFrame();
+    }
+
+    // Оттиск кисти: тот же instanced-путь, что и у штриха (dab-шейдер + alphaBlend).
+    {
+        DabInstance dab{};
+        dab.center[0] = 2.0f;
+        dab.center[1] = 2.0f;
+        dab.radius = 3.0f;
+        dab.alpha = 1.0f;
+        dab.color[0] = 0.2f;
+        dab.color[1] = 0.3f;
+        dab.color[2] = 0.4f;
+        dab.hardness = 0.6f;
+        dab.verticalScale = 1.0f;
+        dab.accumulation = 1.0f;
+        std::string dabError;
+        if (!paintDabBatch(warmLayer, &dab, 1, false, false, dabError)) {
+            std::fprintf(stderr, "[warmup] оттиск не прогрет: %s\n", dabError.c_str());
+        }
+    }
+
+    // Калька: рисуем слот в её собственную текстуру (onion-шейдер + RTV кальки).
+    {
+        std::vector<uint8_t> onionPixels(8 * 8 * 4, 96);
+        std::string onionError;
+        if (uploadOnion(0, 8, 8, onionPixels.data(), 32, onionError)) {
+            OnionLayer layer;
+            layer.active = true;
+            layer.tint[0] = 0.9f;
+            layer.tint[1] = 0.2f;
+            layer.tint[2] = 0.2f;
+            layer.alpha = 0.5f;
+            setOnionSlot(0, layer);
+        } else {
+            std::fprintf(stderr, "[warmup] калька не прогрета: %s\n", onionError.c_str());
+        }
+    }
+
+    // Композит + калька + финальный проход одним принудительным кадром.
+    if (!render(true, pixels_, error)) {
+        // Прогрев не должен ломать старт: сообщаем и продолжаем без него.
+        std::fprintf(stderr, "[warmup] кадр прогрева не удался: %s\n", error.c_str());
+        error.clear();
+    }
+
+    // 3. Снимаем временное состояние: документ пользователя не затронут.
+    clearOnion();
+    dropLayer(warmLayer);
+    setCanvas(savedCanvasW, savedCanvasH);
+    scene_ = savedScene;
+    canvasValid_ = savedCanvasValid;
+    // Композит прогрева собран на 8x8: он не должен достаться первому настоящему кадру.
+    compositeReady_ = false;
+    dirty_.markFrame();
+    warmedUp_ = true;
+    flushGpuForWarmup();
+    warmupMicros_ = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count()) - start;
+    std::fprintf(stderr, "[warmup] шейдеры/состояния/ресурсы прогреты за %llu us\n",
+                 static_cast<unsigned long long>(warmupMicros_));
+    return true;
+}
+
+void RendererD3D11::flushGpuForWarmup() {
+    if (!context_) return;
+    context_->Flush();
+    ++stats_.warmups;
+}
+
 bool RendererD3D11::ensureFrameTarget(std::string& error) {
     if (viewportWidth_ <= 0 || viewportHeight_ <= 0) return true;
     if (frameReady_) {
@@ -1523,7 +1643,7 @@ bool RendererD3D11::uploadOnion(int slot, int width, int height, const uint8_t* 
         target.content[0] = target.content[1] = target.content[2] = target.content[3] = 0;
         target.ready = false;   // пустой кадр рисовать нечего
         onionCanvasDirty_ = true;
-        dirty_.markFrame();
+        dirty_.markPresent();   // только накладка кальки: слои не пересобираются
         return true;
     }
     target.content[0] = minX;
@@ -1532,7 +1652,7 @@ bool RendererD3D11::uploadOnion(int slot, int width, int height, const uint8_t* 
     target.content[3] = maxY + 1;
     target.ready = true;
     onionCanvasDirty_ = true;
-    dirty_.markFrame();
+    dirty_.markPresent();   // только накладка кальки: слои не пересобираются
     return true;
 }
 
@@ -1545,13 +1665,13 @@ void RendererD3D11::setOnionSlot(int slot, const OnionLayer& params) {
     if (slot < 0 || slot >= vt::core::kMaxOnionSlots) return;
     onion_[slot].params = params;
     onionCanvasDirty_ = true;
-    dirty_.markFrame();
+    dirty_.markPresent();   // только накладка кальки: слои не пересобираются
 }
 
 void RendererD3D11::clearOnion() {
     for (OnionRes& slot : onion_) slot.ready = false;
     onionCanvasDirty_ = true;
-    dirty_.markFrame();
+    dirty_.markPresent();   // только накладка кальки: слои не пересобираются
 }
 
 // -------------------------------------------------------------------- кисть
@@ -2079,6 +2199,93 @@ bool RendererD3D11::compositeRange(size_t& index, Accumulator& acc, size_t depth
     return true;
 }
 
+/**
+ * Перестраивает накладку кальки в её собственной текстуре.
+ *
+ * Калька накладывается финальным проходом строго под композит слоёв, поэтому её обновление
+ * не требует пересборки слоёв: достаточно перерисовать onionCanvas_ и финальный проход.
+ * Раньше uploadOnion()/setOnionSlot() вызывали markFrame(), и каждый новый кадр кальки
+ * пересобирал весь холст (в журнале `регион=786432(полностью)` и 0.3–6.3 кадра/с).
+ *
+ * @param rebuilt true, если накладка действительно перерисована в этом вызове
+ */
+bool RendererD3D11::rebuildOnionOverlay(std::string& error, bool& rebuilt) {
+    rebuilt = false;
+    ID3D11Buffer* cbs[1];
+    bool anyOnionSlot = false;
+    for (const auto& slot : onion_) {
+        if (slot.ready && slot.params.active && slot.params.alpha > 0.0f) {
+            anyOnionSlot = true;
+            break;
+        }
+    }
+    if (!onionCanvasDirty_) return true;
+    {
+        stats_.onionLayers = 0;
+        if (anyOnionSlot) {
+            if (!ensureOnionCanvas(error)) return false;
+            const float clearOnion[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
+        }
+        onionCanvasHasContent_ = false;
+        if (anyOnionSlot) {
+            for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
+                const OnionRes& onion = onion_[slot];
+                if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
+
+                const float scaleX = static_cast<float>(canvasWidth_) / static_cast<float>(onion.width);
+                const float scaleY = static_cast<float>(canvasHeight_) / static_cast<float>(onion.height);
+                const float left = std::max(0.0f, std::floor(onion.content[0] * scaleX));
+                const float top = std::max(0.0f, std::floor(onion.content[1] * scaleY));
+                const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(onion.content[2] * scaleX));
+                const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
+                if (!(right > left) || !(bottom > top)) continue;
+
+                D3D11_VIEWPORT onionViewport{};
+                onionViewport.TopLeftX = left;
+                onionViewport.TopLeftY = top;
+                onionViewport.Width = right - left;
+                onionViewport.Height = bottom - top;
+                onionViewport.MaxDepth = 1.0f;
+                ID3D11RenderTargetView* rtvs[1] = {onionCanvasRtv_.Get()};
+                context_->OMSetRenderTargets(1, rtvs, nullptr);
+                context_->RSSetViewports(1, &onionViewport);
+                context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+
+                OnionCB cb{};
+                cb.tint[0] = onion.params.tint[0];
+                cb.tint[1] = onion.params.tint[1];
+                cb.tint[2] = onion.params.tint[2];
+                cb.tint[3] = onion.params.alpha;
+                cb.rect[0] = left;
+                cb.rect[1] = top;
+                cb.rect[2] = right - left;
+                cb.rect[3] = bottom - top;
+                cb.canvasSize[0] = static_cast<float>(canvasWidth_);
+                cb.canvasSize[1] = static_cast<float>(canvasHeight_);
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                    error = "калька: не удалось обновить константы";
+                    return false;
+                }
+                std::memcpy(mapped.pData, &cb, sizeof(cb));
+                context_->Unmap(presentCb_.Get(), 0);
+                ID3D11ShaderResourceView* srvs[1] = {onion.srv.Get()};
+                context_->PSSetShaderResources(0, 1, srvs);
+                cbs[0] = presentCb_.Get();
+                context_->PSSetConstantBuffers(0, 1, cbs);
+                context_->PSSetShader(onionPs_.Get(), nullptr, 0);
+                context_->Draw(3, 0);
+                ++stats_.onionLayers;
+                onionCanvasHasContent_ = true;
+            }
+        }
+        onionCanvasDirty_ = false;
+        ++stats_.onionComposites;
+    }
+    rebuilt = true;
+    return true;
+}
 vt::core::Rect RendererD3D11::sceneDirtyRegion() {
     vt::core::Rect region{};
     for (const SceneItem& item : scene_) {
@@ -2146,6 +2353,13 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         stats_.flatGroups = 0;
         stats_.lastRegionArea = 0;
         stats_.lastRedrawPartial = false;
+        // Калька живёт в собственной текстуре: новый соседний кадр/тинт меняет только
+        // накладку, слои пересобирать не нужно. Раньше uploadOnion()/setOnionSlot() звали
+        // markFrame(), и каждое обновление кальки пересобирало весь холст
+        // (`регион=786432(полностью)`, 0.3–6.3 кадра/с).
+        bool onionRebuilt = false;
+        if (!rebuildOnionOverlay(error, onionRebuilt)) return false;
+        if (onionRebuilt) ++stats_.onionOverlayFrames;
     } else {
         if (canvasWidth_ <= 0 || canvasHeight_ <= 0) {
             error = "render: холст не задан (setCanvas)";
@@ -2198,78 +2412,16 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
         // Калька пишется в собственную текстуру (onionCanvas_) и накладывается финальным
         // проходом строго ПОД композит слоёв: так её альфа не зависит от того, сколько раз
         // пересобиралась область, и она масштабируется вместе с холстом.
-        // Onion references are immutable while painting the active frame. Cache the blended
-        // overlay and rebuild it only when a slot/image/canvas changes; previously every dab
-        // cleared the full-canvas texture and replayed up to ten passes (e.g. ~134 MiB at 4800x7000).
-        bool anyOnionSlot = false;
-        for (const auto& slot : onion_) {
-            if (slot.ready && slot.params.active && slot.params.alpha > 0.0f) {
-                anyOnionSlot = true;
-                break;
-            }
-        }
-        if (onionCanvasDirty_) {
-            stats_.onionLayers = 0;
-            if (anyOnionSlot) {
-                if (!ensureOnionCanvas(error)) return false;
-                const float clearOnion[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                context_->ClearRenderTargetView(onionCanvasRtv_.Get(), clearOnion);
-            }
-            onionCanvasHasContent_ = false;
-            if (anyOnionSlot) {
-                for (int slot = 0; slot < vt::core::kMaxOnionSlots; ++slot) {
-                    const OnionRes& onion = onion_[slot];
-                    if (!onion.ready || !onion.params.active || onion.params.alpha <= 0.0f) continue;
-
-                    const float scaleX = static_cast<float>(canvasWidth_) / static_cast<float>(onion.width);
-                    const float scaleY = static_cast<float>(canvasHeight_) / static_cast<float>(onion.height);
-                    const float left = std::max(0.0f, std::floor(onion.content[0] * scaleX));
-                    const float top = std::max(0.0f, std::floor(onion.content[1] * scaleY));
-                    const float right = std::min(static_cast<float>(canvasWidth_), std::ceil(onion.content[2] * scaleX));
-                    const float bottom = std::min(static_cast<float>(canvasHeight_), std::ceil(onion.content[3] * scaleY));
-                    if (!(right > left) || !(bottom > top)) continue;
-
-                    D3D11_VIEWPORT onionViewport{};
-                    onionViewport.TopLeftX = left;
-                    onionViewport.TopLeftY = top;
-                    onionViewport.Width = right - left;
-                    onionViewport.Height = bottom - top;
-                    onionViewport.MaxDepth = 1.0f;
-                    ID3D11RenderTargetView* rtvs[1] = {onionCanvasRtv_.Get()};
-                    context_->OMSetRenderTargets(1, rtvs, nullptr);
-                    context_->RSSetViewports(1, &onionViewport);
-                    context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
-
-                    OnionCB cb{};
-                    cb.tint[0] = onion.params.tint[0];
-                    cb.tint[1] = onion.params.tint[1];
-                    cb.tint[2] = onion.params.tint[2];
-                    cb.tint[3] = onion.params.alpha;
-                    cb.rect[0] = left;
-                    cb.rect[1] = top;
-                    cb.rect[2] = right - left;
-                    cb.rect[3] = bottom - top;
-                    cb.canvasSize[0] = static_cast<float>(canvasWidth_);
-                    cb.canvasSize[1] = static_cast<float>(canvasHeight_);
-                    D3D11_MAPPED_SUBRESOURCE mapped{};
-                    if (FAILED(context_->Map(presentCb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-                        error = "калька: не удалось обновить константы";
-                        return false;
-                    }
-                    std::memcpy(mapped.pData, &cb, sizeof(cb));
-                    context_->Unmap(presentCb_.Get(), 0);
-                    ID3D11ShaderResourceView* srvs[1] = {onion.srv.Get()};
-                    context_->PSSetShaderResources(0, 1, srvs);
-                    cbs[0] = presentCb_.Get();
-                    context_->PSSetConstantBuffers(0, 1, cbs);
-                    context_->PSSetShader(onionPs_.Get(), nullptr, 0);
-                    context_->Draw(3, 0);
-                    ++stats_.onionLayers;
-                    onionCanvasHasContent_ = true;
-                }
-            }
-            onionCanvasDirty_ = false;
-            ++stats_.onionComposites;
+        // Калька-ссылки неизменяемы, пока рисуется текущий кадр: смешанная накладка
+        // кэшируется и пересобирается только когда меняется слот/картинка/холст (иначе
+        // каждый оттиск чистил текстуру во весь холст и играл до десяти проходов —
+        // ~134 МиБ на 4800x7000).
+        {
+            bool onionRebuilt = false;
+            if (!rebuildOnionOverlay(error, onionRebuilt)) return false;
+            // Полная пересборка холста при активной кальке — то, чего быть не должно во
+            // время локального мазка: видно по счётчику `калька-полных=`.
+            if (wholeCanvas && hasActiveOnion()) ++stats_.onionFullRepaints;
         }
         compositeClipActive_ = !wholeCanvas;
         compositeClip_ = region;
