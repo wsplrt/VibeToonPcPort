@@ -119,13 +119,17 @@ FPS падал до `0,3–6,3 кадр/с`. Причина: `uploadOnion()`, `s
 
 * PR: [#18](https://github.com/wsplrt/VibeToonPcPort/pull/18), ветка `arena/2737f8d0-vibetoonpcport`.
 * Коммиты: `10bdbf7` (п.1–п.4 в коде), `bc0d677` (смоук-критерии, тесты, отчёт),
-  `6a0df26` (порядок проверок кальки в смоуке).
-* Зелёные проверки: `Sprint 1 Windows build`
-  ([run 51777609723](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51777609723)),
+  `6a0df26` (порядок проверок кальки в смоуке), `d611400` (этот отчёт).
+* Зелёные проверки на `d611400`: `Sprint 1 Windows build`
+  ([run 51779188158](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51779188158)),
   `Compose Kotlin check`
-  ([run 51777609742](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51777609742)),
+  ([run 51779188287](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51779188287)),
   `D3D11 Renderer Smoke`
-  ([run 51777609734](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51777609734)).
+  ([run 51779188244](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51779188244)).
+  На предыдущем коммите `6a0df26` тот же набор был зелёным:
+  [build 51777609723](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51777609723),
+  [kotlin 51777609742](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51777609742),
+  [smoke 51777609734](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51777609734).
 * В смоуке этого прогона: `калька-полных=1` (только первая загрузка кадров кальки),
   `подготовка=3 us`, `прогрев=10213 us`, `layer-readback=0`.
 
