@@ -1,7 +1,8 @@
 /*
  *  SPDX-FileCopyrightText: 2026 VibeToon
  *
- *  SPDX-License-Identifier: GPL-2.0-or-later
+ * SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+ *  SPDX-License-Identifier: GPL-3.0-or-later
  *
  *  [Блок 8, наш файл] ICC-слой на lcms2 (см. vt_icc.h). Архитектура повторяет
  *  Krita: KoColorSpaceEngine с id "icc" + KoColorConversionTransformation,

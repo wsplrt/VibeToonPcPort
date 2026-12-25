@@ -206,6 +206,14 @@ void testBrushPresetXml() {
     s.pressureControlsSize = false;
     s.rotationRadians = 0.25;
     s.axesFlipped = true;
+    s.engineMode = vt::BrushEngineMode::Smudge;
+    s.smudgeStrength = 0.73;
+    s.smudgeLength = 1.7;
+    s.smoothingMode = vt::StrokeSmoothingMode::Weighted;
+    s.smoothingStrength = 0.64;
+    s.smoothingDistance = 11.0;
+    s.stabilizerDelayMs = 37.0;
+    s.finishStabilizedCurve = false;
     vt::BrushPreset original(s);
 
     const QString xml = original.toXml();
@@ -228,6 +236,14 @@ void testBrushPresetXml() {
     check(!r.pressureControlsSize, "XML: связь размера с давлением");
     checkNear(r.rotationRadians, 0.25, "XML: поворот эллипса");
     check(r.axesFlipped, "XML: отражение осей");
+    check(r.engineMode == vt::BrushEngineMode::Smudge, "XML: движок Smudge");
+    checkNear(r.smudgeStrength, 0.73, "XML: сила Smudge");
+    checkNear(r.smudgeLength, 1.7, "XML: длина Smudge");
+    check(r.smoothingMode == vt::StrokeSmoothingMode::Weighted, "XML: режим сглаживания");
+    checkNear(r.smoothingStrength, 0.64, "XML: сила сглаживания");
+    checkNear(r.smoothingDistance, 11.0, "XML: дистанция сглаживания");
+    checkNear(r.stabilizerDelayMs, 37.0, "XML: задержка стабилизатора");
+    check(!r.finishStabilizedCurve, "XML: доведение хвоста отключено");
 
     // Чужой/битый XML не должен ломать текущий пресет.
     vt::BrushPreset keep = vt::BrushPreset::defaultPreset();

@@ -1,10 +1,16 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "WindowSessionFilter.h"
+#include "NativeWindowMessageGuard.h"
+
+#include <QWidget>
 
 #ifdef _WIN32
 #include <windows.h>
 #endif
 
-WindowSessionFilter::WindowSessionFilter(QObject* parent) : QObject(parent) {}
+WindowSessionFilter::WindowSessionFilter(QObject* parent)
+    : QObject(parent), m_targetWindow(qobject_cast<QWidget*>(parent)) {}
 
 bool WindowSessionFilter::nativeEventFilter(const QByteArray& eventType, void* message, qintptr* result) {
     Q_UNUSED(result)
@@ -12,6 +18,9 @@ bool WindowSessionFilter::nativeEventFilter(const QByteArray& eventType, void* m
     if (eventType != "windows_generic_MSG" && eventType != "windows_dispatcher_MSG") return false;
     if (!message) return false;
     auto* msg = static_cast<MSG*>(message);
+    if (!m_targetWindow) return false;
+    const WId targetId = m_targetWindow->internalWinId();
+    if (!targetId || !vt::isNativeMessageForWindow(msg->hwnd, targetId)) return false;
     switch (msg->message) {
         case WM_ENTERSIZEMOVE:
             if (!m_active) {

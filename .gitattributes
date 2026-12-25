@@ -1,6 +1,10 @@
 # Keep vendored upstream assets byte-identical, including on Windows checkouts.
-/desktop/src/main/resources/assets/** -text
+/compose/desktop/src/main/resources/assets/** -text
+# Keep the Qt copies byte-identical too; Git for Windows must not rewrite LF in SVGs.
+/qt/resources/tabler/** -text
 # Keep copied upstream license/notice texts byte-identical as well.
-/desktop/src/main/resources/licenses/** -text
+/compose/desktop/src/main/resources/licenses/** -text
+/qt/licenses/TABLER-LICENSE-MIT.txt -text
+/qt/licenses/CATPPUCCIN-LICENSE-MIT.txt -text
 # Keep application icon binaries byte-identical across platforms.
-/desktop/src/main/resources/icons/** binary
+/compose/desktop/src/main/resources/icons/** binary

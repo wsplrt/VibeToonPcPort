@@ -1,0 +1,44 @@
+<!-- SPDX-FileCopyrightText: 2026 VibeToon -->
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<RCC>
+  <qresource prefix="/breeze">
+    <file alias="blur.svg">breeze/blur.svg</file>
+    <file alias="color-picker.svg">breeze/color-picker.svg</file>
+    <file alias="document-open.svg">breeze/document-open.svg</file>
+    <file alias="document-save.svg">breeze/document-save.svg</file>
+    <file alias="draw-brush.svg">breeze/draw-brush.svg</file>
+    <file alias="draw-eraser.svg">breeze/draw-eraser.svg</file>
+    <file alias="edit-redo.svg">breeze/edit-redo.svg</file>
+    <file alias="edit-select.svg">breeze/edit-select.svg</file>
+    <file alias="edit-select-lasso.svg">breeze/edit-select-lasso.svg</file>
+    <file alias="edit-undo.svg">breeze/edit-undo.svg</file>
+    <file alias="tool_flood_fill.svg">breeze/tool_flood_fill.svg</file>
+    <file alias="transform-move.svg">breeze/transform-move.svg</file>
+    <file alias="zoom-in.svg">breeze/zoom-in.svg</file>
+    <file alias="zoom-out.svg">breeze/zoom-out.svg</file>
+  </qresource>
+  <qresource prefix="/tabler">
+    <file alias="arrow-back-up.svg">tabler/arrow-back-up.svg</file>
+    <file alias="arrow-forward-up.svg">tabler/arrow-forward-up.svg</file>
+    <file alias="brush.svg">tabler/brush.svg</file>
+    <file alias="device-floppy.svg">tabler/device-floppy.svg</file>
+    <file alias="eraser.svg">tabler/eraser.svg</file>
+    <file alias="eye-off.svg">tabler/eye-off.svg</file>
+    <file alias="eye.svg">tabler/eye.svg</file>
+    <file alias="eyedropper.svg">tabler/eyedropper.svg</file>
+    <file alias="focus-2.svg">tabler/focus-2.svg</file>
+    <file alias="marker.svg">tabler/marker.svg</file>
+    <file alias="player-pause.svg">tabler/player-pause.svg</file>
+    <file alias="player-play.svg">tabler/player-play.svg</file>
+    <file alias="rotate-ccw.svg">tabler/rotate-ccw.svg</file>
+    <file alias="rotate-cw.svg">tabler/rotate-cw.svg</file>
+    <file alias="stack-2.svg">tabler/stack-2.svg</file>
+  </qresource>
+  <qresource prefix="/icons">
+    <file alias="vibetoon_icon.png">icons/vibetoon_icon.png</file>
+    <file alias="vibetoon_icon.ico">icons/vibetoon_icon.ico</file>
+  </qresource>
+  <qresource prefix="/themes">
+    <file alias="compose-studio.qss">themes/compose-studio.qss</file>
+  </qresource>
+</RCC>

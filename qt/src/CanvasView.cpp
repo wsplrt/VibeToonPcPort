@@ -63,6 +63,10 @@ QRect CanvasView::screenRectForCanvasRect(const QRect& canvasRect) const {
     return canvasRectOnScreen(QRectF(canvasRect)).toAlignedRect().adjusted(-2, -2, 2, 2);
 }
 
+QRect CanvasView::visibleScreenRectForCanvasRect(const QRect& canvasRect) const {
+    return screenRectForCanvasRect(canvasRect).intersected(QRect(QPoint(0, 0), m_viewport));
+}
+
 QRect CanvasView::visibleCanvasRect() const {
     // QRect(topLeft, bottomRight) в Qt включает оба угла, поэтому размер считаем явно:
     // иначе видимая область «толстеет» на 1 пиксель и в кадр попадает лишняя строка.

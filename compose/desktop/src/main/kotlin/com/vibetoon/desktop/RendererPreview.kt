@@ -1,0 +1,3485 @@
+package com.vibetoon.desktop
+
+import com.vibetoon.desktop.export.ExportFormat
+import com.vibetoon.desktop.export.ExportResult
+import com.vibetoon.desktop.export.FrameExporter
+import com.vibetoon.desktop.theme.KdeColors
+import com.vibetoon.nativebridge.LayerInfo
+import java.awt.BorderLayout
+import java.awt.Canvas
+import java.awt.Color
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.geom.AffineTransform
+import java.awt.geom.Ellipse2D
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
+import java.awt.event.KeyAdapter
+import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.awt.event.MouseWheelEvent
+import java.awt.image.BufferedImage
+import java.nio.ByteBuffer
+import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import javax.swing.JPanel
+import javax.swing.SwingUtilities
+import javax.swing.Timer
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+// Ресайз окна дебаунсится: пока размер меняется чаще, чем раз в это окно, буферы не трогаем.
+// Сама политика (когда пере-презентовать, когда пересчитывать) — в ResizeSmoothing.
+/** Шаг поворота холста на один щелчок колеса (кнопка 3 / Shift). */
+private const val ROTATION_STEP_DEGREES = 4f
+
+private const val RESIZE_RETRY_MILLIS = 140
+
+/** Immutable brush colour state handed to the native paint pipeline for each stroke. */
+internal data class PaintStyle(val r: Float, val g: Float, val b: Float, val opacity: Float, val alphaLock: Boolean)
+
+/** View transform mirrored between the native camera and the desktop input mapping. */
+internal data class CameraState(
+    val zoom: Float,
+    val panX: Float,
+    val panY: Float,
+    val rotationDeg: Float,
+    val flipX: Boolean,
+    val flipY: Boolean,
+)
+
+/**
+ * Прозрачный курсор холста: платформа не умеет «совсем без курсора», поэтому над холстом
+ * ставится полностью прозрачная картинка, а видимый прицел рисует рендерер.
+ * Объявлен на верхнем уровне, потому что init-блок класса обращается к нему раньше,
+ * чем инициализировались бы поля экземпляра, объявленные ниже по тексту.
+ */
+private val hiddenAwtCursor: java.awt.Cursor by lazy {
+    runCatching {
+        val image = BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
+        val toolkit = java.awt.Toolkit.getDefaultToolkit()
+        toolkit.createCustomCursor(image, java.awt.Point(0, 0), "vibetoon-hidden-cursor")
+    }.getOrElse {
+        java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.CROSSHAIR_CURSOR)
+    }
+}
+
+/** D3D11-устройство принадлежит одному рабочему потоку; планирование и отрисовка — на EDT. */
+class RendererPreview(
+    private val triangle: Boolean = false,
+    initialPsdPath: String? = null,
+    private val layerIndex: Int? = null,
+    private val enableStarterCanvas: Boolean = false,
+) : JPanel() {
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "vibetoon-render").apply { isDaemon = true } }
+    private val closedLatch = CountDownLatch(1)
+    private var closed = false // EDT only
+    private var busy = false
+    private var dirty = false
+    @Volatile private var failed = false
+    private var playing = true
+    @Volatile private var timelinePlaybackActive = false
+    // Курсор кисти: три волатильных поля вместо Pair — на движении мыши это событие в кадре,
+    // а во время мазка ещё и по событию на каждый сэмпл.
+    @Volatile private var cursorX = 0
+    @Volatile private var cursorY = 0
+    @Volatile private var cursorVisible = false
+    @Volatile var activePsdPath: String? = initialPsdPath
+        private set
+    /** Короткая сводка последнего открытия: сколько слоёв декодировано (для статус-строки). */
+    @Volatile var lastOpenSummary: String? = null
+
+    /** Путь последнего сохранённого/открытого проекта `.vtproj` (для «Сохранить» без диалога). */
+    @Volatile var activeProjectPath: String? = null
+        private set
+    private var tool = StrokeTool.BRUSH // EDT only
+    private var studioTool = StudioTool.BRUSH // EDT only: pick/pan/zoom never open a stroke
+    @Volatile private var paintStyle = PaintStyle(0.10f, 0.10f, 0.12f, 1f, false)
+    @Volatile private var brushRadius = 5f
+    private val stabilizer = StrokeStabilizer() // EDT only
+    @Volatile private var stabilizerEnabled = false
+    @Volatile private var stabilizerStrength = 0.65f
+    // Интерполяция Soft/Strong/Off и Taper живут на EDT рядом со стабилизатором:
+    // точки уже сглажены и сужены до того, как попадут в очередь рендера.
+    private val strokeEngine = StrokeEngine() // EDT only
+
+    /** Жёсткость края оттиска из пресета кисти; уходит в нативный хост на начале штриха. */
+    private var brushHardness = 0.6f
+    @Volatile private var cameraZoom = 1f
+    @Volatile private var cameraPanX = 0f
+    @Volatile private var cameraPanY = 0f
+    @Volatile private var cameraRotationDeg = 0f
+    @Volatile private var cameraFlipX = false
+    @Volatile private var cameraFlipY = false
+    @Volatile private var cameraDirty = false
+    private var panAnchor: Pair<Int, Int>? = null
+    /** Space удерживается над холстом: ЛКМ временно панорамирует, как в Krita. */
+    private var spaceHeld = false
+    /** Режим окна: кадр презентуется swap chain'ом, AWT пиксели холста не рисует. */
+    @Volatile private var presentMode = false
+    /** HWND тяжелого AWT-Canvas, снятый с EDT через JAWT. */
+    @Volatile private var presentHwnd = 0L
+    /** Аварийный выключатель режима окна: одного отказа достаточно, чтобы вернуться на AWT. */
+    /** Пользовательский запрет present-пути (`-Dvibetoon.present=false`) — только он постоянный. */
+    private val presentAllowed = System.getProperty("vibetoon.present", "true") != "false"
+
+    @Volatile private var presentSwapsEnabled = presentAllowed
+
+    /** Когда снова пробовать привязать окно после сбоя present-пути (nanoTime). */
+    @Volatile private var presentRetryAt = 0L
+    @Volatile private var presentRetryDelayMs = 2_000L
+
+    /** Окно подсчёта кадров/с для лога: «2 fps» из отчёта должно быть видно в логе. */
+    private var fpsWindowStartNanos = 0L
+    private var fpsWindowFrames = 0
+
+    /**
+     * Статистика последнего кадра от нативного рендерера (слои, отсечение, регион, калька).
+     * Читается рабочим потоком не чаще раза в секунду и попадает в строку «кадры/с»:
+     * без неё «1,9 кадр/с» на холсте 4800x7000 нельзя разложить на причину — полная
+     * пересборка 79 слоёв, калька или readback.
+     */
+    @Volatile private var lastFrameStats = ""
+    private var lastFrameStatsNanos = 0L // worker only
+    private var panStartX = 0f
+    private var panStartY = 0f
+    internal var onColorPicked: ((Int) -> Unit)? = null // EDT only
+    internal var onCameraChanged: ((CameraState) -> Unit)? = null // EDT only
+    private var operationLocked = false // EDT: metadata/export must not race with input
+    @Volatile private var operationEpoch = 0L // native callback producer may be off-EDT
+    private var mouseDown = false // one active mouse, touch, or pen stroke (EDT)
+    private var activeId = 0
+    private var activeKind = PointerKind.MOUSE
+    private var lastPressure = 1f
+    private var lastTiltX = 0f
+    private var lastTiltY = 0f
+    private var pointerAdapter = 0L
+    private val pointerCallbacks = AtomicInteger()
+    private val pointerOverflow = AtomicBoolean()
+    @Volatile internal var pointerStatusCount = 0
+        private set
+    @Volatile internal var pointerInstalled = false
+        private set
+    private val canvas = object : Canvas() {
+        override fun paint(g: Graphics) { paintPreview(g) }
+        override fun update(g: Graphics) = paint(g)
+    }
+    private var historyBusy = false // EDT: excludes strokes and layer changes while restoring
+    private var session: EditableSessionModel? = null // render worker only
+    private var originalPsdBaseline: List<LayerInfo> = emptyList() // render worker only
+    private val uploadedLayerGenerations = linkedMapOf<Int, Long>() // render worker only
+    private val uploadedCelBuffers = HashMap<Int, ByteArray>() // Identity; render worker only
+    private var layerUploadBuffer: ByteBuffer? = null // Reused by synchronous JNI uploads
+    private var playbackTickPending = false // EDT only
+    private var pendingScrubIndex: Int? = null // EDT: coalesces drag seeks while one async frame upload is in flight
+    @Volatile private var activeCanvasWidth = EditableSessionModel.STARTER_WIDTH
+    @Volatile private var activeCanvasHeight = EditableSessionModel.STARTER_HEIGHT
+    @Volatile private var activeLayerOffsetX = 0
+    @Volatile private var activeLayerOffsetY = 0
+    @Volatile private var activeLayerIsVisible = true
+    @Volatile internal var isolateSelectedLayer = false // scene view only; worker writes
+        private set
+    @Volatile internal var compositeSession = false
+        private set
+    @Volatile internal var latestTimelineSnapshot: EditableSessionModel.TimelineSnapshot? = null
+    /** Onion skin is a display overlay only; it never changes layer pixels or exported frames. */
+    @Volatile internal var onionSettings = OnionSkinSettings()
+        private set
+    internal val onionSkinEnabled: Boolean get() = onionSettings.enabled
+    private val onionRevision = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var onionBuiltRevision = -1
+    private data class OnionSlotImage(val offset: Int, val image: BufferedImage)
+    /** Сколько слотов кальки сейчас загружено: пиксели живут только до загрузки в GPU. */
+    private data class OnionImages(val count: Int = 0)
+    private var onionImages = OnionImages() // render worker cache
+    private var paintedOnionImages = OnionImages() // EDT; published with matching frame
+
+    /** Качество рендера во время Play: Auto/100 %, 75 % или 50 % (на паузе всегда 100 %). */
+    @Volatile internal var playResolution = PlayResolution.AUTO
+        private set
+    // Кэш композитных кадров воспроизведения: только рабочий поток рендера.
+    private val playFrameCache = PlaybackFrameCache<BufferedImage>(bytesOf = { it.width.toLong() * it.height * 4L })
+    private var contentRevision = 0L
+    @Volatile private var passThroughIds: Set<Int> = emptySet()
+        private set
+
+    @Volatile private var finishingStroke = false
+    private var strokeTool = StrokeTool.BRUSH
+    private var lastPointX = 0f
+    private var lastPointY = 0f
+    // Горячий путь ввода: координаты события пишутся в поля, чтобы не создавать Pair
+    // (с упаковкой двух Float) на каждый сэмпл стилуса.
+    private var pendingPointX = 0f
+    private var pendingPointY = 0f
+    // Ввод копится в кольцевом буфере фиксированного размера: одна задача воркера и
+    // один нативный батч на пачку сэмплов вместо задачи и invokeLater на каждый сэмпл.
+    private val inputQueue = StrokeSampleQueue()
+    private val inputSample = FloatArray(StrokeSampleQueue.WIDTH)
+    private val moveBatch = StrokeBatchBuffer()
+    private val moveBuffer: ByteBuffer =
+        ByteBuffer.allocateDirect(StrokeBatchBuffer.DEFAULT_CAPACITY * StrokeBatchBuffer.STRIDE * 4)
+        .order(java.nio.ByteOrder.nativeOrder())
+    private val moveFloats: java.nio.FloatBuffer = moveBuffer.asFloatBuffer()
+    @Volatile private var drainScheduled = false
+    private val inputBacklog: Int get() = inputQueue.size + (if (drainScheduled) 1 else 0)
+
+    private companion object {
+        /** Жёсткий предел задаётся ёмкостью StrokeSampleQueue; не отменяем штрих на мягком пороге. */
+        /** Фаза «перо в воздухе»: пришла позиция, штриха нет. */
+        const val HOVER_PHASE = 4
+        /** Сколько кадров подряд можно «лечить» повтором, прежде чем честно остановить превью. */
+        const val MAX_FRAME_SOFT_RETRIES = 3
+        /** Сколько раз пытаемся вернуть прямой вывод на окно, прежде чем остаться на CPU-кадре. */
+        const val MAX_PRESENT_RETRY_ATTEMPTS = 8
+    }
+    private var workerStrokeFailed = false // worker only
+    @Volatile private var workerTerminalFailure = false // worker mostly; сбрасывается кнопкой «перезапустить превью»
+    private var failRecoveryForSmoke = false // worker only; deterministic process smoke
+    @Volatile private var recoveryEpoch = 0
+    @Volatile private var recovering = false
+    @Volatile internal var recoveryCount = 0
+        private set
+    private val layerState = DesktopLayerState() // worker only; no native resources
+    internal var onLayersChanged: ((LayerPanelState) -> Unit)? = null // EDT only
+    internal var onStrokeHistoryChanged: ((Boolean, Boolean) -> Unit)? = null // EDT only
+    internal var onTimelineChanged: ((EditableSessionModel.TimelineSnapshot?) -> Unit)? = null // EDT only
+    @Volatile internal var latestLayerPanel = LayerPanelState()
+        private set
+    private var host = 0L // worker only
+    private var hostWidth = 0
+    // Дебаунс ресайза: пока пользователь тянет край окна, размер меняется каждый кадр.
+    // ResizeBuffers и переаллокация текстур в этом шторме дают лаги и падения в d3d11.
+    private var lastCompWidth = 0
+    private var lastCompHeight = 0
+    private var lastSizeChangeNanos = 0L
+    private var resizeRetry: javax.swing.Timer? = null
+    private var hostHeight = 0
+    private var frame: BufferedImage? = null
+    private var message = "Starting Direct3D 11..."
+    private val samples = ArrayDeque<Double>()
+    @Volatile internal var frameSignature = 0L
+        private set
+    @Volatile var framesCompleted = 0
+    /** Нативный хост создан: документ можно открывать, не дожидаясь первого кадра. */
+    @Volatile var hostReady = false
+    /** Текущая длинная задача рабочего потока: по ней сторож пишет, где именно зависло. */
+    @Volatile private var taskName = ""
+    @Volatile private var taskStartedAt = 0L
+        private set
+    @Volatile var lastError: String? = null
+    /** Причина, по которой последний запрос на открытие документа не приняли. */
+    @Volatile var openDocumentRejection: String? = null
+        private set
+    private val windowColors = KdeColors.loadResource()
+    private fun awtColor(key: String): Color = windowColors.rgb("Colors:Window", key).let { Color(it.red, it.green, it.blue) }
+    private val timer = Timer(16) { invalidateFrame() }.apply { isRepeats = false }
+
+    /**
+     * Пока пользователь тянет рамку окна или тащит окно по экрану, Windows крутит свой
+     * модальный цикл и D3D-ресайз в этот момент даёт рывки. Мы не трогаем ресурсы, пока
+     * размер/позиция не устоятся: кадр откладывается, а не выполняется «в борьбе».
+     */
+    @Volatile private var interactionUntilNanos = 0L
+    @Volatile private var interactionStartNanos = 0L
+    @Volatile private var lastInteractionNanos = 0L
+
+    internal fun noteWindowInteraction(millis: Int = 200) {
+        val now = System.nanoTime()
+        // Новый «жест» начинается после паузы: иначе один длинный драг копил бы паузу вечно.
+        if (now - lastInteractionNanos > 300_000_000L) {
+            interactionStartNanos = now
+            interactivePresentBroken = false   // новый жест — пробуем быстрый путь снова
+        }
+        lastInteractionNanos = now
+        // Жёсткий потолок на всю серию событий: кадр обязан появиться максимум через 1.2 с,
+        // даже если Windows сыплет resize/move без остановки.
+        val deadline = interactionStartNanos + 1_200_000_000L
+        interactionUntilNanos = minOf(now + millis * 1_000_000L, deadline)
+        if (!SwingUtilities.isEventDispatchThread()) return
+        if (dirty) scheduleResizeRetry()
+    }
+
+    /** Сообщение о том, почему действие кадра не выполнено (показывается в статусной строке). */
+    internal var onActionRejected: ((String) -> Unit)? = null
+
+    /** Хост пирог-меню: холст только сообщает координаты, окно меню живёт на стороне UI. */
+    internal interface PieMenuHost {
+        fun pieShow(screenX: Int, screenY: Int)
+        fun pieMove(screenX: Int, screenY: Int)
+        fun pieCommit(screenX: Int, screenY: Int)
+        fun pieCancel()
+    }
+
+    internal var pieMenuHost: PieMenuHost? = null
+    private var pieTracking = false
+
+    val currentDocumentId: String?
+        get() = activePsdPath ?: if ((enableStarterCanvas || latestTimelineSnapshot != null) && !triangle) EditableSessionModel.STARTER_DOCUMENT_ID else null
+
+    val isInteractiveSession: Boolean
+        get() = !triangle && (activePsdPath != null || enableStarterCanvas || latestTimelineSnapshot != null)
+
+    init {
+        // Сторож: рабочий поток однопоточный, поэтому зависание внутри нативного вызова
+        // выглядит как «навсегда инициализируется». Пишем это в лог с именем задачи.
+        Thread({
+            var lastReport = 0L
+            while (!closed) {
+                try {
+                    Thread.sleep(1000)
+                } catch (interrupted: InterruptedException) {
+                    return@Thread
+                }
+                val started = taskStartedAt
+                if (started == 0L || !busy) continue
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                if (elapsedMs < 5_000) continue
+                val now = System.nanoTime()
+                if (now - lastReport < 10_000_000_000L) continue
+                lastReport = now
+                VtLog.w("render", "задача «$taskName» идёт $elapsedMs ms — вероятно зависание в нативном коде")
+            }
+        }, "vibetoon-watchdog").apply { isDaemon = true }.start()
+
+        // Neutral graphite behind the rendered frame so the canvas never shows a tinted window.
+        background = Color(0x23, 0x23, 0x23)
+        layout = BorderLayout()
+        canvas.background = background
+        add(canvas, BorderLayout.CENTER)
+        val resizeAdapter = object : ComponentAdapter() {
+            override fun componentResized(e: ComponentEvent) {
+                cancelMouseStroke()
+                noteWindowInteraction()
+                invalidateFrame()
+                // Пока тянут рамку, полный кадр не считается: уже показанный кадр просто
+                // пере-презентуется (DXGI растягивает его на новую клиентскую область).
+                presentCachedForInteraction()
+            }
+            override fun componentMoved(e: ComponentEvent) {
+                noteWindowInteraction()
+                invalidateFrame()
+                presentCachedForInteraction()
+            }
+            override fun componentShown(e: ComponentEvent) = invalidateFrame()
+        }
+        addComponentListener(resizeAdapter)
+        canvas.addComponentListener(resizeAdapter)
+        addPropertyChangeListener("graphicsConfiguration") { cancelMouseStroke(); invalidateFrame() }
+        canvas.isFocusable = true
+        // Курсор скрыт с первого кадра: виден только контурный прицел.
+        refreshCanvasCursor()
+        // Резервный (последний) путь отмены прямо на компоненте холста — паттерн «одна
+        // команда, несколько входов» из Godot InputMap / ImGui routing: если глобальные
+        // AWT-диспетчеры клавиш событие не увидели (фокус уехал, событие забрал тяжёлый
+        // компонент), отмену всё равно получит сама модель. Двойного срабатывания нет:
+        // когда диспетчер обработал клавишу, событие до компонента не доходит.
+        canvas.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                if (!e.isControlDown || e.isAltDown) return
+                val code = e.keyCode
+                val isUndo = code == java.awt.event.KeyEvent.VK_Z && !e.isShiftDown
+                val isRedo = (code == java.awt.event.KeyEvent.VK_Z && e.isShiftDown) ||
+                    code == java.awt.event.KeyEvent.VK_Y
+                if (!isUndo && !isRedo) return
+                VtLog.i("keys", "${if (isRedo) "redo" else "undo"}: клавиша пришла прямо на холст")
+                undoSmart(isRedo)
+                e.consume()
+            }
+        })
+        val mouse = object : MouseAdapter() {
+            /** Начало панорамирования: средняя кнопка, Space+ЛКМ и инструмент «рука». */
+            private fun beginPan(x: Int, y: Int) {
+                panAnchor = x to y
+                panStartX = cameraPanX
+                panStartY = cameraPanY
+                canvas.cursor = hiddenAwtCursor
+            }
+
+            override fun mousePressed(e: MouseEvent) {
+                cursorX = e.x; cursorY = e.y; cursorVisible = true
+                // Правая кнопка — круговое меню инструментов/кистей и поворот холста.
+                if (e.button == MouseEvent.BUTTON3 && !closed && isInteractiveSession && !timelinePlaybackActive &&
+                    !mouseDown && !finishingStroke && !historyBusy) {
+                    val host = pieMenuHost
+                    if (host != null) {
+                        pieTracking = true
+                        host.pieShow(e.xOnScreen, e.yOnScreen)
+                        return
+                    }
+                }
+                if (closed || failed || recovering || operationLocked || !isInteractiveSession ||
+                    timelinePlaybackActive || mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting) return
+                // Панорама как в Krita: средняя кнопка мыши или Space + ЛКМ. Содержимое слоёв
+                // не меняется — двигается только камера вьюпорта.
+                if (e.button == MouseEvent.BUTTON2 || (e.button == MouseEvent.BUTTON1 && spaceHeld)) {
+                    beginPan(e.x, e.y)
+                    return
+                }
+                if (e.button != MouseEvent.BUTTON1) return
+                when (studioTool) {
+                    StudioTool.EYEDROPPER -> { pickColorAt(e.x, e.y); return }
+                    StudioTool.ZOOM -> {
+                        zoomAround(e.x, e.y, if (e.isAltDown || e.isShiftDown) 1f / 1.25f else 1.25f)
+                        return
+                    }
+                    StudioTool.HAND -> { beginPan(e.x, e.y); return }
+                    else -> Unit
+                }
+                if (!activeLayerIsVisible) return
+                if (!readPointForMouse(e)) return
+                val layer = inputPreviewLayer(latestLayerPanel) ?: return
+                val pointX = pendingPointX
+                val pointY = pendingPointY
+                if (pointX < 0f || pointY < 0f || pointX >= layer.width || pointY >= layer.height) return
+                canvas.requestFocusInWindow()
+                mouseDown = true; activeId = 0; activeKind = PointerKind.MOUSE; strokeTool = tool
+                lastPointX = pointX; lastPointY = pointY
+                lastPressure = 1f; lastTiltX = 0f; lastTiltY = 0f
+                queueInput(PenPhase.DOWN, pointX, pointY)
+            }
+            override fun mouseMoved(e: MouseEvent) {
+                cursorX = e.x; cursorY = e.y; cursorVisible = true
+                refreshCursorVisual()
+            }
+            override fun mouseExited(e: MouseEvent) {
+                cursorVisible = false
+                if (presentMode) {
+                    pushCursorRing()
+                    redrawCursorRing()
+                } else {
+                    canvas.repaint()
+                }
+            }
+            override fun mouseDragged(e: MouseEvent) {
+                cursorX = e.x; cursorY = e.y; cursorVisible = true
+                if (pieTracking) {
+                    pieMenuHost?.pieMove(e.xOnScreen, e.yOnScreen)
+                    return
+                }
+                if (panAnchor != null) {
+                    val anchor = panAnchor ?: return
+                    val image = frame ?: return
+                    val compW = canvas.width.takeIf { it > 0 } ?: width
+                    val compH = canvas.height.takeIf { it > 0 } ?: height
+                    if (compW <= 0 || compH <= 0) return
+                    val dx = (e.x - anchor.first).toFloat() * image.width / compW
+                    val dy = (e.y - anchor.second).toFloat() * image.height / compH
+                    setPan(panStartX + dx, panStartY + dy)
+                    return
+                }
+                if (presentMode) pushCursorRing()
+                if (!mouseDown || activeKind != PointerKind.MOUSE) return
+                if (!readPointForMouse(e)) return cancelMouseStroke()
+                lastPointX = pendingPointX; lastPointY = pendingPointY
+                if (inputQueue.isFull && inputOverflowed()) {
+                    cancelMouseStroke()
+                } else {
+                    queueInput(PenPhase.MOVE, pendingPointX, pendingPointY)
+                }
+            }
+            override fun mouseWheelMoved(e: MouseWheelEvent) {
+                if (e.wheelRotation == 0 || closed || failed || recovering || !isInteractiveSession) return
+                // Колесо с зажатой ПРАВОЙ кнопкой (или Shift) — поворот холста, как в Krita.
+                // Раньше колесо умело только зум, и «поворот колесом на правую кнопку» не работал.
+                val rightDown = pieTracking ||
+                    (e.modifiersEx and MouseEvent.BUTTON3_DOWN_MASK) != 0 ||
+                    (e.modifiersEx and MouseEvent.SHIFT_DOWN_MASK) != 0
+                if (rightDown) {
+                    e.consume()
+                    rotateCameraBy(e.wheelRotation * ROTATION_STEP_DEGREES)
+                    return
+                }
+                // Вверх по колесу (rotation < 0) приближает; шаг 15 % за щелчок.
+                var factor = 1f
+                val steps = abs(e.wheelRotation)
+                repeat(steps) { factor *= if (e.wheelRotation < 0) 1.15f else 1f / 1.15f }
+                zoomAround(e.x, e.y, factor)
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                if (e.button == MouseEvent.BUTTON3 && pieTracking) {
+                    pieTracking = false
+                    pieMenuHost?.pieCommit(e.xOnScreen, e.yOnScreen)
+                    return
+                }
+                if (pieTracking) return
+                if (panAnchor != null) {
+                    panAnchor = null
+                    // Возвращаем курсор инструмента, а не системную стрелку: после панорамы
+                    // кисть оставалась с обычным курсором и «пропадала» точка прицела.
+                    refreshCanvasCursor()
+                    return
+                }
+                if (!mouseDown || activeKind != PointerKind.MOUSE || e.button != MouseEvent.BUTTON1) return
+                mouseDown = false; finishingStroke = true
+                if (readPointForMouse(e)) {
+                    lastPointX = pendingPointX; lastPointY = pendingPointY
+                    queueInput(PenPhase.UP, pendingPointX, pendingPointY)
+                } else {
+                    queueInput(PenPhase.UP, lastPointX, lastPointY)
+                }
+            }
+        }
+        canvas.addMouseListener(mouse); canvas.addMouseMotionListener(mouse); canvas.addMouseWheelListener(mouse)
+        canvas.addFocusListener(object : FocusAdapter() {
+            override fun focusLost(e: FocusEvent) {
+                // Потеря фокуса не должна оставлять «залипшую» панораму по Space.
+                spaceHeld = false
+                cancelMouseStroke()
+            }
+        })
+    }
+
+    /**
+     * Space над холстом включает временную панораму и не уходит в глобальный шорткат
+     * «Play/Pause». Вне холста Space работает как раньше.
+     */
+    private val spaceDispatcher = java.awt.KeyEventDispatcher { event -> handleSpaceKey(event) }
+
+    private fun handleSpaceKey(event: KeyEvent): Boolean {
+        // Space больше не «панорама над холстом»: он запускает/останавливает анимацию
+        // (единое поведение с остальными шорткатами). Панорама — средняя кнопка мыши
+        // или инструмент Hand.
+        if (event.keyCode == KeyEvent.VK_SPACE && spaceHeld) {
+            spaceHeld = false
+            refreshCanvasCursor()
+        }
+        return false
+    }
+
+    private fun pointerOverCanvas(): Boolean = runCatching { canvas.mousePosition != null }.getOrDefault(false)
+
+    override fun addNotify() {
+        super.addNotify()
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(spaceDispatcher)
+        // HWND снимается только с EDT и только у показанного компонента.
+        SwingUtilities.invokeLater {
+            if (!closed && presentHwnd == 0L) {
+                presentHwnd = runCatching { NativeSmoke.hwndOfComponent(canvas) }.getOrDefault(0L)
+            }
+        }
+        SwingUtilities.invokeLater {
+            ensurePointerAdapterInstalled()
+            if (!closed) { frameWatchdog.start(); strokeWatchdog.start() }
+        }
+    }
+
+    private fun ensurePointerAdapterInstalled() {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!closed && isDisplayable && pointerAdapter == 0L && isInteractiveSession) {
+            try { pointerAdapter = NativeSmoke.installPointerAdapter(canvas, this) }
+            catch (e: Exception) { e.printStackTrace(); pointerInstalled = false; message = "Windows pointer unavailable: ${e.message}"; canvas.repaint() }
+        }
+    }
+
+    override fun removeNotify() {
+        cancelMouseStroke()
+        detachPointer()
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(spaceDispatcher)
+        super.removeNotify()
+    }
+
+    private fun detachPointer() {
+        check(SwingUtilities.isEventDispatchThread())
+        if (pointerAdapter != 0L) { NativeSmoke.removePointerAdapter(pointerAdapter); pointerAdapter = 0L }
+        pointerInstalled = false
+    }
+
+    /**
+     * Сессия перемещения/ресайза окна из Win32 (`WM_ENTERSIZEMOVE` = 1, `WM_EXITSIZEMOVE` = 2,
+     * `WM_SIZE` = 3). Пока Windows крутит модальный цикл, тяжёлый `ResizeBuffers` и полный кадр
+     * откладываются, а готовый кадр пере-презентуется — холст не «замерзает» под рамкой.
+     */
+    fun onNativeWindowSession(kind: Int, width: Int, height: Int) {
+        SwingUtilities.invokeLater {
+            if (closed || failed) return@invokeLater
+            when (kind) {
+                1 -> {
+                    noteWindowInteraction(400)
+                    VtLog.i("render", "окно: начался жест перемещения/ресайза")
+                }
+                2 -> {
+                    // Жест закончился: размер фиксируем сразу, полный кадр — следующим шагом.
+                    lastSizeChangeNanos = System.nanoTime() - (ResizeSmoothing.SETTLE_MILLIS + 1) * 1_000_000L
+                    interactionUntilNanos = 0L
+                    interactivePresentBroken = false
+                    dirty = true
+                    requestFrame()
+                    VtLog.i("render", "окно: жест закончился, кадр пересчитывается")
+                }
+                4 -> {
+                    val transform = (canvas.graphicsConfiguration ?: graphicsConfiguration)?.defaultTransform
+                    val sx = transform?.scaleX ?: 1.0
+                    val sy = transform?.scaleY ?: 1.0
+                    VtLog.i("render", "WM_DPICHANGED: scale=%.3fx%.3f; viewport будет пересчитан по AWT configuration".format(sx, sy))
+                    cancelMouseStroke()
+                    invalidateFrame()
+                }
+                else -> {
+                    if (width > 0 && height > 0) noteWindowInteraction(180)
+                    presentCachedForInteraction()
+                }
+            }
+        }
+    }
+
+    // Invoked on the HWND thread; always marshal to EDT and bound the pending queue.
+    fun onNativePointerStatus(ok: Boolean) {
+        SwingUtilities.invokeLater {
+            if (!closed) {
+                pointerInstalled = ok; pointerStatusCount++
+                if (!ok) {
+                    if (shouldCancelOnPointerAdapterLoss(mouseDown, activeKind)) cancelMouseStroke()
+                    message = "Windows pointer unavailable"; canvas.repaint()
+                }
+            }
+        }
+    }
+
+    fun onNativePointer(phase: Int, id: Int, kind: Int, eraser: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float) {
+        val epoch = operationEpoch
+        if (pointerCallbacks.incrementAndGet() > 128) {
+            pointerCallbacks.decrementAndGet()
+            if (pointerOverflow.compareAndSet(false, true)) SwingUtilities.invokeLater {
+                pointerOverflow.set(false); if (!closed) cancelMouseStroke()
+            }
+            return
+        }
+        SwingUtilities.invokeLater {
+            pointerCallbacks.decrementAndGet()
+            if (!closed && epoch == operationEpoch) handleNativePointer(phase, id, kind, eraser, x, y, pressure, tiltX, tiltY)
+        }
+    }
+
+    private fun handleNativePointer(phase: Int, id: Int, kind: Int, eraser: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float) {
+        if (closed || failed || !isInteractiveSession) return
+        val k = when (kind) { 0 -> PointerKind.PEN; 2 -> PointerKind.TOUCH; else -> return }
+        // Кольцо-прицел обязано ходить за пером ВСЕГДА: и в воздухе (фаза HOVER), и во время
+        // штриха. AWT-событий мыши для пера нет (promoted mouse подавлён), поэтому раньше
+        // кольцо «замирало» на точке последнего касания мышью.
+        if (x.isFinite() && y.isFinite()) {
+            val info = inputPreviewLayer(latestLayerPanel)
+            if (info != null && moveCursorFromNormalized(x, y) && !mouseDown) {
+                // Чистое движение прицела: сцену не перерисовываем, только кольцо.
+                // Во время штриха кадр и так перерисовывается — второй Present не нужен.
+                refreshCursorVisual()
+            }
+        }
+        if (phase == HOVER_PHASE) return
+        if (recovering || operationLocked) return
+        if (!x.isFinite() || !y.isFinite() || !validPointerSample(phase, id, pressure, tiltX, tiltY, eraser)) {
+            if (shouldCancelMalformedPointer(mouseDown, activeId, activeKind, id, k)) cancelMouseStroke()
+            return
+        }
+        if (phase == 0) {
+            if (timelinePlaybackActive || mouseDown || finishingStroke || historyBusy || latestLayerPanel.selecting || !activeLayerIsVisible) return
+            val info = inputPreviewLayer(latestLayerPanel) ?: return
+            if (!readPointFromNormalized(x, y, info)) return
+            if (pendingPointX < 0f || pendingPointY < 0f || pendingPointX >= info.width || pendingPointY >= info.height) return
+            mouseDown = true; activeId = id; activeKind = k; strokeTool = if (eraser != 0) StrokeTool.ERASER else tool
+        } else if (!mouseDown || activeId != id || activeKind != k) return
+        val info = inputPreviewLayer(latestLayerPanel) ?: return cancelMouseStroke()
+        if (!readPointFromNormalized(x, y, info)) return cancelMouseStroke()
+        val pointX = pendingPointX
+        val pointY = pendingPointY
+        lastPointX = pointX; lastPointY = pointY
+        lastPressure = if (k == PointerKind.PEN) pressure else if (pressure > 0f) pressure else 1f
+        lastTiltX = tiltX; lastTiltY = tiltY
+        when (phase) {
+            0 -> queueInput(PenPhase.DOWN, pointX, pointY)
+            1 -> if (inputQueue.isFull && inputOverflowed()) {
+                cancelMouseStroke()
+            } else {
+                queueInput(PenPhase.MOVE, pointX, pointY)
+            }
+            2, 3 -> {
+                mouseDown = false; finishingStroke = true
+                queueInput(if (phase == 2) PenPhase.UP else PenPhase.CANCEL, pointX, pointY)
+            }
+        }
+    }
+
+    /**
+     * Переводит нормализованные координаты пера (0..1) в пиксели компонента.
+     * Возвращает true, если позиция изменилась на заметную величину.
+     */
+    private fun moveCursorFromNormalized(x: Float, y: Float): Boolean {
+        val w = canvas.width.takeIf { it > 0 } ?: return false
+        val h = canvas.height.takeIf { it > 0 } ?: return false
+        val px = (x * w).coerceIn(0f, (w - 1).toFloat())
+        val py = (y * h).coerceIn(0f, (h - 1).toFloat())
+        val moved = abs(px - cursorX) >= 0.5f || abs(py - cursorY) >= 0.5f || !cursorVisible
+        cursorX = px.roundToInt()
+        cursorY = py.roundToInt()
+        cursorVisible = true
+        return moved
+    }
+
+    /** Пока true — пользователь только что менял размер кисти: прицел показывает новый размер. */
+    private var sizePreviewUntilNanos = 0L
+
+    private fun sizePreviewActive(): Boolean = System.nanoTime() < sizePreviewUntilNanos
+
+    /** Кольцо нужно, когда курсор на холсте или сразу после смены размера кисти. */
+    private fun ringWanted(): Boolean =
+        (cursorVisible || sizePreviewActive()) && !timelinePlaybackActive && studioTool.strokeTool != null
+
+    /** Гасит прицел через полторы секунды после последнего изменения размера. */
+    private val sizePreviewTimer = Timer(120) { sizePreviewTick() }
+
+    private fun sizePreviewTick() {
+        if (sizePreviewActive()) return
+        sizePreviewTimer.stop()
+        if (!cursorVisible) refreshCursorVisual()
+    }
+
+    internal fun showBrushSizePreview() {
+        sizePreviewUntilNanos = System.nanoTime() + 1_500_000_000L
+        if (!sizePreviewTimer.isRunning) sizePreviewTimer.start()
+        refreshCursorVisual()
+    }
+
+    /**
+     * Дешёвое обновление прицела: в режиме окна достаточно пере-презентовать последний кадр
+     * с новым кольцом (без пересчёта сцены), в AWT-режиме — перерисовать только область кольца.
+     */
+    private fun refreshCursorVisual() {
+        if (presentMode) {
+            pushCursorRing()
+            redrawCursorRing()
+        } else {
+            repaintCursorArea()
+        }
+    }
+
+    @Volatile private var ringRedrawPending = false
+    /** Последнее состояние прицела кисти: применяется рабочим потоком перед кадром. */
+    @Volatile private var ringDirty = false
+    @Volatile private var ringSnapshot = RingSnapshot(false, 0f, 0f, 0f, 0f)
+    private data class RingSnapshot(val visible: Boolean, val x: Float, val y: Float, val radius: Float, val width: Float)
+    @Volatile private var busySinceNanos = 0L
+
+    /**
+     * Сторож кадра: если задача забрала «busy», но на рабочем потоке уже ничего не
+     * выполняется, конвейер залип (чёрный холст, «Starting Direct3D 11» на экране).
+     * Тогда снимаем блокировку и просим кадр заново.
+     */
+    private val frameWatchdog = Timer(2000) { checkFrameStall() }.apply { isRepeats = true }
+
+    /** Время последнего события штриха: по нему ловится «залипший» mouseDown. */
+    @Volatile private var lastStrokeActivityNanos = 0L
+
+    /**
+     * Сторож залипшего штриха (EDT).
+     *
+     * Потерянный `WM_POINTERUP` (переключение окна, отвалившийся драйвер пера) оставлял
+     * `mouseDown = true` навсегда: холст переставал обновляться, а каждая отмена отклонялась
+     * как «штрих не завершён» — со стороны это выглядело как «Ctrl+Z опять не работает».
+     * Тот же признак ловится здесь, и штрих принудительно завершается.
+     */
+    private val strokeWatchdog = Timer(2000) { checkStuckStroke() }.apply { isRepeats = true }
+
+    private fun checkStuckStroke() {
+        if (closed || failed) return
+        val last = lastStrokeActivityNanos
+        if (last != 0L && System.nanoTime() - last < 4_000_000_000L) return
+        if (mouseDown) {
+            VtLog.w("render", "штрих «залип»: 4 c без событий пера — завершаю принудительно, отмена снова доступна")
+            cancelMouseStroke()
+            return
+        }
+        // Второй случай того же залипания: `finishingStroke` ждал последний сэмпл из
+        // очереди, а воркер уже закрыл хост и событие потерялось. Флаг оставался
+        // выставленным, `strokePending()` блокировал любые правки, а undo/redo вечно
+        // откладывались. Здесь он снимается по тишине, как и сам штрих.
+        if (finishingStroke && inputBacklog == 0 && !historyBusy) {
+            finishingStroke = false
+            VtLog.w("stroke", "«штрих в полёте» не завершился: 4 c без событий — флаг снят, история снова доступна")
+            pendingHistory.poll()?.let { undoSmart(it.redo) }
+        }
+    }
+
+    private fun checkFrameStall() {
+        if (closed || failed || !busy) return
+        val since = busySinceNanos
+        if (since == 0L) return
+        if (System.nanoTime() - since < 4_000_000_000L) return
+        if (taskName.isNotEmpty()) return // задача реально идёт — не мешаем
+        // Кадр потерялся: раньше флаг busy оставался выставленным навсегда, и холст
+        // становился чёрным (а на экране висело «Starting Direct3D 11»).
+        VtLog.w("render", "кадр не пришёл за 4 c и очередь пуста — снимаем блокировку и просим кадр заново")
+        busy = false
+        busySinceNanos = 0L
+        dirty = true
+        invalidateFrame()
+    }
+
+    /**
+     * В режиме окна кольцо живёт в back buffer, поэтому его сдвиг = повторный Present
+     * последнего кадра. Сцену при этом не пересчитываем: иначе каждое движение пера
+     * запускало бы полный кадр (отсюда были лаги на холсте).
+     */
+    private fun redrawCursorRing() {
+        val handle = host
+        if (!presentMode || handle == 0L || closed) return
+        ringDirty = true
+        // Раньше при занятом рабочем потоке запрос ПРОСТО ВЫБРАСЫВАЛСЯ: кольцо замирало
+        // на старой позиции и «залипало», пока не придёт следующий кадр. Теперь запрос
+        // копится (ringDirty) и дорисовывается в конце текущей задачи — как у Krita, где
+        // обновление курсора коалесцируется, а не теряется.
+        if (ringRedrawPending) return
+        ringRedrawPending = true
+        worker.execute {
+            try {
+                var guard = 0
+                while (ringDirty && !closed && guard++ < 64) {
+                    ringDirty = false
+                    applyRingOnWorker(handle)
+                    if (!presentMode) break
+                    NativeSmoke.redrawCursorRing(handle)
+                }
+            } catch (e: Throwable) {
+                VtLog.w("render", "кольцо курсора: present не удался (${e.message}) — переходим на AWT-кадр")
+                dropPresentMode(handle, "кольцо курсора: ${e.message}")
+                SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
+            } finally {
+                ringRedrawPending = false
+                if (ringDirty && !closed) SwingUtilities.invokeLater { if (!closed) redrawCursorRing() }
+            }
+        }
+    }
+
+    /**
+     * Прицел кисти: состояние кольца задаётся на рабочем потоке.
+     *
+     * Раньше `setCursorRing` вызывался прямо с EDT параллельно с `Present` воркера:
+     * координаты и радиус могли разойтись (кольцо прыгало) или остаться от прошлого
+     * положения (визуально «курсор не пропадает»). Теперь EDT только складывает снимок,
+     * а в натив он попадает перед кадром — в том же потоке, что и презентация.
+     */
+    private fun applyRingOnWorker(handle: Long) {
+        if (handle == 0L) return
+        val ring = ringSnapshot
+        NativeSmoke.setCursorRing(handle, ring.visible, ring.x, ring.y, ring.radius, ring.width)
+    }
+
+    private fun publishRing(visible: Boolean, x: Float, y: Float, radius: Float, width: Float) {
+        ringSnapshot = RingSnapshot(visible, x, y, radius, width)
+        ringDirty = true
+    }
+
+    /**
+     * Отдаёт кадр на экран через CPU и планирует повторную попытку привязать окно.
+     *
+     * Раньше любой сбой present-пути (resize, исключение, кольцо курсора) навсегда ставил
+     * `presentSwapsEnabled = false`: приложение до перезапуска рисовало полный кадр через
+     * readback — на большом PSD это «2 fps» и мусорные пиксели на холсте. Теперь поверхность
+     * сначала отцепляется (нативный рендерер возвращается к CPU-кадру), а привязка
+     * повторяется с нарастающей паузой.
+     */
+    /** Раз в ~5 c пишет фактическую частоту кадров: по ней видно и лаги, и смену present-пути. */
+    private fun noteFrameForFpsLog() {
+        val now = System.nanoTime()
+        if (fpsWindowStartNanos == 0L) {
+            fpsWindowStartNanos = now
+            fpsWindowFrames = 0
+        }
+        fpsWindowFrames++
+        val elapsedMs = (now - fpsWindowStartNanos) / 1_000_000.0
+        if (elapsedMs < 5_000.0) return
+        val fps = fpsWindowFrames * 1000.0 / elapsedMs
+        // В строку добавлен состав кадра: по ней видно, включена ли калька и какой холст
+        // считается, когда пользователь присылает «всё жёлтое» — иначе причину не найти.
+        val transform = (canvas.graphicsConfiguration ?: graphicsConfiguration)?.defaultTransform
+        val dpiScaleX = transform?.scaleX ?: 1.0
+        val dpiScaleY = transform?.scaleY ?: 1.0
+        VtLog.i("render", "%.1f кадр/с (%.0f мс, present=%b, %dx%d, dpi=%.2fx%.2f, холст=%dx%d, слоёв=%d, калька=%s/%d, зум=%.2f, %s)".format(
+            fps, elapsedMs, presentMode, hostWidth, hostHeight, dpiScaleX, dpiScaleY,
+            activeCanvasWidth, activeCanvasHeight,
+            latestLayerPanel.layers.size,
+            if (onionSettings.enabled) "вкл" else "выкл", onionImages.count,
+            cameraZoom,
+            lastFrameStats.ifEmpty { "нативный кадр ещё не отчитался" },
+        ))
+        fpsWindowStartNanos = now
+        fpsWindowFrames = 0
+    }
+
+    /**
+     * Шаг, на котором сейчас считается кадр. Попадает в лог при падении: раньше в сообщении
+     * было только имя класса исключения («IllegalStateException»), поэтому причину сбоя
+     * present-пути невозможно было понять даже по логу.
+     */
+    @Volatile private var frameStep = ""
+
+    /**
+     * Сколько кадров подряд упало с исключением. Первые попытки лечатся на месте: раньше
+     * любое исключение кадра переводило превью в «failed», холст замирал, управление
+     * пропадало до создания нового проекта.
+     */
+    @Volatile private var frameFailures = 0
+
+    /** Уже пробовали «безопасный режим» (только CPU-кадры) в текущей серии сбоев. */
+    @Volatile private var frameSafeModeTried = false
+
+    /** Ручной перезапуск превью: рабочий поток пересоздаст хост на следующем кадре. */
+    @Volatile private var forceHostRecreate = false
+
+    /** Сколько автоматических попыток вернуть прямой вывод уже сделано. */
+    @Volatile private var presentRetryAttempts = 0
+
+    /** Один раз и только в лог: автоповторы кончились, прямой вывод не вернулся. */
+    @Volatile private var presentRetryExhaustedLogged = false
+
+    /**
+     * Нажатия Ctrl+Z/Ctrl+Y, пришедшие, пока применялось предыдущее (только EDT).
+     * Очередь команд вместо счётчика: важен порядок, в котором пользователь жал.
+     */
+    private val pendingHistory = HistoryCommandQueue()
+
+    /**
+     * Worker: пересоздаёт нативный хост, не теряя документ.
+     *
+     * Нужен, когда кадр падает повторно: закрытый/залипший present-путь или хост в
+     * полусломанном состоянии. Текстуры заново загружаются из модели (правки на месте),
+     * поэтому «зависший холст» лечится сам, без создания нового проекта.
+     */
+    private fun rebuildHostKeepingSession(pixelWidth: Int, pixelHeight: Int): Boolean {
+        val w = pixelWidth.coerceAtLeast(1)
+        val h = pixelHeight.coerceAtLeast(1)
+        return runCatching {
+            val old = host
+            host = 0L
+            hostReady = false
+            presentMode = false
+            if (old != 0L) runCatching { NativeSmoke.closeHost(old) }
+            recoveryEpoch++ // вход, поставленный в очередь для старого хоста, больше не нужен
+            host = if (triangle) NativeSmoke.createTriangleHost(w, h) else NativeSmoke.createHost(w, h)
+            applyPressureResponse(host)
+            hostWidth = w
+            hostHeight = h
+            hostReady = true
+            uploadedLayerGenerations.clear()
+            uploadedCelBuffers.clear()
+            onionBuiltRevision = -1
+            cameraDirty = true
+            session?.let { syncSessionToHost(it, reloadAllTextures = true) }
+            presentSwapsEnabled = presentAllowed
+            presentRetryDelayMs = 2_000L
+            presentRetryAt = System.nanoTime() + 500_000_000L
+            VtLog.i("render", "хост пересоздан после сбоя кадра ${w}x$h: документ и правки сохранены")
+            true
+        }.getOrElse {
+            VtLog.e("render", "пересоздание хоста после сбоя кадра не удалось: ${diagnosticText(it.message)}", it)
+            false
+        }
+    }
+
+    /**
+     * Планирует кадр к моменту повторной привязки окна.
+     *
+     * Раньше present возвращался только если пользователь сам вызывал перерисовку: после
+     * любого сброса приложение оставалось на медленном CPU-кадре до первого штриха.
+     */
+    private fun schedulePresentRetry() {
+        if (closed || failed || !presentSwapsEnabled || presentHwnd == 0L) return
+        // Окно тянут: пока размер не устоялся, привязка окна обречена, а каждая
+        // неудача удваивала паузу — на ресайзе это съедало все попытки за пару
+        // секунд, и приложение оставалось на CPU-кадре (0,5 кадра/с) до перезапуска.
+        // Такие повторы не считаем попытками.
+        val settling = System.nanoTime() - lastSizeChangeNanos < ResizeSmoothing.SETTLE_MILLIS * 1_000_000L
+        if (settling) {
+            javax.swing.Timer(ResizeSmoothing.SETTLE_MILLIS.toInt() + 40) {
+                if (!closed && !failed && !presentMode) invalidateFrame()
+            }.apply { isRepeats = false; start() }
+            return
+        }
+        // Без предела неудачная привязка окна заставляла бы считать кадры вечно (холст
+        // «дышит», приложение ест CPU, а тест «idle не рендерит» падает).
+        if (presentRetryAttempts >= MAX_PRESENT_RETRY_ATTEMPTS) {
+            if (!presentRetryExhaustedLogged) {
+                presentRetryExhaustedLogged = true
+                VtLog.w("render", "прямой вывод не вернулся за $MAX_PRESENT_RETRY_ATTEMPTS попыток: " +
+                    "остаёмся на CPU-кадре (кнопка «Перезапустить превью» вернёт прямой вывод)")
+            }
+            return
+        }
+        presentRetryAttempts++
+        val delay = ((presentRetryAt - System.nanoTime()) / 1_000_000L).coerceIn(60L, 4_000L).toInt()
+        javax.swing.Timer(delay) {
+            if (!closed && !failed && !presentMode) invalidateFrame()
+        }.apply { isRepeats = false; start() }
+    }
+
+    private fun dropPresentMode(handle: Long, reason: String, penalize: Boolean = true) {
+        if (presentMode) {
+            VtLog.w("render", "present-путь отключён ($reason): кадр через CPU, повторная попытка через " +
+                "${presentRetryDelayMs} мс")
+        }
+        presentMode = false
+        // Прицел рисуется прямо в буфер окна: после отцепления его некому перерисовать,
+        // и на CPU-кадре он остался бы «призраком» прошлого кадра.
+        // Кольцо гасится через снимок (см. publishRing): нативный вызов делает тот поток,
+        // который сейчас владеет хост-поверхностью.
+        publishRing(false, 0f, 0f, 0f, 0f)
+        ringDirty = false
+        if (!SwingUtilities.isEventDispatchThread()) runCatching { applyRingOnWorker(handle) }
+        runCatching { if (handle != 0L) NativeSmoke.detachPresentSurface(handle) }
+        // После отцепления нативный рендерер обязан вернуться к CPU-кадру: иначе
+        // renderHostDirect отдаёт пиксели, которых никто не заполняет (на экране — мусор).
+        val stillPresenting = runCatching { handle != 0L && NativeSmoke.presentsToWindow(handle) }.getOrDefault(false)
+        if (stillPresenting) VtLog.w("render", "поверхность окна не отцепилась: кадр может быть устаревшим")
+        presentSwapsEnabled = presentAllowed
+        presentRetryAt = System.nanoTime() + presentRetryDelayMs * 1_000_000L
+        // Отказ без вины present-пути (например, просто нет CPU-кадра после ресайза)
+        // не должен удлинять паузу до повторной привязки.
+        if (penalize) presentRetryDelayMs = (presentRetryDelayMs * 2).coerceAtMost(30_000L)
+        if (SwingUtilities.isEventDispatchThread()) schedulePresentRetry()
+        else SwingUtilities.invokeLater { if (!closed) schedulePresentRetry() }
+    }
+
+    /** Перерисовка только прямоугольника вокруг кольца: полный repaint холста на каждое движение пера — это лаги. */
+    private fun repaintCursorArea() {
+        val w = canvas.width.takeIf { it > 0 } ?: return
+        val h = canvas.height.takeIf { it > 0 } ?: return
+        val layer = inputPreviewLayer(latestLayerPanel)
+        val radius = if (layer != null) {
+            previewScreenBrushRadius(
+                brushRadius, w, h, (frame?.width ?: w), (frame?.height ?: h),
+                if (compositeSession) activeCanvasWidth else layer.width,
+                if (compositeSession) activeCanvasHeight else layer.height,
+                cameraZoom,
+            ).toInt()
+        } else 0
+        val pad = radius + 4
+        canvas.repaint(cursorX - pad, cursorY - pad, pad * 2 + 8, pad * 2 + 8)
+    }
+
+    internal fun lockOperations(): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed || recovering || operationLocked || strokePending() || latestLayerPanel.selecting) return false
+        operationEpoch++
+        operationLocked = true
+        return true
+    }
+
+    internal fun unlockOperations() {
+        check(SwingUtilities.isEventDispatchThread())
+        operationEpoch++ // discard native callbacks enqueued while locked, even if processed later
+        operationLocked = false
+    }
+
+    internal fun strokePending(): Boolean = mouseDown || finishingStroke || historyBusy || inputBacklog != 0 || pointerCallbacks.get() != 0
+
+    /**
+     * Можно ли прямо сейчас применить отмену/повтор.
+     *
+     * Нужен вызывающему (очередь отложенных команд главного окна): раньше `Ctrl+Z`,
+     * нажатый до готовности документа, «применялся» к пустой сессии и молча пропадал.
+     * Теперь команда ждёт в очереди, пока превью не подтвердит готовность.
+     */
+    internal fun historyReady(): Boolean {
+        if (!SwingUtilities.isEventDispatchThread()) return false
+        // Признак готовности — опубликованный список слоёв, а не «loaded»: в композитной
+        // сессии PSD флаг открытия может не выставляться, и отмена оказалась бы заблокирована.
+        return !closed && !failed && !recovering && latestLayerPanel.layers.isNotEmpty() && !strokePending()
+    }
+    internal fun releasePointerForSmoke() = detachPointer()
+    internal fun probePointer(): Boolean = pointerAdapter != 0L && NativeSmoke.probePointerAdapter(pointerAdapter)
+    internal fun syntheticMouse(x: Int, y: Int, dragToX: Int? = null, dragToY: Int? = null) {
+        val now = System.currentTimeMillis()
+        canvas.dispatchEvent(MouseEvent(canvas, MouseEvent.MOUSE_PRESSED, now, java.awt.event.InputEvent.BUTTON1_DOWN_MASK, x, y, 1, false, MouseEvent.BUTTON1))
+        if (dragToX != null && dragToY != null) {
+            canvas.dispatchEvent(MouseEvent(canvas, MouseEvent.MOUSE_DRAGGED, now + 8, java.awt.event.InputEvent.BUTTON1_DOWN_MASK, dragToX, dragToY, 1, false, MouseEvent.BUTTON1))
+            canvas.dispatchEvent(MouseEvent(canvas, MouseEvent.MOUSE_RELEASED, now + 16, 0, dragToX, dragToY, 1, false, MouseEvent.BUTTON1))
+        } else {
+            canvas.dispatchEvent(MouseEvent(canvas, MouseEvent.MOUSE_RELEASED, now + 8, 0, x, y, 1, false, MouseEvent.BUTTON1))
+        }
+    }
+
+    /** Canvas geometry shared by the input mapping and the on-screen cursor. */
+    private data class CanvasGeometry(
+        val imageWidth: Int,
+        val imageHeight: Int,
+        val canvasWidth: Int,
+        val canvasHeight: Int,
+        val layerOffsetX: Int,
+        val layerOffsetY: Int,
+        val componentWidth: Int,
+        val componentHeight: Int,
+    )
+
+    private fun canvasGeometry(info: LayerInfo): CanvasGeometry? {
+        val image = frame ?: return null
+        val compW = canvas.width.takeIf { it > 0 } ?: width
+        val compH = canvas.height.takeIf { it > 0 } ?: height
+        if (compW <= 0 || compH <= 0) return null
+        return CanvasGeometry(
+            imageWidth = image.width,
+            imageHeight = image.height,
+            canvasWidth = if (compositeSession) activeCanvasWidth else info.width,
+            canvasHeight = if (compositeSession) activeCanvasHeight else info.height,
+            layerOffsetX = if (compositeSession) activeLayerOffsetX else 0,
+            layerOffsetY = if (compositeSession) activeLayerOffsetY else 0,
+            componentWidth = compW,
+            componentHeight = compH,
+        )
+    }
+
+    /** Canvas point -> renderer pixels, mirroring Renderer::viewAffine including zoom/pan/rotation/flip. */
+    private fun canvasToFrame(geometry: CanvasGeometry, canvasX: Float, canvasY: Float): Pair<Float, Float> {
+        val fit = 0.95 * kotlin.math.min(
+            geometry.imageWidth.toDouble() / geometry.canvasWidth,
+            geometry.imageHeight.toDouble() / geometry.canvasHeight,
+        )
+        val originX = (geometry.imageWidth - geometry.canvasWidth * fit) * 0.5
+        val originY = (geometry.imageHeight - geometry.canvasHeight * fit) * 0.5
+        val centerX = geometry.imageWidth * 0.5
+        val centerY = geometry.imageHeight * 0.5
+        val theta = cameraRotationDeg.toDouble() * 0.017453292519943295
+        val c = kotlin.math.cos(theta)
+        val s = kotlin.math.sin(theta)
+        val sfx = if (cameraFlipX) -1.0 else 1.0
+        val sfy = if (cameraFlipY) -1.0 else 1.0
+        val a00 = c * sfx
+        val a01 = -s * sfy
+        val a10 = s * sfx
+        val a11 = c * sfy
+        val ex = originX - centerX
+        val ey = originY - centerY
+        val tx = centerX + cameraZoom.toDouble() * (a00 * ex + a01 * ey) + cameraPanX.toDouble()
+        val ty = centerY + cameraZoom.toDouble() * (a10 * ex + a11 * ey) + cameraPanY.toDouble()
+        val k = cameraZoom.toDouble() * fit
+        val frameX = k * (a00 * canvasX + a01 * canvasY) + tx
+        val frameY = k * (a10 * canvasX + a11 * canvasY) + ty
+        return frameX.toFloat() to frameY.toFloat()
+    }
+
+    /** Compute screen client coordinates corresponding to the center of the currently selected layer. */
+    internal fun activeLayerScreenCenter(): Pair<Int, Int>? {
+        val info = inputPreviewLayer(latestLayerPanel) ?: return null
+        val geometry = canvasGeometry(info) ?: return null
+        val canvasX = geometry.layerOffsetX + info.width * 0.5f
+        val canvasY = geometry.layerOffsetY + info.height * 0.5f
+        val (frameX, frameY) = canvasToFrame(geometry, canvasX, canvasY)
+        val sx = (frameX * geometry.componentWidth / geometry.imageWidth).toInt()
+            .coerceIn(0, geometry.componentWidth - 1)
+        val sy = (frameY * geometry.componentHeight / geometry.imageHeight).toInt()
+            .coerceIn(0, geometry.componentHeight - 1)
+        return sx to sy
+    }
+
+    /** Smoke-only: zooms and pans the camera so the selected layer covers the viewport centre.
+     * A composited giant PSD is fitted into a few hundred pixels, which leaves a 16-pixel layer smaller
+     * than a single screen pixel, so synthetic pointer input could never land inside the layer. */
+    internal fun focusActiveLayerForSmoke(zoom: Float): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!zoom.isFinite() || zoom <= 0f) return false
+        val info = inputPreviewLayer(latestLayerPanel) ?: return false
+        val geometry = canvasGeometry(info) ?: return false
+        cameraZoom = clampZoom(zoom)
+        cameraDirty = true
+        val canvasX = geometry.layerOffsetX + info.width * 0.5f
+        val canvasY = geometry.layerOffsetY + info.height * 0.5f
+        val (frameX, frameY) = canvasToFrame(geometry, canvasX, canvasY)
+        // Pan is additive in the view affine, so this recentres the layer centre on the image centre.
+        setPan(
+            geometry.imageWidth * 0.5f - (frameX - cameraPanX),
+            geometry.imageHeight * 0.5f - (frameY - cameraPanY),
+        )
+        publishCamera()
+        return true
+    }
+
+    internal fun setTool(value: StrokeTool) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (mouseDown) cancelMouseStroke()
+        tool = value
+    }
+
+    /** Painting/pick/pan/zoom mode chosen in the left tool dock. */
+    internal fun setStudioTool(value: StudioTool) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (mouseDown) cancelMouseStroke()
+        studioTool = value
+        value.strokeTool?.let { tool = it }
+        panAnchor = null
+        canvas.repaint()
+        refreshCanvasCursor()
+    }
+
+    /**
+     * Системный курсор над холстом полностью скрыт: остаётся только контурное кольцо прицела,
+     * которое рисует рендерер (инверсия цвета под контуром). Раньше на холсте висела стрелка
+     * или перекрестие, а стилус вообще оставлял системную стрелку, потому что не присылал
+     * AWT mouseMoved.
+     */
+    private fun refreshCanvasCursor() {
+        canvas.cursor = hiddenAwtCursor
+    }
+
+
+    /** Colour/opacity/alpha-lock for the next stroke; applied on the render thread before paintBegin. */
+    internal fun setPaintStyle(color: StudioColor, opacity: Float, alphaLock: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!color.redFloat.isFinite() || !color.greenFloat.isFinite() || !color.blueFloat.isFinite() || !opacity.isFinite()) return
+        paintStyle = PaintStyle(
+            color.redFloat.coerceIn(0f, 1f),
+            color.greenFloat.coerceIn(0f, 1f),
+            color.blueFloat.coerceIn(0f, 1f),
+            opacity.coerceIn(0.01f, 1f),
+            alphaLock,
+        )
+    }
+
+    /** Brush size in layer pixels (diameter); the stroke pipeline receives a radius. */
+    internal fun setBrushDiameter(diameter: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        val changed = brushRadius != brushRadiusForDiameter(diameter)
+        brushRadius = brushRadiusForDiameter(diameter)
+        canvas.repaint()
+        // Новый размер должен быть виден: прицел появляется даже если мышь уже не двигалась.
+        if (changed) showBrushSizePreview()
+    }
+
+    /** Timeline playback is independent from the triangle-demo animation flag. */
+    internal fun setTimelinePlaybackActive(value: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (timelinePlaybackActive == value) return
+        timelinePlaybackActive = value
+        if (value) {
+            cancelMouseStroke()
+            canvas.repaint()
+        } else {
+            // Пауза: кэш понижённого разрешения больше не нужен, кадр пересобирается в 100 %.
+            worker.execute { playFrameCache.invalidateAll() }
+            invalidateFrame()
+        }
+    }
+
+    /** Live document canvas size, or null while no interactive session exists. */
+    internal fun canvasSize(): Pair<Int, Int>? =
+        if (isInteractiveSession && activeCanvasWidth > 0 && activeCanvasHeight > 0) {
+            activeCanvasWidth to activeCanvasHeight
+        } else null
+
+    /** Интерполяция между сэмплами пера: Off / Soft / Strong (эталон VibeToon_app). */
+    internal fun setStrokeInterpolation(mode: StrokeInterpolation) {
+        check(SwingUtilities.isEventDispatchThread())
+        strokeEngine.interpolation = mode
+    }
+
+    /** Жёсткость края оттиска 0..1: мягкая кисть или резкий маркер. */
+    /**
+     * Отклик на нажим пера. Повторяет ту же арифметику, что и [PressureSettings]: кривая
+     * на давление, затем влияние на размер/непрозрачность.
+     */
+    internal fun setPressureResponse(settings: PressureSettings) {
+        val clean = settings.sanitized()
+        pressureSettings = clean
+        val handle = host
+        if (handle == 0L) return
+        worker.execute {
+            runCatching { NativeSmoke.setPressureResponse(handle, clean.gamma, clean.sizeInfluence, clean.alphaInfluence) }
+                .onFailure { VtLog.w("render", "нажим пера: настройки не применены (${it.message})") }
+        }
+    }
+
+    private var pressureSettings = PressureSettings()
+
+    /** Применяется сразу после создания хоста (в т.ч. после восстановления устройства). */
+    private fun applyPressureResponse(handle: Long) {
+        val clean = pressureSettings.sanitized()
+        runCatching { NativeSmoke.setPressureResponse(handle, clean.gamma, clean.sizeInfluence, clean.alphaInfluence) }
+            .onFailure { VtLog.w("render", "нажим пера: настройки не применены при старте (${it.message})") }
+    }
+
+    internal fun setBrushHardness(hardness: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (hardness.isFinite()) brushHardness = hardness.coerceIn(0f, 1f)
+    }
+
+    /** Taper: сужение мазка на входе и выходе. Применяется со следующего сэмпла. */
+    internal fun setStrokeTaper(taper: StrokeTaper) {
+        check(SwingUtilities.isEventDispatchThread())
+        strokeEngine.taper = taper
+    }
+
+    /** Forward-only stroke stabilizer; committed stamps are never altered retroactively. */
+    internal fun setStabilizer(enabled: Boolean, strength: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        stabilizerEnabled = enabled
+        if (strength.isFinite()) stabilizerStrength = strength.coerceIn(0f, 1f)
+        if (!enabled) stabilizer.reset()
+    }
+
+    /** Выдаёт готовые сэмплы движка в очередь: первый получает [firstPhase], остальные — MOVE. */
+    private fun drainStrokeEngine(firstPhase: PenPhase): Boolean {
+        var i = 0
+        var phase = firstPhase
+        while (i < strokeEngine.count) {
+            val x = strokeEngine.samples[i]
+            val y = strokeEngine.samples[i + 1]
+            val pressure = strokeEngine.samples[i + 2]
+            val radius = strokeEngine.samples[i + 3]
+            i += StrokeEngine.STRIDE
+            if (!inputQueue.offer(
+                    phase,
+                    x.coerceIn(-1_000_000f, 1_000_000f),
+                    y.coerceIn(-1_000_000f, 1_000_000f),
+                    pressure,
+                    lastTiltX,
+                    lastTiltY,
+                    radius,
+                )
+            ) return false
+            phase = PenPhase.MOVE
+        }
+        return true
+    }
+
+    internal fun cameraState(): CameraState =
+        CameraState(cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY)
+
+    private fun publishCamera() {
+        onCameraChanged?.invoke(cameraState())
+    }
+
+    private var cameraPublishNanos = 0L
+
+    /**
+     * Камера публикуется не чаще ~8 раз в секунду: подписчик — состояние Compose
+     * (бейдж поворота в шапке), и запись на каждый тик вращения перекрашивала весь UI,
+     * из-за чего вращение холста выглядело как «20 fps». Последнее значение досылается
+     * отложенно, чтобы бейдж не застревал на промежуточном угле.
+     */
+    private val cameraPublishTimer = Timer(140) { if (!closed) publishCamera() }.apply { isRepeats = false }
+
+    private fun publishCameraThrottled() {
+        val now = System.nanoTime()
+        cameraPublishTimer.stop()
+        if (now - cameraPublishNanos < 120_000_000L) {
+            cameraPublishTimer.restart()
+            return
+        }
+        cameraPublishNanos = now
+        publishCamera()
+    }
+
+    internal fun setCameraZoom(zoom: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        cameraZoom = clampZoom(zoom)
+        cameraDirty = true
+        publishCamera()
+        if (!mouseDown) invalidateFrame()
+    }
+
+    internal fun zoomBy(factor: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!factor.isFinite() || factor <= 0f) return
+        setCameraZoom(cameraZoom * factor)
+    }
+
+    /**
+     * Зум колесом с привязкой к курсору: точка холста под мышью остаётся на месте.
+     *
+     * Камера отображает точку кадра в экран как `экран = центр + zoom * смещение + pan`,
+     * а pan хранится в пикселях кадра (как и в перетаскивании). Чтобы удержать точку под
+     * курсором, pan пересчитывается как `p1 = p0 + (1 - f) * (s - центр - p0)`, где
+     * `f = новыйZoom / старыйZoom`.
+     */
+    internal fun zoomAround(screenX: Int, screenY: Int, factor: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!factor.isFinite() || factor <= 0f) return
+        val image = frame ?: return
+        val compW = canvas.width.takeIf { it > 0 } ?: width
+        val compH = canvas.height.takeIf { it > 0 } ?: height
+        if (compW <= 0 || compH <= 0) return
+        val oldZoom = cameraZoom
+        val nextZoom = clampZoom(oldZoom * factor)
+        // Курсор в пикселях кадра: именно в этих единицах живёт pan.
+        val sx = screenX.toDouble() * image.width / compW
+        val sy = screenY.toDouble() * image.height / compH
+        val anchored = ZoomAnchor.panAfterZoom(cameraPanX, cameraPanY, oldZoom, nextZoom, sx, sy, image.width, image.height)
+            ?: return
+        cameraZoom = nextZoom
+        cameraPanX = anchored.first.coerceIn(-1_000_000f, 1_000_000f)
+        cameraPanY = anchored.second.coerceIn(-1_000_000f, 1_000_000f)
+        cameraDirty = true
+        publishCamera()
+        invalidateFrame()
+    }
+
+    private fun setPan(panX: Float, panY: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!panX.isFinite() || !panY.isFinite()) return
+        cameraPanX = panX.coerceIn(-1_000_000f, 1_000_000f)
+        cameraPanY = panY.coerceIn(-1_000_000f, 1_000_000f)
+        cameraDirty = true
+        publishCamera()
+        invalidateFrame()
+    }
+
+    internal fun rotateCameraBy(deltaDegrees: Float) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!deltaDegrees.isFinite()) return
+        cameraRotationDeg = ((cameraRotationDeg + deltaDegrees) % 360f + 360f) % 360f
+        cameraDirty = true
+        publishCameraThrottled()
+        if (!mouseDown) invalidateFrame()
+    }
+
+    internal fun setCameraFlip(flipX: Boolean, flipY: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        cameraFlipX = flipX
+        cameraFlipY = flipY
+        cameraDirty = true
+        publishCamera()
+        if (!mouseDown) invalidateFrame()
+    }
+
+    internal fun resetCamera() {
+        check(SwingUtilities.isEventDispatchThread())
+        cameraZoom = 1f
+        cameraPanX = 0f
+        cameraPanY = 0f
+        cameraRotationDeg = 0f
+        cameraFlipX = false
+        cameraFlipY = false
+        cameraDirty = true
+        publishCamera()
+        if (!mouseDown) invalidateFrame()
+    }
+
+    /** Eyedropper: reads one rendered pixel and reports 0xAARRGGBB back on the EDT. */
+    private fun pickColorAt(componentX: Int, componentY: Int) {
+        val image = frame ?: return
+        val compW = canvas.width.takeIf { it > 0 } ?: width
+        val compH = canvas.height.takeIf { it > 0 } ?: height
+        if (compW <= 0 || compH <= 0) return
+        // Кадр — это ровно то, что видит пользователь (с учётом камеры), поэтому пиксель
+        // берётся по той же пропорции, что и компонент, без отдельной математики камеры.
+        val px = (componentX.toLong() * image.width / compW).toInt().coerceIn(0, image.width - 1)
+        val py = (componentY.toLong() * image.height / compH).toInt().coerceIn(0, image.height - 1)
+        worker.execute {
+            try {
+                if (host == 0L) return@execute
+                // sampleScreenPixel бросает, если кадр не прочитался: иначе кисть
+                // молча становилась прозрачно-чёрной вместо цвета под курсором.
+                val argb = NativeSmoke.sampleScreenPixel(host, px, py)
+                if ((argb ushr 24) == 0) return@execute   // прозрачный пиксель — цвет не меняем
+                SwingUtilities.invokeLater { if (!closed) onColorPicked?.invoke(argb) }
+            } catch (_: Throwable) {
+                // Picking is best-effort: a lost context is reported by the render loop.
+            }
+        }
+    }
+
+    private fun readPointFromNormalized(nx: Float, ny: Float, info: LayerInfo): Boolean {
+        val geometry = canvasGeometry(info) ?: return false
+        return readComponentPoint(nx * geometry.componentWidth, ny * geometry.componentHeight, info)
+    }
+
+    /** Пишет точку в [pendingPointX]/[pendingPointY]. false — точки нет (слой не готов). */
+    private fun readPointForMouse(e: MouseEvent): Boolean {
+        val info = inputPreviewLayer(latestLayerPanel) ?: return false
+        return readComponentPoint(e.x.toFloat(), e.y.toFloat(), info)
+    }
+
+    private fun readComponentPoint(componentX: Float, componentY: Float, info: LayerInfo): Boolean {
+        val geometry = canvasGeometry(info) ?: return false
+        val result = previewCameraLayerPoint(
+            componentX, componentY, geometry.componentWidth, geometry.componentHeight,
+            geometry.imageWidth, geometry.imageHeight,
+            geometry.canvasWidth, geometry.canvasHeight, geometry.layerOffsetX, geometry.layerOffsetY,
+            cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY,
+        ) ?: return false
+        pendingPointX = result.first
+        pendingPointY = result.second
+        return true
+    }
+
+    /** Метка последней записи о переполнении очереди ввода (не чаще раза в секунду). */
+    private var lastOverflowLogNanos = 0L
+
+    /**
+     * Очередь ввода переполнилась — штрих придётся отменить.
+     *
+     * Раньше это происходило МОЛЧА: мазок обрывался на середине, следующий начинался
+     * отдельным касанием, и на холсте получалась «линия из точечек». Причина (воркер не
+     * успевает разбирать очередь) в логе не была видна вообще. Теперь видна, с частотой
+     * не чаще раза в секунду.
+     */
+    private fun inputOverflowed(): Boolean {
+        val now = System.nanoTime()
+        if (now - lastOverflowLogNanos > 1_000_000_000L) {
+            lastOverflowLogNanos = now
+            VtLog.w("input", "очередь ввода переполнена (${inputQueue.size} сэмплов) — " +
+                "штрих отменяется, иначе задержка за пером растёт неограниченно")
+        }
+        return true
+    }
+
+    private fun cancelMouseStroke() {
+        if (!mouseDown || closed) return
+        mouseDown = false; finishingStroke = true
+        queueInput(PenPhase.CANCEL, lastPointX, lastPointY)
+    }
+
+    /**
+     * Окно потеряло фокус при зажатом пере: завершаем штрих обычным UP.
+     *
+     * Паттерн Krita (`KisShortcutMatcher::lostFocusEvent` → `forceEndRunningShortcut`):
+     * отпускание кнопки уже не придёт (фокус у другого окна), поэтому штрих нужно закрыть
+     * самим — и закрыть как обычное завершение, чтобы нарисованное осталось в истории.
+     *
+     * @return true, если был активный штрих и он завершён.
+     */
+    internal fun finishActiveStrokeOnFocusLoss(): Boolean {
+        check(SwingUtilities.isEventDispatchThread()) { "штрих завершается только на EDT" }
+        if (closed) return false
+        if (focusLossStrokeAction(mouseDown, finishingStroke) != FocusLossStrokeAction.FINISH) return false
+        mouseDown = false
+        finishingStroke = true
+        queueInput(PenPhase.UP, lastPointX, lastPointY)
+        VtLog.i("stroke", "окно потеряло фокус: штрих завершён как обычный UP (заливка/история сохранены)")
+        return true
+    }
+
+    /**
+     * EDT: сэмпл кладётся в кольцевую очередь, и только если дренаж ещё не запущен —
+     * ставится одна задача воркера. Раньше на каждый сэмпл создавались задача, лямбда,
+     * объект [PenEvent] и отдельный `invokeLater`; на 1000 Гц это была основная причина лага.
+     */
+    private fun queueInput(phase: PenPhase, rawX: Float, rawY: Float) {
+        // Метка «перо живое»: по ней сторож ловит залипший штрих (потерянный WM_POINTERUP),
+        // из-за которого каждая отмена отклонялась как «штрих не завершён».
+        lastStrokeActivityNanos = System.nanoTime()
+        strokeEngine.brushRadius = brushRadius
+        val accepted = when (phase) {
+            PenPhase.DOWN -> {
+                // Касание проходит стабилизатор без фильтра: старт мазка ровно под пером.
+                stabilizer.beginPoint(rawX, rawY)
+                strokeEngine.begin(stabilizer.outX, stabilizer.outY, lastPressure)
+                // Движок мог отбросить невалидную точку — тогда шлём касание как есть.
+                if (strokeEngine.count == 0) {
+                    inputQueue.offer(
+                        PenPhase.DOWN,
+                        rawX.coerceIn(-1_000_000f, 1_000_000f),
+                        rawY.coerceIn(-1_000_000f, 1_000_000f),
+                        lastPressure,
+                        lastTiltX,
+                        lastTiltY,
+                        brushRadius,
+                    )
+                } else {
+                    drainStrokeEngine(PenPhase.DOWN)
+                }
+            }
+            PenPhase.MOVE -> {
+                stabilizer.filterPoint(rawX, rawY, stabilizerEnabled, stabilizerStrength)
+                strokeEngine.move(stabilizer.outX, stabilizer.outY, lastPressure)
+                drainStrokeEngine(PenPhase.MOVE)
+            }
+            PenPhase.UP -> {
+                stabilizer.finishPoint(rawX, rawY, stabilizerEnabled, stabilizerStrength)
+                strokeEngine.end(stabilizer.outX, stabilizer.outY, lastPressure)
+                drainStrokeEngine(PenPhase.MOVE) &&
+                    inputQueue.offer(
+                        PenPhase.UP,
+                        rawX.coerceIn(-1_000_000f, 1_000_000f),
+                        rawY.coerceIn(-1_000_000f, 1_000_000f),
+                        lastPressure,
+                        lastTiltX,
+                        lastTiltY,
+                        brushRadius,
+                    )
+            }
+            PenPhase.CANCEL -> {
+                strokeEngine.reset()
+                stabilizer.reset()
+                inputQueue.offer(
+                    PenPhase.CANCEL,
+                    rawX.coerceIn(-1_000_000f, 1_000_000f),
+                    rawY.coerceIn(-1_000_000f, 1_000_000f),
+                    lastPressure,
+                    lastTiltX,
+                    lastTiltY,
+                    brushRadius,
+                )
+            }
+        }
+        if (!accepted) {
+            // Переполнение очереди: штрих отменяется, как и при перегрузке раньше.
+            strokeEngine.reset()
+            if (phase != PenPhase.CANCEL) cancelMouseStroke()
+        }
+        scheduleDrain()
+    }
+
+    private fun scheduleDrain() {
+        if (drainScheduled) return
+        drainScheduled = true
+        worker.execute { drainInput() }
+    }
+
+    private fun penPhaseOf(wire: Int): PenPhase? = when (wire) {
+        PenPhase.DOWN.wire -> PenPhase.DOWN
+        PenPhase.MOVE.wire -> PenPhase.MOVE
+        PenPhase.UP.wire -> PenPhase.UP
+        PenPhase.CANCEL.wire -> PenPhase.CANCEL
+        else -> null
+    }
+
+    /** Воркер: забирает очередь до конца. Флаг сбрасывается только при пустой очереди. */
+    private fun drainInput() {
+        while (true) {
+            processInputSamples()
+            drainScheduled = false
+            if (inputQueue.isEmpty) return
+            if (drainScheduled) return   // EDT уже поставил следующую задачу
+            drainScheduled = true
+        }
+    }
+
+    /** Отправляет накопленную пачку MOVE-сэмплов одним нативным вызовом. */
+    private fun flushMoveBatch(handle: Long) {
+        if (moveBatch.isEmpty) return
+        if (handle != 0L) {
+            moveFloats.clear()
+            moveFloats.put(moveBatch.data, 0, moveBatch.count * StrokeBatchBuffer.STRIDE)
+            NativeSmoke.penMoveBatch(handle, moveBuffer, moveBatch.count)
+        }
+        moveBatch.reset()
+    }
+
+    private fun processInputSamples() {
+        val handle = host
+        if (handle == 0L) {
+            // Хост исчез (потеря устройства, пересоздание, закрытие документа): событий
+            // больше не будет. Раньше здесь просто очищалась очередь, а `finishingStroke`
+            // оставался выставленным НАВСЕГДА — из-за этого `strokePending()` не давал
+            // начать новый мазок, а отмена уходила в очередь, которую уже никто не
+            // разбирал. В отчёте это выглядело как «Undo/Redo застряли».
+            inputQueue.clear()
+            moveBatch.reset()
+            SwingUtilities.invokeLater {
+                if (!closed) {
+                    mouseDown = false
+                    finishingStroke = false
+                    pendingHistory.poll()?.let { undoSmart(it.redo) }
+                }
+            }
+            return
+        }
+        val epoch = recoveryEpoch
+        var failure: String? = null
+        var ended = false
+        try {
+            while (true) {
+                val wire = inputQueue.poll(inputSample)
+                if (wire < 0) break
+                val phase = penPhaseOf(wire) ?: continue
+                if (workerTerminalFailure || epoch != recoveryEpoch) continue
+                val x = inputSample[0]
+                val y = inputSample[1]
+                val pressure = inputSample[2]
+                val tiltX = inputSample[3]
+                val tiltY = inputSample[4]
+                val rawRadius = inputSample[5]
+                // takeIf вернул бы Float? с упаковкой на каждый сэмпл — здесь просто сравнение.
+                val sampleRadius = if (rawRadius > 0f) rawRadius else brushRadius
+                if (workerStrokeFailed) {
+                    if (phase == PenPhase.UP || phase == PenPhase.CANCEL) ended = true
+                    continue
+                }
+                if (phase == PenPhase.MOVE) {
+                    // Все MOVE подряд уходят одной пачкой: JNI-переход не на каждый сэмпл.
+                    moveBatch.add(x, y, pressure, sampleRadius)
+                    if (moveBatch.isFull) flushMoveBatch(handle)
+                    continue
+                }
+                flushMoveBatch(handle)
+                when (phase) {
+                    PenPhase.DOWN -> {
+                        workerStrokeFailed = !activeLayerIsVisible || timelinePlaybackActive
+                        if (!workerStrokeFailed) {
+                            val style = paintStyle
+                            NativeSmoke.setPaintStyle(handle, style.r, style.g, style.b, style.opacity, style.alphaLock)
+                            NativeSmoke.setBrushHardness(handle, brushHardness)
+                            NativeSmoke.penEvent(
+                                handle, PenPhase.DOWN.wire, activeId, activeKind.wire, strokeTool.wire,
+                                x, y, pressure, tiltX, tiltY, sampleRadius,
+                            )
+                        }
+                    }
+                    PenPhase.MOVE -> NativeSmoke.penEvent(
+                        handle, PenPhase.MOVE.wire, activeId, activeKind.wire, strokeTool.wire,
+                        x, y, pressure, tiltX, tiltY, sampleRadius,
+                    )
+                    PenPhase.UP -> {
+                        NativeSmoke.penEvent(
+                            handle, PenPhase.UP.wire, activeId, activeKind.wire, strokeTool.wire,
+                            x, y, pressure, tiltX, tiltY, brushRadius,
+                        )
+                        recordStrokePatch()
+                        publishStrokeAvailability()
+                        ended = true
+                    }
+                    PenPhase.CANCEL -> {
+                        NativeSmoke.penEvent(
+                            handle, PenPhase.CANCEL.wire, activeId, activeKind.wire, strokeTool.wire,
+                            x, y, pressure, tiltX, tiltY, brushRadius,
+                        )
+                        ended = true
+                    }
+                }
+            }
+            flushMoveBatch(handle)
+        } catch (e: Throwable) {
+            moveBatch.reset()
+            clearSessionHistoryOnWorker()
+            val recovered = recoverAfterLoss(e)
+            failure = if (recovered) null else "Stroke failed: ${diagnosticText(e.message)}"
+            if (!recovered && !isPreviewContextLoss(e) && !workerStrokeFailed) {
+                runCatching {
+                    NativeSmoke.penEvent(
+                        handle, PenPhase.CANCEL.wire, activeId, activeKind.wire, strokeTool.wire,
+                        lastPointX, lastPointY, lastPressure, lastTiltX, lastTiltY, brushRadius,
+                    )
+                }
+            }
+            workerStrokeFailed = true
+            ended = true
+            if (!recovered && !isPreviewContextLoss(e)) publishRendererFailure(checkNotNull(failure))
+        }
+        val failedNow = failure
+        // Один переход на EDT на всю пачку вместо одного на сэмпл.
+        SwingUtilities.invokeLater {
+            if (!closed) {
+                if (failedNow != null) {
+                    mouseDown = false
+                    if (!failed) {
+                        latestLayerPanel = latestLayerPanel.copy(error = failedNow)
+                        onLayersChanged?.invoke(latestLayerPanel)
+                    }
+                }
+                if (ended || failedNow != null) finishingStroke = false
+                if (!failed) invalidateFrame()
+                // Штрих завершился — самое время применить отложенные нажатия отмены:
+                // раньше они отбрасывались именно в это окно (штрих ещё «в полёте»).
+                if (ended) pendingHistory.poll()?.let { undoSmart(it.redo) }
+            }
+        }
+    }
+
+    private var workerTimelineSnapshot: EditableSessionModel.TimelineSnapshot? = null
+
+    /** Worker snapshots are sent to the EDT in worker order. */
+    private fun publishStrokeAvailability(navigation: Boolean = false) {
+        val s = session
+        val undo = s?.canUndoEdit == true
+        val redo = s?.canRedoEdit == true
+        val tlSnap = s?.let { model ->
+            if (navigation) {
+                workerTimelineSnapshot?.copy(activeIndex = model.activeFramePosition) ?: model.timelineSnapshot()
+            } else model.timelineSnapshot()
+        }
+        workerTimelineSnapshot = tlSnap
+        SwingUtilities.invokeLater {
+            if (!closed) {
+                latestTimelineSnapshot = tlSnap
+                onStrokeHistoryChanged?.invoke(undo, redo)
+                onTimelineChanged?.invoke(tlSnap)
+            }
+        }
+    }
+
+    private fun clearSessionHistoryOnWorker() {
+        uploadedLayerGenerations.clear()
+        uploadedCelBuffers.clear()
+        layerUploadBuffer = null
+        publishStrokeAvailability()
+    }
+
+    /** Worker only. Pure navigation keeps textures for cels shared by the old and new frames. */
+    private fun syncSessionToHost(model: EditableSessionModel, reloadAllTextures: Boolean, navigation: Boolean = false) {
+        if (reloadAllTextures) {
+            onionRevision.incrementAndGet()
+            NativeSmoke.clearLayers(host)
+            uploadedLayerGenerations.clear()
+            uploadedCelBuffers.clear()
+        }
+        val candidates = if (model.compositeCanvas) model.layers else listOfNotNull(model.selectedEntry)
+        val wanted = candidates.mapNotNull { entry ->
+            if (entry.previewable) model.layerPixelsForFrame(entry.info.id)?.let { entry.info to it } else null
+        }
+        if (!reloadAllTextures && (navigation || !model.compositeCanvas)) {
+            val keepIds = wanted.mapTo(HashSet(wanted.size)) { it.first.id }
+            val stale = uploadedLayerGenerations.keys.filterNot(keepIds::contains)
+            if (stale.isNotEmpty()) {
+                NativeSmoke.dropLayers(host, stale.toIntArray())
+                stale.forEach { uploadedLayerGenerations.remove(it); uploadedCelBuffers.remove(it) }
+            }
+        }
+        var skipped = 0
+        for ((info, bytes) in wanted) {
+            if (uploadedCelBuffers[info.id] === bytes && uploadedLayerGenerations.containsKey(info.id)) continue
+            // Отказ загрузки одного слоя не должен ронять весь документ: раньше PSD с одним
+            // слоем больше лимита текстуры не открывался целиком («Host layer upload failed»).
+            val uploaded = runCatching {
+                val stride = Math.multiplyExact(info.width, 4)
+                val direct = layerUploadBuffer?.takeIf { it.capacity() >= bytes.size }
+                    ?: ByteBuffer.allocateDirect(bytes.size).also { layerUploadBuffer = it }
+                direct.clear()
+                direct.put(bytes)
+                direct.flip()
+                NativeSmoke.uploadLayer(host, info.id, info.width, info.height, direct, stride)
+                val gen = NativeSmoke.layerGeneration(host, info.id)
+                check(gen > 0) { "Missing native generation after layer upload" }
+                uploadedLayerGenerations[info.id] = gen
+                uploadedCelBuffers[info.id] = bytes
+            }
+            if (uploaded.isFailure) {
+                skipped++
+                VtLog.w("render", "слой ${info.id} «${info.name}» ${info.width}x${info.height} не загрузился: " +
+                    "${uploaded.exceptionOrNull()?.message}")
+            }
+        }
+        if (skipped > 0) {
+            VtLog.w("render", "не загружено слоёв: $skipped из ${wanted.size} (лимиты текстур/памяти)")
+        }
+        applySceneConfiguration(model)
+    }
+
+    private fun applySceneConfiguration(model: EditableSessionModel) {
+        val spec = model.buildSceneSpec(uploadedLayerGenerations.keys, isolateSelectedLayer)
+        NativeSmoke.configureScene(
+            host,
+            spec.canvasWidth, spec.canvasHeight,
+            spec.ops, spec.params, spec.itemCount,
+            spec.activeLayerId, spec.activeWidth, spec.activeHeight,
+        )
+        compositeSession = model.compositeCanvas
+        passThroughIds = model.passThroughLayers()
+        activeCanvasWidth = spec.canvasWidth
+        activeCanvasHeight = spec.canvasHeight
+        activeLayerOffsetX = spec.activeOffsetX
+        activeLayerOffsetY = spec.activeOffsetY
+        activeLayerIsVisible = spec.activeLayerId >= 0 &&
+            (isolateSelectedLayer || model.isEffectivelyVisible(spec.activeLayerId)) &&
+            !model.isLayerLockedEffective(spec.activeLayerId)
+        check(layerState.open(model.documentId, model.currentLayerInfos)) { "Layer state sync failed: ${layerState.error}" }
+        check(layerState.selectPhysicalIndex(model.selectedIndex)) { "Layer selection sync failed" }
+    }
+
+    private fun recordStrokePatch() {
+        val model = checkNotNull(session) { "No active editable session" }
+        val selected = checkNotNull(model.selectedEntry) { "No selected layer for committed stroke" }
+        val expectedGen = checkNotNull(uploadedLayerGenerations[selected.info.id]) { "Selected layer has no uploaded generation" }
+        val blob = NativeSmoke.takeStrokePatch(host)
+        check(NativeSmoke.layerGeneration(host, selected.info.id) == expectedGen) { "Stroke texture generation changed during commit" }
+        if (blob == null) return // no change or native budget rollback
+        val target = StrokePatchHistory.Target(model.documentId, selected.info.id, expectedGen, selected.info.width, selected.info.height)
+        val (before, after) = decodeNativeStrokePatch(blob, target)
+        check(model.recordStroke(selected.info.id, before, after)) { "Stroke patch rejected by working session budget" }
+        uploadedCelBuffers.remove(selected.info.id) // The patch changed this texture without a full upload.
+        if (model.activeCelIsSharedWithOnionNeighbor(
+                selected.info.id, onionSettings.before, onionSettings.after, onionSettings.keyframesOnly,
+            )) onionRevision.incrementAndGet()
+    }
+
+    /**
+     * Единый `Ctrl+Z` / `Ctrl+Shift+Z`: отменяет самую свежую запись — штрих или изменение
+     * кадров (длительность cel'а, добавление кадра, перенос группы). Раньше здесь был только
+     * штриховой стек, поэтому правки таймлайна «не отменялись вовсе».
+     */
+    internal fun undoSmart(redo: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        // Откладываем, а не отбрасываем: на большом холсте применение отмены и завершение
+        // штриха идут секундами, и серия Ctrl+Z раньше просто терялась («undo не работает»).
+        if ((historyBusy || finishingStroke) && !closed && !failed && !recovering && !mouseDown) {
+            val queued = pendingHistory.push(redo)
+            VtLog.i("history", "${if (redo) "redo" else "undo"}: отложен " +
+                "(занята история=${historyBusy}, штрих завершается=$finishingStroke, " +
+                if (queued) "в очереди ${pendingHistory.size}" else "очередь переполнена")
+            return
+        }
+        if (closed || failed || recovering || historyBusy || mouseDown || finishingStroke) {
+            // Причины те же, что у штриховой истории: сообщаем их в лог, а не молчим.
+            VtLog.w("history", "undo/redo отклонён (redo=$redo): closed=$closed failed=$failed " +
+                "recovering=$recovering busy=$historyBusy mouseDown=$mouseDown штрих=$finishingStroke")
+            return
+        }
+        val model = session
+        val target = model?.let {
+            runCatching { if (redo) it.nextRedoTarget() else it.nextUndoTarget() }.getOrNull()
+        }
+        // Диагностика: без этой строки «Ctrl+Z нажимается, но ничего не делает» неотличим
+        // от «история пуста» и от «ход ушёл в таймлайн».
+        VtLog.i("history", "undo(redo=$redo): сессия=${model != null} " +
+            "штрихи=${model?.strokeUndoDepth}/${model?.strokeRedoDepth} " +
+            "таймлайн=${model?.timelineUndoDepth}/${model?.timelineRedoDepth} выбор=${target ?: "пусто"}")
+        // Диагностика модели: метки выбора истории и память, которую держит только история.
+        // По строке видно, почему ход ушёл не туда (штрихи/таймлайн) и не съела ли память отмену.
+        if (target != null) VtLog.i("history", "модель: ${model?.undoDiagnostics()}")
+        if (target == HistoryTarget.TIMELINE) {
+            val action = if (redo) WorkingTimelineAction.REDO else WorkingTimelineAction.UNDO
+            if (applyTimelineAction(action)) return
+            // Таймлайн занят (идёт выбор слоя и т.п.) — пробуем штриховую историю.
+        }
+        moveStrokeHistory(redo)
+    }
+
+    internal fun moveStrokeHistory(redo: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        // Undo/redo больше не зависит от «замка операций» и busy панели слоёв: раньше
+        // Ctrl+Z молча ничего не делал, если dialog забыл снять operationLocked или слой
+        // остался в состоянии selecting. Остались только реальные причины отказа.
+        if (closed || failed || recovering) {
+            VtLog.w("history", "undo/redo отклонён (redo=$redo): closed=$closed failed=$failed recovering=$recovering")
+            return
+        }
+        if (historyBusy) {
+            VtLog.w("history", "undo/redo отклонён (redo=$redo): предыдущая операция истории ещё идёт")
+            return
+        }
+        if (mouseDown || finishingStroke) {
+            VtLog.w("history", "undo/redo отклонён (redo=$redo): штрих не завершён")
+            return
+        }
+        historyBusy = true
+        worker.execute {
+            var failure: String? = null
+            try {
+                val model = session
+                if (workerTerminalFailure || model == null) {
+                    // Раньше этот путь молчал: «Ctrl+Z читается, но ничего не происходит».
+                    VtLog.w("history", "undo/redo невозможен (redo=$redo): " +
+                        "terminal=$workerTerminalFailure сессия=${model != null}")
+                    SwingUtilities.invokeLater {
+                        onActionRejected?.invoke("Undo: документ не готов")
+                    }
+                }
+                if (!workerTerminalFailure && model != null) {
+                    val applied = if (redo) model.redoEdit() else model.undoEdit()
+                    if (applied == null) {
+                        // Видимая обратная связь: иначе «Ctrl+Z не работает» невозможно отличить
+                        // от «нечего отменять».
+                        VtLog.i("history", "${if (redo) "redo" else "undo"}: история пуста")
+                        SwingUtilities.invokeLater {
+                            onActionRejected?.invoke(if (redo) "Redo: история пуста" else "Undo: история пуста")
+                        }
+                    }
+                    if (applied != null) {
+                        VtLog.i("history", "${if (redo) "redo" else "undo"}: применено (${applied.action::class.simpleName})")
+                        invalidatePlaybackCache()
+                        when (val act = applied.action) {
+                            is EditableSessionModel.EditAction.Stroke -> {
+                                if (applied.switchedFrame || !uploadedLayerGenerations.containsKey(act.layerId)) {
+                                    syncSessionToHost(model, reloadAllTextures = true)
+                                } else {
+                                    val gen = checkNotNull(uploadedLayerGenerations[act.layerId])
+                                    val patch = if (applied.redo) act.after else act.before
+                                    NativeSmoke.restoreLayerStrokePatch(host, act.layerId, gen, patch.x, patch.y, patch.width, patch.height, patch.rgba)
+                                    uploadedCelBuffers.remove(act.layerId)
+                                    applySceneConfiguration(model)
+                                }
+                            }
+                            is EditableSessionModel.EditAction.ToggleVisibility,
+                            is EditableSessionModel.EditAction.ReorderLayers,
+                            is EditableSessionModel.EditAction.LayerOpacity -> {
+                                applySceneConfiguration(model)
+                            }
+                            is EditableSessionModel.EditAction.LayerCurve -> {
+                                // Кривая меняет только непрозрачность слоя: сцену пересобираем без текстур.
+                                applySceneConfiguration(model)
+                            }
+                            is EditableSessionModel.EditAction.LayerStructure -> {
+                                // Layers (and their textures) appear or disappear: rebuild the whole scene.
+                                syncSessionToHost(model, reloadAllTextures = true)
+                            }
+                        }
+                        val onionChanged = when (val action = applied.action) {
+                            is EditableSessionModel.EditAction.Stroke ->
+                                applied.switchedFrame || model.activeCelIsSharedWithOnionNeighbor(action.layerId)
+                            else -> true
+                        }
+                        if (onionChanged) onionRevision.incrementAndGet()
+                        publishLayers(LayerPanelState.from(layerState))
+                        publishStrokeAvailability()
+                    }
+                }
+            } catch (e: Throwable) {
+                clearSessionHistoryOnWorker()
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) {
+                    failure = "Stroke history failed: ${diagnosticDetail(e)}"
+                    publishRendererFailure(checkNotNull(failure))
+                }
+            }
+            SwingUtilities.invokeLater {
+                historyBusy = false
+                if (!closed && !failed) {
+                    if (failure != null) { latestLayerPanel = latestLayerPanel.copy(error = failure); onLayersChanged?.invoke(latestLayerPanel) }
+                    invalidateFrame()
+                    // Отложенные нажатия Ctrl+Z/Y: применяем по одному, пока очередь не опустеет.
+                    pendingHistory.poll()?.let { undoSmart(it.redo) }
+                } else {
+                    pendingHistory.clear()
+                }
+            }
+        }
+    }
+
+    private fun publishLayers(snapshot: LayerPanelState) {
+        val model = session
+        val missingVisiblePsdPixels = if (model != null && activePsdPath != null && snapshot.error == null) {
+            model.layers.count { entry ->
+                val info = entry.info
+                info.kindCode == 0 && info.width > 0 && info.height > 0 &&
+                    model.isEffectivelyVisible(info.id) && !model.hasLayerPixelsAnywhere(info.id)
+            }
+        } else 0
+        val merged = snapshot.copy(
+            passThrough = passThroughIds,
+            locked = model?.lockedLayers().orEmpty(),
+            error = snapshot.error ?: if (missingVisiblePsdPixels > 0) {
+                "PSD preview incomplete: $missingVisiblePsdPixels visible pixel layer(s) are not loaded."
+            } else null,
+        )
+        SwingUtilities.invokeLater {
+            if (!closed && !failed) {
+                // Ничего не поменялось — не дёргаем Compose: на PSD с тысячами слоёв
+                // каждая публикация перестраивала всю панель слоёв.
+                if (merged == latestLayerPanel) return@invokeLater
+                val selectionFinished = latestLayerPanel.selecting && !merged.selecting
+                if (selectionFinished) operationEpoch++
+                latestLayerPanel = merged; onLayersChanged?.invoke(merged)
+                if (selectionFinished) pendingScrubIndex?.let { index ->
+                    pendingScrubIndex = null
+                    SwingUtilities.invokeLater { if (!closed) runTimelineAction(WorkingTimelineAction.SEEK, index, playback = false) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Ручной перезапуск превью после фатального сбоя кадра.
+     *
+     * Снимает признак [failed], пересоздаёт нативный хост и заново загружает текстуры из
+     * модели, поэтому открытый документ остаётся на месте. Раньше единственным выходом из
+     * «холст замер, управление пропало» было создание нового проекта или перезапуск.
+     */
+    internal fun retryAfterFailure(): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed) return false
+        if (!failed && !latestLayerPanel.unavailable) {
+            // Превью работает: перезапуск не нужен (кнопка может быть видна из-за
+            // некритичной ошибки панели слоёв).
+            VtLog.i("render", "перезапуск превью не требуется: кадры идут нормально")
+            return false
+        }
+        VtLog.w("render", "перезапуск превью после сбоя: ${lastError ?: "без текста"}")
+        failed = false
+        workerTerminalFailure = false
+        lastError = null
+        message = ""
+        busy = false
+        dirty = true
+        frame = null
+        presentMode = false
+        presentSwapsEnabled = presentAllowed
+        presentRetryDelayMs = 2_000L
+        frameFailures = 0
+        frameSafeModeTried = false
+        forceHostRecreate = true
+        timer.stop()
+        // Панель перестаёт быть «недоступной»: интерфейс снова можно использовать.
+        latestLayerPanel = latestLayerPanel.copy(unavailable = false, selecting = false, error = null)
+        onLayersChanged?.invoke(latestLayerPanel)
+        requestFrame()
+        return true
+    }
+
+    /** Worker creates the snapshot; all renderer/UI state changes happen together on the EDT. */
+    private fun publishRendererFailure(detail: String) {
+        workerTerminalFailure = true
+        val snapshot = if (isInteractiveSession) failedLayerPanel(layerState, detail) else null
+        SwingUtilities.invokeLater {
+            if (!closed) {
+                busy = false; recovering = false; failed = true; timer.stop()
+                mouseDown = false; finishingStroke = false; frame = null
+                lastError = detail; message = "Renderer error: $detail"; canvas.repaint()
+                val panel = (snapshot ?: latestLayerPanel).copy(selecting = false)
+                latestLayerPanel = panel
+                onLayersChanged?.invoke(panel)
+            }
+        }
+    }
+
+    private fun logPreviewRelatedFailures(error: Throwable) {
+        relatedErrorLines(error, "Preview operation accompanying error").forEach(System.err::println)
+    }
+
+    /**
+     * Open a PSD document on the live render worker. Возвращает false с причиной через
+     * [openDocumentRejection], чтобы UI не молчал: раньше любой занятый флаг (например
+     * «идёт выбор слоя») навсегда блокировал загрузку PSD.
+     */
+    internal fun openPsdDocument(path: String): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        VtLog.i("psd", "запрос открытия: $path (host=${host != 0L}, hostReady=$hostReady, busy=$busy, " +
+            "selecting=${latestLayerPanel.selecting}, stroke=${strokePending()})")
+        if (closed) { openDocumentRejection = "окно уже закрыто"; VtLog.w("psd", "отказ: окно закрыто"); return false }
+        if (failed) { openDocumentRejection = "рендерер в состоянии ошибки"; VtLog.w("psd", "отказ: рендерер в ошибке"); return false }
+        if (recovering) { openDocumentRejection = "идёт восстановление устройства"; VtLog.w("psd", "отказ: восстановление"); return false }
+        if (operationLocked) { openDocumentRejection = "идёт другая операция"; VtLog.w("psd", "отказ: операция заблокирована"); return false }
+        if (triangle) { openDocumentRejection = "диагностический режим"; return false }
+        if (strokePending()) { openDocumentRejection = "не завершён штрих"; VtLog.w("psd", "отказ: незавершённый штрих"); return false }
+        if (latestLayerPanel.selecting) {
+            // Замок leftover от прерванной операции снимаем только если рабочий поток
+            // простаивает: иначе это настоящая операция, и лезть в неё нельзя.
+            if (busy) {
+                openDocumentRejection = "идёт операция с документом"
+                VtLog.w("psd", "отказ: рабочий поток занят (selecting leftover)")
+                return false
+            }
+            VtLog.w("psd", "снят leftover-замок панели слоёв перед открытием")
+            latestLayerPanel = latestLayerPanel.copy(selecting = false)
+            onLayersChanged?.invoke(latestLayerPanel)
+        }
+        openDocumentRejection = null
+        operationEpoch++
+        latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
+        onLayersChanged?.invoke(latestLayerPanel)
+        worker.execute {
+            if (workerTerminalFailure) {
+                // Раньше здесь терялся busy: холст оставался чёрным навсегда.
+                SwingUtilities.invokeLater { busy = false }
+                return@execute
+            }
+            val closeTracker = PsdCloseTracker()
+            val startedAt = System.nanoTime()
+            taskName = "openPsd"
+            taskStartedAt = startedAt
+            try {
+                check(host != 0L) { "Preview is still starting" }
+                VtLog.i("psd", "рабочий поток: начинаем разбор $path (host=$host)")
+                val candidateState = DesktopLayerState()
+                val loaded = loadPsdEditableSession(path, null, candidateState, closeTracker)
+                val decoded = loaded.layers.count { loaded.hasLayerPixelsAnywhere(it.info.id) }
+                val total = loaded.layers.size
+                lastOpenSummary = if (decoded < total) {
+                    "PSD: слоёв $total, декодировано $decoded — остальные раскодируются при выборе"
+                } else {
+                    "PSD: открыто, слоёв $total"
+                }
+                VtLog.i("psd", "разбор завершён за ${(System.nanoTime() - startedAt) / 1_000_000} ms: " +
+                    "слоёв=$total, декодировано=$decoded, кадров=${loaded.frameCount}")
+                activePsdPath = path
+                originalPsdBaseline = candidateState.layers.toList()
+                session = loaded
+                isolateSelectedLayer = false
+                syncSessionToHost(loaded, reloadAllTextures = true)
+                publishLayers(LayerPanelState.from(layerState))
+                publishStrokeAvailability()
+                SwingUtilities.invokeLater {
+                    if (!closed) {
+                        ensurePointerAdapterInstalled()
+                        invalidateFrame()
+                    }
+                }
+            } catch (e: Throwable) {
+                VtLog.e("psd", "открытие не удалось: $path — ${diagnosticDetail(e)}", e)
+                logPreviewRelatedFailures(e)
+                val closeFailure = psdCloseFailureDetail(closeTracker, e)
+                if (closeFailure != null) {
+                    VtLog.e("psd", "закрытие файла тоже упало: $closeFailure")
+                    publishRendererFailure(closeFailure)
+                    return@execute
+                }
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) {
+                    publishLayers(LayerPanelState.from(layerState, diagnosticDetail(e)))
+                }
+            } finally {
+                taskStartedAt = 0L
+                taskName = ""
+                // Замок панели снимаем в любом случае: иначе следующая загрузка PSD
+                // молча ничего не делает (это и выглядело как «PSD не грузятся»).
+                SwingUtilities.invokeLater {
+                    if (!closed && latestLayerPanel.selecting) {
+                        latestLayerPanel = latestLayerPanel.copy(selecting = false)
+                        onLayersChanged?.invoke(latestLayerPanel)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Открывает проект `.vtproj` (полный документ: холст, слои, кадры и рисунки) на рабочем
+     * потоке. Отдельный путь от PSD: пиксели уже наши, декодировать нечего.
+     */
+    internal fun openProjectDocument(path: String): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        VtLog.i("project", "открытие проекта: $path (host=${host != 0L}, busy=$busy)")
+        if (closed || failed || recovering || operationLocked || triangle || strokePending()) {
+            openDocumentRejection = "рендерер занят"
+            VtLog.w("project", "отказ: рендерер занят (closed=$closed failed=$failed recovering=$recovering locked=$operationLocked)")
+            return false
+        }
+        if (latestLayerPanel.selecting && busy) {
+            openDocumentRejection = "идёт операция с документом"
+            return false
+        }
+        openDocumentRejection = null
+        operationEpoch++
+        latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
+        onLayersChanged?.invoke(latestLayerPanel)
+        worker.execute {
+            if (workerTerminalFailure) return@execute
+            taskName = "openProject"
+            taskStartedAt = System.nanoTime()
+            val startedAt = System.nanoTime()
+            try {
+                check(host != 0L) { "Preview is still starting" }
+                val loaded = EditableSessionModel.loadProject(Path.of(path))
+                activePsdPath = null
+                activeProjectPath = path
+                originalPsdBaseline = emptyList()
+                session = loaded
+                isolateSelectedLayer = false
+                syncSessionToHost(loaded, reloadAllTextures = true)
+                publishLayers(LayerPanelState.from(layerState))
+                publishStrokeAvailability()
+                lastOpenSummary = "Проект: кадров ${loaded.frameCount}, слоёв ${loaded.layers.size}"
+                VtLog.i("project", "проект открыт за ${(System.nanoTime() - startedAt) / 1_000_000} ms: " +
+                    "кадров=${loaded.frameCount}, слоёв=${loaded.layers.size}")
+                SwingUtilities.invokeLater {
+                    if (!closed) {
+                        ensurePointerAdapterInstalled()
+                        invalidateFrame()
+                    }
+                }
+            } catch (e: Throwable) {
+                VtLog.e("project", "проект не открылся: $path", e)
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) {
+                    publishRendererFailure(diagnosticDetail(e))
+                }
+            } finally {
+                taskStartedAt = 0L
+                taskName = ""
+                SwingUtilities.invokeLater {
+                    if (!closed && latestLayerPanel.selecting) {
+                        latestLayerPanel = latestLayerPanel.copy(selecting = false)
+                        onLayersChanged?.invoke(latestLayerPanel)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /** Сохраняет текущий проект в [path] на рабочем потоке; результат — через [onDone]. */
+    internal fun saveProject(path: String, onDone: (String?) -> Unit) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed || operationLocked) {
+            onDone("рендерер занят")
+            return
+        }
+        if (strokePending()) {
+            onDone("не завершён штрих")
+            return
+        }
+        operationLocked = true
+        worker.execute {
+            taskName = "saveProject"
+            taskStartedAt = System.nanoTime()
+            var failure: String? = null
+            try {
+                val model = session ?: error("нет открытого документа")
+                model.saveProject(Path.of(path))
+                activeProjectPath = path
+                VtLog.i("project", "сохранено: $path")
+            } catch (e: Throwable) {
+                failure = diagnosticDetail(e)
+                VtLog.e("project", "сохранение не удалось: $path", e)
+            } finally {
+                taskStartedAt = 0L
+                taskName = ""
+                SwingUtilities.invokeLater {
+                    operationLocked = false
+                    if (!closed) onDone(failure)
+                }
+            }
+        }
+    }
+
+    /**
+     * Эскиз текущего кадра для списка недавних проектов. Считается на рабочем потоке
+     * по модели (без обращения к GPU) и отдаётся обратно на EDT.
+     */
+    internal fun captureThumbnail(onReady: (java.awt.image.BufferedImage?) -> Unit) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed) {
+            onReady(null)
+            return
+        }
+        worker.execute {
+            val image = runCatching {
+                val model = session
+                if (model == null) null else model.renderExportFrame(model.activeFramePosition)
+            }.getOrNull()
+            SwingUtilities.invokeLater { if (!closed) onReady(image) }
+        }
+    }
+
+    internal fun newStarterDocument(
+        width: Int = EditableSessionModel.STARTER_WIDTH,
+        height: Int = EditableSessionModel.STARTER_HEIGHT,
+    ): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        // Возвращаем false вместо тихого выхода: раньше «New Project» из открытого проекта
+        // молча ничего не делал, и это выглядело как «нельзя создать проект».
+        if (closed || failed || recovering || operationLocked || triangle || strokePending() ||
+            latestLayerPanel.selecting
+        ) {
+            return false
+        }
+        operationEpoch++
+        latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
+        onLayersChanged?.invoke(latestLayerPanel)
+        worker.execute {
+            if (workerTerminalFailure) return@execute
+            try {
+                check(host != 0L) { "Preview is still starting" }
+                val fresh = EditableSessionModel.starter(width, height)
+                activePsdPath = null
+                originalPsdBaseline = emptyList()
+                session = fresh
+                isolateSelectedLayer = false
+                syncSessionToHost(fresh, reloadAllTextures = true)
+                publishLayers(LayerPanelState.from(layerState))
+                publishStrokeAvailability()
+                SwingUtilities.invokeLater {
+                    if (!closed) {
+                        ensurePointerAdapterInstalled()
+                        invalidateFrame()
+                    }
+                }
+            } catch (e: Throwable) {
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) publishRendererFailure(diagnosticDetail(e))
+            }
+        }
+        return true
+    }
+
+    /** Switch active layer while retaining strokes drawn on all layers. */
+    internal fun selectLayer(index: Int): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed || recovering || operationLocked || timelinePlaybackActive || !isInteractiveSession || strokePending()) return false
+        if (planSelectionRequest(latestLayerPanel, index) != SelectionRequest.START) return false
+        operationEpoch++ // invalidate callbacks racing with the selection start
+        latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
+        onLayersChanged?.invoke(latestLayerPanel)
+        worker.execute {
+            if (workerTerminalFailure) return@execute
+            val closeTracker = PsdCloseTracker()
+            try {
+                check(host != 0L) { "Preview is still starting" }
+                val model = checkNotNull(session) { "Session not initialized" }
+                val targetEntry = model.layers.getOrNull(index)
+                    ?: throw IllegalArgumentException("Invalid layer index: $index")
+                require(targetEntry.previewable) {
+                    "Selected PSD record is not a supported non-empty pixel layer within the $MAX_PREVIEW_BYTES_LABEL preview limit"
+                }
+                val psd = activePsdPath
+                if (psd != null && !model.hasLayerPixels(targetEntry.info.id)) {
+                    ensurePsdLayerDecodedInSession(psd, targetEntry.info.id, originalPsdBaseline, model, closeTracker)
+                }
+                check(model.selectLayerIndex(index)) { "Layer selection failed for index $index" }
+                syncSessionToHost(model, reloadAllTextures = false)
+                publishLayers(LayerPanelState.from(layerState))
+                publishStrokeAvailability()
+                SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
+            } catch (e: Throwable) {
+                logPreviewRelatedFailures(e)
+                val closeFailure = psdCloseFailureDetail(closeTracker, e)
+                if (closeFailure != null) { publishRendererFailure(closeFailure); return@execute }
+                if (!recoverAfterLoss(e)) {
+                    if (isPreviewContextLoss(e)) {
+                    SwingUtilities.invokeLater { if (!closed) { busy = false; invalidateFrame() } }
+                    return@execute
+                }
+                    val detail = diagnosticDetail(e)
+                    if (selectionNeedsShutdown(e)) publishRendererFailure(detail)
+                    else {
+                        publishLayers(LayerPanelState.from(layerState, detail))
+                        publishStrokeAvailability()
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    internal fun toggleLayerVisibility(index: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.toggleVisibility(index) }
+
+    internal fun reorderLayer(index: Int, delta: Int): Boolean =
+        (delta == -1 || delta == 1) && mutateSession(reloadTextures = false) { it.moveLayer(index, delta) }
+
+    /** Shared guard for the layer/cel/opacity mutations below. */
+    private fun canEditSession(): Boolean =
+        !closed && !failed && !recovering && !operationLocked && !timelinePlaybackActive && isInteractiveSession &&
+            !strokePending() && !latestLayerPanel.selecting
+
+    internal fun showSelectedLayerInIsolation(enabled: Boolean): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!canEditSession()) return false
+        historyBusy = true // keep input aligned with the framebuffer during the view switch
+        operationEpoch++
+        worker.execute {
+            try {
+                val model = session ?: return@execute
+                isolateSelectedLayer = enabled
+                applySceneConfiguration(model)
+            } catch (e: Throwable) {
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) publishRendererFailure(diagnosticDetail(e))
+            } finally {
+                SwingUtilities.invokeLater {
+                    historyBusy = false
+                    if (!closed) invalidateFrame()
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Runs a model mutation on the render worker, then refreshes textures/scene and republishes the panel.
+     * [reloadTextures] rebuilds every layer texture (needed when layers or exposed cels change).
+     */
+    private fun mutateSession(reloadTextures: Boolean, mutation: (EditableSessionModel) -> Boolean): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!canEditSession()) return false
+        operationEpoch++
+        worker.execute {
+            if (workerTerminalFailure) return@execute
+            try {
+                val model = session ?: return@execute
+                if (mutation(model)) {
+                    if (reloadTextures) syncSessionToHost(model, reloadAllTextures = true)
+                    else applySceneConfiguration(model)
+                    invalidatePlaybackCache()
+                    onionRevision.incrementAndGet()
+                    publishLayers(LayerPanelState.from(layerState))
+                    publishStrokeAvailability()
+                    SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
+                }
+            } catch (e: Throwable) {
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) publishRendererFailure(diagnosticDetail(e))
+            }
+        }
+        return true
+    }
+
+    /**
+     * Меняет длительность группы рисунков с автоподтяжкой следующих кадров: одна запись истории,
+     * поэтому `Ctrl+Z` возвращает и длину, и позиции сдвинутых кадров.
+     */
+    internal fun rippleDeleteFrames(indices: Set<Int>): Boolean =
+        mutateSession(reloadTextures = true) { it.rippleDeleteFrames(indices) }
+
+    internal fun resizeCelGroup(layerId: Int, frameIndex: Int, newLength: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.resizeCelGroup(layerId, frameIndex, newLength) }
+
+    internal fun resizeCelGroupLeft(layerId: Int, frameIndex: Int, newStart: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.resizeCelGroupLeft(layerId, frameIndex, newStart) }
+
+    /** Сдвиг всей дорожки группы (папки) по времени — одна запись истории. */
+    internal fun shiftCelGroup(groupLayerId: Int, delta: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.shiftCelGroup(groupLayerId, delta) }
+
+    /** Кнопки `+1`/`-1` у группы рисунков. */
+    internal fun stepCelGroupLength(layerId: Int, frameIndex: Int, delta: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.stepCelGroupLength(layerId, frameIndex, delta) }
+
+    /** Устанавливает кривую слоя (null снимает анимацию) одной записью Undo. */
+    internal fun setLayerCurve(layerId: Int, curve: AnimationCurve?): Boolean =
+        mutateSession(reloadTextures = false) { it.setLayerCurve(layerId, curve) }
+
+    /** Текущая кривая слоя — для панели редактора кривых. */
+    internal fun layerCurve(layerId: Int): AnimationCurve? = session?.layerCurve(layerId)
+
+    /** Editable per-layer opacity (0..1); composed by the renderer and by every export path. */
+    internal fun setLayerOpacity(index: Int, opacity: Float): Boolean =
+        mutateSession(reloadTextures = false) { it.setLayerOpacity(index, opacity) }
+
+    /** Add Layer: a new raster layer with an empty cel on the active frame. */
+    internal fun addLayer(): Boolean = mutateSession(reloadTextures = true) { it.addLayer() }
+
+    /** Add Group: an empty folder above the selection. */
+    internal fun addGroup(): Boolean = mutateSession(reloadTextures = true) { it.addGroup() }
+
+    /** Group the selected raster layer into a new folder that keeps it selected. */
+    internal fun groupSelectedLayer(): Boolean = mutateSession(reloadTextures = false) { it.groupSelectedLayer() }
+
+    internal fun groupLayers(layerIds: Set<Int>): Boolean = mutateSession(reloadTextures = false) { it.groupLayers(layerIds) }
+
+    internal fun moveLayerByDrop(layerId: Int, target: LayerDropTarget): Boolean =
+        mutateSession(reloadTextures = false) { it.applyLayerDrop(layerId, target) }
+
+    internal fun moveLayerOutOfGroup(layerId: Int): Boolean =
+        mutateSession(reloadTextures = false) { it.moveLayerOutOfGroup(layerId) }
+
+    internal fun toggleLayerLock(layerId: Int): Boolean = mutateSession(reloadTextures = false) { it.toggleLayerLock(layerId) }
+
+    /** Переименование слоя из панели слоёв (двойной клик по названию). */
+    internal fun renameLayer(layerId: Int, name: String): Boolean =
+        mutateSession(reloadTextures = false) { it.renameLayer(layerId, name) }
+
+    /** Delete the selected layer (and its folder children); undo restores the pixels. */
+    internal fun deleteSelectedLayer(): Boolean {
+        val index = latestLayerPanel.selectedIndex ?: return false
+        return deleteLayer(index)
+    }
+
+    internal fun deleteLayer(index: Int): Boolean {
+        val id = latestLayerPanel.layers.getOrNull(index)?.id ?: return false
+        return mutateSession(reloadTextures = true) { model ->
+            val currentIndex = model.layers.indexOfFirst { it.info.id == id }
+            currentIndex >= 0 && model.deleteLayer(currentIndex)
+        }
+    }
+
+    /** Timeline: start an empty cel for the selected layer at the active frame. */
+    internal fun addCelForSelectedLayer(): Boolean = mutateSession(reloadTextures = true) {
+        it.selectedEntry?.let { entry -> it.addCel(entry.info.id) } ?: false
+    }
+
+    internal fun duplicateCelForSelectedLayer(): Boolean = mutateSession(reloadTextures = true) {
+        it.selectedEntry?.let { entry -> it.duplicateCel(entry.info.id) } ?: false
+    }
+
+    internal fun extendCelForSelectedLayer(): Boolean = mutateSession(reloadTextures = true) {
+        it.selectedEntry?.let { entry -> it.extendCel(entry.info.id) } ?: false
+    }
+
+    internal fun deleteCelForSelectedLayer(): Boolean = mutateSession(reloadTextures = true) {
+        it.selectedEntry?.let { entry -> it.deleteCel(entry.info.id) } ?: false
+    }
+
+    /** Turns the onion-skin overlay on/off and refreshes the cached previous/next frame images. */
+    internal fun setOnionSkin(enabled: Boolean) {
+        setOnionSettings(onionSettings.copy(enabled = enabled))
+    }
+
+    /**
+     * Расширенная калька: число кадров до/после, общая непрозрачность, затухание и тинты.
+     * Настройки влияют только на превью: кадры, слои и экспорт не меняются.
+     */
+    internal fun setOnionSettings(settings: OnionSkinSettings) {
+        check(SwingUtilities.isEventDispatchThread())
+        val next = settings.clamped
+        if (next == onionSettings) return
+        val wasEnabled = onionSettings.enabled
+        onionSettings = next
+        onionRevision.incrementAndGet()
+        if (!next.enabled) {
+            paintedOnionImages = OnionImages()
+            if (wasEnabled) {
+                invalidateFrame()
+                canvas.repaint()
+            }
+        } else {
+            invalidateFrame()
+        }
+    }
+
+    /** Play Resolution: Auto (100 %), 75 % или 50 % во время воспроизведения. */
+    internal fun setPlayResolution(resolution: PlayResolution) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (playResolution == resolution) return
+        playResolution = resolution
+        // Смена качества сбрасывает кэш: кадры другого размера в нём бесполезны.
+        worker.execute { playFrameCache.invalidateAll() }
+        if (timelinePlaybackActive) invalidateFrame()
+    }
+
+    enum class WorkingTimelineAction { PREVIOUS, NEXT, NEXT_WRAP, SEEK, ADD_BLANK, DUPLICATE, HOLD, DELETE, UNDO, REDO }
+
+    internal fun applyTimelineAction(action: WorkingTimelineAction, seekIndex: Int? = null): Boolean =
+        runTimelineAction(action, seekIndex, playback = false)
+
+    internal fun advancePlayback(loop: Boolean, inFrame: Int = 0, outFrame: Int = Int.MAX_VALUE): Boolean =
+        runTimelineAction(WorkingTimelineAction.NEXT_WRAP, null, playback = true, range = inFrame to outFrame, wrapRange = loop)
+
+    private fun runTimelineAction(
+        action: WorkingTimelineAction, seekIndex: Int?, playback: Boolean,
+        range: Pair<Int, Int>? = null, wrapRange: Boolean = false,
+    ): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (action == WorkingTimelineAction.SEEK && latestLayerPanel.selecting && seekIndex != null && !closed && !failed) {
+            pendingScrubIndex = seekIndex
+            return true
+        }
+        if (closed || failed || recovering || operationLocked || !isInteractiveSession || strokePending() || latestLayerPanel.selecting) {
+            // Раньше кнопки кадров просто «не срабатывали»: незавершённый штрих или выбор
+            // слоя блокировали действие без единого слова. Теперь причина видна в статусе.
+            val reason = when {
+                closed || failed -> "рендерер остановлен"
+                recovering || operationLocked -> "идёт операция с документом"
+                !isInteractiveSession -> "нет открытого документа"
+                strokePending() -> "не завершён штрих — отпустите перо и повторите"
+                else -> "идёт выбор слоя"
+            }
+            VtLog.w("timeline", "действие $action отклонено: $reason")
+            onActionRejected?.invoke("Кадр: $reason")
+            return false
+        }
+        if (playbackTickPending || playback != timelinePlaybackActive) return false
+        if (playback) playbackTickPending = true
+        operationEpoch++
+        worker.execute {
+            try {
+                if (workerTerminalFailure || (playback && !timelinePlaybackActive)) return@execute
+                val model = session ?: return@execute
+                val changed = when (action) {
+                    WorkingTimelineAction.PREVIOUS -> model.stepFrame(-1, wrap = false)
+                    WorkingTimelineAction.NEXT -> model.stepFrame(1, wrap = false)
+                    WorkingTimelineAction.NEXT_WRAP -> if (range != null) model.stepFrameInRange(range.first, range.second, wrapRange)
+                        else model.stepFrame(1, wrap = true)
+                    WorkingTimelineAction.SEEK -> if (seekIndex != null) model.seekFrame(seekIndex) else false
+                    WorkingTimelineAction.ADD_BLANK -> model.addBlankFrame()
+                    WorkingTimelineAction.DUPLICATE -> model.duplicateActiveFrame()
+                    WorkingTimelineAction.HOLD -> model.holdFrame()
+                    WorkingTimelineAction.DELETE -> model.deleteActiveFrame()
+                    WorkingTimelineAction.UNDO -> model.undoTimeline()
+                    WorkingTimelineAction.REDO -> model.redoTimeline()
+                }
+                if (!changed && (action == WorkingTimelineAction.UNDO || action == WorkingTimelineAction.REDO)) {
+                    // В таймлайне нечего отменять: отдаём нажатие штриховой истории,
+                    // иначе Ctrl+Z «срабатывает» и ничего не делает.
+                    val redo = action == WorkingTimelineAction.REDO
+                    VtLog.i("history", "правок таймлайна нет — отдаю ${if (redo) "redo" else "undo"} штрихам")
+                    SwingUtilities.invokeLater { if (!closed && !failed) moveStrokeHistory(redo) }
+                }
+                if (changed) {
+                    val navigation = when (action) {
+                        WorkingTimelineAction.PREVIOUS, WorkingTimelineAction.NEXT,
+                        WorkingTimelineAction.NEXT_WRAP, WorkingTimelineAction.SEEK -> true
+                        else -> false
+                    }
+                    onionRevision.incrementAndGet()
+                    if (!navigation) invalidatePlaybackCache()
+                    syncSessionToHost(model, reloadAllTextures = !navigation, navigation = navigation)
+                    if (!navigation) publishLayers(LayerPanelState.from(layerState))
+                    publishStrokeAvailability(navigation = navigation)
+                    SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
+                }
+            } catch (e: Throwable) {
+                if (!recoverAfterLoss(e) && !isPreviewContextLoss(e)) publishRendererFailure(diagnosticDetail(e))
+            } finally {
+                if (playback) SwingUtilities.invokeLater { playbackTickPending = false }
+            }
+        }
+        return true
+    }
+
+    /** Renders working timeline frames (including all drawn layer strokes, visibility, and layer order) on the render worker
+     * and encodes them to PNG/ZIP/GIF/MOV using FrameExporter's non-overwriting publication. */
+    internal fun exportWorkingSession(format: ExportFormat, fps: Int, output: Path, onResult: (ExportResult) -> Unit): Boolean {
+        check(SwingUtilities.isEventDispatchThread())
+        if (!lockOperations()) return false
+        worker.execute {
+            val result = try {
+                val model = checkNotNull(session) { "No active session to export" }
+                val psd = activePsdPath
+                if (psd != null) {
+                    require(Path.of(psd).toAbsolutePath().normalize() != output.toAbsolutePath().normalize()) {
+                        "Output must differ from input"
+                    }
+                }
+                val frames = model.renderAllExportFrames(singleActiveOnly = format == ExportFormat.PNG)
+                FrameExporter.export(frames, fps, format, output)
+            } catch (e: Exception) {
+                ExportResult.Failure(
+                    "Export failed: ${diagnosticDetail(e)}",
+                    relatedErrorLines(e, "Export accompanying error"),
+                )
+            }
+            SwingUtilities.invokeLater {
+                if (!closed) {
+                    unlockOperations()
+                    onResult(result)
+                }
+            }
+        }
+        return true
+    }
+
+    /** Worker only. Recovery reloads the original selected PSD layer or starter canvas, never pretends edits survived. */
+    private fun recoverAfterLoss(e: Throwable): Boolean {
+        if (!isPreviewContextLoss(e)) return false
+        recovering = true
+        VtLog.w("render", "восстановление D3D11: пересоздание устройства и ресурсов")
+        clearSessionHistoryOnWorker()
+        recoveryEpoch++ // reject input that was queued for the destroyed host
+        workerStrokeFailed = true
+        return try {
+            val old = host; host = 0L
+            if (old != 0L) NativeSmoke.closeHost(old)
+            if (failRecoveryForSmoke) { failRecoveryForSmoke = false; error("Synthetic context recovery failure") }
+            host = if (triangle) NativeSmoke.createTriangleHost(hostWidth, hostHeight) else NativeSmoke.createHost(hostWidth, hostHeight)
+            applyPressureResponse(host)
+            val psd = activePsdPath
+            var editsSurvived = false
+            if (psd != null) {
+                val previousSelectedId = layerState.selectedLayer?.id
+                val reloaded = loadPsdEditableSession(psd, layerIndex, layerState)
+                originalPsdBaseline = layerState.layers.toList()
+                if (previousSelectedId != null) {
+                    val idx = reloaded.layers.indexOfFirst { it.info.id == previousSelectedId && it.previewable }
+                    if (idx >= 0) {
+                        ensurePsdLayerDecodedInSession(psd, previousSelectedId, originalPsdBaseline, reloaded)
+                        reloaded.selectLayerIndex(idx)
+                    }
+                }
+                session = reloaded
+                syncSessionToHost(reloaded, reloadAllTextures = true)
+            } else if (session != null && !triangle) {
+                // Проект: пиксели живут в модели, поэтому потеря устройства не отнимает
+                // работу — после пересоздания хоста текстуры просто загружаются заново.
+                // Раньше здесь создавался пустой стартовый холст, то есть рисунок пропадал.
+                val kept = checkNotNull(session)
+                isolateSelectedLayer = false
+                syncSessionToHost(kept, reloadAllTextures = true)
+                editsSurvived = true
+            } else if (enableStarterCanvas && !triangle) {
+                val fresh = EditableSessionModel.starter()
+                session = fresh
+                isolateSelectedLayer = false
+                syncSessionToHost(fresh, reloadAllTextures = true)
+            }
+            recoveryCount++
+            VtLog.i("render", "восстановление D3D11 завершено (попытка ${recoveryCount}); ресурсы исходной модели загружены")
+            if (isInteractiveSession) {
+                // Сообщение об ошибке показываем только когда правки действительно потеряны.
+                val note = if (editsSurvived) null else "Render device reset: unsaved preview edits were lost"
+                publishLayers(LayerPanelState.from(layerState, note))
+                publishStrokeAvailability()
+            }
+            SwingUtilities.invokeLater {
+                if (!closed) { mouseDown = false; finishingStroke = false; recovering = false; invalidateFrame() }
+            }
+            true
+        } catch (failure: Throwable) {
+            VtLog.e("render", "восстановление D3D11 не удалось: ${diagnosticDetail(failure)}")
+            logPreviewRelatedFailures(failure)
+            publishRendererFailure("Context recovery failed: ${diagnosticDetail(failure)}")
+            false
+        }
+    }
+
+    internal fun injectContextLossForSmoke() {
+        check(SwingUtilities.isEventDispatchThread())
+        worker.execute {
+            NativeSmoke.injectContextLossForSmoke(host)
+            SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
+        }
+    }
+
+    /** Test-only failure after closing the old host; never represents a real driver failure. */
+    internal fun injectFailedRecoveryForSmoke() {
+        check(SwingUtilities.isEventDispatchThread())
+        worker.execute {
+            failRecoveryForSmoke = true
+            NativeSmoke.injectContextLossForSmoke(host)
+            SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
+        }
+    }
+
+    fun setPlaying(value: Boolean) {
+        check(SwingUtilities.isEventDispatchThread())
+        playing = value
+        if (!value) timer.stop() else invalidateFrame()
+    }
+
+    // Call on EDT whenever editor state, viewport or display scale changes.
+    fun invalidateFrame() {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed) return
+        dirty = true
+        requestFrame()
+    }
+
+    /** В работе ли сейчас дёшевая пере-презентация кадра (не даём копить задачи в очереди). */
+    private val interactivePresentPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** Серия жестов, в которой быстрый путь уже отвалился: не повторяем ошибку каждый пиксель. */
+    @Volatile private var interactivePresentBroken = false
+
+    /**
+     * Пере-презентация готового кадра во время перетаскивания/ресайза: одна [Present] на
+     * рабочем потоке, ноль аллокаций, ноль копий. Именно она держит картинку «живой», пока
+     * Windows крутит модальный цикл перемещения окна.
+     */
+    internal fun presentCachedForInteraction() {
+        // Без готового кадра показывать нечего: на старте back buffer ещё не инициализирован,
+        // и повторный Present выводил на экран мусор (сплошной жёлтый холст).
+        if (!presentMode || frame == null || interactivePresentBroken || closed || failed) return
+        if (!interactivePresentPending.compareAndSet(false, true)) return
+        worker.execute {
+            try {
+                if (!closed && !failed && presentMode && host != 0L) {
+                    val ok = runCatching { NativeSmoke.presentInteractiveFrame(host) }.getOrDefault(false)
+                    if (!ok) {
+                        interactivePresentBroken = true
+                        VtLog.w("render", "быстрая презентация при ресайзе недоступна — обычный путь")
+                        SwingUtilities.invokeLater { if (!closed && !failed) invalidateFrame() }
+                    }
+                }
+            } finally {
+                interactivePresentPending.set(false)
+            }
+        }
+    }
+
+    /** EDT: повторный запрос кадра после паузы в ресайзе (окно перестало менять размер). */
+    private fun scheduleResizeRetry() {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed) return
+        val timer = resizeRetry ?: javax.swing.Timer(RESIZE_RETRY_MILLIS) { event ->
+            (event.source as? javax.swing.Timer)?.stop()
+            dirty = true
+            requestFrame()
+        }.apply {
+            isRepeats = false
+            resizeRetry = this
+        }
+        timer.restart()
+    }
+
+    /** Рабочий поток: правка содержимого делает кэшированные кадры воспроизведения недействительными. */
+    private fun invalidatePlaybackCache() {
+        contentRevision++
+        playFrameCache.invalidateAll()
+    }
+
+    private fun requestFrame() {
+        val compW = canvas.width.takeIf { it > 0 } ?: width
+        val compH = canvas.height.takeIf { it > 0 } ?: height
+        if (closed || failed || busy || !dirty || compW <= 0 || compH <= 0) return
+        val nowNanos = System.nanoTime()
+        val sizeChanged = compW != lastCompWidth || compH != lastCompHeight
+        if (sizeChanged) {
+            lastCompWidth = compW
+            lastCompHeight = compH
+            lastSizeChangeNanos = nowNanos
+        }
+        // Политика перетаскивания/ресайза: во время жеста не пересчитываем сцену и не трогаем
+        // D3D-ресурсы, а пере-презентуем готовый кадр (растягивает DXGI). Полный кадр —
+        // когда размер устоялся, но не позже потолка ResizeSmoothing.MAX_DEFER_MILLIS.
+        when (ResizeSmoothing.decide(
+            nowNanos = nowNanos,
+            lastSizeChangeNanos = lastSizeChangeNanos,
+            gestureStartNanos = interactionStartNanos,
+            interactiveUntilNanos = interactionUntilNanos,
+            presentMode = presentMode,
+            hasFrame = frame != null,
+            sizeChanged = sizeChanged,
+        )) {
+            ResizeSmoothing.Action.PRESENT_CACHED -> {
+                // Ни busy, ни dirty не трогаем: кадр считается «уже показанным».
+                presentCachedForInteraction()
+                scheduleResizeRetry()
+                return
+            }
+            ResizeSmoothing.Action.DEFER -> {
+                // Жест идёт, размер ещё прыгает: кадр не отбрасываем, повторим позже.
+                scheduleResizeRetry()
+                return
+            }
+            ResizeSmoothing.Action.RENDER -> {
+                // Если полный кадр всё же сделан посреди жеста (сработал потолок ожидания),
+                // начинаем новый отрезок откладывания: иначе каждый следующий WM_SIZE снова
+                // тянул бы тяжёлый ресайз.
+                if (nowNanos < interactionUntilNanos) interactionStartNanos = nowNanos
+            }
+        }
+        dirty = false
+        busy = true
+        busySinceNanos = System.nanoTime()
+        // Размер считаем «устоявшимся», только если он не менялся ~120 мс.
+        val sizeSettled = ResizeSmoothing.millisBetween(lastSizeChangeNanos, nowNanos) >=
+            ResizeSmoothing.SETTLE_MILLIS
+        val transform = (canvas.graphicsConfiguration ?: graphicsConfiguration)?.defaultTransform
+        // Play Resolution: во время воспроизведения кадр считается в понижённом разрешении,
+        // на паузе сразу возвращается полное качество (масштаб 1.0).
+        val playScale = if (timelinePlaybackActive && !triangle) playResolution.scale else 1.0f
+        // 8192 — лимит превью-поверхности хоста (валидируется на native стороне).
+        val pixelWidth = DpiViewport.physicalPixels(compW, transform?.scaleX ?: 1.0, playScale)
+        val pixelHeight = DpiViewport.physicalPixels(compH, transform?.scaleY ?: 1.0, playScale)
+        // Кадр обязан совпадать по размеру с нативным вьюпортом. Иначе координаты мыши
+        // (component -> frame -> layer) считаются по устаревшему размеру, и штрих уезжает
+        // от курсора — именно это и наблюдалось после ресайза окна.
+        val currentFrame = frame
+        if (currentFrame != null && (currentFrame.width != pixelWidth || currentFrame.height != pixelHeight) &&
+            sizeSettled) {
+            // Гасим устаревший кадр только когда размер устоялся: раньше это происходило на каждом
+            // пикселе ресайза, и холст мигал чёрным. Пока тянут — старый кадр честно растягивается.
+            frame = null
+            paintedOnionImages = OnionImages()
+        }
+        val angle = (System.nanoTime() / 1_000_000_000.0).toFloat()
+        worker.execute {
+            if (workerTerminalFailure) return@execute
+            val started = System.nanoTime()
+            taskName = "render"
+            taskStartedAt = started
+            frameStep = "подготовка"
+            if (forceHostRecreate) {
+                forceHostRecreate = false
+                val old = host
+                host = 0L
+                hostReady = false
+                if (old != 0L) runCatching { NativeSmoke.closeHost(old) }
+                uploadedLayerGenerations.clear()
+                uploadedCelBuffers.clear()
+                onionBuiltRevision = -1
+                hostWidth = 0
+                hostHeight = 0
+                cameraDirty = true
+                VtLog.i("render", "пересоздание хоста по запросу «перезапустить превью»")
+            }
+            val closeTracker = PsdCloseTracker()
+            try {
+                if (host == 0L) {
+                    hostWidth = pixelWidth; hostHeight = pixelHeight
+                    val hostStartedAt = System.nanoTime()
+                    VtLog.i("render", "создаём нативный хост ${pixelWidth}x$pixelHeight")
+                    host = if (triangle) NativeSmoke.createTriangleHost(pixelWidth, pixelHeight) else NativeSmoke.createHost(pixelWidth, pixelHeight)
+                    applyPressureResponse(host)
+                    hostReady = true
+                    VtLog.i("render", "хост создан за ${(System.nanoTime() - hostStartedAt) / 1_000_000} ms (host=$host)")
+                    val psd = activePsdPath
+                    if (psd != null) {
+                        val loaded = loadPsdEditableSession(psd, layerIndex, layerState, closeTracker)
+                        originalPsdBaseline = layerState.layers.toList()
+                        session = loaded
+                        syncSessionToHost(loaded, reloadAllTextures = true)
+                        publishLayers(LayerPanelState.from(layerState))
+                        publishStrokeAvailability()
+                    } else if (session != null && !triangle) {
+                        // Хост пересоздан (например, после сбоя кадра): документ в модели
+                        // остаётся открытым, текстуры загружаются заново. Раньше в этом
+                        // случае холст был пустым и оставался только «создать новый проект».
+                        syncSessionToHost(checkNotNull(session), reloadAllTextures = true)
+                        publishLayers(LayerPanelState.from(layerState))
+                        publishStrokeAvailability()
+                    } else if (enableStarterCanvas && !triangle) {
+                        val starter = EditableSessionModel.starter()
+                        session = starter
+                        syncSessionToHost(starter, reloadAllTextures = true)
+                        publishLayers(LayerPanelState.from(layerState))
+                        publishStrokeAvailability()
+                    }
+                    cameraDirty = true
+                    // Привязываем окно только когда кадр уже есть: на самом первом кадре
+                    // CPU-буфера ещё нет, и present-путь приходилось отключать сразу же
+                    // после привязки — приложение стартовало на медленном AWT-кадре.
+                    if (!triangle && presentHwnd != 0L && presentSwapsEnabled && (frame != null || framesCompleted > 0)) {
+                        // Режим окна: кадр уходит на экран без чтения пикселей в CPU.
+                        presentMode = runCatching {
+                            NativeSmoke.attachPresentSurface(host, presentHwnd)
+                        }.getOrDefault(false)
+                        if (presentMode) {
+                            presentRetryDelayMs = 2_000L
+                        } else {
+                            dropPresentMode(host, "привязка окна при открытии документа")
+                        }
+                    }
+                } else if (hostWidth != pixelWidth || hostHeight != pixelHeight) {
+                    if (!sizeSettled) {
+                        // Окно тянут: не трогаем D3D-ресурсы, пока размер не остановится.
+                        SwingUtilities.invokeLater {
+                            if (!closed && !failed) {
+                                busy = false
+                                scheduleResizeRetry()
+                            }
+                        }
+                        return@execute
+                    }
+                    // ResizeBuffers на «живой» привязанной поверхности — это crash внутри
+                    // d3d11.dll (EXCEPTION_ACCESS_VIOLATION в resizeHost). Сначала отцепляем
+                    // present-путь, потом меняем размер и привязываем обратно.
+                    val hadPresent = presentMode
+                    if (hadPresent) runCatching { NativeSmoke.detachPresentSurface(host) }
+                    val resized = runCatching { NativeSmoke.resizeHost(host, pixelWidth, pixelHeight) }
+                    if (hadPresent && resized.isSuccess) {
+                        presentMode = runCatching { NativeSmoke.attachPresentSurface(host, presentHwnd) }
+                            .getOrDefault(false)
+                        if (presentMode) presentRetryDelayMs = 2_000L else dropPresentMode(host, "привязка окна после resize")
+                    }
+                    if (resized.isFailure) {
+                        dropPresentMode(host, "resize буферов")
+                        frame = null
+                        NativeSmoke.resizeHost(host, pixelWidth, pixelHeight)
+                    }
+                    hostWidth = pixelWidth; hostHeight = pixelHeight
+                }
+                // Повторная привязка окна после сбоя present-пути. Без неё приложение до
+                // перезапуска оставалось на медленном CPU-кадре — это и есть «рисование 2 fps».
+                if (!triangle && !presentMode && presentSwapsEnabled && presentHwnd != 0L && host != 0L &&
+                    sizeSettled && System.nanoTime() >= presentRetryAt && (frame != null || framesCompleted > 0)
+                ) {
+                    presentMode = runCatching { NativeSmoke.attachPresentSurface(host, presentHwnd) }
+                        .getOrDefault(false)
+                    if (presentMode) {
+                        presentRetryDelayMs = 2_000L
+                        presentRetryAttempts = 0
+                        presentRetryExhaustedLogged = false
+                        hostWidth = pixelWidth
+                        hostHeight = pixelHeight
+                        VtLog.i("render", "present-путь восстановлен: кадр снова уходит в окно напрямую")
+                    } else {
+                        dropPresentMode(host, "повторная привязка окна не удалась")
+                    }
+                }
+                // Кэш кадров воспроизведения: кадр, уже посчитанный при этой ревизии содержимого и
+                // в этом размере, публикуется без обращения к GPU (цикл Play не пересобирает кадры).
+                val cacheKeyFrame = session?.activeFramePosition ?: -1
+                val cacheActive = timelinePlaybackActive && !triangle && !presentMode && cacheKeyFrame >= 0
+                if (cacheActive) {
+                    val cached = playFrameCache.get(cacheKeyFrame, contentRevision, pixelWidth, pixelHeight)
+                    if (cached != null) {
+                        SwingUtilities.invokeLater {
+                            if (!closed && !failed) {
+                                busy = false
+                                frame = cached
+                                frameSignature = NativeSmoke.frameHash(host)
+                                framesCompleted++
+                                noteFrameForFpsLog()
+                                canvas.repaint()
+                                if (dirty) requestFrame()
+                            }
+                        }
+                        return@execute
+                    }
+                }
+                if (cameraDirty) {
+                    // The triangle diagnostic host has no scene renderer, so camera sync only applies to
+                    // the interactive preview.
+                    if (!triangle) {
+                        frameStep = "камера"
+                        // «Cannot update camera during stroke» — штатный отказ, когда камера
+                        // меняется во время незакрытого штриха. Раньше он валил весь кадр
+                        // и вместе с ним present-путь, а приложение замирало.
+                        val applied = runCatching {
+                            NativeSmoke.setCameraView(host, cameraZoom, cameraPanX, cameraPanY, cameraRotationDeg, cameraFlipX, cameraFlipY)
+                        }
+                        if (applied.isFailure) {
+                            if (frameFailures == 0) {
+                                VtLog.i("render", "камера не применилась (${applied.exceptionOrNull()?.message}) — повторю на следующем кадре")
+                            }
+                        } else {
+                            cameraDirty = false
+                        }
+                    } else {
+                        cameraDirty = false
+                    }
+                }
+                val onionPlan = onionSettings.slots
+                val drawOnion = onionSettings.enabled && onionPlan.isNotEmpty() && !timelinePlaybackActive &&
+                    !isolateSelectedLayer
+                if (drawOnion) {
+                    frameStep = "калька"
+                    val revision = onionRevision.get()
+                    if (onionBuiltRevision != revision) {
+                        val active = session
+                        val rendered = runCatching {
+                            if (active != null && !triangle) {
+                                // До пяти кадров в каждую сторону: каждый сосед композитится один раз
+                                // и сразу уходит в свой слот рендерера со своим тинтом и затуханием.
+                                val built = ArrayList<OnionSlotImage>(onionPlan.size)
+                                for ((offset, frameIndex) in active.onionReferenceSlots(
+                                    onionSettings.before,
+                                    onionSettings.after,
+                                    onionSettings.keyframesOnly,
+                                )) {
+                                    built.add(OnionSlotImage(offset, active.renderExportFrame(frameIndex)))
+                                }
+                                built
+                            } else emptyList()
+                        }
+                        // Publish the whole set together. If composition fails transiently, retain the
+                        // last complete set rather than flashing a missing onion on stroke/frame changes.
+                        val built = rendered.getOrNull()
+                        if (built != null) {
+                            onionBuiltRevision = revision
+                            onionImages = OnionImages(uploadOnionFrames(host, built))
+                        }
+                    }
+                } else if (onionImages.count > 0) {
+                    onionImages = OnionImages()
+                    onionBuiltRevision = -1 // Rebuild when playback ends or the project tab returns.
+                    NativeSmoke.clearOnionFrames(host)
+                }
+                // Кадр приходит прямым буфером: копии пикселей в int[] больше нет.
+                if (presentMode) {
+                    frameStep = "present"
+                    // Кадр рисуется и сразу уходит в окно; пиксели в JVM не копируются.
+                    // Прицел применяется на рабочем потоке прямо перед презентацией:
+                    // снимок с EDT не гоняется с Present.
+                    applyRingOnWorker(host)
+                    NativeSmoke.renderHostPresented(host)
+                    // Рендерер мог отцепить поверхность (например, после сбоя ResizeBuffers):
+                    // тогда переходим на AWT-кадр, иначе окно осталось бы чёрным.
+                    if (!NativeSmoke.presentsToWindow(host)) {
+                        dropPresentMode(host, "поверхность окна отвалилась")
+                        SwingUtilities.invokeLater {
+                            if (!closed) {
+                                frame = null
+                                hostWidth = 0
+                                hostHeight = 0
+                                busy = false
+                                invalidateFrame()
+                            }
+                        }
+                        return@execute
+                    }
+                }
+                var needsMore = false
+                val image: BufferedImage? = if (triangle) {
+                    val data = NativeSmoke.renderTriangleHost(host, angle)
+                    check(data.size == pixelWidth * pixelHeight + 1) { "Invalid JNI frame length" }
+                    needsMore = data.last() != 0
+                    argbFrameImage(data, pixelWidth, pixelHeight)
+                } else if (presentMode) {
+                    // В режиме окна пиксели нужны только для размеров кадра (координаты
+                    // мыши, рамка, преобразования): берём их один раз, дальше не читаем.
+                    // Сразу после ресайза нативный CPU-буфер может быть ещё пуст — это
+                    // не повод уходить с прямого вывода (именно из-за этого приложение
+                    // после каждого ресайза падало на CPU-кадр 0,5 кадра/с). Экран и так
+                    // показывает кадр из GPU, а размеры придут со следующим кадром.
+                    frame ?: runCatching {
+                        frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
+                    }.getOrNull()
+                } else {
+                    frameStep = "кадр через CPU"
+                    frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
+                }
+                val signature = if (presentMode) 0L else NativeSmoke.frameHash(host)
+                // Раз в секунду забираем статистику кадра: она объясняет просадки FPS.
+                if (started - lastFrameStatsNanos > 1_000_000_000L) {
+                    lastFrameStatsNanos = started
+                    lastFrameStats = runCatching { NativeSmoke.renderStats(host) }.getOrDefault("")
+                }
+                if (cacheActive && image != null) {
+                    playFrameCache.put(cacheKeyFrame, contentRevision, pixelWidth, pixelHeight, image)
+                }
+                // Калька рисуется видеокартой под слоями: AWT-оверлей больше не нужен.
+                val onionsForFrame = OnionImages()
+                val elapsed = (System.nanoTime() - started) / 1_000_000.0
+                // Окно привязывается сразу после первого кадра: до него в CPU-буфере нет
+                // картинки, и present-путь приходилось выключать в тот же момент (старт
+                // выглядел как «рендер жутко лагает» на медленном AWT-кадре).
+                if (!presentMode && !triangle && presentHwnd != 0L && presentSwapsEnabled && framesCompleted == 0) {
+                    val attached = runCatching { NativeSmoke.attachPresentSurface(host, presentHwnd) }.getOrDefault(false)
+                    if (attached) {
+                        presentMode = true
+                        presentRetryDelayMs = 2_000L
+                        presentRetryAttempts = 0
+                        presentRetryExhaustedLogged = false
+                        hostWidth = pixelWidth
+                        hostHeight = pixelHeight
+                        VtLog.i("render", "прямой вывод подключён после первого кадра")
+                        SwingUtilities.invokeLater { if (!closed && !failed) { dirty = true; requestFrame() } }
+                    } else {
+                        dropPresentMode(host, "привязка окна после первого кадра")
+                    }
+                }
+                SwingUtilities.invokeLater {
+                    if (!closed && !failed) {
+                        busy = false
+                        frame = image
+                        paintedOnionImages = onionsForFrame
+                        frameSignature = signature
+                        framesCompleted++
+                        if (frameFailures != 0 || frameSafeModeTried) {
+                            VtLog.i("render", "кадр снова считается нормально (было $frameFailures сбоев подряд, " +
+                                "безопасный режим=$frameSafeModeTried)")
+                            frameFailures = 0
+                        }
+                        if (frameSafeModeTried) {
+                            // Кадр пошёл — снова разрешаем прямую презентацию: она вернётся
+                            // сама по таймеру повтора.
+                            frameSafeModeTried = false
+                            presentSwapsEnabled = presentAllowed
+                            presentRetryAt = System.nanoTime() + 1_000_000_000L
+                        }
+                        frameStep = ""
+                        noteFrameForFpsLog()
+                        if (framesCompleted == 1) {
+                            VtLog.i("render", "первый кадр готов за ${(System.nanoTime() - started) / 1_000_000} ms " +
+                                "(${image?.width ?: pixelWidth}x${image?.height ?: pixelHeight}, present=$presentMode)")
+                        }
+                        message = if (triangle) {
+                            samples.addLast(elapsed)
+                            if (samples.size > 120) samples.removeFirst()
+                            val sorted = samples.sorted()
+                            val p95 = sorted[((sorted.size * 95 + 99) / 100 - 1).coerceAtLeast(0)]
+                            "CPU frame/readback p95: ${"%.1f".format(p95)} ms (${samples.size} samples)"
+                        } else ""
+                        canvas.repaint()
+                        if (dirty) requestFrame()
+                        else if (needsMore || (triangle && playing)) timer.restart()
+                    }
+                }
+            } catch (e: Throwable) {
+                logPreviewRelatedFailures(e)
+                // Раньше здесь оставалось только имя класса исключения, и по логу нельзя было
+                // понять, что именно случилось: «IllegalStateException» без текста и места.
+                val detail = "${e.javaClass.simpleName}: ${diagnosticText(e.message)}"
+                VtLog.e("render", "кадр упал на шаге «${frameStep.ifEmpty { "подготовка" }}»: $detail", e)
+                if (presentMode) {
+                    // Отказ present-пути не должен уносить сессию: возвращаемся на AWT-кадр.
+                    dropPresentMode(host, "исключение при кадре (шаг «${frameStep.ifEmpty { "подготовка" }}»): $detail")
+                    frame = null
+                }
+                val closeFailure = psdCloseFailureDetail(closeTracker, e)
+                if (closeFailure != null) { publishRendererFailure(closeFailure); return@execute }
+                if (recoverAfterLoss(e)) {
+                    SwingUtilities.invokeLater { if (!closed) { busy = false; invalidateFrame() } }
+                    return@execute
+                }
+                if (isPreviewContextLoss(e)) return@execute
+                // Мягкое восстановление: снимаем «busy» и повторяем кадр. Только третье
+                // подряд исключение закрывает превью — раньше первое же делало это,
+                // холст замирал и управление пропадало до создания нового проекта.
+                frameFailures++
+                if (frameFailures <= MAX_FRAME_SOFT_RETRIES) {
+                    VtLog.w("render", "мягкое восстановление кадра #$frameFailures: " +
+                        "сбрасываю кадр и повторяю (шаг «${frameStep.ifEmpty { "подготовка" }}»)")
+                    // Второй сбой подряд: хост мог остаться в полусломанном состоянии
+                    // (потерянная поверхность, залипший stroke). Пересоздаём его, сохраняя
+                    // документ и правки в модели, — перезапуск приложения больше не нужен.
+                    if (frameFailures >= 2) rebuildHostKeepingSession(pixelWidth, pixelHeight)
+                    SwingUtilities.invokeLater {
+                        if (!closed && !failed) {
+                            busy = false
+                            dirty = true
+                            invalidateFrame()
+                        }
+                    }
+                    return@execute
+                }
+                if (!frameSafeModeTried) {
+                    // Последняя попытка оживить холст своими силами: полностью убираем
+                    // present-путь и пересоздаём хост. Медленнее, но приложение живёт.
+                    frameSafeModeTried = true
+                    frameFailures = 0
+                    VtLog.w("render", "кадр падает повторно — перехожу на безопасный режим (только CPU-кадры)")
+                    presentMode = false
+                    presentSwapsEnabled = false
+                    rebuildHostKeepingSession(pixelWidth, pixelHeight)
+                    SwingUtilities.invokeLater {
+                        if (!closed && !failed) {
+                            busy = false
+                            dirty = true
+                            invalidateFrame()
+                        }
+                    }
+                    return@execute
+                }
+                VtLog.e("render", "кадр падает подряд $frameFailures раз — превью останавливается", e)
+                publishRendererFailure(diagnosticDetail(e))
+            } finally {
+                taskStartedAt = 0L
+                taskName = ""
+            }
+        }
+    }
+
+    /**
+     * Worker only: раскладывает соседние кадры по слотам кальки. Слот, смещение, тинт и
+     * прозрачность берутся из [OnionSkinSettings.slots]: дальние кадры бледнее, у прошлых
+     * и будущих кадров разные тинты.
+     */
+    private fun uploadOnionFrames(host: Long, images: List<OnionSlotImage>): Int {
+        // Во время штриха текстуры кальки не трогаем: хост это запрещает, а повторная
+        // попытка случится на следующем пересчёте revision.
+        if (strokePending() || host == 0L) return 0
+        val byOffset = images.associateBy { it.offset }
+        var uploaded = 0
+        for (plan in onionSettings.slots) {
+            val slotImage = byOffset[plan.offset] ?: continue
+            if (uploadOnionFrame(host, plan.slot, slotImage.image, plan.tint, plan.alpha)) uploaded++
+        }
+        return uploaded
+    }
+
+    private fun uploadOnionFrame(host: Long, slot: Int, image: BufferedImage?, tint: Int, alpha: Float): Boolean {
+        if (image == null || host == 0L) return false
+        if (!onionFrameFits(image.width, image.height)) return false
+        val buffer = rgbaBytes(image)
+        // Калька — украшение предпросмотра: её ошибка не должна ронять кадр.
+        return try {
+            sendOnionFrame(host, slot, image, buffer, tint, alpha)
+            true
+        } catch (failure: Throwable) {
+            System.err.println("Onion frame ${slot} skipped: ${failure.javaClass.simpleName}: ${failure.message}")
+            false
+        }
+    }
+
+    private fun sendOnionFrame(
+        host: Long,
+        slot: Int,
+        image: BufferedImage,
+        buffer: java.nio.ByteBuffer,
+        tint: Int,
+        alpha: Float,
+    ) {
+        NativeSmoke.uploadOnionFrame(
+            host, slot, image.width, image.height, buffer, image.width * 4,
+            ((tint shr 16) and 0xFF) / 255f,
+            ((tint shr 8) and 0xFF) / 255f,
+            (tint and 0xFF) / 255f,
+            alpha.coerceIn(0f, 1f),
+        )
+    }
+
+    private fun projectToComponentTransform(frameImage: BufferedImage, targetW: Int, targetH: Int): AffineTransform? {
+        val canvasW = activeCanvasWidth
+        val canvasH = activeCanvasHeight
+        if (canvasW <= 0 || canvasH <= 0 || frameImage.width <= 0 || frameImage.height <= 0 || targetW <= 0 || targetH <= 0) return null
+        val fit = 0.95 * kotlin.math.min(frameImage.width.toDouble() / canvasW, frameImage.height.toDouble() / canvasH)
+        val ox = (frameImage.width - canvasW * fit) * 0.5
+        val oy = (frameImage.height - canvasH * fit) * 0.5
+        val cx = frameImage.width * 0.5
+        val cy = frameImage.height * 0.5
+        val theta = cameraRotationDeg.toDouble() * 0.017453292519943295
+        val c = kotlin.math.cos(theta); val s = kotlin.math.sin(theta)
+        val sx = if (cameraFlipX) -1.0 else 1.0
+        val sy = if (cameraFlipY) -1.0 else 1.0
+        val a00 = c * sx; val a01 = -s * sy
+        val a10 = s * sx; val a11 = c * sy
+        val tx = cx + cameraZoom * (a00 * (ox - cx) + a01 * (oy - cy)) + cameraPanX
+        val ty = cy + cameraZoom * (a10 * (ox - cx) + a11 * (oy - cy)) + cameraPanY
+        val scaleX = targetW.toDouble() / frameImage.width
+        val scaleY = targetH.toDouble() / frameImage.height
+        return AffineTransform(
+            scaleX * cameraZoom * fit * a00,
+            scaleY * cameraZoom * fit * a10,
+            scaleX * cameraZoom * fit * a01,
+            scaleY * cameraZoom * fit * a11,
+            scaleX * tx,
+            scaleY * ty,
+        )
+    }
+
+    /**
+     * Кольцо курсора кисти в режиме окна рисует D3D в back buffer: AWT больше не владеет
+     * пикселями холста, поэтому кольцо уходит в нативный рендерер теми же координатами
+     * вьюпорта, что и раньше использовались для AWT-отрисовки.
+     */
+    private fun pushCursorRing() {
+        val handle = host
+        if (!presentMode || handle == 0L) return
+        if (!ringWanted()) {
+            publishRing(false, 0f, 0f, 0f, 0f)
+            return
+        }
+        val image = frame ?: return
+        val targetW = canvas.width.takeIf { it > 0 } ?: width
+        val targetH = canvas.height.takeIf { it > 0 } ?: height
+        if (targetW <= 0 || targetH <= 0) return
+        val layer = inputPreviewLayer(latestLayerPanel) ?: return
+        if (studioTool.strokeTool == null) {
+            publishRing(false, 0f, 0f, 0f, 0f)
+            return
+        }
+        val radius = previewScreenBrushRadius(
+            brushRadius, targetW, targetH, image.width, image.height,
+            if (compositeSession) activeCanvasWidth else layer.width,
+            if (compositeSession) activeCanvasHeight else layer.height,
+            cameraZoom,
+        )
+        // Кольцо считаем в пикселях вьюпорта (hostWidth), AWT-координаты — логические.
+        val scale = if (targetW > 0) hostWidth.toFloat() / targetW else 1f
+        val ringRadius = radius * scale
+        // Прицел рисуется с инверсией цвета, поэтому мусорный радиус (NaN или размер,
+        // посчитанный по чужим координатам) инвертировал бы весь холст. Не отправляем
+        // такое значение в натив: лучше кадр без прицела, чем «жёлтый» холст.
+        if (!ringRadius.isFinite() || !(cursorX * scale).isFinite() || !(cursorY * scale).isFinite() ||
+            ringRadius > 8192f || ringRadius <= 0f
+        ) {
+            publishRing(false, 0f, 0f, 0f, 0f)
+            return
+        }
+        publishRing(true, cursorX * scale, cursorY * scale, ringRadius, 1.5f)
+    }
+
+    private fun paintPreview(g: Graphics) {
+        if (presentMode) {
+            // Пиксели холста принадлежат swap chain'у; AWT только передаёт позицию кольца.
+            // Перерисовка прицела идёт тем же путём, что и у движения мыши: копится и
+            // выполняется на рабочем потоке. Без этого кольцо «замирало» до следующего кадра.
+            pushCursorRing()
+            redrawCursorRing()
+            return
+        }
+        val image = frame
+        val targetW = canvas.width.takeIf { it > 0 } ?: width
+        val targetH = canvas.height.takeIf { it > 0 } ?: height
+        if (image == null) { g.color = canvas.background; g.fillRect(0, 0, targetW, targetH) }
+        else g.drawImage(image, 0, 0, targetW, targetH, null)
+        val layer = inputPreviewLayer(latestLayerPanel)
+        if (ringWanted() && layer != null && targetW > 0 && targetH > 0 && image != null) {
+            val radius = previewScreenBrushRadius(
+                brushRadius, targetW, targetH, image.width, image.height,
+                if (compositeSession) activeCanvasWidth else layer.width,
+                if (compositeSession) activeCanvasHeight else layer.height,
+                cameraZoom,
+            )
+            val r = radius.toDouble()
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.color = Color(0, 0, 0, 190)
+                g2.draw(Ellipse2D.Double(cursorX - r - 1.0, cursorY - r - 1.0, 2.0 * (r + 1.0), 2.0 * (r + 1.0)))
+                g2.color = Color(255, 255, 255, 230)
+                g2.draw(Ellipse2D.Double(cursorX - r, cursorY - r, 2.0 * r, 2.0 * r))
+            } finally { g2.dispose() }
+        }
+        if (message.isNotEmpty()) { g.color = awtColor("ForegroundNormal"); g.drawString(message, 12, 24) }
+    }
+
+    fun close() {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed) return
+        closed = true
+        detachPointer()
+        onLayersChanged = null
+        onStrokeHistoryChanged = null
+        onTimelineChanged = null
+        timer.stop()
+        frameWatchdog.stop()
+        strokeWatchdog.stop()
+        worker.execute {
+            try { if (host != 0L) { NativeSmoke.closeHost(host); host = 0L } }
+            catch (e: Throwable) { lastError = "close: ${e.message}" }
+            finally { clearSessionHistoryOnWorker(); session = null; layerState.close(); closedLatch.countDown() }
+        }
+        worker.shutdown()
+    }
+
+    fun awaitClosed(timeoutMillis: Long): Boolean = closedLatch.await(timeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
+}

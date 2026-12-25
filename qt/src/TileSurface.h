@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+// SPDX-License-Identifier: GPL-3.0-or-later
 // НАШ файл (не из Krita).
 //
 // Тайловый слой холста: `KisTiledDataManager` из Krita (Блок 6) + цветовое
@@ -19,6 +21,7 @@
 
 #include <QColor>
 #include <QImage>
+#include <QPoint>
 #include <QPointF>
 #include <QRect>
 #include <QString>
@@ -79,6 +82,12 @@ public:
     /** Залить прямоугольник цветом (по умолчанию — прозрачным). */
     void clear(const QRect& rect, const QColor& color = QColor(0, 0, 0, 0));
     void clearAll();
+    /** Copy pixels and layer paint metadata into a persistent cel buffer. */
+    void copyPixelsFrom(const TileSurface& source);
+    /** Replace pixels with an ARGB image placed at an explicit canvas origin. */
+    bool loadImage(const QImage& image, const QPoint& origin = QPoint());
+    /** Write an ARGB32 region without clearing other tiles; participates in active mementos. */
+    bool writeImage(const QImage& image, const QPoint& origin, const QRect& imageRect);
 
     /**
      * Оттиск кисти: круг радиусом `radius` в точке `pos`, цвет `color`,
@@ -87,14 +96,19 @@ public:
      *
      * Возвращает число затронутых патчей (0 — оттиск вне слоя).
      */
-    int stampDab(const QPointF& pos, qreal radius, const QColor& color, qreal opacity);
+    int stampDab(const QPointF& pos, qreal radius, const QColor& color, qreal opacity, qreal hardness = 1.0,
+                 const QImage* clipMask = nullptr, const QPoint& clipMaskOrigin = QPoint(), bool alphaLock = false);
 
     /**
      * То же, но цветом `KoColor` из любого пространства Krita: перед композитом цвет
      * конвертируется в пространство слоя (`KoColor::convertTo`, система конверсий Krita).
      * Если пространство цвета совпадает со слоем, конверсии не происходит.
      */
-    int stampDab(const QPointF& pos, qreal radius, const KoColor& color, qreal opacity);
+    int stampDab(const QPointF& pos, qreal radius, const KoColor& color, qreal opacity, qreal hardness = 1.0,
+                 const QImage* clipMask = nullptr, const QPoint& clipMaskOrigin = QPoint(), bool alphaLock = false);
+    /** Smear source pixels from fromPos along toPos inside a circular brush footprint. */
+    int smudgeDab(const QPointF& fromPos, const QPointF& toPos, qreal radius, qreal strength,
+                  qreal length = 1.0);
 
     /** Пиксель слоя (для тестов и строки состояния). */
     QColor pixelAt(int x, int y) const;
@@ -125,6 +139,9 @@ public:
 
     /** Сколько патчей поставил последний `stampDab()` (диагностика). */
     int lastDabPatches() const;
+    /** Monotonic pixel revision used by per-cel render caches, including Undo/Redo. */
+    quint64 revision() const;
+    void touch();
 
 private:
     struct Private;

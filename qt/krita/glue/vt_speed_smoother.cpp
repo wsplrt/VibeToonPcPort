@@ -1,7 +1,8 @@
 /*
  *  SPDX-FileCopyrightText: 2026 VibeToon
  *
- *  SPDX-License-Identifier: GPL-2.0-or-later
+ * SPDX-FileCopyrightText: 2026 hochykvasik and Margo
+ *  SPDX-License-Identifier: GPL-3.0-or-later
  *
  *  [Блок 10, наш файл] Реализация `vt::FilteredRollingMean` и `vt::SpeedSmoother` —
  *  см. vt_speed_smoother.h и отклонения там же.

@@ -1,10 +1,11 @@
 # CMake smoke build output
 /angle-smoke/out/
 /vcpkg_installed/
+/compose/vcpkg_installed/
 
 # Gradle and native build products
-.gradle/
-.kotlin/
+**/.gradle/
+**/.kotlin/
 **/build/
 /out/
 

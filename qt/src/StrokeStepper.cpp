@@ -58,7 +58,17 @@ KisSpacingInformation KritaDabSink::paintAt(const KisPaintInformation& info) {
     dab.time = info.currentTime();
     if (m_preset) {
         dab.size = m_preset->dabSize(info);
+        const BrushSpacingSettings& settings = m_preset->settings();
+        dab.opacity = settings.opacity;
+        dab.flow = settings.flow;
+        dab.hardness = settings.hardness;
+        dab.engineMode = settings.engineMode;
+        dab.smudgeStrength = settings.smudgeStrength;
+        dab.smudgeLength = settings.smudgeLength;
     }
+    dab.smudgeFrom = m_hasLastDab ? m_lastDabPos : dab.pos;
+    m_lastDabPos = dab.pos;
+    m_hasLastDab = true;
     m_dabs.append(dab);
 
     // Как paintop Krita: оттиск сообщает движку, какой спейсинг при нём действовал.
@@ -133,7 +143,7 @@ void StrokeStepper::resetDistanceInformation(const KisPaintInformation& info) {
 }
 
 QVector<KritaDab> StrokeStepper::begin(const QPointF& pos, qreal timeMs, qreal pressure) {
-    m_sink.clear();
+    m_sink.resetStroke();
     // Свежий KisDistanceInformation на каждый штрих: он копит расстояние и время,
     // и «хвост» предыдущего штриха дал бы первый оттиск не там, где касание.
     m_last = makeInfo(pos, timeMs, pressure);

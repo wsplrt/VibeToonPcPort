@@ -44,7 +44,7 @@ qreal effectiveSpacing(qreal diameter, qreal spacingCoeff, qreal scale = 1.0, bo
 
 /**
  * Шаг оттисков для радиуса оттиска — то же правило, что в нативном движке
- * (`app/src/main/cpp/desktop/DesktopStrokeSampler.h`, `dabSpacing`).
+ * (`compose/app/src/main/cpp/desktop/DesktopStrokeSampler.h`, `dabSpacing`).
  *
  * Единственный источник истины важен: раньше сэмплер считал шаг как «12% радиуса»,
  * а компенсация перекрытия в движке оттисков — как «2 * radius / spacing». Числа

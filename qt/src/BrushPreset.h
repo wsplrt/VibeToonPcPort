@@ -7,6 +7,7 @@
 #include "kis_paint_information.h"
 #include "kis_spacing_information.h"
 #include "kis_timing_information.h"
+#include "BrushBehavior.h"
 #include "vt_curve_option.h"
 
 namespace vt {
@@ -36,6 +37,22 @@ namespace vt {
 struct BrushSpacingSettings {
     qreal dabWidth = 20.0;
     qreal dabHeight = 20.0;
+    /** Composite alpha and flow, exposed by the Qt Studio controls. */
+    qreal opacity = 1.0;
+    qreal flow = 1.0;
+    /** 0 = soft falloff, 1 = hard edge. */
+    qreal hardness = 0.6;
+    BrushEngineMode engineMode = BrushEngineMode::Paint;
+    qreal smudgeStrength = 0.35;
+    /** Source pickup offset relative to brush travel (Krita-like smudge length/rate). */
+    qreal smudgeLength = 1.0;
+
+    StrokeSmoothingMode smoothingMode = StrokeSmoothingMode::Off;
+    qreal smoothingStrength = 0.5;
+    /** Smoothing window/distance in input samples (Krita distance is normalized to samples here). */
+    qreal smoothingDistance = 8.0;
+    qreal stabilizerDelayMs = 20.0;
+    bool finishStabilizedCurve = true;
 
     qreal spacingValue = 0.10;
     bool distanceSpacingEnabled = true;
