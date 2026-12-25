@@ -180,7 +180,7 @@ private:
     float smudgeLastPickupY_ = 0.0f;
     float smudgeLastDabX_ = 0.0f;
     float smudgeLastDabY_ = 0.0f;
-    vt::smudge::Pigment smudgeGrid_[vt::smudge::kGrid * vt::smudge::kGrid]{}
+    vt::smudge::Pigment smudgeGrid_[vt::smudge::kGrid * vt::smudge::kGrid]{};
     bool blitRect(int layerId, int x, int y, int w, int h, const unsigned char* rgba, std::string& error);
     /** accumulate=false для одиночного оттиска (тап): ему нужна полная альфа, а не 1/k. */
     bool appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error,
