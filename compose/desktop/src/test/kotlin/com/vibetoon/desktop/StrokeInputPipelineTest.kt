@@ -160,7 +160,8 @@ class StrokeInputPipelineTest {
     fun queueCoalescingKeepsNewestMoveAndAllPhases() {
         val queue = StrokeSampleQueue(capacity = 6)
         assertTrue(queue.offer(PenPhase.DOWN, 0f, 0f, 1f))
-        for (index in 1..4) assertTrue(queue.offer(PenPhase.MOVE, index.toFloat(), 0f, 1f))
+        // Пять MOVE + DOWN ровно заполняют очередь ёмкостью 6.
+        for (index in 1..5) assertTrue(queue.offer(PenPhase.MOVE, index.toFloat(), 0f, 1f))
         assertTrue(queue.isFull)
         val dropped = queue.coalesceMoves()
         assertTrue(dropped > 0, "коалесинг обязан освободить место")
@@ -175,7 +176,7 @@ class StrokeInputPipelineTest {
             xs += out[0]
         }
         assertEquals(PenPhase.DOWN.wire, phases.first())
-        assertTrue(xs.contains(4f), "самый новый MOVE обязан остаться")
+        assertTrue(xs.contains(5f), "самый новый MOVE обязан остаться")
         assertTrue(xs.zipWithNext().all { (a, b) -> b >= a }, "порядок сохраняется")
     }
 

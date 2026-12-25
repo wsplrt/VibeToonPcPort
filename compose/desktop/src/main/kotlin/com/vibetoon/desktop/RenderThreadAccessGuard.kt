@@ -17,7 +17,11 @@ internal class RenderThreadAccessGuard(private val renderThreadName: String = RE
     private var allowed = 0L
     private var violations = 0L
     private var lastViolation: String? = null
-    private var lastLogNanos = 0L
+    /**
+     * Момент последнего лога. Начальное значение — «очень давно»: первое же нарушение
+     * должно попасть в лог, а не потеряться из-за нулевой метки времени.
+     */
+    private var lastLogNanos = Long.MIN_VALUE / 2
 
     /** Сколько обращений пришло с рендер-потока (норма). */
     val renderThreadCalls: Long get() = allowed
