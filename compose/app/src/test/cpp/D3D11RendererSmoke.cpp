@@ -1,12 +1,15 @@
 // Быстрый smoke-тест Direct3D 11-рендерера: устройство, текстуры слоёв, мазок кисти,
 // композиция двух слоёв с прозрачностью, аппаратная калька и чтение кадра обратно.
 // Запускается на раннере windows-2022 без GPU: устройство создаётся через WARP.
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "desktop/DesktopRenderHost.h"
 #include "render/core/ComposeCore.h"
 #include "render/d3d11/VibeToonRendererD3D11.h"
 
@@ -648,6 +651,213 @@ int main() {
         // Центр слоя (12,9) при смещении (20,14) — это пиксель холста (32,23).
         check(nearColor(renderer->pixelAt(32, 23), 0, 0, 255, 48), "offset: dab lands at the layer offset");
         check(nearColor(renderer->pixelAt(56, 44), 255, 255, 255, 4), "offset: outside the layer stays paper");
+    }
+
+    // ---- снимок прямоугольника слоя: без полного readLayer ----
+    // Штрих раньше начинался с полного `readLayer()`: staging на весь слой + блокирующий
+    // Map. Здесь проверяется замена — снимок только по грязному прямоугольнику, причём
+    // копирование и чтение разделены (poll не ждёт GPU).
+    {
+        renderer->clearLayers();
+        const int lw = 96, lh = 32;
+        renderer->setCanvas(lw, lh);
+        renderer->setCamera(vt::core::CameraState{});
+        renderer->setBackground(1.0f, 1.0f, 1.0f, 1.0f);
+        std::vector<uint8_t> paper = solid(lw, lh, 255, 255, 255, 255);
+        for (int y = 0; y < lh; ++y) {
+            for (int x = 0; x < lw; ++x) {
+                if (x < 24) {
+                    uint8_t* texel = paper.data() + (static_cast<size_t>(y) * lw + x) * 4;
+                    texel[0] = 255;   // premultiplied red
+                    texel[1] = 0;
+                    texel[2] = 0;
+                    texel[3] = 255;
+                }
+            }
+        }
+        check(renderer->uploadLayer(7, lw, lh, paper.data(), static_cast<size_t>(lw) * 4, error),
+              "snapshot: layer upload");
+        SceneItem only;
+        only.layerId = 7;
+        only.width = static_cast<float>(lw);
+        only.height = static_cast<float>(lh);
+        renderer->setScene({only});
+        check(renderer->render(true, error), std::string("snapshot: frame: " + error).c_str());
+
+        const uint64_t layerReadbacksBefore = renderer->stats().layerReadbacks;
+
+        // 1. Снимок прямоугольника не ждёт GPU и не делает полного чтения слоя.
+        check(renderer->beginLayerSnapshot(7, 8, 4, 40, 16, error),
+              std::string("snapshot: begin: " + error).c_str());
+        check(renderer->stats().historySnapshots == 1, "snapshot: history snapshot counted");
+        std::vector<uint8_t> region;
+        int rw = 0, rh = 0;
+        vt::d3d11::RendererD3D11::SnapshotState state =
+            renderer->pollLayerSnapshot(region, rw, rh, error);
+        // Опрос не ждёт GPU, поэтому «прокрутить» его можно тысячи раз за миллисекунду —
+        // ждём с паузой, пока копирование области действительно завершится.
+        for (int attempt = 0; state == vt::d3d11::RendererD3D11::SnapshotState::Pending && attempt < 200;
+             ++attempt) {
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            state = renderer->pollLayerSnapshot(region, rw, rh, error);
+        }
+        check(state == vt::d3d11::RendererD3D11::SnapshotState::Ready,
+              "snapshot: rectangle readback completes without a blocking Map");
+        check(rw == 40 && rh == 16, "snapshot: rectangle size");
+        check(region.size() == static_cast<size_t>(rw) * rh * 4, "snapshot: rectangle bytes");
+        check(renderer->stats().layerReadbacks == layerReadbacksBefore,
+              "snapshot: no full layer readback in the stroke history path");
+        // Пиксели прямоугольника совпадают с полным чтением слоя в той же области.
+        std::vector<uint8_t> full;
+        int fw = 0, fh = 0;
+        check(renderer->readLayer(7, full, fw, fh, error), std::string("snapshot: full read: " + error).c_str());
+        bool same = true;
+        for (int y = 0; y < rh && same; ++y) {
+            for (int x = 0; x < rw; ++x) {
+                const size_t src = (static_cast<size_t>(4 + y) * fw + 8 + x) * 4;
+                const size_t dst = (static_cast<size_t>(y) * rw + x) * 4;
+                if (full[src + 0] != region[dst + 0] || full[src + 3] != region[dst + 3]) {
+                    same = false;
+                    break;
+                }
+            }
+        }
+        check(same, "snapshot: region pixels match the full layer read");
+
+        // 2. Запись прямоугольника (Undo/Redo) не читает слой насквозь.
+        const std::vector<uint8_t> blueRect = solid(10, 6, 0, 0, 255, 255);
+        const uint64_t layerReadbacksBeforeBlit = renderer->stats().layerReadbacks;
+        check(renderer->uploadLayerRegion(7, 40, 10, 10, 6, blueRect.data(), static_cast<size_t>(10) * 4, error),
+              std::string("snapshot: region upload: " + error).c_str());
+        check(renderer->stats().regionUploads == 1, "snapshot: region upload counted");
+        check(renderer->stats().layerReadbacks == layerReadbacksBeforeBlit,
+              "snapshot: region upload needs no readback");
+        std::vector<uint8_t> afterBlit;
+        int aw = 0, ah = 0;
+        check(renderer->readLayer(7, afterBlit, aw, ah, error), "snapshot: read after region upload");
+        auto texelAt = [&](int x, int y) {
+            return afterBlit[(static_cast<size_t>(y) * aw + x) * 4 + 0];   // premultiplied red
+        };
+        check(texelAt(42, 12) < 16, "snapshot: region upload landed in the rectangle");
+        check(texelAt(60, 12) > 200, "snapshot: region upload did not touch neighbours");
+        // Прямоугольник за пределами слоя отвергается, а не портит текстуру.
+        check(!renderer->uploadLayerRegion(7, lw - 2, 0, 8, 4, blueRect.data(), static_cast<size_t>(8) * 4, error),
+              "snapshot: out-of-layer region upload is rejected");
+    }
+
+    // ---- смоук через реальный хост: readback=0, перенос пигмента, Undo/Redo ----
+    {
+        DesktopRenderHost host;
+        check(host.initialize(96, 32, error), std::string("smudge: host init: " + error).c_str());
+        const int lw = 96, lh = 32;
+        // Слой: слева непрозрачная красная краска, справа прозрачно («чистый» холст).
+        std::vector<uint8_t> layer(static_cast<size_t>(lw) * lh * 4, 0);
+        for (int y = 0; y < lh; ++y) {
+            for (int x = 0; x < lw; ++x) {
+                if (x >= 24) continue;
+                uint8_t* texel = layer.data() + (static_cast<size_t>(y) * lw + x) * 4;
+                texel[0] = 255;
+                texel[1] = 0;
+                texel[2] = 0;
+                texel[3] = 255;
+            }
+        }
+        check(host.showLayer(9, lw, lh, layer.data(), static_cast<size_t>(lw) * 4, error),
+              std::string("smudge: showLayer: " + error).c_str());
+        check(host.setSmudgeParams(0.9f, 1024.0f, 0.0f, 0.6f, error),
+              std::string("smudge: params: " + error).c_str());
+        bool more = false;
+        check(host.renderFrame(more, error), std::string("smudge: first frame: " + error).c_str());
+        const uint64_t strokeReadbacksBefore = host.strokeReadbacks();
+
+        // Штрих смоука слева направо: начинается на красном, уходит в прозрачную область.
+        check(host.penEvent(0, 1, 1, 3, 12.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error),
+              std::string("smudge: down: " + error).c_str());
+        check(host.penEvent(0, 1, 1, 3, 12.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error) == false,
+              "smudge: a second DOWN is rejected");
+        std::vector<float> batch;
+        for (int step = 1; step <= 40; ++step) {
+            const float x = 12.0f + static_cast<float>(step) * 1.5f;
+            batch.insert(batch.end(), {x, 16.0f, 1.0f, 6.0f});
+        }
+        check(host.penMoveBatch(batch.data(), 40, error), std::string("smudge: move: " + error).c_str());
+        check(host.penEvent(2, 1, 1, 3, 72.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error),
+              std::string("smudge: up: " + error).c_str());
+        // Критерий приёмки: за весь цикл штриха ни одного чтения слоя с GPU.
+        check(host.strokeReadbacks() == strokeReadbacksBefore,
+              "smudge: readback=0 for the whole stroke cycle");
+
+        // Отложенный снимок: пока патч не готов, takeStrokePatch() ничего не отдаёт.
+        for (int attempt = 0; host.strokePatchPending() && attempt < 200; ++attempt) {
+            check(host.pollStrokePatch(error), std::string("smudge: patch poll: " + error).c_str());
+            if (host.strokePatchPending()) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        check(!host.strokePatchPending(), "smudge: deferred patch completes");
+        const std::vector<uint8_t> patch = host.takeStrokePatch();
+        check(patch.size() > 16, "smudge: undo patch is available");
+        if (patch.size() > 16) {
+            const auto readInt = [&](size_t offset) {
+                return int(uint32_t(patch[offset]) | (uint32_t(patch[offset + 1]) << 8) |
+                           (uint32_t(patch[offset + 2]) << 16) | (uint32_t(patch[offset + 3]) << 24));
+            };
+            const int px = readInt(0), py = readInt(4), pw = readInt(8), ph = readInt(12);
+            check(pw > 0 && ph > 0, "smudge: patch rectangle");
+            const size_t rowBytes = static_cast<size_t>(pw) * 4;
+            const size_t planeBytes = rowBytes * static_cast<size_t>(ph);
+            check(patch.size() == 16 + planeBytes * 2, "smudge: patch has before and after planes");
+            const uint8_t* before = patch.data() + 16;
+            const uint8_t* after = before + planeBytes;
+            bool changed = false;
+            for (size_t i = 0; i < planeBytes; i += 4) {
+                if (before[i + 3] != after[i + 3] || before[i] != after[i]) {
+                    changed = true;
+                    break;
+                }
+            }
+            check(changed, "smudge: patch changed pixels");
+
+            // Перенос пигмента: в прозрачной области появился красный пигмент.
+            std::vector<uint8_t> pixels;
+            int rw = 0, rh = 0;
+            check(host.readLayerPixels(9, pixels, rw, rh, error),
+                  std::string("smudge: read layer: " + error).c_str());
+            const auto alphaAt = [&](int x, int y) {
+                return int(pixels[(static_cast<size_t>(y) * rw + x) * 4 + 3]);
+            };
+            const auto redAt = [&](int x, int y) {
+                return int(pixels[(static_cast<size_t>(y) * rw + x) * 4 + 0]);
+            };
+            int painted = 0;
+            for (int x = 24; x < 72; ++x) {
+                if (alphaAt(x, 16) > 8) {
+                    ++painted;
+                    check(redAt(x, 16) > 8, "smudge: transported pigment is the canvas colour");
+                }
+            }
+            check(painted > 8, "smudge: pigment is transported along the trajectory");
+            check(alphaAt(88, 16) == 0, "smudge: far side of the canvas stays clean");
+
+            // Undo/Redo через тот же патч: before -> after -> before.
+            check(host.restoreStrokePatch(host.layerGeneration(9), px, py, pw, ph, before, planeBytes, error),
+                  std::string("smudge: undo: " + error).c_str());
+            check(host.readLayerPixels(9, pixels, rw, rh, error), "smudge: read after undo");
+            int undone = 0;
+            for (int x = 24; x < 72; ++x) undone += alphaAt(x, 16) > 8 ? 1 : 0;
+            check(undone == 0, "smudge: undo restores the layer");
+            std::vector<uint8_t> redoPlane(after, after + planeBytes);
+            check(host.restoreStrokePatch(host.layerGeneration(9), px, py, pw, ph, redoPlane.data(),
+                                          redoPlane.size(), error),
+                  std::string("smudge: redo: " + error).c_str());
+            check(host.readLayerPixels(9, pixels, rw, rh, error), "smudge: read after redo");
+            int redone = 0;
+            for (int x = 24; x < 72; ++x) redone += alphaAt(x, 16) > 8 ? 1 : 0;
+            check(redone == painted, "smudge: redo restores the smudged pixels");
+        }
+        // Кэш слоя (CPU-копия) не читает GPU: промахов не было, потому что слой загружен.
+        std::printf("smudge: штрих-readback=%llu, история-снимков=%llu, кэш=%s\n",
+                    static_cast<unsigned long long>(host.strokeReadbacks()),
+                    static_cast<unsigned long long>(host.historySnapshots()),
+                    host.strokePatchPending() ? "ждёт" : "готов");
     }
 
     if (failures != 0) {

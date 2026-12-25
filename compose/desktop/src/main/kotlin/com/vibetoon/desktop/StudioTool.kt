@@ -7,6 +7,7 @@ package com.vibetoon.desktop
 internal enum class StudioTool(val label: String, val strokeTool: StrokeTool?) {
     BRUSH("Brush", StrokeTool.BRUSH),
     MARKER("Marker", StrokeTool.MARKER),
+    SMUDGE("Smudge", StrokeTool.SMUDGE),
     ERASER("Eraser", StrokeTool.ERASER),
     EYEDROPPER("Eyedropper", null),
     HAND("Pan", null),
@@ -18,6 +19,7 @@ internal enum class StudioTool(val label: String, val strokeTool: StrokeTool?) {
         fun fromLetter(letter: Char): StudioTool? = when (letter.lowercaseChar()) {
             'b' -> BRUSH
             'm' -> MARKER
+            's' -> SMUDGE
             'e' -> ERASER
             'i' -> EYEDROPPER
             'h' -> HAND

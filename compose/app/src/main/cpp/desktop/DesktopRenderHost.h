@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "desktop/DesktopStrokeSampler.h"
+#include "render/SmudgePolicy.h"
+#include "render/StrokeHistoryPolicy.h"
 #include "render/d3d11/VibeToonRendererD3D11.h"
 
 class DesktopRenderHost;
@@ -92,6 +94,24 @@ public:
     int64_t textureGeneration() const { return generation_; }
     int64_t layerGeneration(int layerId) const;
     std::vector<uint8_t> takeStrokePatch();
+    /**
+     * Доводит отложенный снимок области штриха (Undo-патч).
+     *
+     * Вызывается рабочим потоком между кадрами: пока GPU копирует прямоугольник,
+     * `Map` с DO_NOT_WAIT отдаёт «ещё рисуется», и воркер возвращается к кадру.
+     * Пока снимок не готов, `strokePatchPending()` == true, и штрих считается
+     * незавершённым — Undo не теряется, а откладывается.
+     */
+    bool pollStrokePatch(std::string& error);
+    bool strokePatchPending() const { return patchPending_; }
+    /** Пиксели слоя, прочитанные во время активного штриха: критерий приёмки — ноль. */
+    uint64_t strokeReadbacks() const;
+    uint64_t historySnapshots() const;
+    /** Вызовы нативного хоста не с рабочего потока (их не должно быть вовсе). */
+    uint64_t wrongThreadCalls() const { return wrongThreadCalls_; }
+    /** Смоук: сила, длина переноса, spacing и влияние давления. */
+    bool setSmudgeParams(float strength, float lengthPx, float spacingPx, float pressureInfluence,
+                         std::string& error);
     bool restoreStrokePatch(int64_t generation, int x, int y, int w, int h, const unsigned char* rgba, size_t size,
                             std::string& error);
     bool restoreLayerStrokePatch(int layerId, int64_t generation, int x, int y, int w, int h,
@@ -123,8 +143,44 @@ public:
 
 private:
     bool lostFailure(std::string& error);
+    /**
+     * Начало штриха: НИ ОДНОГО чтения слоя с GPU.
+     *
+     * Раньше здесь стоял полный `readLayer()` (staging 134 МБ + блокирующий Map) — из-за
+     * него FPS падал со 166 до 0.2 на каждом касании пера. Теперь «before» берётся из
+     * CPU-копии слоя (кэш тайлов), а снимок нужного прямоугольника — уже после штриха.
+     */
     bool captureStrokeBefore(std::string& error);
     bool commitStrokePatch(int phase, std::string& error);
+    /** Готовит патч из before-пикселей кэша и after-пикселей снимка. */
+    bool buildStrokePatchFromSnapshot(const std::vector<uint8_t>& after, const std::string& error);
+    /** Возвращает слой к состоянию до штриха по CPU-копии (отмена/откат по бюджету). */
+    bool restoreMirrorRect(int layerId, const vt::core::Rect& rect, std::string& error);
+
+    // ---- CPU-копия слоя (кэш тайлов) -------------------------------------
+    struct LayerMirror {
+        int width = 0;
+        int height = 0;
+        std::vector<uint8_t> pixels;
+        uint64_t stamp = 0;
+    };
+    void storeMirror(int layerId, int width, int height, const unsigned char* rgba, size_t stride);
+    bool ensureMirror(int layerId, std::string& error);
+    void updateMirrorRect(int layerId, int x, int y, int w, int h, const unsigned char* rgba);
+    LayerMirror* mirrorFor(int layerId);
+    void evictMirrors(size_t incomingBytes);
+    /** Инициализация носителя пигмента под кистью (смоук) и подмешивание по пути. */
+    void smudgePickup(float x, float y, float radius);
+
+    // ---- смоук ------------------------------------------------------------
+    vt::smudge::Params smudgeParams_{};
+    vt::smudge::PigmentCarrier smudgeCarrier_{};
+    bool smudgeStarted_ = false;
+    float smudgeLastPickupX_ = 0.0f;
+    float smudgeLastPickupY_ = 0.0f;
+    float smudgeLastDabX_ = 0.0f;
+    float smudgeLastDabY_ = 0.0f;
+    vt::smudge::Pigment smudgeGrid_[vt::smudge::kGrid * vt::smudge::kGrid]{}
     bool blitRect(int layerId, int x, int y, int w, int h, const unsigned char* rgba, std::string& error);
     /** accumulate=false для одиночного оттиска (тап): ему нужна полная альфа, а не 1/k. */
     bool appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error,
@@ -177,8 +233,21 @@ private:
     float strokeRadius_ = 12.0f;
     float strokeTiltX_ = 0.0f;
     float strokeTiltY_ = 0.0f;
-    std::vector<uint8_t> strokeBefore_;
+    // Патч штриха: before берётся из CPU-копии, after — из отложенного снимка GPU.
     std::vector<uint8_t> pendingPatch_;
+    std::vector<uint8_t> patchBefore_;
+    vt::core::Rect patchRect_{};
+    int patchLayer_ = -1;
+    int patchWidth_ = 0;
+    int patchHeight_ = 0;
+    bool patchPending_ = false;
+    int patchPolls_ = 0;
+    uint64_t wrongThreadCalls_ = 0;
+    // CPU-копии слоёв: источник «before» и пигмента смоука. Бюджет ограничен, LRU.
+    std::unordered_map<int, LayerMirror> mirrors_;
+    size_t mirrorBytes_ = 0;
+    uint64_t mirrorTick_ = 0;
+    uint64_t mirrorFallbacks_ = 0;
 
     vt::d3d11::OnionLayer onionSlots_[vt::core::kMaxOnionSlots]{};
 

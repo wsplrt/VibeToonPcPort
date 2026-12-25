@@ -114,6 +114,7 @@ internal fun withHsvChannel(color: StudioColor, channel: Int, value: Int): Studi
 internal fun toolShortLabel(tool: StudioTool): String = when (tool) {
     StudioTool.BRUSH -> "Brush"
     StudioTool.MARKER -> "Marker"
+    StudioTool.SMUDGE -> "Smudge"
     StudioTool.ERASER -> "Eraser"
     StudioTool.EYEDROPPER -> "Pick"
     StudioTool.HAND -> "Pan"
@@ -156,6 +157,24 @@ private fun ToolGlyph(tool: StudioTool, tint: Color) {
                 drawPath(body, tint)
                 drawLine(tint, Offset(w * 0.32f, h * 0.62f), Offset(w * 0.14f, h * 0.90f), stroke * 1.6f)
                 drawLine(tint, Offset(w * 0.14f, h * 0.92f), Offset(w * 0.44f, h * 0.92f), stroke)
+            }
+            StudioTool.SMUDGE -> {
+                // Палец/растушёвка: палец с направлением размазывания и «след» за ним.
+                val finger = Path().apply {
+                    moveTo(w * 0.26f, h * 0.84f)
+                    lineTo(w * 0.26f, h * 0.50f)
+                    lineTo(w * 0.66f, h * 0.50f)
+                    lineTo(w * 0.66f, h * 0.84f)
+                    close()
+                }
+                drawPath(finger, tint, style = Stroke(stroke))
+                drawLine(tint, Offset(w * 0.34f, h * 0.50f), Offset(w * 0.34f, h * 0.22f), stroke)
+                drawLine(tint, Offset(w * 0.46f, h * 0.50f), Offset(w * 0.46f, h * 0.16f), stroke)
+                drawLine(tint, Offset(w * 0.58f, h * 0.50f), Offset(w * 0.58f, h * 0.22f), stroke)
+                // Размазанный след: три короткие черты справа.
+                drawLine(tint, Offset(w * 0.70f, h * 0.62f), Offset(w * 0.90f, h * 0.58f), stroke)
+                drawLine(tint, Offset(w * 0.70f, h * 0.72f), Offset(w * 0.90f, h * 0.70f), stroke)
+                drawLine(tint, Offset(w * 0.70f, h * 0.82f), Offset(w * 0.90f, h * 0.82f), stroke)
             }
             StudioTool.ERASER -> {
                 // Rounded eraser block split into the rubber and the sleeve.

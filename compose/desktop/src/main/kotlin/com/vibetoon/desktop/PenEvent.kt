@@ -4,7 +4,11 @@ package com.vibetoon.desktop
 internal enum class PenPhase(val wire: Int) { DOWN(0), MOVE(1), UP(2), CANCEL(3) }
 internal enum class PointerKind(val wire: Int) { PEN(0), MOUSE(1), TOUCH(2) }
 
-internal enum class StrokeTool(val wire: Int) { BRUSH(0), ERASER(1), MARKER(2) }
+/**
+ * Инструменты штриха. Коды — проводной контракт с нативным хостом:
+ * 0 кисть, 1 ластик, 2 маркер, 3 смоук (перенос пигмента без чтения слоя с GPU).
+ */
+internal enum class StrokeTool(val wire: Int) { BRUSH(0), ERASER(1), MARKER(2), SMUDGE(3) }
 
 /** Reject malformed native callbacks before mutating EDT stroke state. */
 internal fun validPointerSample(phase: Int, id: Int, pressure: Float, tiltX: Float, tiltY: Float, eraser: Int = 0): Boolean =

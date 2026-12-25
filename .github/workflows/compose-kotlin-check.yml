@@ -1,0 +1,56 @@
+name: Compose Kotlin check
+
+# Быстрая проверка Kotlin-части: компиляция и чистые тесты горячего пути штриха.
+# Полный прогон (нативный D3D11, JNI, Compose smoke) остаётся в Sprint 1 Windows build.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'compose/desktop/**'
+      - 'compose/domain/**'
+      - 'compose/*gradle*'
+      - 'compose/gradlew*'
+      - 'compose/gradle/**'
+      - '.github/workflows/compose-kotlin-check.yml'
+  pull_request:
+    paths:
+      - 'compose/desktop/**'
+      - 'compose/domain/**'
+      - 'compose/*gradle*'
+      - 'compose/gradlew*'
+      - 'compose/gradle/**'
+      - '.github/workflows/compose-kotlin-check.yml'
+permissions:
+  contents: read
+jobs:
+  kotlin:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run the stroke hot-path tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!$env:JAVA_HOME_17_X64) { throw 'JDK 17 unavailable' }
+          $env:JAVA_HOME = $env:JAVA_HOME_17_X64
+          $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+          function Run([string] $label, [scriptblock] $command) {
+            Write-Host "`n=== $label ==="
+            & $command
+            if ($LASTEXITCODE -ne 0) { throw "$label failed with exit code $LASTEXITCODE" }
+          }
+          Run 'compile main' { .\compose\gradlew.bat -p compose :desktop:compileKotlin --no-daemon }
+          Run 'compile tests' { .\compose\gradlew.bat -p compose :desktop:compileTestKotlin --no-daemon }
+          # Чистые тесты без JNI/D3D: очередь и пайплайн ввода, движок штриха,
+          # параметры смоука и учёт обращений к D3D-хосту по потокам.
+          Run 'stroke hot path tests' {
+            .\compose\gradlew.bat -p compose :desktop:test --no-daemon `
+              --tests 'com.vibetoon.desktop.StrokeInputPipelineTest' `
+              --tests 'com.vibetoon.desktop.StrokeSampleQueueTest' `
+              --tests 'com.vibetoon.desktop.StrokeEngineTest' `
+              --tests 'com.vibetoon.desktop.StrokeHotPathTest' `
+              --tests 'com.vibetoon.desktop.SmudgeSettingsTest' `
+              --tests 'com.vibetoon.desktop.RenderThreadAccessGuardTest' `
+              --tests 'com.vibetoon.desktop.ToolSessionHistoryTest'
+          }

@@ -54,6 +54,19 @@ object NativeSmoke {
     external fun textureGeneration(host: Long): Long
     external fun layerGeneration(host: Long, layerId: Int): Long
     external fun takeStrokePatch(host: Long): ByteArray?
+
+    /**
+     * Отложенный снимок области штриха: возвращает true, пока пиксели ещё едут с GPU.
+     * Вызывается рабочим потоком между кадрами — блокирующего Map в штрихе больше нет.
+     */
+    external fun pollStrokePatch(host: Long): Boolean
+    external fun strokePatchPending(host: Long): Boolean
+
+    /** Пиксели слоя, прочитанные во время активного штриха: критерий приёмки — ноль. */
+    external fun strokeReadbacks(host: Long): Long
+
+    /** Смоук: сила, длина переноса, spacing и влияние давления. */
+    external fun setSmudgeParams(host: Long, strength: Float, lengthPx: Float, spacingPx: Float, pressureInfluence: Float)
     external fun restoreStrokePatch(host: Long, generation: Long, x: Int, y: Int, width: Int, height: Int, pixels: ByteArray)
     external fun restoreLayerStrokePatch(host: Long, layerId: Int, generation: Long, x: Int, y: Int, width: Int, height: Int, pixels: ByteArray)
     external fun copyShaderVerified(host: Long): Boolean

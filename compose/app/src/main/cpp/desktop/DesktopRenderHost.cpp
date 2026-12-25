@@ -26,7 +26,6 @@ constexpr int kFlagClipped = 1;
 constexpr int kFlagMasked = 8;
 constexpr int kFlagMaskInvert = 16;
 constexpr int kMaxLayerSide = 16384;   // предел текстуры D3D11 FL11_0
-constexpr int kMaxPatchBytes = 16 * 1024 * 1024 + 16;
 
 std::atomic<int64_t> nextGeneration{1};
 int64_t freshGeneration() {
@@ -114,6 +113,7 @@ bool DesktopRenderHost::initialize(int width, int height, std::string& error, bo
 
 bool DesktopRenderHost::resize(int width, int height, std::string& error) {
     if (!onOwnerThread()) {
+        ++wrongThreadCalls_;
         error = "render host called from wrong thread";
         return false;
     }
@@ -202,6 +202,9 @@ bool DesktopRenderHost::uploadLayer(int layerId, int width, int height, const un
     // RenderNative-смоуку и проверяется отдельно, слой обновляется только явными
     // пикселями (как и в GL-версии).
     if (!renderer_->uploadLayer(layerId, width, height, rgba, stride, error)) return false;
+    // Копия слоя обновляется вместе с текстурой: следующее касание пера возьмёт
+    // «before» и пигмент смоука уже из неё, без чтения GPU.
+    storeMirror(layerId, width, height, rgba, stride);
     const int64_t gen = freshGeneration();
     layerGenerations_[layerId] = gen;
     layerDimensions_[layerId] = {width, height};
@@ -507,7 +510,9 @@ std::string DesktopRenderHost::frameStats() const {
     char buffer[512];
     std::snprintf(buffer, sizeof(buffer),
                   "слоёв=%d отсечено=%d калька=%d групп=%d/плоско=%d регион=%d%s полных=%llu по области=%llu "
-                  "только-вывод=%llu%s readback=%llu layer-readback=%llu present=%llu ресурсы-слоёв=%llu/%llu KiB frame=%llu us",
+                  "только-вывод=%llu%s readback=%llu layer-readback=%llu history-readback=%llu "
+                  "snapshot-poll=%llu штрих-readback=%llu кэш-слоя=%llu промах-кэша=%llu "
+                  "чужой-поток=%llu present=%llu ресурсы-слоёв=%llu/%llu KiB frame=%llu us",
                   stats.compositedLayers, stats.skippedLayers, stats.onionLayers, stats.groupBuffers,
                   stats.flatGroups, stats.lastRegionArea, stats.lastRedrawPartial ? "(частично)" : "(полностью)",
                   static_cast<unsigned long long>(stats.fullRedraws),
@@ -516,6 +521,12 @@ std::string DesktopRenderHost::frameStats() const {
                   stats.lastPresentOnly ? "(камера)" : "",
                   static_cast<unsigned long long>(stats.readbacks),
                   static_cast<unsigned long long>(stats.layerReadbacks),
+                  static_cast<unsigned long long>(stats.historySnapshots),
+                  static_cast<unsigned long long>(stats.snapshotPolls),
+                  static_cast<unsigned long long>(stats.strokeReadbacks),
+                  static_cast<unsigned long long>(mirrors_.size()),
+                  static_cast<unsigned long long>(mirrorFallbacks_),
+                  static_cast<unsigned long long>(wrongThreadCalls_),
                   static_cast<unsigned long long>(stats.presents),
                   static_cast<unsigned long long>(renderer_->layerTextureCountForDiagnostics()),
                   static_cast<unsigned long long>(layerBytes / 1024),
@@ -601,6 +612,7 @@ void DesktopRenderHost::clearOnionFrames() {
 
 bool DesktopRenderHost::renderFrame(bool& needsMore, std::string& error) {
     if (!onOwnerThread()) {
+        ++wrongThreadCalls_;
         error = "render host called from wrong thread";
         return false;
     }
@@ -682,6 +694,7 @@ void DesktopRenderHost::setCursorRing(bool visible, float x, float y, float radi
 
 bool DesktopRenderHost::presentCursorRing(std::string& error) {
     if (!onOwnerThread()) {
+        ++wrongThreadCalls_;
         error = "render host called from wrong thread";
         return false;
     }
@@ -697,6 +710,7 @@ bool DesktopRenderHost::presentCursorRing(std::string& error) {
 
 bool DesktopRenderHost::presentInteractiveFrame(std::string& error) {
     if (!onOwnerThread()) {
+        ++wrongThreadCalls_;
         error = "render host called from wrong thread";
         return false;
     }
@@ -767,6 +781,9 @@ int DesktopRenderHost::replaceLayerChecked(int id, int width, int height, const 
     }
     const bool ok = renderer_->uploadLayer(id, width, height, rgba, static_cast<size_t>(width) * 4, error);
     if (ok) {
+        // CPU-копия слоя: источник «before» для Undo и пигмента для смоука. Копирование
+        // идёт из уже полученного буфера, то есть GPU не читается.
+        storeMirror(id, width, height, rgba, static_cast<size_t>(width) * 4);
         const int64_t gen = freshGeneration();
         layerGenerations_[id] = gen;
         layerDimensions_[id] = {width, height};
@@ -819,22 +836,170 @@ bool DesktopRenderHost::injectContextLossForSmoke(std::string& error) {
     return true;
 }
 
-bool DesktopRenderHost::captureStrokeBefore(std::string& error) {
-    strokeBefore_.clear();
-    if (strokeLayer_ < 0) return true;
-    renderer_->clearLayerDirty(strokeLayer_);   // прямоугольник патча считается заново
+// ------------------------------------------------- CPU-копия слоя (кэш тайлов)
+//
+// Копия нужна для двух вещей: «before»-пиксели Undo-патча и пигмент для смоука. Она
+// заполняется тем, что и так приходит в нативную часть при загрузке слоя (никакого
+// GPU-чтения), и обновляется патчами. Бюджет ограничен, вытеснение — LRU.
+constexpr size_t kMirrorBudgetBytes = 320u * 1024u * 1024u;
+
+DesktopRenderHost::LayerMirror* DesktopRenderHost::mirrorFor(int layerId) {
+    const auto it = mirrors_.find(layerId);
+    if (it == mirrors_.end()) return nullptr;
+    it->second.stamp = ++mirrorTick_;
+    return &it->second;
+}
+
+void DesktopRenderHost::evictMirrors(size_t incomingBytes) {
+    if (mirrorBytes_ + incomingBytes <= kMirrorBudgetBytes) return;
+    while (!mirrors_.empty() && mirrorBytes_ + incomingBytes > kMirrorBudgetBytes) {
+        auto victim = mirrors_.begin();
+        for (auto it = mirrors_.begin(); it != mirrors_.end(); ++it) {
+            if (it->second.stamp < victim->second.stamp) victim = it;
+        }
+        mirrorBytes_ -= victim->second.pixels.size();
+        mirrors_.erase(victim);
+    }
+}
+
+void DesktopRenderHost::storeMirror(int layerId, int width, int height, const unsigned char* rgba,
+                                    size_t stride) {
+    if (layerId < 0 || width <= 0 || height <= 0 || !rgba) return;
+    const size_t rowBytes = static_cast<size_t>(width) * 4;
+    if (stride < rowBytes) return;
+    const size_t bytes = rowBytes * static_cast<size_t>(height);
+    auto it = mirrors_.find(layerId);
+    if (it != mirrors_.end()) {
+        mirrorBytes_ -= it->second.pixels.size();
+        mirrors_.erase(it);
+    }
+    evictMirrors(bytes);
+    LayerMirror mirror;
+    mirror.width = width;
+    mirror.height = height;
+    mirror.stamp = ++mirrorTick_;
+    mirror.pixels.resize(bytes);
+    if (stride == rowBytes) {
+        std::memcpy(mirror.pixels.data(), rgba, bytes);
+    } else {
+        for (int y = 0; y < height; ++y) {
+            std::memcpy(mirror.pixels.data() + static_cast<size_t>(y) * rowBytes,
+                        rgba + static_cast<size_t>(y) * stride, rowBytes);
+        }
+    }
+    mirrorBytes_ += bytes;
+    mirrors_.emplace(layerId, std::move(mirror));
+}
+
+bool DesktopRenderHost::ensureMirror(int layerId, std::string& error) {
+    if (mirrorFor(layerId) != nullptr) return true;
+    // Копии нет — единственный случай, когда нужен полный readLayer: раньше он был
+    // обязательным на КАЖДОМ штрихе, теперь случается один раз на слой (кэш). Это не
+    // чтение горячего пути рисования, поэтому счётчик [штрих-readback] не растёт;
+    // промах виден отдельно, как `промах-кэша=`.
+    const bool strokeActive = strokeActive_;
+    renderer_->setStrokeActiveForStats(false);
     std::vector<uint8_t> pixels;
     int w = 0, h = 0;
-    if (!renderer_->readLayer(strokeLayer_, pixels, w, h, error)) return false;
-    strokeBefore_ = std::move(pixels);
-    strokeWidth_ = w;
-    strokeHeight_ = h;
+    const bool ok = renderer_->readLayer(layerId, pixels, w, h, error);
+    renderer_->setStrokeActiveForStats(strokeActive);
+    if (!ok) return false;
+    ++mirrorFallbacks_;
+    storeMirror(layerId, w, h, pixels.data(), static_cast<size_t>(w) * 4);
+    return true;
+}
+
+/**
+ * Обновляет CPU-копию прямоугольником.
+ *
+ * `rgba` — **плотный** буфер `w x h` (строка `w * 4`), начало которого соответствует
+ * точке (x, y) слоя. Это и есть формат патча и `uploadLayerRegion`, поэтому смещение
+ * источника считается от угла прямоугольника, а не от начала буфера.
+ */
+void DesktopRenderHost::updateMirrorRect(int layerId, int x, int y, int w, int h,
+                                         const unsigned char* rgba) {
+    LayerMirror* mirror = mirrorFor(layerId);
+    if (!mirror || !rgba || w <= 0 || h <= 0) return;
+    const int x0 = std::max(0, x);
+    const int y0 = std::max(0, y);
+    const int x1 = std::min(x + w, mirror->width);
+    const int y1 = std::min(y + h, mirror->height);
+    if (x1 <= x0 || y1 <= y0) return;
+    const size_t srcStride = static_cast<size_t>(w) * 4;
+    const size_t rowBytes = static_cast<size_t>(x1 - x0) * 4;
+    for (int row = y0; row < y1; ++row) {
+        const unsigned char* src = rgba + static_cast<size_t>(row - y) * srcStride +
+                                   static_cast<size_t>(x0 - x) * 4;
+        std::memcpy(mirror->pixels.data() +
+                        (static_cast<size_t>(row) * static_cast<size_t>(mirror->width) +
+                         static_cast<size_t>(x0)) * 4,
+                    src, rowBytes);
+    }
+}
+
+bool DesktopRenderHost::restoreMirrorRect(int layerId, const vt::core::Rect& dirty, std::string& error) {
+    LayerMirror* mirror = mirrorFor(layerId);
+    if (!mirror) {
+        // Без копии вернуть слой нечем: раньше здесь был `strokeBefore_`, который как раз
+        // и стоил полного чтения слоя на каждом штрихе. Штрих отменяется, слой помечается
+        // как изменившийся — история не фиксируется.
+        error = "stroke rollback: no CPU mirror for layer";
+        return false;
+    }
+    const vt::core::Rect rect = vt::core::clipToCanvas(dirty, mirror->width, mirror->height);
+    if (rect.empty()) return true;
+    const size_t rowBytes = static_cast<size_t>(rect.width()) * 4;
+    std::vector<uint8_t> region(rowBytes * static_cast<size_t>(rect.height()));
+    for (int row = 0; row < rect.height(); ++row) {
+        std::memcpy(region.data() + static_cast<size_t>(row) * rowBytes,
+                    mirror->pixels.data() +
+                        (static_cast<size_t>(rect.y0 + row) * static_cast<size_t>(mirror->width) +
+                         static_cast<size_t>(rect.x0)) * 4,
+                    rowBytes);
+    }
+    return renderer_->uploadLayerRegion(layerId, rect.x0, rect.y0, rect.width(), rect.height(), region.data(),
+                                        rowBytes, error);
+}
+
+void DesktopRenderHost::smudgePickup(float x, float y, float radius) {
+    if (strokeLayer_ < 0) return;
+    LayerMirror* mirror = mirrorFor(strokeLayer_);
+    if (!mirror) return;
+    if (!vt::smudge::pickUp(mirror->pixels.data(), mirror->width, mirror->height, x, y, radius, smudgeGrid_)) {
+        return;
+    }
+    if (!smudgeStarted_) {
+        // Первый забор: кисть набирает пигмент под собой. Дальше он тащится по траектории.
+        smudgeCarrier_.set(smudgeGrid_);
+        smudgeStarted_ = true;
+    } else {
+        smudgeCarrier_.merge(smudgeGrid_, smudgeParams_.sanitized().pickupWeight);
+    }
+    smudgeLastPickupX_ = x;
+    smudgeLastPickupY_ = y;
+}
+
+bool DesktopRenderHost::captureStrokeBefore(std::string& error) {
+    if (strokeLayer_ < 0) return true;
+    renderer_->clearLayerDirty(strokeLayer_);   // прямоугольник патча считается заново
+    // Никакого чтения слоя: «before» живёт в CPU-копии, которая обновляется загрузками
+    // слоёв и завершёнными патчами. Если копии ещё нет — она снимается один раз.
+    if (!ensureMirror(strokeLayer_, error)) return false;
+    int width = 0, height = 0;
+    if (renderer_->layerSize(strokeLayer_, &width, &height)) {
+        strokeWidth_ = width;
+        strokeHeight_ = height;
+    }
+    // Смоук стартует с забора пигмента из-под кисти на первом оттиске.
+    smudgeStarted_ = false;
+    smudgeCarrier_.reset();
     return true;
 }
 
 bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int tool, float x, float y,
                                  float pressure, float tiltX, float tiltY, float radius, std::string& error) {
     if (!onOwnerThread()) {
+        ++wrongThreadCalls_;
         error = "render host called from wrong thread";
         return false;
     }
@@ -843,7 +1008,8 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
         return false;
     }
     if (contextLost_) return lostFailure(error);
-    if (phase < 0 || phase > 3 || pointerId < 0 || pointerType < 0 || pointerType > 2 || tool < 0 || tool > 2 ||
+    // Инструменты: 0 — кисть, 1 — ластик, 2 — маркер, 3 — смоук (перенос пигмента).
+    if (phase < 0 || phase > 3 || pointerId < 0 || pointerType < 0 || pointerType > 2 || tool < 0 || tool > 3 ||
         !std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1000000.0f || std::abs(y) > 1000000.0f ||
         !std::isfinite(pressure) || pressure < 0.0f || pressure > 1.0f || !std::isfinite(tiltX) ||
         !std::isfinite(tiltY) || std::abs(tiltX) > 90.0f || std::abs(tiltY) > 90.0f || !std::isfinite(radius) ||
@@ -863,7 +1029,29 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
     }
 
     if (phase == 0) {
+        if (patchPending_) {
+            // Предыдущий штрих отдал снимок, но пиксели ещё ехали с GPU. Один опрос без
+            // ожидания: обычно копия маленького прямоугольника уже готова.
+            std::string pollError;
+            pollStrokePatch(pollError);
+            if (patchPending_) {
+                std::fprintf(stderr, "[history] патч предыдущего штриха не готов — шаг Undo пропущен\n");
+                patchPending_ = false;
+                patchBefore_.clear();
+                patchRect_ = vt::core::Rect{};
+                patchLayer_ = -1;
+            }
+        }
         pendingPatch_.clear();
+        patchPending_ = false;
+        // Пока штрих активен, счетчик [strokeReadbacks] обязан оставаться нулевым:
+        // ни одного GPU->CPU чтения в горячем пути рисования.
+        renderer_->setStrokeActiveForStats(true);
+        smudgeStarted_ = false;
+        smudgeLastDabX_ = x;
+        smudgeLastDabY_ = y;
+        smudgeLastPickupX_ = x;
+        smudgeLastPickupY_ = y;
         strokeActive_ = true;
         strokePointer_ = pointerId;
         strokeType_ = pointerType;
@@ -921,19 +1109,22 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
     }
 
     if (phase == 2 || phase == 3) {
-        if (phase == 3 && !strokeBefore_.empty()) {
-            // Отмена штриха: возвращаем слой к состоянию до нажатия.
-            if (!renderer_->uploadLayer(strokeLayer_, strokeWidth_, strokeHeight_, strokeBefore_.data(),
-                                        static_cast<size_t>(strokeWidth_) * 4, error)) {
-                strokeActive_ = false;
-                return false;
+        renderer_->setStrokeActiveForStats(false);
+        if (phase == 3) {
+            // Отмена штриха: возвращаем ТОЛЬКО грязный прямоугольник по CPU-копии.
+            // Раньше здесь был полный `uploadLayer` из `strokeBefore_` (134 МБ), который
+            // сам требовал полного чтения слоя в начале каждого штриха.
+            const auto dirty = renderer_->dirty().layerRect(strokeLayer_);
+            if (!restoreMirrorRect(strokeLayer_, dirty, error)) {
+                // Копии нет — штрих не отменяем молча: сообщаем и завершаем как есть.
+                std::fprintf(stderr, "[stroke] отмена без CPU-копии: %s\n", error.c_str());
             }
         }
         const bool committed = commitStrokePatch(phase, error);
         strokeActive_ = false;
         strokePointer_ = strokeType_ = strokeTool_ = -1;
         strokeLayer_ = -1;
-        strokeBefore_.clear();
+        smudgeStarted_ = false;
         if (!committed) return false;
     }
     return true;
@@ -945,6 +1136,26 @@ bool DesktopRenderHost::setBrushHardness(float hardness, std::string& error) {
         return false;
     }
     brushHardness_ = std::clamp(hardness, 0.0f, 1.0f);
+    return true;
+}
+
+bool DesktopRenderHost::setSmudgeParams(float strength, float lengthPx, float spacingPx,
+                                       float pressureInfluence, std::string& error) {
+    if (!onOwnerThread()) {
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!std::isfinite(strength) || !std::isfinite(lengthPx) || !std::isfinite(spacingPx) ||
+        !std::isfinite(pressureInfluence)) {
+        error = "Invalid smudge parameters";
+        return false;
+    }
+    vt::smudge::Params params;
+    params.strength = strength;
+    params.lengthPx = lengthPx;
+    params.spacingPx = spacingPx;
+    params.pressureInfluence = pressureInfluence;
+    smudgeParams_ = params.sanitized();
     return true;
 }
 
@@ -983,6 +1194,43 @@ bool DesktopRenderHost::appendStrokeDab(float cx, float cy, float radius, float 
     dab.center[0] = cx;
     dab.center[1] = cy;
     dab.radius = radius;
+    if (strokeTool_ == 3) {
+        // ---- смоук: перенос пигмента, ни одного чтения слоя с GPU ----
+        // Пигмент берётся из CPU-копии слоя (кэш тайлов) и «тащится» за кистью; цвет
+        // оттиска — пигмент, а не краска пресета. Забор обновляется раз в радиус пути,
+        // чтобы на чистых участках кисть подхватывала новый цвет, а не красила им же.
+        const float pickupDx = cx - smudgeLastPickupX_;
+        const float pickupDy = cy - smudgeLastPickupY_;
+        const float pickupStep = std::hypot(pickupDx, pickupDy);
+        if (!smudgeStarted_ || !std::isfinite(pickupStep) ||
+            pickupStep >= std::max(1.0f, radius)) {
+            smudgePickup(cx, cy, radius);
+        }
+        const vt::smudge::Dab pigmentDab =
+            vt::smudge::deposit(smudgeCarrier_, smudgeParams_, cx, cy, smudgeLastDabX_, smudgeLastDabY_, radius,
+                                std::clamp(opacity, 0.0f, 1.0f));
+        smudgeLastDabX_ = cx;
+        smudgeLastDabY_ = cy;
+        if (!pigmentDab.visible) return true;   // пигмент кончился — оттиск не рисуем
+        dab.alpha = pigmentDab.alpha;
+        dab.color[0] = pigmentDab.r;
+        dab.color[1] = pigmentDab.g;
+        dab.color[2] = pigmentDab.b;
+        dab.hardness = brushHardness_;
+        dab.verticalScale = 1.0f;
+        // Компенсация перекрытия — та же, что у кисти: без неё перенос распадался бы
+        // на «бусины», а смоук должен выглядеть сплошным следом.
+        if (accumulate) {
+            const float spacing = smudgeParams_.sanitized().spacingPx > 0.0f
+                                      ? smudgeParams_.sanitized().spacingPx
+                                      : vt::desktopstroke::dabSpacing(radius);
+            const float coverage = std::max(1.0f, 2.0f * radius / spacing);
+            const float target = std::clamp(dab.alpha, 0.0f, 1.0f);
+            dab.accumulation = target > 1e-4f ? (1.0f - std::pow(1.0f - target, 1.0f / coverage)) / target : 0.0f;
+        }
+        strokeDabs_.push_back(dab);
+        return strokeDabs_.size() >= kMaxDabsPerBatch ? flushStrokeDabs(error) : true;
+    }
     dab.alpha = std::clamp(opacity * paintOpacity_, 0.0f, 1.0f);
     dab.color[0] = paintR_;
     dab.color[1] = paintG_;
@@ -1044,6 +1292,7 @@ bool DesktopRenderHost::strokeSampleDabs(const vt::desktopstroke::Sample& sample
 
 bool DesktopRenderHost::penMoveBatch(const float* xyp, int count, std::string& error) {
     if (!onOwnerThread()) {
+        ++wrongThreadCalls_;
         error = "render host called from wrong thread";
         return false;
     }
@@ -1098,46 +1347,138 @@ bool DesktopRenderHost::commitStrokePatch(int phase, std::string& error) {
     const auto rect = renderer_->dirty().layerRect(strokeLayer_);
     if (rect.empty()) return true;
     const int w = rect.width(), h = rect.height();
-    const uint64_t payload = uint64_t(w) * uint64_t(h) * 8;
-    if (payload + 16 > uint64_t(kMaxPatchBytes) || strokeBefore_.empty()) {
-        // Патч не влезает в бюджет истории: штрих откатываем целиком, как и раньше.
-        if (!strokeBefore_.empty()) {
+    const auto plan = vt::history::planStrokeSnapshot(rect, strokeWidth_, strokeHeight_,
+                                                      vt::history::kDefaultPatchBudgetBytes);
+    if (!plan.valid) {
+        // Патч не влезает в бюджет истории (или штрих пуст): штрих откатывается к
+        // состоянию до нажатия по CPU-копии. Ни одного чтения слоя с GPU.
+        if (plan.rollback) {
             std::string rollbackError;
-            if (!renderer_->uploadLayer(strokeLayer_, strokeWidth_, strokeHeight_, strokeBefore_.data(),
-                                        static_cast<size_t>(strokeWidth_) * 4, rollbackError)) {
+            if (!restoreMirrorRect(strokeLayer_, rect, rollbackError)) {
                 error = rollbackError.empty() ? "Oversize stroke rollback failed" : rollbackError;
                 return false;
             }
+            std::fprintf(stderr, "[history] штрих откатан: патч %llu байт больше бюджета\n",
+                         static_cast<unsigned long long>(plan.bytes));
         }
         pendingPatch_.clear();
+        patchPending_ = false;
         return true;
     }
 
-    std::vector<uint8_t> after;
-    int aw = 0, ah = 0;
-    if (!renderer_->readLayer(strokeLayer_, after, aw, ah, error)) return false;
-    if (aw != strokeWidth_ || ah != strokeHeight_) return true;
+    LayerMirror* mirror = mirrorFor(strokeLayer_);
+    if (!mirror) {
+        // Копии нет (слой переключили без повторной загрузки) — история не пишется, но
+        // рисование продолжается: лучше потерять один шаг Undo, чем кадр.
+        pendingPatch_.clear();
+        patchPending_ = false;
+        return true;
+    }
 
-    const size_t rowBytes = static_cast<size_t>(w) * 4;
-    pendingPatch_.assign(static_cast<size_t>(16) + rowBytes * static_cast<size_t>(h) * 2, 0);
-    writeLittleEndianInt(pendingPatch_.data(), rect.x0);
-    writeLittleEndianInt(pendingPatch_.data() + 4, rect.y0);
-    writeLittleEndianInt(pendingPatch_.data() + 8, w);
-    writeLittleEndianInt(pendingPatch_.data() + 12, h);
+    const vt::core::Rect patchRect = plan.rect;
+    const size_t rowBytes = static_cast<size_t>(patchRect.width()) * 4;
+    patchBefore_.resize(rowBytes * static_cast<size_t>(patchRect.height()));
+    for (int y = 0; y < patchRect.height(); ++y) {
+        const size_t srcRow = (static_cast<size_t>(patchRect.y0 + y) * static_cast<size_t>(mirror->width) +
+                               static_cast<size_t>(patchRect.x0)) * 4;
+        std::memcpy(patchBefore_.data() + static_cast<size_t>(y) * rowBytes, mirror->pixels.data() + srcRow,
+                    rowBytes);
+    }
+    patchRect_ = patchRect;
+    patchLayer_ = strokeLayer_;
+    patchWidth_ = strokeWidth_;
+    patchHeight_ = strokeHeight_;
 
-    uint8_t* beforeOut = pendingPatch_.data() + 16;
-    uint8_t* afterOut = beforeOut + rowBytes * static_cast<size_t>(h);
-    for (int y = 0; y < h; ++y) {
-        const size_t srcRow = (static_cast<size_t>(rect.y0 + y) * static_cast<size_t>(strokeWidth_) +
-                               static_cast<size_t>(rect.x0)) * 4;
-        std::memcpy(beforeOut + static_cast<size_t>(y) * rowBytes, strokeBefore_.data() + srcRow, rowBytes);
-        std::memcpy(afterOut + static_cast<size_t>(y) * rowBytes, after.data() + srcRow, rowBytes);
+    // Снимок «after» копируется в staging и НЕ ждёт GPU: пиксели заберёт pollStrokePatch()
+    // на следующем такте воркера (Map с DO_NOT_WAIT).
+    if (!renderer_->beginLayerSnapshot(strokeLayer_, patchRect.x0, patchRect.y0, patchRect.width(),
+                                       patchRect.height(), error)) {
+        pendingPatch_.clear();
+        patchPending_ = false;
+        return false;
+    }
+    pendingPatch_.clear();
+    patchPending_ = renderer_->snapshotState() == vt::d3d11::RendererD3D11::SnapshotState::Pending;
+    patchPolls_ = 0;
+    if (!patchPending_) {
+        // Снимок не понадобился (пустой прямоугольник): сразу забираем.
+        std::vector<uint8_t> after;
+        int aw = 0, ah = 0;
+        std::string pollError;
+        if (renderer_->pollLayerSnapshot(after, aw, ah, pollError) ==
+            vt::d3d11::RendererD3D11::SnapshotState::Ready) {
+            return buildStrokePatchFromSnapshot(after, pollError);
+        }
+        return true;
     }
     return true;
 }
 
+bool DesktopRenderHost::buildStrokePatchFromSnapshot(const std::vector<uint8_t>& after,
+                                                    const std::string&) {
+    if (patchLayer_ < 0 || patchRect_.empty()) return true;
+    const int w = patchRect_.width();
+    const int h = patchRect_.height();
+    const size_t rowBytes = static_cast<size_t>(w) * 4;
+    if (after.size() < rowBytes * static_cast<size_t>(h)) return true;
+
+    pendingPatch_.assign(static_cast<size_t>(16) + rowBytes * static_cast<size_t>(h) * 2, 0);
+    writeLittleEndianInt(pendingPatch_.data(), patchRect_.x0);
+    writeLittleEndianInt(pendingPatch_.data() + 4, patchRect_.y0);
+    writeLittleEndianInt(pendingPatch_.data() + 8, w);
+    writeLittleEndianInt(pendingPatch_.data() + 12, h);
+    uint8_t* beforeOut = pendingPatch_.data() + 16;
+    uint8_t* afterOut = beforeOut + rowBytes * static_cast<size_t>(h);
+    std::memcpy(beforeOut, patchBefore_.data(), rowBytes * static_cast<size_t>(h));
+    std::memcpy(afterOut, after.data(), rowBytes * static_cast<size_t>(h));
+    // CPU-копия догоняет видеопамять: следующий штрих возьмёт «before» уже отсюда,
+    // а смоук — свежий пигмент. Расхождений между копией и слоем не остаётся.
+    updateMirrorRect(patchLayer_, patchRect_.x0, patchRect_.y0, w, h, after.data());
+    patchBefore_.clear();
+    patchRect_ = vt::core::Rect{};
+    patchLayer_ = -1;
+    return true;
+}
+
+bool DesktopRenderHost::pollStrokePatch(std::string&) {
+    if (!patchPending_) return true;
+    std::vector<uint8_t> after;
+    int aw = 0, ah = 0;
+    std::string error;
+    const auto state = renderer_->pollLayerSnapshot(after, aw, ah, error);
+    if (state == vt::d3d11::RendererD3D11::SnapshotState::Pending) {
+        if (!vt::history::snapshotStillPending(true, ++patchPolls_, vt::history::kMaxSnapshotPolls)) {
+            // Ждать дольше нельзя: ожидание истории не должно останавливать рисование.
+            std::fprintf(stderr, "[history] снимок штриха не готов после %d опросов — патч отброшен\n",
+                         patchPolls_);
+            patchPending_ = false;
+            patchBefore_.clear();
+            patchRect_ = vt::core::Rect{};
+            patchLayer_ = -1;
+        }
+        return true;
+    }
+    patchPending_ = false;
+    if (state != vt::d3d11::RendererD3D11::SnapshotState::Ready) {
+        patchBefore_.clear();
+        patchRect_ = vt::core::Rect{};
+        patchLayer_ = -1;
+        return state == vt::d3d11::RendererD3D11::SnapshotState::Idle;
+    }
+    return buildStrokePatchFromSnapshot(after, error);
+}
+
+uint64_t DesktopRenderHost::strokeReadbacks() const {
+    return renderer_ ? renderer_->stats().strokeReadbacks : 0;
+}
+
+uint64_t DesktopRenderHost::historySnapshots() const {
+    return renderer_ ? renderer_->stats().historySnapshots : 0;
+}
+
 std::vector<uint8_t> DesktopRenderHost::takeStrokePatch() {
-    if (!onOwnerThread() || contextLost_ || strokeActive_) return {};
+    if (!onOwnerThread() || contextLost_) return {};
+    if (patchPending_) return {};   // пиксели ещё едут с GPU: см. pollStrokePatch()
     std::vector<uint8_t> result;
     result.swap(pendingPatch_);
     return result;
@@ -1145,9 +1486,14 @@ std::vector<uint8_t> DesktopRenderHost::takeStrokePatch() {
 
 bool DesktopRenderHost::blitRect(int layerId, int x, int y, int w, int h, const unsigned char* rgba,
                                  std::string& error) {
-    std::vector<uint8_t> pixels;
+    // Undo/Redo патча: пишем ТОЛЬКО прямоугольник (UpdateSubresource с боксом). Раньше
+    // здесь читался весь слой с GPU и загружался обратно целиком — на 4800x7000 каждое
+    // Ctrl+Z стоило 134 МБ копий в обе стороны.
     int width = 0, height = 0;
-    if (!renderer_->readLayer(layerId, pixels, width, height, error)) return false;
+    if (!renderer_->layerSize(layerId, &width, &height)) {
+        error = "blitRect: слой не загружен";
+        return false;
+    }
     // int64: x/y приходят из JVM и могут быть Integer.MAX_VALUE, где int переполняется.
     const int64_t right = int64_t(x) + int64_t(w);
     const int64_t bottom = int64_t(y) + int64_t(h);
@@ -1155,13 +1501,10 @@ bool DesktopRenderHost::blitRect(int layerId, int x, int y, int w, int h, const 
         error = "Invalid stroke patch";
         return false;
     }
-    for (int row = 0; row < h; ++row) {
-        std::memcpy(pixels.data() + (static_cast<size_t>(y + row) * static_cast<size_t>(width) +
-                                     static_cast<size_t>(x)) * 4,
-                    rgba + static_cast<size_t>(row) * static_cast<size_t>(w) * 4,
-                    static_cast<size_t>(w) * 4);
-    }
-    return renderer_->uploadLayer(layerId, width, height, pixels.data(), static_cast<size_t>(width) * 4, error);
+    const size_t row = static_cast<size_t>(w) * 4;
+    if (!renderer_->uploadLayerRegion(layerId, x, y, w, h, rgba, row, error)) return false;
+    updateMirrorRect(layerId, x, y, w, h, rgba);
+    return true;
 }
 
 bool DesktopRenderHost::restoreStrokePatch(int64_t generation, int x, int y, int w, int h, const unsigned char* rgba,

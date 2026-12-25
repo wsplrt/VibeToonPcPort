@@ -14,13 +14,31 @@ public final class PenHostSmoke {
     static void rejected(Runnable r) {
         try { r.run(); throw new AssertionError("Expected rejection"); } catch (IllegalStateException expected) { }
     }
+    /**
+     * Отложенный снимок области штриха: пиксели приезжают с GPU на следующем такте, и в самом
+     * штрихе блокирующего Map больше нет. Тест опрашивает снимок так же, как это делает
+     * рабочий поток приложения (poll -> take), и только потом забирает патч.
+     */
+    static byte[] takePatch(NativeSmoke b, long h) {
+        for (int attempt = 0; attempt < 2000 && b.strokePatchPending(h); ++attempt) {
+            b.pollStrokePatch(h);
+            // Опрос не ждёт GPU, поэтому без паузы цикл «прокручивается» за микросекунды:
+            // на WARP копирование области за это время ещё не завершится.
+            if ((attempt & 7) == 7) {
+                try { Thread.sleep(1); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            } else {
+                Thread.yield();
+            }
+        }
+        return b.takeStrokePatch(h);
+    }
     // Synthetic JNI pen sample: compare real layer alpha in the render target, not a screen pixel.
     static long brushAlpha(NativeSmoke b, long h, float pressure) {
         ByteBuffer clear = ByteBuffer.allocateDirect(64 * 64 * 4);
         b.showLayer(h, 3, 64, 64, clear, 256);
         b.penEvent(h, 0, 41, 0, 0, 32, 32, pressure, 0, 0, 9);
         b.penEvent(h, 2, 41, 0, 0, 32, 32, pressure, 0, 0, 9);
-        byte[] patch = b.takeStrokePatch(h);
+        byte[] patch = takePatch(b, h);
         if (patch == null) return 0;
         ByteBuffer hdr = ByteBuffer.wrap(patch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         hdr.getInt(); hdr.getInt(); int w = hdr.getInt(), height = hdr.getInt();
@@ -34,7 +52,7 @@ public final class PenHostSmoke {
         b.showLayer(h, 7, 64, 64, ByteBuffer.allocateDirect(64 * 64 * 4), 256);
         b.penEvent(h, 0, 44, pointerKind, 2, 32, 32, .4f, tiltX, tiltY, 9);
         b.penEvent(h, 2, 44, pointerKind, 2, 32, 32, .4f, tiltX, tiltY, 9);
-        byte[] patch = b.takeStrokePatch(h);
+        byte[] patch = takePatch(b, h);
         check(patch != null, "missing marker tilt patch");
         ByteBuffer hdr = ByteBuffer.wrap(patch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         hdr.getInt(); hdr.getInt(); int w = hdr.getInt(), height = hdr.getInt();
@@ -50,7 +68,7 @@ public final class PenHostSmoke {
         b.showLayer(h, 3, 64, 64, opaque, 256);
         b.penEvent(h, 0, 43, 0, 1, 32, 32, pressure, 0, 0, 9);
         b.penEvent(h, 2, 43, 0, 1, 32, 32, pressure, 0, 0, 9);
-        byte[] patch = b.takeStrokePatch(h);
+        byte[] patch = takePatch(b, h);
         check(patch != null, "missing eraser pressure patch");
         ByteBuffer hdr = ByteBuffer.wrap(patch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         hdr.getInt(); hdr.getInt(); int w = hdr.getInt(), height = hdr.getInt();
@@ -82,7 +100,7 @@ public final class PenHostSmoke {
             int[] painted = b.renderHost(h);
             check(!Arrays.equals(blank, painted), "brush did not change drawFrame pixels");
             long generation = b.textureGeneration(h);
-            byte[] patch = b.takeStrokePatch(h);
+            byte[] patch = takePatch(b, h);
             check(patch != null && patch.length > 16, "missing stroke patch");
             java.nio.ByteBuffer hdr = java.nio.ByteBuffer.wrap(patch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
             int x = hdr.getInt(), y = hdr.getInt(), w = hdr.getInt(), height = hdr.getInt();
@@ -125,7 +143,7 @@ public final class PenHostSmoke {
             b.penEvent(h, 0, 31, 0, 0, 1024, 512, 1, 0, 0, 2048);
             check(!Arrays.equals(largeBlank, b.renderHost(h)), "oversize test stroke missing before end");
             b.penEvent(h, 2, 31, 0, 0, 1024, 512, 1, 0, 0, 2048);
-            check(b.takeStrokePatch(h) == null, "oversize stroke returned an undo patch");
+            check(takePatch(b, h) == null, "oversize stroke returned an undo patch");
             check(Arrays.equals(largeBlank, b.renderHost(h)), "oversize stroke failed to roll back drawFrame");
             System.out.println("Oversize stroke rolled back before undo allocation OK");
             // A fixed chisel marker uses the existing square/roundness shader preset.
@@ -136,7 +154,7 @@ public final class PenHostSmoke {
             b.penEvent(h, 2, 33, 0, 2, 32, 32, 1, 0, 0, 9);
             int[] markerDrawn = b.renderHost(h);
             check(!Arrays.equals(markerBlank, markerDrawn), "marker did not change drawFrame");
-            byte[] markerPatch = b.takeStrokePatch(h);
+            byte[] markerPatch = takePatch(b, h);
             check(markerPatch != null && markerPatch.length > 16, "marker patch missing");
             ByteBuffer mh = ByteBuffer.wrap(markerPatch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
             int mx = mh.getInt(), my = mh.getInt(), mw = mh.getInt(), mt = mh.getInt(), mn = mw * mt * 4;
@@ -166,7 +184,7 @@ public final class PenHostSmoke {
             rejected(() -> b.penEvent(h, 1, 35, 0, 2, 20, 32, 1, 0, 0, 5));
             b.penEvent(h, 2, 35, 0, 0, 54, 32, 1, 0, 0, 5);
             int[] lineDrawn = b.renderHost(h);
-            byte[] linePatch = b.takeStrokePatch(h);
+            byte[] linePatch = takePatch(b, h);
             check(linePatch != null && linePatch.length > 16, "sparse stroke patch missing");
             ByteBuffer lh = ByteBuffer.wrap(linePatch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
             int lx = lh.getInt(), ly = lh.getInt(), lw = lh.getInt(), lt = lh.getInt(), ln = lw * lt * 4;
@@ -186,13 +204,60 @@ public final class PenHostSmoke {
             b.showLayer(h, 3, 64, 64, ByteBuffer.allocateDirect(64 * 64 * 4), 256);
             b.penEvent(h, 0, 50, 1, 0, 32, 32, 0f, 0, 0, 9);
             b.penEvent(h, 2, 50, 1, 0, 32, 32, 0f, 0, 0, 9);
-            byte[] mouseZeroPatch = b.takeStrokePatch(h);
+            byte[] mouseZeroPatch = takePatch(b, h);
             check(mouseZeroPatch != null && mouseZeroPatch.length > 16, "zero-pressure mouse did not paint");
             ByteBuffer mzh = ByteBuffer.wrap(mouseZeroPatch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
             mzh.getInt(); mzh.getInt(); int mzw = mzh.getInt(), mzt = mzh.getInt(), mzn = mzw * mzt * 4;
             long mouseZeroAlpha = 0;
             for (int i = 16 + mzn + 3; i < mouseZeroPatch.length; i += 4) mouseZeroAlpha += mouseZeroPatch[i] & 255;
             check(mouseZeroAlpha == firm, "zero-pressure mouse fallback mismatch: " + mouseZeroAlpha + " vs " + firm);
+            // ---- смоук: перенос пигмента без чтения слоя с GPU ----
+            // Краска слева (x < 16), справа прозрачно. Штрих смоука тащит красный пигмент
+            // в чистую область: readback=0 на всём цикле, патч Undo/Redo на месте.
+            ByteBuffer smudgeLayer = ByteBuffer.allocateDirect(64 * 64 * 4);
+            for (int y = 0; y < 64; ++y) {
+                for (int x = 0; x < 64; ++x) {
+                    int offset = (y * 64 + x) * 4;
+                    if (x < 16) { smudgeLayer.put(offset, (byte) 255); smudgeLayer.put(offset + 3, (byte) 255); }
+                }
+            }
+            b.showLayer(h, 12, 64, 64, smudgeLayer, 256);
+            b.setSmudgeParams(h, .9f, 1024f, 0f, .6f);
+            long readbacksBefore = b.strokeReadbacks(h);
+            b.penEvent(h, 0, 70, 1, 3, 8, 32, 1, 0, 0, 6);
+            b.penEvent(h, 1, 70, 1, 3, 20, 32, 1, 0, 0, 6);
+            b.penEvent(h, 1, 70, 1, 3, 32, 32, 1, 0, 0, 6);
+            b.penEvent(h, 2, 70, 1, 3, 44, 32, 1, 0, 0, 6);
+            check(b.strokeReadbacks(h) == readbacksBefore, "smudge stroke performed a layer readback");
+            byte[] smudgePatch = takePatch(b, h);
+            check(smudgePatch != null && smudgePatch.length > 16, "smudge undo patch missing");
+            ByteBuffer sh = ByteBuffer.wrap(smudgePatch).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int sx = sh.getInt(), sy = sh.getInt(), sw = sh.getInt(), st = sh.getInt(), sn = sw * st * 4;
+            check(sn > 0 && smudgePatch.length == 16 + 2 * sn, "invalid smudge patch");
+            // Пигмент реально перенесён: в чистой области (x >= 16) появился красный.
+            byte[] smudged = b.readLayerPixels(h, 12);
+            check(smudged != null && smudged.length == 64 * 64 * 4, "smudge layer readback size");
+            int carried = 0;
+            for (int x = 16; x < 44; ++x) {
+                int offset = (32 * 64 + x) * 4;
+                if ((smudged[offset + 3] & 255) > 8) {
+                    ++carried;
+                    check((smudged[offset] & 255) > 8, "smudge deposited something other than canvas pigment");
+                }
+            }
+            check(carried > 8, "smudge did not transport pigment: " + carried);
+            long smudgeGen = b.layerGeneration(h, 12);
+            b.restoreLayerStrokePatch(h, 12, smudgeGen, sx, sy, sw, st, Arrays.copyOfRange(smudgePatch, 16, 16 + sn));
+            byte[] undone = b.readLayerPixels(h, 12);
+            int undoneCarried = 0;
+            for (int x = 16; x < 44; ++x) undoneCarried += (undone[(32 * 64 + x) * 4 + 3] & 255) > 8 ? 1 : 0;
+            check(undoneCarried == 0, "smudge undo did not restore the layer");
+            b.restoreLayerStrokePatch(h, 12, smudgeGen, sx, sy, sw, st, Arrays.copyOfRange(smudgePatch, 16 + sn, smudgePatch.length));
+            byte[] redone = b.readLayerPixels(h, 12);
+            int redoneCarried = 0;
+            for (int x = 16; x < 44; ++x) redoneCarried += (redone[(32 * 64 + x) * 4 + 3] & 255) > 8 ? 1 : 0;
+            check(redoneCarried == carried, "smudge redo did not restore the smudged pixels");
+            System.out.println("Smudge pigment transfer, readback=0 and Undo/Redo OK: " + carried + " px");
             // Multi-layer host retention, scene composition, per-layer generation restore, and pixel readback.
             ByteBuffer bottomClear = ByteBuffer.allocateDirect(32 * 32 * 4);
             ByteBuffer topClear = ByteBuffer.allocateDirect(32 * 32 * 4);
@@ -210,7 +275,7 @@ public final class PenHostSmoke {
             int[] bothBlank = b.renderHost(h);
             b.penEvent(h, 0, 61, 1, 0, 8, 8, 0f, 0, 0, 4);
             b.penEvent(h, 2, 61, 1, 0, 8, 8, 0f, 0, 0, 4);
-            byte[] patch10 = b.takeStrokePatch(h);
+            byte[] patch10 = takePatch(b, h);
             check(patch10 != null && patch10.length > 16, "multi-layer stroke 10 patch missing");
             int[] afterLayer10 = b.renderHost(h);
             check(!Arrays.equals(bothBlank, afterLayer10), "multi-layer stroke 10 did not render");
@@ -219,7 +284,7 @@ public final class PenHostSmoke {
             check(Arrays.equals(afterLayer10, b.renderHost(h)), "switching active layer lost layer 10 stroke");
             b.penEvent(h, 0, 62, 1, 2, 24, 24, 0f, 0, 0, 4);
             b.penEvent(h, 2, 62, 1, 2, 24, 24, 0f, 0, 0, 4);
-            byte[] patch11 = b.takeStrokePatch(h);
+            byte[] patch11 = takePatch(b, h);
             check(patch11 != null && patch11.length > 16, "multi-layer stroke 11 patch missing");
             int[] afterBoth = b.renderHost(h);
             check(!Arrays.equals(afterLayer10, afterBoth), "multi-layer stroke 11 did not render");
