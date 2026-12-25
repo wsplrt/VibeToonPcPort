@@ -2,7 +2,7 @@ name: Sprint 1 Windows build
 # Спринт попадает в имя портативного архива и артефакта: в «Загрузках» и в списке
 # артефактов сразу видно, какая сборка новее, без открытия прогона.
 env:
-  VIBETOON_SPRINT: sprint20
+  VIBETOON_SPRINT: sprint21
 on:
   workflow_dispatch:
   push:
@@ -89,6 +89,7 @@ jobs:
             Run 'policy test' { ctest --test-dir out/native -C Release -R '^PaintBackupPolicy$' --output-on-failure --no-tests=error }
             Run 'stroke undo budget policy' { ctest --test-dir out/native -C Release -R '^PaintUndoBudget$' --output-on-failure --no-tests=error }
             Run 'pointer normalization policy' { ctest --test-dir out/native -C Release -R '^PointerPolicy$' --output-on-failure --no-tests=error }
+            Run 'window theme policy' { ctest --test-dir out/native -C Release -R '^WindowThemePolicy$' --output-on-failure --no-tests=error }
             Run 'desktop stroke sampler policy' { ctest --test-dir out/native -C Release -R '^DesktopStrokeSampler$' --output-on-failure --no-tests=error }
             # Смоук: перенос пигмента без чтения слоя с GPU (портируемая политика).
             Run 'smudge pigment policy' { ctest --test-dir out/native -C Release -R '^SmudgePolicy$' --output-on-failure --no-tests=error }

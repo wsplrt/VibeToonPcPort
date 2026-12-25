@@ -12,6 +12,7 @@
 #include <thread>
 #include <unordered_map>
 #include "desktop/PointerPolicy.h"
+#include "desktop/WindowThemeWin32.h"
 
 namespace {
 struct Adapter {
@@ -145,6 +146,12 @@ LRESULT CALLBACK subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id
         emitSession(a.get(), kind, cw, ch);
         return DefSubclassProc(hwnd, msg, wp, lp);
     }
+    if (msg == WM_ERASEBKGND) {
+        // Область только что открылась (ресайз) — закрашиваем цветом холста сами, не отдавая
+        // это DefWindowProc с системной (белой) кистью.
+        if (vt::windowtheme::fillClientArea(hwnd, reinterpret_cast<HDC>(wp))) return 1;
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
     if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST && vt::pointer::promotedMouse(static_cast<uintptr_t>(GetMessageExtraInfo()))) return 0;
     if (msg == WM_POINTERDOWN || msg == WM_POINTERUPDATE || msg == WM_POINTERUP || msg == WM_POINTERCAPTURECHANGED) {
         const UINT32 pid = GET_POINTERID_WPARAM(wp);
@@ -220,6 +227,8 @@ LRESULT CALLBACK installHook(int code, WPARAM wp, LPARAM lp) {
                 SetWindowSubclass(a->hwnd, subclass, 1, reinterpret_cast<DWORD_PTR>(a.get())) != FALSE;
             a->installed = ok;
             if (ok) {
+                // Окно уже создано: тёмная подложка и рамка DWM ставятся здесь, на потоке окна.
+                vt::windowtheme::applyWindowTheme(a->hwnd);
                 // Тот же поток окна: перехватчик видит WM_ENTERSIZEMOVE/WM_EXITSIZEMOVE рамки.
                 a->msgHook = SetWindowsHookExW(WH_GETMESSAGE, messageHook, nullptr, GetCurrentThreadId());
                 a->dpiHook = SetWindowsHookExW(WH_CALLWNDPROC, dpiMessageHook, nullptr, GetCurrentThreadId());

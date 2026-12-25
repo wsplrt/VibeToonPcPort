@@ -178,6 +178,11 @@ class RendererPreview(
     private val canvas = object : Canvas() {
         override fun paint(g: Graphics) { paintPreview(g) }
         override fun update(g: Graphics) = paint(g)
+    }.apply {
+        // AWT красит «ничей» фон компонента своим светлым дефолтом: при растягивании окна
+        // правый/нижний край успевал мигнуть белым до кадра D3D. Подложка — цвет темы,
+        // тот же, что у нативного WM_ERASEBKGND.
+        background = StudioWindowTheme.awtCanvasErase()
     }
     private var historyBusy = false // EDT: excludes strokes and layer changes while restoring
     private var session: EditableSessionModel? = null // render worker only
@@ -3889,15 +3894,20 @@ class RendererPreview(
             // Пиксели холста принадлежат swap chain'у; AWT только передаёт позицию кольца.
             // Перерисовка прицела идёт тем же путём, что и у движения мыши: копится и
             // выполняется на рабочем потоке. Без этого кольцо «замирало» до следующего кадра.
+            // GDI-заливку здесь не делаем: поверх flip-модели она бессмысленна, а край окна
+            // при ресайзе закрашивает нативный WM_ERASEBKGND цветом холста.
             pushCursorRing()
             redrawCursorRing()
             return
         }
         val image = frame
-        val targetW = canvas.width.takeIf { it > 0 } ?: width
-        val targetH = canvas.height.takeIf { it > 0 } ?: height
-        if (image == null) { g.color = canvas.background; g.fillRect(0, 0, targetW, targetH) }
-        else g.drawImage(image, 0, 0, targetW, targetH, null)
+        val targetW = (canvas.width.takeIf { it > 0 } ?: width).coerceAtLeast(0)
+        val targetH = (canvas.height.takeIf { it > 0 } ?: height).coerceAtLeast(0)
+        // Подложка темы под кадром: пока первого кадра нет (переход на холст, смена размера),
+        // видно именно её. Раньше здесь оставался светлый фон AWT — отсюда белые полосы.
+        g.color = canvas.background ?: StudioWindowTheme.awtCanvasErase()
+        g.fillRect(0, 0, targetW, targetH)
+        if (image != null) g.drawImage(image, 0, 0, targetW, targetH, null)
         val layer = inputPreviewLayer(latestLayerPanel)
         if (ringWanted() && layer != null && targetW > 0 && targetH > 0 && image != null) {
             val radius = previewScreenBrushRadius(

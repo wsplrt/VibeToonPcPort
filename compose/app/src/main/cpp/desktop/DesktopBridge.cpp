@@ -11,6 +11,9 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#include "desktop/WindowThemeWin32.h"
+#endif
 #include "desktop/DesktopRenderHost.h"
 
 namespace {
@@ -185,6 +188,11 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_atta
     JNIEnv* env, jobject, jlong handle, jlong hwnd) {
     auto* host = from(handle);
     if (!host) { fail(env, "null host"); return JNI_FALSE; }
+    // Подложка окна и рамка DWM — до создания swap chain: первый же кадр и первый же
+    // ресайз не должны показывать белый зазор (AWT красит его системным COLOR_WINDOW).
+#if defined(_WIN32)
+    vt::windowtheme::applyWindowTheme(reinterpret_cast<HWND>(static_cast<intptr_t>(hwnd)));
+#endif
     std::string error;
     if (!host->attachPresentSurface(reinterpret_cast<void*>(hwnd), error)) {
         fail(env, error);

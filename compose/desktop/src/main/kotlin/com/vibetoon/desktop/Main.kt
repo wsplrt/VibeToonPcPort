@@ -1385,8 +1385,14 @@ fun main(args: Array<String>) {
             DisposableEffect(awtWindow) {
                 // В smoke-прогонах окно специально маленькое: минимум мешал бы проверкам ресайза.
                 if (!smoke) awtWindow.minimumSize = java.awt.Dimension(1180, 720)
+                // Подложка окна: Windows закрашивает ею открывшийся при ресайзе край раньше,
+                // чем Compose/D3D нарисуют кадр. Светлый дефолт AWT давал белую полосу справа.
+                awtWindow.background = StudioWindowTheme.awtWindowErase()
                 onDispose { }
             }
+            // Первое открытие меню платило за создание слоя попапа и раскладку текста.
+            // Прогрев — пустой попап за пределами экрана на старте (в smoke пропускается).
+            StudioPopupWarmup(smoke = smoke, triangle = triangle)
             // Потеря фокуса окна: закрываем все меню-попапы. Иначе они остаются висеть
             // поверх других приложений (попапы живут отдельными окнами слоя WINDOW).
             DisposableEffect(awtWindow) {

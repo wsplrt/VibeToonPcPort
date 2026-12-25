@@ -88,6 +88,11 @@ if(WIN32)
     target_include_directories(ViewportPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(ViewportPolicyTest PRIVATE /UNDEBUG)
     add_test(NAME ViewportPolicy COMMAND ViewportPolicyTest)
+    # Спринт 21: подложка окна при ресайзе — белой полосы быть не должно.
+    add_executable(WindowThemePolicyTest ../../test/cpp/WindowThemePolicyTest.cpp)
+    target_include_directories(WindowThemePolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(WindowThemePolicyTest PRIVATE /UNDEBUG)
+    add_test(NAME WindowThemePolicy COMMAND WindowThemePolicyTest)
     # Isolated SDK file adapter smoke: sparse I/O, not a PSD parser test.
     set(PSD_SDK_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/psd_sdk/src)
     add_executable(Win32FileTest ../../test/cpp/Win32FileTest.cpp psd/Win32File.cpp
