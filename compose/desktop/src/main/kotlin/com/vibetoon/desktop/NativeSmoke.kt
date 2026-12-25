@@ -64,6 +64,8 @@ object NativeSmoke {
 
     /** Пиксели слоя, прочитанные во время активного штриха: критерий приёмки — ноль. */
     external fun strokeReadbacks(host: Long): Long
+    /** Штрихи, оставленные на холсте без шага Undo (патч больше бюджета истории). */
+    external fun historySkipped(host: Long): Long
 
     /** Смоук: сила, длина переноса, spacing и влияние давления. */
     external fun setSmudgeParams(host: Long, strength: Float, lengthPx: Float, spacingPx: Float, pressureInfluence: Float)

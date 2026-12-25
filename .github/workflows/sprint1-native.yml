@@ -1,4 +1,8 @@
 name: Sprint 1 Windows build
+# Спринт попадает в имя портативного архива и артефакта: в «Загрузках» и в списке
+# артефактов сразу видно, какая сборка новее, без открытия прогона.
+env:
+  VIBETOON_SPRINT: sprint19
 on:
   workflow_dispatch:
   push:
@@ -221,7 +225,7 @@ jobs:
             # Preserve a downloadable experimental portable package. Verify the archive after
             # extraction to a path with spaces; upload only after all required smokes pass.
             $archiveSource = Join-Path $env:GITHUB_WORKSPACE 'compose/desktop/build/compose/binaries/main/app/VibeToonPreview'
-            $archive = Join-Path $env:RUNNER_TEMP 'VibeToonPreview-portable-windows-x64.zip'
+            $archive = Join-Path $env:RUNNER_TEMP ('VibeToonPreview-portable-windows-x64-{0}.zip' -f $env:VIBETOON_SPRINT)
             $unpacked = Join-Path $env:RUNNER_TEMP 'portable archive verification with spaces'
             Compress-Archive -LiteralPath $archiveSource -DestinationPath $archive -CompressionLevel Optimal -Force
             Expand-Archive -LiteralPath $archive -DestinationPath $unpacked -Force
@@ -259,8 +263,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.build.outcome == 'success'
         with:
-          name: vibetoon-experimental-windows-x64-portable
-          path: ${{ runner.temp }}/VibeToonPreview-portable-windows-x64.zip
+          name: vibetoon-experimental-windows-x64-portable-${{ env.VIBETOON_SPRINT }}
+          path: ${{ runner.temp }}/VibeToonPreview-portable-windows-x64-${{ env.VIBETOON_SPRINT }}.zip
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4

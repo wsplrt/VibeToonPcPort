@@ -135,17 +135,50 @@ public final class PenHostSmoke {
             rejected(() -> b.restoreStrokePatch(h, afterReplacement, x, y, w, height, after));
             check(Arrays.equals(blank, b.renderHost(h)), "stale generation changed reloaded layer");
             System.out.println("Stroke patch undo/redo drawFrame and stale-generation rejection OK");
-            // 2049x1024 RGBA before+after is just over the 16 MiB history budget.
+            // Патч больше бюджета истории (2049x1024 * 8 байт пикселей): шага Undo нет,
+            // но пиксели штриха ОБЯЗАНЫ остаться. Раньше здесь был откат, и длинная линия
+            // по большой области исчезала с холста целиком.
             int wide = 2049, tall = 1024;
             ByteBuffer large = ByteBuffer.allocateDirect(wide * tall * 4);
             b.showLayer(h, 4, wide, tall, large, wide * 4);
             int[] largeBlank = b.renderHost(h);
+            long skippedBefore = b.historySkipped(h);
             b.penEvent(h, 0, 31, 0, 0, 1024, 512, 1, 0, 0, 2048);
             check(!Arrays.equals(largeBlank, b.renderHost(h)), "oversize test stroke missing before end");
             b.penEvent(h, 2, 31, 0, 0, 1024, 512, 1, 0, 0, 2048);
             check(takePatch(b, h) == null, "oversize stroke returned an undo patch");
-            check(Arrays.equals(largeBlank, b.renderHost(h)), "oversize stroke failed to roll back drawFrame");
-            System.out.println("Oversize stroke rolled back before undo allocation OK");
+            int[] largeDrawn = b.renderHost(h);
+            check(!Arrays.equals(largeBlank, largeDrawn), "oversize stroke was erased from drawFrame");
+            check(b.historySkipped(h) > skippedBefore, "oversize stroke did not report a skipped undo step");
+            // Длинный штрих через весь слой: bbox = весь слой, патч снова больше бюджета.
+            // Проверяем, что линия доехала от начала до конца и нигде не потерялась.
+            ByteBuffer longClear = ByteBuffer.allocateDirect(wide * tall * 4);
+            b.showLayer(h, 4, wide, tall, longClear, wide * 4);
+            int[] longBlank = b.renderHost(h);
+            long skippedLong = b.historySkipped(h);
+            b.penEvent(h, 0, 32, 0, 0, 60, 60, 1, 0, 0, 12);
+            for (int step = 1; step <= 8; ++step) {
+                float x = 60f + 1920f * step / 8f;
+                float y = 60f + 900f * step / 8f;
+                b.penEvent(h, 1, 32, 0, 0, x, y, 1, 0, 0, 12);
+            }
+            b.penEvent(h, 2, 32, 0, 0, 1980, 960, 1, 0, 0, 12);
+            check(takePatch(b, h) == null, "long stroke returned an undo patch above budget");
+            int[] longDrawn = b.renderHost(h);
+            check(!Arrays.equals(longBlank, longDrawn), "long stroke was erased from drawFrame");
+            int startAlpha = longDrawn[60 * wide + 60] >>> 24;
+            int endAlpha = longDrawn[960 * wide + 1980] >>> 24;
+            int middleAlpha = longDrawn[510 * wide + 1020] >>> 24;
+            check(startAlpha > 0, "long stroke lost its start: alpha=" + startAlpha);
+            check(endAlpha > 0, "long stroke lost its end: alpha=" + endAlpha);
+            check(middleAlpha > 0, "long stroke has a hole in the middle: alpha=" + middleAlpha);
+            check(b.historySkipped(h) > skippedLong, "long stroke did not report a skipped undo step");
+            // Следующий короткий штрих по тому же слою снова обязан дать патч Undo.
+            b.showLayer(h, 4, wide, tall, longClear, wide * 4);
+            b.penEvent(h, 0, 34, 0, 0, 100, 100, 1, 0, 0, 16);
+            b.penEvent(h, 2, 34, 0, 0, 100, 100, 1, 0, 0, 16);
+            check(takePatch(b, h) != null, "stroke after a long stroke lost its undo patch");
+            System.out.println("Long stroke kept on canvas (start/middle/end), undo step skipped, next stroke OK");
             // A fixed chisel marker uses the existing square/roundness shader preset.
             ByteBuffer markerClear = ByteBuffer.allocateDirect(64 * 64 * 4);
             b.showLayer(h, 5, 64, 64, markerClear, 256);

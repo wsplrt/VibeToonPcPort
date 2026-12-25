@@ -168,6 +168,9 @@ class RendererPreview(
     private var pointerAdapter = 0L
     private val pointerCallbacks = AtomicInteger()
     private val pointerOverflow = AtomicBoolean()
+    /** Сколько событий пера коалесцировано из-за переполнения очереди (штрих не отменяется). */
+    private val pointerCoalesced = AtomicInteger()
+    private var pointerCoalescedLogged = 0
     @Volatile internal var pointerStatusCount = 0
         private set
     @Volatile internal var pointerInstalled = false
@@ -225,6 +228,15 @@ class RendererPreview(
     private var pendingPatchGeneration = 0L
     private var pendingPatchWidth = 1
     private var pendingPatchHeight = 1
+    /** Последнее известное число штрихов без шага Undo (патч больше бюджета истории). */
+    private var lastHistorySkipped = 0L
+    /** Диагностика штриха: сколько сэмплов дошло до натива и сколько заняло завершение. */
+    private var strokeSampleCount = 0
+    private var strokeBatchCount = 0
+    private var strokeStartNanos = 0L
+    /** Самый долгий штрих с прошлого кадра (мс) — виден в статистике кадра. */
+    @Volatile private var lastStrokeMillis = 0L
+    @Volatile private var lastStrokePatchMillis = 0L
     /** Диагностика: сколько штрихов прочитали слой с GPU (критерий приёмки — ноль). */
     @Volatile private var strokeReadbackViolations = 0
     @Volatile private var lastStrokeReadbackCount = 0L
@@ -294,6 +306,16 @@ class RendererPreview(
     @Volatile internal var frameSignature = 0L
         private set
     @Volatile var framesCompleted = 0
+    /**
+     * Стартовый экран закрывает холст: кадры не рисуются и не презентуются.
+     *
+     * В открытом проекте во время перетаскивания окна Compose-слой не перерисовывается, а
+     * холст живёт на своём нативном Present — поэтому окно не замирает. На стартовом экране
+     * кадры шли в фоне под заставкой и конкурировали с окном за GPU: `SkiaLayer.paint` →
+     * `Direct3DContextHandler.flush` на EDT стоял до 1.5 c. Здесь тот же контур, что в
+     * открытом проекте: пока холст не виден, GPU не работает вовсе.
+     */
+    @Volatile private var startScreenCovered = false
     /** Нативный хост создан: документ можно открывать, не дожидаясь первого кадра. */
     @Volatile var hostReady = false
     /** Текущая длинная задача рабочего потока: по ней сторож пишет, где именно зависло. */
@@ -670,13 +692,31 @@ class RendererPreview(
 
     fun onNativePointer(phase: Int, id: Int, kind: Int, eraser: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float) {
         val epoch = operationEpoch
-        if (pointerCallbacks.incrementAndGet() > 128) {
-            pointerCallbacks.decrementAndGet()
-            if (pointerOverflow.compareAndSet(false, true)) SwingUtilities.invokeLater {
-                pointerOverflow.set(false); if (!closed) cancelMouseStroke()
+        val pending = pointerCallbacks.get()
+        when (pointerOverflowAction(pending, phase)) {
+            // Переполнение очереди больше НЕ отменяет штрих: раньше `cancelMouseStroke()`
+            // стирал уже нарисованную линию целиком (длинный штрих = больше всего событий =
+            // самый вероятный отказ). Промежуточные MOVE коалесцируются, DOWN/UP проходят.
+            PointerOverflowAction.COALESCE -> {
+                if (pointerOverflow.compareAndSet(false, true)) {
+                    SwingUtilities.invokeLater { pointerOverflow.set(false) }
+                }
+                val coalesced = pointerCoalesced.incrementAndGet()
+                if (coalesced - pointerCoalescedLogged >= 64) {
+                    pointerCoalescedLogged = coalesced
+                    // Пишем в журнал уже на EDT: этот колбэк приходит с HWND-потока, и
+                    // файловый ввод-вывод здесь задерживал бы доставку событий пера.
+                    SwingUtilities.invokeLater {
+                        VtLog.w("input", "очередь событий пера полна (необработанных=$pending): " +
+                            "промежуточные движения коалесцированы, штрих продолжается " +
+                            "(всего коалесцировано=$coalesced)")
+                    }
+                }
+                return
             }
-            return
+            PointerOverflowAction.DISPATCH, PointerOverflowAction.FORCE_DISPATCH -> Unit
         }
+        pointerCallbacks.incrementAndGet()
         SwingUtilities.invokeLater {
             pointerCallbacks.decrementAndGet()
             if (!closed && epoch == operationEpoch) handleNativePointer(phase, id, kind, eraser, x, y, pressure, tiltX, tiltY)
@@ -783,6 +823,10 @@ class RendererPreview(
     @Volatile private var ringRedrawPending = false
     /** Последнее состояние прицела кисти: применяется рабочим потоком перед кадром. */
     @Volatile private var ringDirty = false
+    /** Когда прицел последний раз уходил в Present: ограничивает частоту, а не «копит». */
+    @Volatile private var ringPresentedNanos = 0L
+    /** Отложенный повтор прицела через остаток интервала (EDT, одна штука). */
+    private var ringRetryTimer: javax.swing.Timer? = null
     @Volatile private var ringSnapshot = RingSnapshot(false, 0f, 0f, 0f, 0f)
     private data class RingSnapshot(val visible: Boolean, val x: Float, val y: Float, val radius: Float, val width: Float)
     @Volatile private var busySinceNanos = 0L
@@ -812,8 +856,21 @@ class RendererPreview(
         val last = lastStrokeActivityNanos
         if (last != 0L && System.nanoTime() - last < 4_000_000_000L) return
         if (mouseDown) {
-            VtLog.w("render", "штрих «залип»: 4 c без событий пера — завершаю принудительно, отмена снова доступна")
-            cancelMouseStroke()
+            // Событий не было вовсе — это худший случай залипания, а не «свежий» штрих.
+            val idle = if (last == 0L) Long.MAX_VALUE else System.nanoTime() - last
+            if (stuckStrokeAction(mouseDown, idle, limitNanos = 4_000_000_000L) ==
+                StuckStrokeAction.FINISH
+            ) {
+                // Раньше здесь была отмена — и вся линия стиралась. Пауза «подумать» над
+                // холстом с зажатым пером для длинного штриха нормальна, поэтому теперь
+                // штрих завершается обычным UP: пиксели и шаг Undo остаются.
+                mouseDown = false
+                finishingStroke = true
+                queueInput(PenPhase.UP, lastPointX, lastPointY)
+                VtLog.w("render", "штрих «залип»: 4 c без событий пера — завершён обычным UP " +
+                    "(рисунок сохранён, история доступна)")
+                return
+            }
             return
         }
         // Второй случай того же залипания: `finishingStroke` ждал последний сэмпл из
@@ -852,6 +909,16 @@ class RendererPreview(
     private fun redrawCursorRing() {
         val handle = host
         if (!presentMode || handle == 0L || closed) return
+        // Прицел — не сцена: частоту его Present ограничиваем, иначе на быстром движении
+        // пера рабочий поток занят только пере-презентацией кольца, а оттиски ждут в
+        // очереди (это и было «рисование лагает»). Пропущенный кадр не теряется: остаток
+        // интервала дожидается одноразовым таймером, а не выбрасывается.
+        val now = System.nanoTime()
+        if (!ringPresentAllowed(now - ringPresentedNanos)) {
+            scheduleRingRetry(now - ringPresentedNanos)
+            ringDirty = true
+            return
+        }
         ringDirty = true
         // Раньше при занятом рабочем потоке запрос ПРОСТО ВЫБРАСЫВАЛСЯ: кольцо замирало
         // на старой позиции и «залипало», пока не придёт следующий кадр. Теперь запрос
@@ -862,11 +929,14 @@ class RendererPreview(
         worker.execute {
             try {
                 var guard = 0
-                while (ringDirty && !closed && guard++ < 64) {
+                // Не больше двух колец на задачу: остальное доводит отложенный повтор,
+                // иначе цикл из 64 Present'ов задерживал обработку штриха на секунды.
+                while (ringDirty && !closed && guard++ < RING_PRESENTS_PER_TASK) {
                     ringDirty = false
                     applyRingOnWorker(handle)
                     if (!presentMode) break
                     NativeSmoke.redrawCursorRing(handle)
+                    ringPresentedNanos = System.nanoTime()
                 }
             } catch (e: Throwable) {
                 VtLog.w("render", "кольцо курсора: present не удался (${e.message}) — переходим на AWT-кадр")
@@ -877,6 +947,35 @@ class RendererPreview(
                 if (ringDirty && !closed) SwingUtilities.invokeLater { if (!closed) redrawCursorRing() }
             }
         }
+    }
+
+    /**
+     * EDI: отложенный повтор прицела ровно через остаток интервала.
+     *
+     * Нужен, чтобы ограничение частоты не превращалось в «кольцо замерло»: последняя позиция
+     * пера всё равно доедет до экрана, но не чаще [RING_MIN_PRESENT_NANOS].
+     */
+    private fun scheduleRingRetry(idleNanos: Long) {
+        if (closed) return
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater { if (!closed) scheduleRingRetry(idleNanos) }
+            return
+        }
+        if (ringRetryTimer?.isRunning == true) return
+        val delay = ringRetryDelayMillis(idleNanos)
+        if (delay <= 0) {
+            redrawCursorRing()
+            return
+        }
+        val timer = javax.swing.Timer(delay) { event ->
+            (event.source as? javax.swing.Timer)?.stop()
+            ringRetryTimer = null
+            if (!closed) redrawCursorRing()
+        }
+        timer.isRepeats = false
+        timer.isCoalesce = true
+        timer.start()
+        ringRetryTimer = timer
     }
 
     /**
@@ -932,6 +1031,14 @@ class RendererPreview(
             cameraZoom,
             lastFrameStats.ifEmpty { "нативный кадр ещё не отчитался" },
         ))
+        // Отдельная строка про штрих: длительность самого штриха и стоимость его завершения.
+        // Без неё «кисть отстаёт» не отличить от «Undo-снимок тормозит».
+        if (lastStrokeMillis > 0L) {
+            VtLog.i("stroke", "последний штрих: длительность=$lastStrokeMillis мс, " +
+                "завершение=$lastStrokePatchMillis мс")
+            // Строка нужна один раз: иначе она повторялась бы каждую секунду до нового штриха.
+            lastStrokeMillis = 0L
+        }
         fpsWindowStartNanos = now
         fpsWindowFrames = 0
     }
@@ -1705,6 +1812,7 @@ class RendererPreview(
     /** Отправляет накопленную пачку MOVE-сэмплов одним нативным вызовом. */
     private fun flushMoveBatch(handle: Long) {
         if (moveBatch.isEmpty) return
+        strokeBatchCount++
         if (handle != 0L) {
             moveFloats.clear()
             moveFloats.put(moveBatch.data, 0, moveBatch.count * StrokeBatchBuffer.STRIDE)
@@ -1753,6 +1861,7 @@ class RendererPreview(
                     if (phase == PenPhase.UP || phase == PenPhase.CANCEL) ended = true
                     continue
                 }
+                strokeSampleCount++
                 if (phase == PenPhase.MOVE) {
                     // Все MOVE подряд уходят одной пачкой: JNI-переход не на каждый сэмпл.
                     moveBatch.add(x, y, pressure, sampleRadius)
@@ -1762,6 +1871,9 @@ class RendererPreview(
                 flushMoveBatch(handle)
                 when (phase) {
                     PenPhase.DOWN -> {
+                        strokeStartNanos = System.nanoTime()
+                        strokeSampleCount = 1
+                        strokeBatchCount = 0
                         workerStrokeFailed = !activeLayerIsVisible || timelinePlaybackActive
                         if (!workerStrokeFailed) {
                             val style = paintStyle
@@ -1792,9 +1904,22 @@ class RendererPreview(
                         )
                         // Патч Undo: если снимок прямоугольника ещё едет с GPU, штрих
                         // остаётся «незавершённым» до следующего кадра — Undo не теряется.
-                        pendingPatchStartedNanos = System.nanoTime()
+                        val patchStart = System.nanoTime()
+                        pendingPatchStartedNanos = patchStart
                         pendingPatchWaiting = !recordStrokePatch()
                         publishStrokeAvailability()
+                        // Диагностика лага: длительность штриха и стоимость завершения. Именно
+                        // эта строка отличает «тормозит GPU» от «тормозит очередь сэмплов».
+                        val patchMs = (System.nanoTime() - patchStart) / 1_000_000L
+                        val strokeMs = if (strokeStartNanos != 0L)
+                            (patchStart - strokeStartNanos) / 1_000_000L else 0L
+                        lastStrokeMillis = strokeMs
+                        lastStrokePatchMillis = patchMs
+                        if (strokeMs >= 250L || patchMs >= 60L || strokeSampleCount >= 4_000) {
+                            VtLog.i("stroke", "штрих: сэмплов=$strokeSampleCount пачек=$strokeBatchCount " +
+                                "длительность=$strokeMs мс завершение=$patchMs мс " +
+                                "отложенный патч=$pendingPatchWaiting")
+                        }
                         if (pendingPatchWaiting) {
                             // Кадр может больше не заказываться (сцена не менялась) — опрос
                             // ведёт таймер, иначе штрих остался бы «в полёте» навсегда.
@@ -2062,8 +2187,19 @@ class RendererPreview(
         // Заодно копим диагностику: сколько пикселей слоя читалось во время штриха.
         checkStrokeReadbacks(host)
         val blob = NativeSmoke.takeStrokePatch(host)
-        // Нет патча — штрих ничего не изменил либо нативный бюджет истории откатал его.
-        if (blob == null) return
+        // Нет патча — либо штрих ничего не изменил, либо патч больше бюджета истории.
+        // Второй случай раньше означал «штрих откатан», то есть длинная линия исчезала
+        // с холста. Теперь пиксели остаются, а шага Undo просто нет — сообщаем об этом
+        // в журнал, чтобы «Ctrl+Z не отменил линию» не выглядел потерей истории.
+        if (blob == null) {
+            val skipped = runCatching { NativeSmoke.historySkipped(host) }.getOrDefault(0L)
+            if (skipped != lastHistorySkipped) {
+                lastHistorySkipped = skipped
+                VtLog.w("history", "штрих оставлен без шага Undo: патч больше бюджета " +
+                    "(всего таких штрихов=$skipped) — пиксели на холсте сохранены")
+            }
+            return
+        }
         check(NativeSmoke.layerGeneration(host, layerId) == expectedGen) {
             "Stroke texture generation changed during commit"
         }
@@ -3008,6 +3144,28 @@ class RendererPreview(
     @Volatile private var interactivePresentBroken = false
 
     /**
+     * EDT: стартовый экран показан/скрыт.
+     *
+     * Пока он показан, превью не заказывает кадры и не презентует их (см.
+     * [startScreenCovered]). Когда экран скрывается — кадр заказывается сразу, поэтому
+     * первый кадр приходит тем же путём, что и при открытии проекта.
+     */
+    fun setStartScreenCovered(covered: Boolean) {
+        check(SwingUtilities.isEventDispatchThread()) { "стартовый экран переключается только на EDT" }
+        if (closed || startScreenCovered == covered) return
+        startScreenCovered = covered
+        VtLog.i("startup", if (covered) {
+            "стартовый экран: кадры превью приостановлены (GPU не конкурирует с окном)"
+        } else {
+            "стартовый экран закрыт: заказываю первый кадр превью"
+        })
+        if (!covered) {
+            dirty = true
+            invalidateFrame()
+        }
+    }
+
+    /**
      * Пере-презентация готового кадра во время перетаскивания/ресайза: одна [Present] на
      * рабочем потоке, ноль аллокаций, ноль копий. Именно она держит картинку «живой», пока
      * Windows крутит модальный цикл перемещения окна.
@@ -3015,6 +3173,7 @@ class RendererPreview(
     internal fun presentCachedForInteraction() {
         // Без готового кадра показывать нечего: на старте back buffer ещё не инициализирован,
         // и повторный Present выводил на экран мусор (сплошной жёлтый холст).
+        if (startScreenCovered) return
         if (!presentMode || frame == null || interactivePresentBroken || closed || failed) return
         if (!interactivePresentPending.compareAndSet(false, true)) return
         worker.execute {
@@ -3072,6 +3231,12 @@ class RendererPreview(
     }
 
     private fun requestFrame() {
+        // Стартовый экран закрывает холст целиком: рисовать и презентовать нечего, а Present
+        // с рабочего потока в это время только мешает — он конкурирует с окном Compose за
+        // GPU/очередь драйвера, и во время перетаскивания окна EDT стоял в Skiko-`flush`
+        // (в журнале «EDT занят >1.5 c» + «4 c без первого кадра»). Кадр приходит ровно тем
+        // же путём, что и в открытом проекте, — когда холст становится видимым.
+        if (startScreenCovered) return
         val compW = canvas.width.takeIf { it > 0 } ?: width
         val compH = canvas.height.takeIf { it > 0 } ?: height
         if (closed || failed || busy || !dirty || compW <= 0 || compH <= 0) return
@@ -3685,6 +3850,8 @@ class RendererPreview(
         timer.stop()
         frameWatchdog.stop()
         strokeWatchdog.stop()
+        ringRetryTimer?.stop()
+        ringRetryTimer = null
         worker.execute {
             try { if (host != 0L) { NativeSmoke.closeHost(host); host = 0L } }
             catch (e: Throwable) { lastError = "close: ${e.message}" }

@@ -67,5 +67,8 @@ jobs:
               --tests 'com.vibetoon.desktop.StrokeHotPathTest' `
               --tests 'com.vibetoon.desktop.SmudgeSettingsTest' `
               --tests 'com.vibetoon.desktop.RenderThreadAccessGuardTest' `
-              --tests 'com.vibetoon.desktop.ToolSessionHistoryTest'
+              --tests 'com.vibetoon.desktop.ToolSessionHistoryTest' `
+              --tests 'com.vibetoon.desktop.PointerOverflowPolicyTest' `
+              --tests 'com.vibetoon.desktop.CursorRingPolicyTest' `
+              --tests 'com.vibetoon.desktop.StartupWarmupTest'
           }

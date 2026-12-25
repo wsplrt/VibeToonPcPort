@@ -786,6 +786,17 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_strokeR
     return static_cast<jlong>(host->strokeReadbacks());
 }
 
+// Штрихи без шага Undo (патч больше бюджета истории): рисунок остался на холсте.
+extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_historySkipped(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "null host");
+        return 0;
+    }
+    return static_cast<jlong>(host->historySkipped());
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setSmudgeParams(
     JNIEnv* env, jobject, jlong handle, jfloat strength, jfloat lengthPx, jfloat spacingPx,
     jfloat pressureInfluence) {

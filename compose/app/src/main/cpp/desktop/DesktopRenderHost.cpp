@@ -512,7 +512,7 @@ std::string DesktopRenderHost::frameStats() const {
                   "слоёв=%d отсечено=%d калька=%d групп=%d/плоско=%d регион=%d%s полных=%llu по области=%llu "
                   "только-вывод=%llu%s readback=%llu layer-readback=%llu history-readback=%llu "
                   "snapshot-poll=%llu штрих-readback=%llu кэш-слоя=%llu промах-кэша=%llu "
-                  "чужой-поток=%llu present=%llu ресурсы-слоёв=%llu/%llu KiB frame=%llu us",
+                  "чужой-поток=%llu без-Undo=%llu present=%llu ресурсы-слоёв=%llu/%llu KiB frame=%llu us",
                   stats.compositedLayers, stats.skippedLayers, stats.onionLayers, stats.groupBuffers,
                   stats.flatGroups, stats.lastRegionArea, stats.lastRedrawPartial ? "(частично)" : "(полностью)",
                   static_cast<unsigned long long>(stats.fullRedraws),
@@ -527,6 +527,7 @@ std::string DesktopRenderHost::frameStats() const {
                   static_cast<unsigned long long>(mirrors_.size()),
                   static_cast<unsigned long long>(mirrorFallbacks_),
                   static_cast<unsigned long long>(wrongThreadCalls_),
+                  static_cast<unsigned long long>(historySkipped_),
                   static_cast<unsigned long long>(stats.presents),
                   static_cast<unsigned long long>(renderer_->layerTextureCountForDiagnostics()),
                   static_cast<unsigned long long>(layerBytes / 1024),
@@ -1350,16 +1351,24 @@ bool DesktopRenderHost::commitStrokePatch(int phase, std::string& error) {
     const auto plan = vt::history::planStrokeSnapshot(rect, strokeWidth_, strokeHeight_,
                                                       vt::history::kDefaultPatchBudgetBytes);
     if (!plan.valid) {
-        // Патч не влезает в бюджет истории (или штрих пуст): штрих откатывается к
-        // состоянию до нажатия по CPU-копии. Ни одного чтения слоя с GPU.
-        if (plan.rollback) {
-            std::string rollbackError;
-            if (!restoreMirrorRect(strokeLayer_, rect, rollbackError)) {
-                error = rollbackError.empty() ? "Oversize stroke rollback failed" : rollbackError;
-                return false;
+        // Патч не влезает в бюджет истории. Пиксели штриха НЕ откатываются: раньше здесь
+        // стоял restoreMirrorRect(), и длинная линия по большой области (диагональ на
+        // 4800x7000 даёт bbox на весь слой = 268 МБ против бюджета 8 МБ) исчезала с
+        // холста целиком — «длинные штрихи пропадают». Теперь рисунок остаётся, шаг Undo
+        // не пишется, а CPU-копия слоя сбрасывается: она уже не совпадает с видеопамятью,
+        // и следующий штрих возьмёт точные «before»-пиксели одноразовым чтением
+        // (mirrorFallbacks_, не входит в статистику штриха).
+        if (plan.exceedsBudget) {
+            const auto it = mirrors_.find(strokeLayer_);
+            if (it != mirrors_.end()) {
+                mirrorBytes_ -= it->second.pixels.size();
+                mirrors_.erase(it);
             }
-            std::fprintf(stderr, "[history] штрих откатан: патч %llu байт больше бюджета\n",
-                         static_cast<unsigned long long>(plan.bytes));
+            ++historySkipped_;
+            std::fprintf(stderr,
+                         "[history] штрих оставлен без шага Undo: патч %llu байт больше бюджета "
+                         "(область %dx%d)\n",
+                         static_cast<unsigned long long>(plan.bytes), w, h);
         }
         pendingPatch_.clear();
         patchPending_ = false;
@@ -1370,6 +1379,7 @@ bool DesktopRenderHost::commitStrokePatch(int phase, std::string& error) {
     if (!mirror) {
         // Копии нет (слой переключили без повторной загрузки) — история не пишется, но
         // рисование продолжается: лучше потерять один шаг Undo, чем кадр.
+        ++historySkipped_;
         pendingPatch_.clear();
         patchPending_ = false;
         return true;
