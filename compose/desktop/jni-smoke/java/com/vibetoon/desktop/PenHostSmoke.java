@@ -158,9 +158,9 @@ public final class PenHostSmoke {
             long skippedLong = b.historySkipped(h);
             b.penEvent(h, 0, 32, 0, 0, 60, 60, 1, 0, 0, 12);
             for (int step = 1; step <= 8; ++step) {
-                float x = 60f + 1920f * step / 8f;
-                float y = 60f + 900f * step / 8f;
-                b.penEvent(h, 1, 32, 0, 0, x, y, 1, 0, 0, 12);
+                float px = 60f + 1920f * step / 8f;
+                float py = 60f + 900f * step / 8f;
+                b.penEvent(h, 1, 32, 0, 0, px, py, 1, 0, 0, 12);
             }
             b.penEvent(h, 2, 32, 0, 0, 1980, 960, 1, 0, 0, 12);
             check(takePatch(b, h) == null, "long stroke returned an undo patch above budget");

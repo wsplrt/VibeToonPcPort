@@ -1527,7 +1527,7 @@ fun main(args: Array<String>) {
                     startupReady = true
                     return@LaunchedEffect
                 }
-                var waited = 0
+                var waited = 0L
                 while (true) {
                     val p = preview
                     val librariesLoaded = startup != null
@@ -1547,10 +1547,10 @@ fun main(args: Array<String>) {
                         break
                     }
                     waited += WARMUP_POLL_MILLIS
-                    if (waited == 2_000) {
+                    if (waited == 2_000L) {
                         VtLog.w("startup", "2 c без первого кадра (сцена: $warmupStage)")
                     }
-                    if (waited > 4_000) {
+                    if (waited > 4_000L) {
                         // Держать человека на заставке нельзя: интерфейс показываем, а первый
                         // кадр догревается в фоне (в шапке виден статус «Starting renderer…»).
                         VtLog.w("startup", "4 c без первого кадра (сцена: $warmupStage) — показываем интерфейс")
