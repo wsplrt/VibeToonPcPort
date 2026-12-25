@@ -22,6 +22,7 @@ if(WIN32)
     add_library(vibetoon_native SHARED
         desktop/DesktopBridge.cpp desktop/DesktopRenderHost.cpp desktop/WinPointer.cpp
         jni/RenderBridge.cpp
+        render/SmudgePolicy.cpp render/StrokeHistoryPolicy.cpp
         render/core/ComposeCore.cpp render/core/PendingUploads.cpp render/d3d11/VibeToonRendererD3D11.cpp)
     target_include_directories(vibetoon_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${JNI_INCLUDE_DIRS})
     target_link_libraries(vibetoon_native PRIVATE
@@ -40,12 +41,27 @@ if(WIN32)
     target_compile_options(ComposeCoreTest PRIVATE /UNDEBUG)
     add_test(NAME ComposeCore COMMAND ComposeCoreTest)
     # D3D11 smoke: устройство (WARP на CI), текстуры слоёв, мазок, композиция, калька, readback.
+    # Хост включён в smoke, чтобы смоук, отложенный Undo-патч и кэш слоя проверялись на
+    # реальном production-пути, а не на «голом» рендерере.
     add_executable(D3D11RendererSmoke ../../test/cpp/D3D11RendererSmoke.cpp
+        desktop/DesktopRenderHost.cpp render/SmudgePolicy.cpp render/StrokeHistoryPolicy.cpp
         render/core/ComposeCore.cpp render/d3d11/VibeToonRendererD3D11.cpp)
     target_include_directories(D3D11RendererSmoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(D3D11RendererSmoke PRIVATE d3d11 dxgi d3dcompiler)
+    target_link_libraries(D3D11RendererSmoke PRIVATE d3d11 dxgi d3dcompiler comctl32 user32)
     target_compile_definitions(D3D11RendererSmoke PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     add_test(NAME D3D11RendererSmoke COMMAND D3D11RendererSmoke)
+    # Смоук: перенос пигмента без единого чтения слоя (портируемая политика, без GPU).
+    add_executable(SmudgePolicyTest ../../test/cpp/SmudgePolicyTest.cpp render/SmudgePolicy.cpp
+        render/core/ComposeCore.cpp)
+    target_include_directories(SmudgePolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(SmudgePolicyTest PRIVATE /UNDEBUG)
+    add_test(NAME SmudgePolicy COMMAND SmudgePolicyTest)
+    # Undo-патч по грязному прямоугольнику, бюджет истории и отложенное ожидание снимка.
+    add_executable(StrokeHistoryPolicyTest ../../test/cpp/StrokeHistoryPolicyTest.cpp
+        render/StrokeHistoryPolicy.cpp render/core/ComposeCore.cpp)
+    target_include_directories(StrokeHistoryPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(StrokeHistoryPolicyTest PRIVATE /UNDEBUG)
+    add_test(NAME StrokeHistoryPolicy COMMAND StrokeHistoryPolicyTest)
     add_executable(PaintBackupPolicyTest ../../test/cpp/PaintBackupPolicyTest.cpp)
     target_include_directories(PaintBackupPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     # The test uses assert(); Release builds must not disable it.
@@ -119,6 +135,8 @@ target_compile_options(psd_sdk PRIVATE -w -O2 -DNDEBUG)
 add_library(vibetoon_native SHARED
     jni/PsdBridge.cpp
     jni/RenderBridge.cpp
+    render/SmudgePolicy.cpp
+    render/StrokeHistoryPolicy.cpp
     render/core/ComposeCore.cpp
     render/core/PendingUploads.cpp
     psd/PsdSession.cpp

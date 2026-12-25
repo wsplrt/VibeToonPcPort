@@ -83,7 +83,26 @@ public:
     bool uploadLayer(int layerId, int width, int height, const uint8_t* rgba, size_t stride, std::string& error);
     bool uploadMask(int layerId, int width, int height, const uint8_t* alpha, size_t stride, std::string& error);
     bool layerSize(int layerId, int* width, int* height) const;
+    // Полное чтение слоя — только для явных операций (сохранение, экспорт, пипетка).
+    // На 4800x7000 это staging 134 МБ и блокирующий Map, поэтому в штрихе его нет.
     bool readLayer(int layerId, std::vector<uint8_t>& out, int& width, int& height, std::string& error);
+
+    // ---- снимок прямоугольника слоя без блокировки (Undo-патч штриха) ----
+    // beginLayerSnapshot() копирует ТОЛЬКО прямоугольник штриха в переиспользуемую
+    // staging-текстуру и не ждёт GPU. Пиксели забирает pollLayerSnapshot(), когда
+    // копирование завершилось: Map(D3D11_MAP_FLAG_DO_NOT_WAIT) вместо блокирующего Map.
+    bool beginLayerSnapshot(int layerId, int x, int y, int w, int h, std::string& error);
+    enum class SnapshotState { Idle, Pending, Ready, Failed };
+    SnapshotState pollLayerSnapshot(std::vector<uint8_t>& out, int& width, int& height, std::string& error);
+    SnapshotState snapshotState() const;
+    // Явное чтение прямоугольника (пипетка по слою, отладочные снимки): ждёт GPU,
+    // поэтому в горячем пути рисования не используется.
+    bool readLayerRegion(int layerId, int x, int y, int w, int h, std::vector<uint8_t>& out, std::string& error);
+    // Запись прямоугольника в слой без чтения (Undo/Redo): UpdateSubresource с боксом.
+    bool uploadLayerRegion(int layerId, int x, int y, int w, int h, const unsigned char* rgba, size_t stride,
+                           std::string& error);
+    // Хост сообщает, идёт ли штрих: счётчик [strokeReadbacks] обязан остаться нулевым.
+    void setStrokeActiveForStats(bool active) { strokeActiveForStats_ = active; }
     void dropLayer(int layerId);
     // Сбрасывает накопленный прямоугольник изменений слоя (начало нового штриха).
     void clearLayerDirty(int layerId) { dirty_.takeLayer(layerId); }
@@ -196,6 +215,14 @@ public:
         // Frame readbacks and layer snapshots are separate GPU->CPU synchronization paths.
         uint64_t readbacks = 0;
         uint64_t layerReadbacks = 0;
+        // Снимки прямоугольника штриха (Undo-патч) и явные чтения прямоугольника.
+        uint64_t historySnapshots = 0;
+        uint64_t snapshotPolls = 0;
+        uint64_t regionReadbacks = 0;
+        // Чтения, сделанные во время активного штриха: критерий приёмки — ноль.
+        uint64_t strokeReadbacks = 0;
+        uint64_t regionUploads = 0;
+        uint64_t skippedDabs = 0;
         uint64_t presents = 0;
         uint64_t swapChainRecreates = 0;
         uint64_t dabBatches = 0;
@@ -258,6 +285,7 @@ private:
     bool ensureFrameTarget(std::string& error);
     bool ensureStaging(std::string& error);
     bool ensureScratch(int width, int height, std::string& error);
+    bool ensureSnapshotStaging(int width, int height, std::string& error);
     bool ensureDabInstances(size_t bytes, std::string& error);
     // Создание swap chain для HWND (общая часть attach и восстановления после сбоя resize).
     bool createSwapChainForWindow(void* hwnd, std::string& error);
@@ -398,6 +426,15 @@ private:
     ComPtr<ID3D11Texture2D> staging_;
     bool frameReady_ = false;
     bool stagingReady_ = false;
+    // Переиспользуемая staging-текстура снимка прямоугольника: одна на рендерер,
+    // пересоздаётся только при смене размера прямоугольника (не на каждый штрих).
+    ComPtr<ID3D11Texture2D> snapshotStaging_;
+    int snapshotWidth_ = 0;
+    int snapshotHeight_ = 0;
+    int snapshotLayer_ = -1;
+    vt::core::Rect snapshotRect_{};
+    bool snapshotPending_ = false;
+    bool strokeActiveForStats_ = false;
     ComPtr<ID3D11Texture2D> scratch_;
     ComPtr<ID3D11ShaderResourceView> scratchSrv_;
     int scratchWidth_ = 0;

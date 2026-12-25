@@ -86,6 +86,10 @@ jobs:
             Run 'stroke undo budget policy' { ctest --test-dir out/native -C Release -R '^PaintUndoBudget$' --output-on-failure --no-tests=error }
             Run 'pointer normalization policy' { ctest --test-dir out/native -C Release -R '^PointerPolicy$' --output-on-failure --no-tests=error }
             Run 'desktop stroke sampler policy' { ctest --test-dir out/native -C Release -R '^DesktopStrokeSampler$' --output-on-failure --no-tests=error }
+            # Смоук: перенос пигмента без чтения слоя с GPU (портируемая политика).
+            Run 'smudge pigment policy' { ctest --test-dir out/native -C Release -R '^SmudgePolicy$' --output-on-failure --no-tests=error }
+            # Undo-патч по грязному прямоугольнику: бюджет истории и отложенный снимок.
+            Run 'stroke history snapshot policy' { ctest --test-dir out/native -C Release -R '^StrokeHistoryPolicy$' --output-on-failure --no-tests=error }
             Run 'present policy' { ctest --test-dir out/native -C Release -R '^PresentPolicy$' --output-on-failure --no-tests=error }
             # Портативное ядро композиции и очередь загрузок проверяются без GPU.
             Run 'compose core policy' { ctest --test-dir out/native -C Release -R '^ComposeCore$' --output-on-failure --no-tests=error }
@@ -105,13 +109,13 @@ jobs:
             $bin = Join-Path $installed 'x64-windows/bin'
             if (Test-Path -LiteralPath $bin) { Copy-Item (Join-Path $bin '*.dll') 'out/native/Release/' }
             $env:PATH = "$env:GITHUB_WORKSPACE/out/native/Release;$env:PATH"
-            Run 'compile JNI Java smoke' { javac -d out/jni-test compose/desktop/jni-smoke/java/com/vibetoon/desktop/NativeSmoke.java }
+            Run 'compile JNI Java smoke' { javac -encoding UTF-8 -d out/jni-test compose/desktop/jni-smoke/java/com/vibetoon/desktop/NativeSmoke.java }
             Run 'compile PSD JNI smoke' { javac -encoding UTF-8 -d out/jni-test compose/desktop/jni-smoke/java/com/vibetoon/nativebridge/LayerInfo.java compose/desktop/jni-smoke/java/com/vibetoon/nativebridge/RenderNative.java compose/desktop/jni-smoke/java/com/vibetoon/nativebridge/PsdNative.java compose/desktop/jni-smoke/java/com/vibetoon/desktop/PsdJniSmoke.java }
             $stressHash = (Get-Content docs/windows/fixtures/stress-60.reference.json -Raw -Encoding utf8 | ConvertFrom-Json).rgba_premultiplied_sha256
             Run 'PSD JNI stress smoke' { java -cp out/jni-test com.vibetoon.desktop.PsdJniSmoke "$env:GITHUB_WORKSPACE/out/native/Release" fixtures/psd/test.psd fixtures/psd/stress-60.psd $stressHash fixtures/psd/stress-60.hashes.txt fixtures/psd/alpha-metadata.psd }
             Run 'compile PSD host smoke' { javac -encoding UTF-8 -cp out/jni-test -d out/jni-test compose/desktop/jni-smoke/java/com/vibetoon/desktop/PsdHostSmoke.java }
             Run 'PSD host drawFrame smoke' { java -cp out/jni-test com.vibetoon.desktop.PsdHostSmoke "$env:GITHUB_WORKSPACE/out/native/Release" fixtures/psd/stress-60.psd }
-            Run 'compile synthetic pen host smoke' { javac -cp out/jni-test -d out/jni-test compose/desktop/jni-smoke/java/com/vibetoon/desktop/PenHostSmoke.java }
+            Run 'compile synthetic pen host smoke' { javac -encoding UTF-8 -cp out/jni-test -d out/jni-test compose/desktop/jni-smoke/java/com/vibetoon/desktop/PenHostSmoke.java }
             Run 'synthetic pen host stroke smoke' { java -cp out/jni-test com.vibetoon.desktop.PenHostSmoke "$env:GITHUB_WORKSPACE/out/native/Release" }
             Run 'JNI ping' { java -cp out/jni-test com.vibetoon.desktop.NativeSmoke "$env:GITHUB_WORKSPACE/out/native/Release" }
             Run 'D3D11 host renderer smoke' { java -cp out/jni-test com.vibetoon.desktop.NativeSmoke "$env:GITHUB_WORKSPACE/out/native/Release" --renderer }

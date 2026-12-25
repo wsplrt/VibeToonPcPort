@@ -25,6 +25,12 @@ public final class NativeSmoke {
     public native long textureGeneration(long host);
     public native long layerGeneration(long host, int layerId);
     public native byte[] takeStrokePatch(long host);
+    /** Отложенный снимок области штриха: true — пиксели ещё едут с GPU. */
+    public native boolean pollStrokePatch(long host);
+    public native boolean strokePatchPending(long host);
+    /** Пиксели слоя, прочитанные во время активного штриха: должно быть 0. */
+    public native long strokeReadbacks(long host);
+    public native void setSmudgeParams(long host, float strength, float lengthPx, float spacingPx, float pressureInfluence);
     public native void restoreStrokePatch(long host, long generation, int x, int y, int w, int h, byte[] pixels);
     public native void restoreLayerStrokePatch(long host, int layerId, long generation, int x, int y, int w, int h, byte[] pixels);
     public native boolean copyShaderVerified(long host);

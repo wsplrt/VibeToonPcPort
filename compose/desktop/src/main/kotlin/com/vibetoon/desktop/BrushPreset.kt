@@ -218,6 +218,7 @@ internal object BrushPresetFormat {
             null -> StudioTool.BRUSH
             "BRUSH" -> StudioTool.BRUSH
             "MARKER" -> StudioTool.MARKER
+            "SMUDGE" -> StudioTool.SMUDGE
             "ERASER" -> StudioTool.ERASER
             else -> return BrushPresetResult.Error("неизвестный инструмент пресета: ${values["tool"]}")
         }
@@ -394,6 +395,7 @@ internal object BrushPresetCodec {
             null -> StudioTool.BRUSH
             "b" -> StudioTool.BRUSH
             "m" -> StudioTool.MARKER
+            "s" -> StudioTool.SMUDGE
             "e" -> StudioTool.ERASER
             else -> return BrushPresetResult.Error("неизвестный инструмент: ${values["t"]}")
         }
@@ -444,6 +446,7 @@ internal object BrushPresetCodec {
 
     private fun toolLetter(tool: StudioTool): String = when (tool) {
         StudioTool.MARKER -> "m"
+        StudioTool.SMUDGE -> "s"
         StudioTool.ERASER -> "e"
         else -> "b"
     }

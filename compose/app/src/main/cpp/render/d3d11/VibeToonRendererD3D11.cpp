@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <unordered_map>
 
 namespace vt::d3d11 {
@@ -1279,6 +1280,174 @@ bool RendererD3D11::readLayer(int layerId, std::vector<uint8_t>& out, int& width
     }
     context_->Unmap(staging.Get(), 0);
     ++stats_.layerReadbacks;
+    return true;
+}
+
+
+// ---------------------------------------------- снимок прямоугольника слоя
+//
+// Полный readLayer() на каждом касании пера стоил 134 МБ staging + CopyResource всего
+// слоя + блокирующий Map: на 4800x7000 это десятки миллисекунд, из-за которых FPS падал
+// со 166 до 0.2. Здесь снимок берётся ТОЛЬКО по грязному прямоугольнику штриха, а
+// ожидание GPU заменено на опрос Map с D3D11_MAP_FLAG_DO_NOT_WAIT.
+bool RendererD3D11::ensureSnapshotStaging(int width, int height, std::string& error) {
+    if (width <= 0 || height <= 0) {
+        error = "снимок слоя: пустой прямоугольник";
+        return false;
+    }
+    if (snapshotStaging_ && snapshotWidth_ == width && snapshotHeight_ == height) return true;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = static_cast<UINT>(width);
+    desc.Height = static_cast<UINT>(height);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    // Прежняя текстура отпускается только после неудачного создания: иначе терять нечего.
+    ComPtr<ID3D11Texture2D> fresh;
+    const HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &fresh);
+    if (FAILED(hr)) {
+        error = "снимок слоя: staging " + hresultText(hr);
+        return false;
+    }
+    snapshotStaging_ = fresh;
+    snapshotWidth_ = width;
+    snapshotHeight_ = height;
+    return true;
+}
+
+bool RendererD3D11::beginLayerSnapshot(int layerId, int x, int y, int w, int h, std::string& error) {
+    snapshotPending_ = false;
+    auto it = layers_.find(layerId);
+    if (it == layers_.end()) {
+        error = "снимок слоя: слой не загружен";
+        return false;
+    }
+    const vt::core::Rect rect = vt::core::clipToCanvas(
+        vt::core::Rect{x, y, x + w, y + h}, it->second.width, it->second.height);
+    snapshotRect_ = rect;
+    snapshotLayer_ = layerId;
+    if (rect.empty()) return true;   // штрих ничего не изменил — патч не нужен
+    if (!ensureSnapshotStaging(rect.width(), rect.height(), error)) return false;
+    const D3D11_BOX box{static_cast<UINT>(rect.x0), static_cast<UINT>(rect.y0), 0,
+                        static_cast<UINT>(rect.x1), static_cast<UINT>(rect.y1), 1};
+    context_->CopySubresourceRegion(snapshotStaging_.Get(), 0, 0, 0, 0, it->second.texture.Get(), 0, &box);
+    snapshotPending_ = true;
+    ++stats_.historySnapshots;
+    return true;
+}
+
+RendererD3D11::SnapshotState RendererD3D11::snapshotState() const {
+    if (snapshotPending_) return SnapshotState::Pending;
+    if (snapshotRect_.empty()) return SnapshotState::Idle;
+    return SnapshotState::Ready;
+}
+
+RendererD3D11::SnapshotState RendererD3D11::pollLayerSnapshot(std::vector<uint8_t>& out, int& width,
+                                                             int& height, std::string& error) {
+    if (!snapshotPending_) {
+        if (snapshotRect_.empty()) return SnapshotState::Idle;
+        return SnapshotState::Ready;
+    }
+    if (!snapshotStaging_) {
+        error = "снимок слоя: staging не создан";
+        snapshotPending_ = false;
+        return SnapshotState::Failed;
+    }
+    ++stats_.snapshotPolls;
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    // DO_NOT_WAIT: пока GPU копирует, Map отдаёт WAS_STILL_DRAWING, и воркер просто
+    // возвращается к следующей задаче — ни ожидания, ни stall в горячем пути.
+    const HRESULT hr = context_->Map(snapshotStaging_.Get(), 0, D3D11_MAP_READ,
+                                     D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return SnapshotState::Pending;
+    if (FAILED(hr)) {
+        error = "снимок слоя: Map " + hresultText(hr);
+        snapshotPending_ = false;
+        return SnapshotState::Failed;
+    }
+    width = snapshotRect_.width();
+    height = snapshotRect_.height();
+    const size_t rowBytes = static_cast<size_t>(width) * 4;
+    out.resize(rowBytes * static_cast<size_t>(height));
+    const uint8_t* source = static_cast<const uint8_t*>(mapped.pData);
+    if (static_cast<size_t>(mapped.RowPitch) == rowBytes) {
+        std::memcpy(out.data(), source, rowBytes * static_cast<size_t>(height));
+    } else {
+        for (int row = 0; row < height; ++row) {
+            std::memcpy(out.data() + static_cast<size_t>(row) * rowBytes,
+                        source + static_cast<size_t>(row) * mapped.RowPitch, rowBytes);
+        }
+    }
+    context_->Unmap(snapshotStaging_.Get(), 0);
+    snapshotPending_ = false;
+    return SnapshotState::Ready;
+}
+
+bool RendererD3D11::readLayerRegion(int layerId, int x, int y, int w, int h, std::vector<uint8_t>& out,
+                                   std::string& error) {
+    if (!beginLayerSnapshot(layerId, x, y, w, h, error)) return false;
+    // Явная операция (пипетка, отладочный снимок): короткое ожидание допустимо, но оно
+    // ограничено по ВРЕМЕНИ, а не по числу попыток: опрос без ожидания на быстром
+    // устройстве успевает «прокрутиться» сотни раз, пока копирование ещё идёт.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    while (std::chrono::steady_clock::now() < deadline) {
+        int width = 0;
+        int height = 0;
+        const SnapshotState state = pollLayerSnapshot(out, width, height, error);
+        if (state == SnapshotState::Ready) {
+            ++stats_.regionReadbacks;
+            if (strokeActiveForStats_) ++stats_.strokeReadbacks;
+            return true;
+        }
+        if (state == SnapshotState::Idle) return true;
+        if (state == SnapshotState::Failed) return false;
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    error = "readLayerRegion: снимок не дождались за 250 мс";
+    return false;
+}
+
+bool RendererD3D11::uploadLayerRegion(int layerId, int x, int y, int w, int h,
+                                      const unsigned char* rgba, size_t stride, std::string& error) {
+    auto it = layers_.find(layerId);
+    if (it == layers_.end()) {
+        error = "uploadLayerRegion: слой не загружен";
+        return false;
+    }
+    LayerRes& layer = it->second;
+    const vt::core::Rect rect = vt::core::clipToCanvas(vt::core::Rect{x, y, x + w, y + h}, layer.width,
+                                                      layer.height);
+    if (rect.empty() || !rgba) return true;
+    if (rect.width() != w || rect.height() != h) {
+        error = "uploadLayerRegion: прямоугольник вне слоя";
+        return false;
+    }
+    const size_t row = static_cast<size_t>(w) * 4;
+    if (stride < row) {
+        error = "uploadLayerRegion: короткая строка";
+        return false;
+    }
+    const bool packed = stride == row;
+    if (!packed) {
+        // UpdateSubresource ждёт плотно упакованный прямоугольник.
+        std::vector<uint8_t> dense(row * static_cast<size_t>(h));
+        for (int line = 0; line < h; ++line) {
+            std::memcpy(dense.data() + static_cast<size_t>(line) * row, rgba + static_cast<size_t>(line) * stride, row);
+        }
+        return uploadLayerRegion(layerId, x, y, w, h, dense.data(), row, error);
+    }
+    const D3D11_BOX box{static_cast<UINT>(rect.x0), static_cast<UINT>(rect.y0), 0,
+                        static_cast<UINT>(rect.x1), static_cast<UINT>(rect.y1), 1};
+    context_->UpdateSubresource(layer.texture.Get(), 0, &box, rgba, static_cast<UINT>(row),
+                                static_cast<UINT>(row * static_cast<size_t>(h)));
+    ++stats_.regionUploads;
+    // Прямоугольник правки попадает в грязную зону слоя: следующий кадр пересоберёт
+    // только его, а не весь холст (иначе Undo/Redo на 4800x7000 стоит кадр целиком).
+    dirty_.markLayer(layerId, rect);
+    dirty_.markFrame();
     return true;
 }
 

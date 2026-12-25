@@ -59,6 +59,8 @@ jobs:
           Run 'compose core' { ctest --test-dir out/d3d11 -C Release -R '^ComposeCore$' --output-on-failure --no-tests=error }
           # Устройство (при отсутствии GPU автоматически WARP), текстуры слоёв, мазок,
           # двухслойная композиция, аппаратная калька и чтение кадра обратно.
+          # Сюда же входят снимок прямоугольника слоя без полного readLayer, смоук через
+          # реальный хост (readback=0, перенос пигмента, Undo/Redo) и запись региона.
           Run 'D3D11 renderer smoke' { ctest --test-dir out/d3d11 -C Release -R '^D3D11RendererSmoke$' --output-on-failure --no-tests=error }
       - name: Upload smoke log
         if: always()

@@ -111,6 +111,12 @@ class RendererPreview(
 
     /** Жёсткость края оттиска из пресета кисти; уходит в нативный хост на начале штриха. */
     private var brushHardness = 0.6f
+
+    /**
+     * Параметры смоука. Перенос пигмента считается в нативной части по CPU-копии слоя,
+     * поэтому в горячем пути рисования нет ни одного чтения слоя с GPU (`readback=0`).
+     */
+    @Volatile private var smudgeSettings = SmudgeSettings()
     @Volatile private var cameraZoom = 1f
     @Volatile private var cameraPanX = 0f
     @Volatile private var cameraPanY = 0f
@@ -210,6 +216,18 @@ class RendererPreview(
         private set
 
     @Volatile private var finishingStroke = false
+    /** Штрих закончен, но снимок области для Undo ещё едет с GPU (не блокируем ни EDT, ни кадр). */
+    @Volatile private var pendingPatchWaiting = false
+    /** Опрос отложенного снимка области штриха (EDT, не чаще [PATCH_POLL_MILLIS] мс). */
+    private var patchPollTimer: javax.swing.Timer? = null
+    private var pendingPatchStartedNanos = 0L
+    private var pendingPatchLayerId = -1
+    private var pendingPatchGeneration = 0L
+    private var pendingPatchWidth = 1
+    private var pendingPatchHeight = 1
+    /** Диагностика: сколько штрихов прочитали слой с GPU (критерий приёмки — ноль). */
+    @Volatile private var strokeReadbackViolations = 0
+    @Volatile private var lastStrokeReadbackCount = 0L
     private var strokeTool = StrokeTool.BRUSH
     private var lastPointX = 0f
     private var lastPointY = 0f
@@ -219,25 +237,35 @@ class RendererPreview(
     private var pendingPointY = 0f
     // Ввод копится в кольцевом буфере фиксированного размера: одна задача воркера и
     // один нативный батч на пачку сэмплов вместо задачи и invokeLater на каждый сэмпл.
-    private val inputQueue = StrokeSampleQueue()
+    // Ввод идёт через production-пайплайн: переполнение коалесируется, штрих не отменяется.
+    private val inputPipeline = StrokeInputPipeline()
+    private val inputQueue: StrokeSampleQueue get() = inputPipeline.queue
     private val inputSample = FloatArray(StrokeSampleQueue.WIDTH)
     private val moveBatch = StrokeBatchBuffer()
     private val moveBuffer: ByteBuffer =
         ByteBuffer.allocateDirect(StrokeBatchBuffer.DEFAULT_CAPACITY * StrokeBatchBuffer.STRIDE * 4)
         .order(java.nio.ByteOrder.nativeOrder())
     private val moveFloats: java.nio.FloatBuffer = moveBuffer.asFloatBuffer()
-    @Volatile private var drainScheduled = false
-    private val inputBacklog: Int get() = inputQueue.size + (if (drainScheduled) 1 else 0)
+    /**
+     * Семантика «сколько ввода ещё не доехало до нативного штриха»: сэмплы в очереди плюс
+     * задачи дренажа в полёте. Раньше это был отдельный флаг drainScheduled, теперь его
+     * ведёт пайплайн (лимит 1–2 задачи), и здесь остаётся только сумма для диагностики.
+     */
+    private val inputBacklog: Int get() = inputQueue.size + inputPipeline.inFlightDrains
 
     private companion object {
-        /** Жёсткий предел задаётся ёмкостью StrokeSampleQueue; не отменяем штрих на мягком пороге. */
+        // Ёмкость очереди ввода задаётся StrokeSampleQueue: штрих не отменяется на пороге.
         /** Фаза «перо в воздухе»: пришла позиция, штриха нет. */
         const val HOVER_PHASE = 4
         /** Сколько кадров подряд можно «лечить» повтором, прежде чем честно остановить превью. */
         const val MAX_FRAME_SOFT_RETRIES = 3
+        /** Период опроса отложенного снимка области штриха: 16 мс ≈ один кадр. */
+        const val PATCH_POLL_MILLIS = 16
         /** Сколько раз пытаемся вернуть прямой вывод на окно, прежде чем остаться на CPU-кадре. */
         const val MAX_PRESENT_RETRY_ATTEMPTS = 8
     }
+    /** Один владелец D3D-хоста — рендер-поток; счётчик нарушений живёт здесь. */
+    private val renderThreadGuard = RenderThreadAccessGuard()
     private var workerStrokeFailed = false // worker only
     @Volatile private var workerTerminalFailure = false // worker mostly; сбрасывается кнопкой «перезапустить превью»
     private var failRecoveryForSmoke = false // worker only; deterministic process smoke
@@ -477,11 +505,9 @@ class RendererPreview(
                 if (!mouseDown || activeKind != PointerKind.MOUSE) return
                 if (!readPointForMouse(e)) return cancelMouseStroke()
                 lastPointX = pendingPointX; lastPointY = pendingPointY
-                if (inputQueue.isFull && inputOverflowed()) {
-                    cancelMouseStroke()
-                } else {
-                    queueInput(PenPhase.MOVE, pendingPointX, pendingPointY)
-                }
+                // Переполнение очереди больше НЕ отменяет штрих: сэмпл коалесируется внутри
+                // пайплайна (см. StrokeInputPipeline). Отмена рвала мазок на «точечки».
+                queueInput(PenPhase.MOVE, pendingPointX, pendingPointY)
             }
             override fun mouseWheelMoved(e: MouseWheelEvent) {
                 if (e.wheelRotation == 0 || closed || failed || recovering || !isInteractiveSession) return
@@ -693,11 +719,7 @@ class RendererPreview(
         lastTiltX = tiltX; lastTiltY = tiltY
         when (phase) {
             0 -> queueInput(PenPhase.DOWN, pointX, pointY)
-            1 -> if (inputQueue.isFull && inputOverflowed()) {
-                cancelMouseStroke()
-            } else {
-                queueInput(PenPhase.MOVE, pointX, pointY)
-            }
+            1 -> queueInput(PenPhase.MOVE, pointX, pointY)   // переполнение коалесируется
             2, 3 -> {
                 mouseDown = false; finishingStroke = true
                 queueInput(if (phase == 2) PenPhase.UP else PenPhase.CANCEL, pointX, pointY)
@@ -798,7 +820,9 @@ class RendererPreview(
         // очереди, а воркер уже закрыл хост и событие потерялось. Флаг оставался
         // выставленным, `strokePending()` блокировал любые правки, а undo/redo вечно
         // откладывались. Здесь он снимается по тишине, как и сам штрих.
-        if (finishingStroke && inputBacklog == 0 && !historyBusy) {
+        // Пока едет отложенный снимок области, штрих завершается штатно (его доводит
+        // кадр воркера), поэтому «залипанием» это не считается.
+        if (finishingStroke && !pendingPatchWaiting && inputBacklog == 0 && !historyBusy) {
             finishingStroke = false
             VtLog.w("stroke", "«штрих в полёте» не завершился: 4 c без событий — флаг снят, история снова доступна")
             pendingHistory.poll()?.let { undoSmart(it.redo) }
@@ -865,6 +889,7 @@ class RendererPreview(
      */
     private fun applyRingOnWorker(handle: Long) {
         if (handle == 0L) return
+        noteD3DAccess("ring")
         val ring = ringSnapshot
         NativeSmoke.setCursorRing(handle, ring.visible, ring.x, ring.y, ring.radius, ring.width)
     }
@@ -1305,6 +1330,30 @@ class RendererPreview(
         if (hardness.isFinite()) brushHardness = hardness.coerceIn(0f, 1f)
     }
 
+    /** Смоук: сила, длина переноса, spacing и влияние давления (со следующего штриха). */
+    internal fun setSmudgeParams(settings: SmudgeSettings) {
+        check(SwingUtilities.isEventDispatchThread())
+        smudgeSettings = settings.sanitized()
+    }
+
+    /**
+     * Диагностика критерия приёмки: за штрих нативный хост не должен читать слой с GPU.
+     * Нарушение пишется в лог один раз на штрих — по нему видно регрессию сразу.
+     */
+    private fun checkStrokeReadbacks(handle: Long) {
+        if (handle == 0L) return
+        val count = runCatching { NativeSmoke.strokeReadbacks(handle) }.getOrDefault(0L)
+        if (count > lastStrokeReadbackCount) {
+            strokeReadbackViolations++
+            VtLog.w("stroke", "штрих прочитал пиксели слоя с GPU: readback=${count - lastStrokeReadbackCount} " +
+                "(нарушений=${strokeReadbackViolations}) — горячий путь должен обходиться без чтения")
+        }
+        lastStrokeReadbackCount = count
+    }
+
+    /** Сколько штрихов прочитали слой с GPU: для отчёта и smoke-проверок. */
+    internal fun strokeReadbackViolationCount(): Int = strokeReadbackViolations
+
     /** Taper: сужение мазка на входе и выходе. Применяется со следующего сэмпла. */
     internal fun setStrokeTaper(taper: StrokeTaper) {
         check(SwingUtilities.isEventDispatchThread())
@@ -1329,16 +1378,16 @@ class RendererPreview(
             val pressure = strokeEngine.samples[i + 2]
             val radius = strokeEngine.samples[i + 3]
             i += StrokeEngine.STRIDE
-            if (!inputQueue.offer(
-                    phase,
-                    x.coerceIn(-1_000_000f, 1_000_000f),
-                    y.coerceIn(-1_000_000f, 1_000_000f),
-                    pressure,
-                    lastTiltX,
-                    lastTiltY,
-                    radius,
-                )
-            ) return false
+            // Пайплайн принимает сэмпл всегда (коалесинг вместо отмены штриха).
+            inputPipeline.push(
+                phase,
+                x.coerceIn(-1_000_000f, 1_000_000f),
+                y.coerceIn(-1_000_000f, 1_000_000f),
+                pressure,
+                lastTiltX,
+                lastTiltY,
+                radius,
+            )
             phase = PenPhase.MOVE
         }
         return true
@@ -1509,21 +1558,19 @@ class RendererPreview(
     private var lastOverflowLogNanos = 0L
 
     /**
-     * Очередь ввода переполнилась — штрих придётся отменить.
+     * Диагностика backpressure: переполнение больше не отменяет штрих, но должно быть видно.
      *
-     * Раньше это происходило МОЛЧА: мазок обрывался на середине, следующий начинался
-     * отдельным касанием, и на холсте получалась «линия из точечек». Причина (воркер не
-     * успевает разбирать очередь) в логе не была видна вообще. Теперь видна, с частотой
-     * не чаще раза в секунду.
+     * Раньше здесь штрих отменялся, и на холсте оставалась «линия из точечек». Теперь пайплайн
+     * коалесирует промежуточные сэмплы; в лог уходит, сколько именно вытеснено за секунду.
      */
-    private fun inputOverflowed(): Boolean {
+    private fun noteOverflowDiagnostics() {
+        if (inputPipeline.overflowEvents == 0L) return
         val now = System.nanoTime()
-        if (now - lastOverflowLogNanos > 1_000_000_000L) {
-            lastOverflowLogNanos = now
-            VtLog.w("input", "очередь ввода переполнена (${inputQueue.size} сэмплов) — " +
-                "штрих отменяется, иначе задержка за пером растёт неограниченно")
-        }
-        return true
+        if (now - lastOverflowLogNanos <= 1_000_000_000L) return
+        lastOverflowLogNanos = now
+        VtLog.i("input", "очередь ввода: переполнений=${inputPipeline.overflowEvents} " +
+            "коалесировано=${inputPipeline.coalesced} принудительно=${inputPipeline.forcedDrops} " +
+            "в полёте=${inputPipeline.inFlightDrains} (штрих НЕ отменяется)")
     }
 
     private fun cancelMouseStroke() {
@@ -1562,14 +1609,14 @@ class RendererPreview(
         // из-за которого каждая отмена отклонялась как «штрих не завершён».
         lastStrokeActivityNanos = System.nanoTime()
         strokeEngine.brushRadius = brushRadius
-        val accepted = when (phase) {
+        when (phase) {
             PenPhase.DOWN -> {
                 // Касание проходит стабилизатор без фильтра: старт мазка ровно под пером.
                 stabilizer.beginPoint(rawX, rawY)
                 strokeEngine.begin(stabilizer.outX, stabilizer.outY, lastPressure)
                 // Движок мог отбросить невалидную точку — тогда шлём касание как есть.
                 if (strokeEngine.count == 0) {
-                    inputQueue.offer(
+                    inputPipeline.push(
                         PenPhase.DOWN,
                         rawX.coerceIn(-1_000_000f, 1_000_000f),
                         rawY.coerceIn(-1_000_000f, 1_000_000f),
@@ -1590,21 +1637,23 @@ class RendererPreview(
             PenPhase.UP -> {
                 stabilizer.finishPoint(rawX, rawY, stabilizerEnabled, stabilizerStrength)
                 strokeEngine.end(stabilizer.outX, stabilizer.outY, lastPressure)
-                drainStrokeEngine(PenPhase.MOVE) &&
-                    inputQueue.offer(
-                        PenPhase.UP,
-                        rawX.coerceIn(-1_000_000f, 1_000_000f),
-                        rawY.coerceIn(-1_000_000f, 1_000_000f),
-                        lastPressure,
-                        lastTiltX,
-                        lastTiltY,
-                        brushRadius,
-                    )
+                drainStrokeEngine(PenPhase.MOVE)
+                // UP терминален: пайплайн сохраняет его даже под переполнением, а отмена
+                // штриха из-за очереди больше не практикуется вовсе.
+                inputPipeline.push(
+                    PenPhase.UP,
+                    rawX.coerceIn(-1_000_000f, 1_000_000f),
+                    rawY.coerceIn(-1_000_000f, 1_000_000f),
+                    lastPressure,
+                    lastTiltX,
+                    lastTiltY,
+                    brushRadius,
+                )
             }
             PenPhase.CANCEL -> {
                 strokeEngine.reset()
                 stabilizer.reset()
-                inputQueue.offer(
+                inputPipeline.push(
                     PenPhase.CANCEL,
                     rawX.coerceIn(-1_000_000f, 1_000_000f),
                     rawY.coerceIn(-1_000_000f, 1_000_000f),
@@ -1615,17 +1664,14 @@ class RendererPreview(
                 )
             }
         }
-        if (!accepted) {
-            // Переполнение очереди: штрих отменяется, как и при перегрузке раньше.
-            strokeEngine.reset()
-            if (phase != PenPhase.CANCEL) cancelMouseStroke()
-        }
+        noteOverflowDiagnostics()
         scheduleDrain()
     }
 
     private fun scheduleDrain() {
-        if (drainScheduled) return
-        drainScheduled = true
+        // В полёте не больше MAX_IN_FLIGHT_DRAINS задач: запаздывание очереди ограничено
+        // 1–2 «кадрами», роста памяти нет.
+        if (!inputPipeline.tryAcquireDrain()) return
         worker.execute { drainInput() }
     }
 
@@ -1637,14 +1683,22 @@ class RendererPreview(
         else -> null
     }
 
-    /** Воркер: забирает очередь до конца. Флаг сбрасывается только при пустой очереди. */
+    /**
+     * Воркер: вычерпывает очередь ([processInputSamples] забирает её до конца) и
+     * освобождает слот дренажа.
+     *
+     * Слот ровно один на задачу: раньше здесь на каждом витке занимался ещё один, и после
+     * первого же штриха счётчик «в полёте» навсегда оставался положительным — новые
+     * задачи дренажа переставали ставиться, а ввод молча копился в очереди.
+     */
     private fun drainInput() {
-        while (true) {
+        try {
             processInputSamples()
-            drainScheduled = false
-            if (inputQueue.isEmpty) return
-            if (drainScheduled) return   // EDT уже поставил следующую задачу
-            drainScheduled = true
+        } finally {
+            inputPipeline.releaseDrain()
+            // Пока слот был занят, EDT не мог поставить новую задачу: если сэмплы пришли
+            // во время дренажа, ставим её сами — иначе они пролежали бы до следующего ввода.
+            if (!inputQueue.isEmpty) scheduleDrain()
         }
     }
 
@@ -1713,6 +1767,14 @@ class RendererPreview(
                             val style = paintStyle
                             NativeSmoke.setPaintStyle(handle, style.r, style.g, style.b, style.opacity, style.alphaLock)
                             NativeSmoke.setBrushHardness(handle, brushHardness)
+                            // Смоук: сила, длина переноса, spacing и влияние давления.
+                            if (strokeTool == StrokeTool.SMUDGE) {
+                                val smudge = smudgeSettings
+                                NativeSmoke.setSmudgeParams(
+                                    handle, smudge.strength, smudge.lengthPx, smudge.spacingPx,
+                                    smudge.pressureInfluence,
+                                )
+                            }
                             NativeSmoke.penEvent(
                                 handle, PenPhase.DOWN.wire, activeId, activeKind.wire, strokeTool.wire,
                                 x, y, pressure, tiltX, tiltY, sampleRadius,
@@ -1728,9 +1790,17 @@ class RendererPreview(
                             handle, PenPhase.UP.wire, activeId, activeKind.wire, strokeTool.wire,
                             x, y, pressure, tiltX, tiltY, brushRadius,
                         )
-                        recordStrokePatch()
+                        // Патч Undo: если снимок прямоугольника ещё едет с GPU, штрих
+                        // остаётся «незавершённым» до следующего кадра — Undo не теряется.
+                        pendingPatchStartedNanos = System.nanoTime()
+                        pendingPatchWaiting = !recordStrokePatch()
                         publishStrokeAvailability()
-                        ended = true
+                        if (pendingPatchWaiting) {
+                            // Кадр может больше не заказываться (сцена не менялась) — опрос
+                            // ведёт таймер, иначе штрих остался бы «в полёте» навсегда.
+                            SwingUtilities.invokeLater { startPatchPollTimer() }
+                        }
+                        ended = !pendingPatchWaiting
                     }
                     PenPhase.CANCEL -> {
                         NativeSmoke.penEvent(
@@ -1879,19 +1949,130 @@ class RendererPreview(
         check(layerState.selectPhysicalIndex(model.selectedIndex)) { "Layer selection sync failed" }
     }
 
-    private fun recordStrokePatch() {
+    /**
+     * Фиксирует Undo-патч завершённого штриха.
+     *
+     * Патч готовится нативным хостом **по грязному прямоугольнику** и без блокирующего
+     * `Map`: пока GPU копирует область, штрих считается незавершённым (`finishingStroke`),
+     * а Undo откладывается очередью, а не теряется. Раньше здесь на каждом касании пера
+     * читался весь слой (staging 134 МБ), и FPS падал со 166 до 0.2.
+     *
+     * @return true — патч учтён (или его не требовалось); false — снимок ещё едет с GPU.
+     */
+    private fun recordStrokePatch(): Boolean {
         val model = checkNotNull(session) { "No active editable session" }
         val selected = checkNotNull(model.selectedEntry) { "No selected layer for committed stroke" }
-        val expectedGen = checkNotNull(uploadedLayerGenerations[selected.info.id]) { "Selected layer has no uploaded generation" }
+        val expectedGen = checkNotNull(uploadedLayerGenerations[selected.info.id]) {
+            "Selected layer has no uploaded generation"
+        }
+        if (NativeSmoke.strokePatchPending(host)) {
+            pendingPatchLayerId = selected.info.id
+            pendingPatchGeneration = expectedGen
+            pendingPatchWidth = selected.info.width
+            pendingPatchHeight = selected.info.height
+            return false
+        }
+        applyStrokePatch(model, selected.info.id, expectedGen, selected.info.width, selected.info.height)
+        return true
+    }
+
+    /**
+     * Воркер: один такт опроса отложенного снимка.
+     *
+     * Возвращает управление сразу, если снимок ещё едет: GPU не ждём ни на EDT, ни на кадре.
+     * По готовности (или по истечении 2 c) «штрих в полёте» снимается на EDT, и
+     * отложенный Undo/Redo доигрывается — именно поэтому штрих не теряет шаг истории.
+     */
+    private fun pollPatchOnce() {
+        if (!pendingPatchWaiting || workerTerminalFailure) return
+        val ready = runCatching { completePendingStrokePatch() }.getOrDefault(true)
+        if (ready) {
+            pendingPatchWaiting = false
+            SwingUtilities.invokeLater {
+                patchPollTimer?.stop()
+                if (!closed) {
+                    finishingStroke = false
+                    pendingHistory.poll()?.let { undoSmart(it.redo) }
+                    invalidateFrame()
+                }
+            }
+            return
+        }
+        if (System.nanoTime() - pendingPatchStartedNanos <= 2_000_000_000L) return
+        pendingPatchWaiting = false
+        SwingUtilities.invokeLater {
+            patchPollTimer?.stop()
+            VtLog.w("history", "снимок области штриха не готов за 2 c — шаг Undo пропущен")
+            if (!closed) {
+                finishingStroke = false
+                pendingHistory.poll()?.let { undoSmart(it.redo) }
+            }
+        }
+    }
+
+    /**
+     * EDT: запускает опрос отложенного снимка.
+     *
+     * Раньше опрос жил только в голове кадра, поэтому «штрих в полёте» мог зависнуть
+     * навсегда, если после UP кадр больше не заказывали (а сцена не менялась). Таймер
+     * опрашивает воркер каждые [PATCH_POLL_MILLIS] мс, пока снимок не приедет или не
+     * истекут 2 c; сам опрос D3D выполняется на рендер-потоке.
+     */
+    private fun startPatchPollTimer() {
+        check(SwingUtilities.isEventDispatchThread())
+        if (closed || failed) return
+        patchPollTimer?.stop()
+        val timer = javax.swing.Timer(PATCH_POLL_MILLIS) { event ->
+            if (closed || failed || !pendingPatchWaiting) {
+                // Снимок доехал (или превью закрылось): опрос больше не нужен.
+                (event.source as? javax.swing.Timer)?.stop()
+                patchPollTimer = null
+            } else {
+                worker.execute { pollPatchOnce() }
+            }
+        }
+        timer.isCoalesce = true
+        timer.start()
+        patchPollTimer = timer
+    }
+
+    /** Воркер: один такт ожидания отложенного снимка (без сна и без ожидания GPU в EDT). */
+    private fun completePendingStrokePatch(): Boolean {
+        val model = session ?: return true
+        try {
+            NativeSmoke.pollStrokePatch(host)
+        } catch (e: Throwable) {
+            VtLog.w("history", "снимок штриха: опрос не удался (${e.message}) — шаг Undo пропущен")
+            return true
+        }
+        if (NativeSmoke.strokePatchPending(host)) return false
+        applyStrokePatch(model, pendingPatchLayerId, pendingPatchGeneration, pendingPatchWidth,
+            pendingPatchHeight)
+        return true
+    }
+
+    /** Забирает готовый патч и пишет его в историю сессии. */
+    private fun applyStrokePatch(
+        model: EditableSessionModel,
+        layerId: Int,
+        expectedGen: Long,
+        width: Int,
+        height: Int,
+    ) {
+        // Заодно копим диагностику: сколько пикселей слоя читалось во время штриха.
+        checkStrokeReadbacks(host)
         val blob = NativeSmoke.takeStrokePatch(host)
-        check(NativeSmoke.layerGeneration(host, selected.info.id) == expectedGen) { "Stroke texture generation changed during commit" }
-        if (blob == null) return // no change or native budget rollback
-        val target = StrokePatchHistory.Target(model.documentId, selected.info.id, expectedGen, selected.info.width, selected.info.height)
+        // Нет патча — штрих ничего не изменил либо нативный бюджет истории откатал его.
+        if (blob == null) return
+        check(NativeSmoke.layerGeneration(host, layerId) == expectedGen) {
+            "Stroke texture generation changed during commit"
+        }
+        val target = StrokePatchHistory.Target(model.documentId, layerId, expectedGen, width, height)
         val (before, after) = decodeNativeStrokePatch(blob, target)
-        check(model.recordStroke(selected.info.id, before, after)) { "Stroke patch rejected by working session budget" }
-        uploadedCelBuffers.remove(selected.info.id) // The patch changed this texture without a full upload.
+        check(model.recordStroke(layerId, before, after)) { "Stroke patch rejected by working session budget" }
+        uploadedCelBuffers.remove(layerId) // The patch changed this texture without a full upload.
         if (model.activeCelIsSharedWithOnionNeighbor(
-                selected.info.id, onionSettings.before, onionSettings.after, onionSettings.keyframesOnly,
+                layerId, onionSettings.before, onionSettings.after, onionSettings.keyframesOnly,
             )) onionRevision.incrementAndGet()
     }
 
@@ -2839,6 +3020,7 @@ class RendererPreview(
         worker.execute {
             try {
                 if (!closed && !failed && presentMode && host != 0L) {
+                    noteD3DAccess("present-stretched")
                     val ok = runCatching { NativeSmoke.presentInteractiveFrame(host) }.getOrDefault(false)
                     if (!ok) {
                         interactivePresentBroken = true
@@ -2851,6 +3033,22 @@ class RendererPreview(
             }
         }
     }
+
+    /**
+     * Учёт обращений к нативному D3D-хосту: swapchain, ResizeBuffers и Present принадлежат
+     * только рендер-потоку. Нарушение не «подавляется», а видно в счётчике и логе — по нему
+     * ловится регрессия «EDT занят >1.5 c» при перетаскивании окна.
+     */
+    private fun noteD3DAccess(call: String) {
+        if (renderThreadGuard.record(call)) return
+        if (renderThreadGuard.shouldLog(System.nanoTime())) {
+            VtLog.w("render", "D3D-хост вызван не с рендер-потока: ${renderThreadGuard.lastOffender} " +
+                "(${renderThreadGuard.diagnostics()}) — кадр обязан идти из vibetoon-render")
+        }
+    }
+
+    /** Диагностика единого хоста: кто и откуда трогал D3D (строка для статуса и лога). */
+    internal fun hostAccessDiagnostics(): String = renderThreadGuard.diagnostics()
 
     /** EDT: повторный запрос кадра после паузы в ресайзе (окно перестало менять размер). */
     private fun scheduleResizeRetry() {
@@ -2945,6 +3143,10 @@ class RendererPreview(
             taskName = "render"
             taskStartedAt = started
             frameStep = "подготовка"
+            // Отложенный снимок штриха (Undo-патч): один такт опроса на кадре — как
+            // дополнительный триггер. Основной — таймер на EDT (см. startPatchPollTimer):
+            // без него ожидание зависело бы от того, закажут ли ещё один кадр.
+            pollPatchOnce()
             if (forceHostRecreate) {
                 forceHostRecreate = false
                 val old = host
@@ -2998,6 +3200,8 @@ class RendererPreview(
                     if (!triangle && presentHwnd != 0L && presentSwapsEnabled && (frame != null || framesCompleted > 0)) {
                         // Режим окна: кадр уходит на экран без чтения пикселей в CPU.
                         presentMode = runCatching {
+                            // Привязка swapchain к окну — тот же поток, что и Present.
+                            noteD3DAccess("attach")
                             NativeSmoke.attachPresentSurface(host, presentHwnd)
                         }.getOrDefault(false)
                         if (presentMode) {
@@ -3022,8 +3226,11 @@ class RendererPreview(
                     // present-путь, потом меняем размер и привязываем обратно.
                     val hadPresent = presentMode
                     if (hadPresent) runCatching { NativeSmoke.detachPresentSurface(host) }
+                    noteD3DAccess("resize")
                     val resized = runCatching { NativeSmoke.resizeHost(host, pixelWidth, pixelHeight) }
                     if (hadPresent && resized.isSuccess) {
+                        // Привязка swapchain к окну — тот же поток, что и Present.
+                        noteD3DAccess("attach")
                         presentMode = runCatching { NativeSmoke.attachPresentSurface(host, presentHwnd) }
                             .getOrDefault(false)
                         if (presentMode) presentRetryDelayMs = 2_000L else dropPresentMode(host, "привязка окна после resize")
@@ -3040,6 +3247,8 @@ class RendererPreview(
                 if (!triangle && !presentMode && presentSwapsEnabled && presentHwnd != 0L && host != 0L &&
                     sizeSettled && System.nanoTime() >= presentRetryAt && (frame != null || framesCompleted > 0)
                 ) {
+                    // Привязка swapchain к окну — тот же поток, что и Present.
+                    noteD3DAccess("attach")
                     presentMode = runCatching { NativeSmoke.attachPresentSurface(host, presentHwnd) }
                         .getOrDefault(false)
                     if (presentMode) {
@@ -3139,6 +3348,7 @@ class RendererPreview(
                     // Прицел применяется на рабочем потоке прямо перед презентацией:
                     // снимок с EDT не гоняется с Present.
                     applyRingOnWorker(host)
+                    noteD3DAccess("present")
                     NativeSmoke.renderHostPresented(host)
                     // Рендерер мог отцепить поверхность (например, после сбоя ResizeBuffers):
                     // тогда переходим на AWT-кадр, иначе окно осталось бы чёрным.
@@ -3192,6 +3402,8 @@ class RendererPreview(
                 // картинки, и present-путь приходилось выключать в тот же момент (старт
                 // выглядел как «рендер жутко лагает» на медленном AWT-кадре).
                 if (!presentMode && !triangle && presentHwnd != 0L && presentSwapsEnabled && framesCompleted == 0) {
+                    // Привязка swapchain к окну — тот же поток, что и Present.
+                    noteD3DAccess("attach")
                     val attached = runCatching { NativeSmoke.attachPresentSurface(host, presentHwnd) }.getOrDefault(false)
                     if (attached) {
                         presentMode = true

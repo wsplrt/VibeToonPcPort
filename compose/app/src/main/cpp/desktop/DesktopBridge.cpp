@@ -742,6 +742,66 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_vibetoon_desktop_NativeSmoke_ta
     }
 }
 
+// Отложенный снимок области штриха: пока GPU копирует прямоугольник, воркер не ждёт.
+// Вызывается рабочим потоком между кадрами; падение сюда не превращается в исключение,
+// потому что это диагностический такт, а не операция пользователя.
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_pollStrokePatch(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host || !host->onOwnerThread()) {
+        fail(env, "invalid host or owner thread");
+        return JNI_FALSE;
+    }
+    try {
+        std::string error;
+        if (!host->pollStrokePatch(error)) {
+            fail(env, error.empty() ? "stroke patch poll failed" : error);
+            return JNI_FALSE;
+        }
+        return host->strokePatchPending() ? JNI_TRUE : JNI_FALSE;
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+        return JNI_FALSE;
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_strokePatchPending(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host || !host->onOwnerThread()) {
+        fail(env, "invalid host or owner thread");
+        return JNI_FALSE;
+    }
+    return host->strokePatchPending() ? JNI_TRUE : JNI_FALSE;
+}
+
+// Пиксели слоя, прочитанные во время активного штриха: критерий приёмки — ноль.
+extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_strokeReadbacks(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "null host");
+        return 0;
+    }
+    return static_cast<jlong>(host->strokeReadbacks());
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setSmudgeParams(
+    JNIEnv* env, jobject, jlong handle, jfloat strength, jfloat lengthPx, jfloat spacingPx,
+    jfloat pressureInfluence) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "null host");
+        return;
+    }
+    try {
+        std::string error;
+        if (!host->setSmudgeParams(strength, lengthPx, spacingPx, pressureInfluence, error)) fail(env, error);
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_restoreStrokePatch(
     JNIEnv* env, jobject, jlong handle, jlong generation, jint x, jint y, jint w, jint h, jbyteArray bytes) {
     auto* host = from(handle);

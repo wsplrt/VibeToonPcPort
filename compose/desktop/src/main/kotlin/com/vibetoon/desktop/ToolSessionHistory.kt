@@ -12,8 +12,18 @@ internal class ToolSessionHistory {
     val canUndo: Boolean get() = available && history?.canUndo == true
     val canRedo: Boolean get() = available && history?.canRedo == true
     fun clear() { history = null; available = false }
-    private fun toSessionTool(tool: StrokeTool) = when (tool) { StrokeTool.BRUSH -> SessionTool.BRUSH; StrokeTool.ERASER -> SessionTool.ERASER; StrokeTool.MARKER -> SessionTool.MARKER }
-    private fun toStrokeTool(tool: SessionTool) = when (tool) { SessionTool.BRUSH -> StrokeTool.BRUSH; SessionTool.ERASER -> StrokeTool.ERASER; SessionTool.MARKER -> StrokeTool.MARKER }
+    // Смоук в истории сессии записывается как кисть: там важен сам факт правки слоя,
+    // а инструмент восстанавливается текущим пресетом.
+    private fun toSessionTool(tool: StrokeTool) = when (tool) {
+        StrokeTool.BRUSH, StrokeTool.SMUDGE -> SessionTool.BRUSH
+        StrokeTool.ERASER -> SessionTool.ERASER
+        StrokeTool.MARKER -> SessionTool.MARKER
+    }
+    private fun toStrokeTool(tool: SessionTool) = when (tool) {
+        SessionTool.BRUSH -> StrokeTool.BRUSH
+        SessionTool.ERASER -> StrokeTool.ERASER
+        SessionTool.MARKER -> StrokeTool.MARKER
+    }
 
     /** Pending selection hides history without discarding it; a committed identity change resets it. */
     fun sync(document: String?, panel: LayerPanelState, tool: StrokeTool) {
