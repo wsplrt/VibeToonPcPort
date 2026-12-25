@@ -137,7 +137,14 @@ EMA, `NaN`/отрицательные значения не вычитают и�
 
 `git diff --check` — чисто. Прогоны CI (ветка `arena/5a0e7b7c-vibetoonpcport`):
 
-Все три прогона — на коммите `a9bd095` (ветка `arena/5a0e7b7c-vibetoonpcport`):
+Финальный прогон — на коммите `ae53a7a` (код `a9bd095` + этот отчёт; ветка
+`arena/5a0e7b7c-vibetoonpcport`):
+
+* `Sprint 1 Windows build` — [51799513622](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51799513622)
+* `Compose Kotlin check` — [51799513591](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51799513591)
+* `D3D11 Renderer Smoke` — [51799513825](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51799513825)
+
+Прогон кодового коммита `a9bd095` (до отчёта):
 
 * `Sprint 1 Windows build` — [51798231281](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51798231281), успех;
   артефакт `vibetoon-experimental-windows-x64-portable-sprint22` = **86 860 787 B**
