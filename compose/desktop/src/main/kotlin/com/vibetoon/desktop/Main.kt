@@ -291,6 +291,20 @@ fun main(args: Array<String>) {
                         while ((preview.frameSignature == afterLayer1Sig || preview.strokePending()) && attempts++ < 100) delay(100)
                         val afterBothLayersSig = preview.frameSignature
                         check(afterBothLayersSig != afterLayer1Sig) { "Layer 2 marker stroke did not render" }
+                        // Hide Layer 1 -> signature changes, still differs from blank because Layer 2 is visible
+                        val beforeHide = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.toggleLayerVisibility(0) }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeHide && attempts++ < 100) delay(100)
+                        check(preview.frameSignature != afterBothLayersSig && preview.frameSignature != blankSig) {
+                            "Hiding Layer 1 did not isolate Layer 2 stroke"
+                        }
+                        // Unhide Layer 1 -> restores combined signature
+                        val beforeUnhide = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.toggleLayerVisibility(0) }
+                        attempts = 0
+                        while (preview.framesCompleted <= beforeUnhide && attempts++ < 100) delay(100)
+                        check(preview.frameSignature == afterBothLayersSig) { "Restoring Layer 1 visibility did not restore composite" }
                         // Спринт 20, п.4: калька не должна превращать локальный мазок в полный кадр.
                         // Экран включается тем же путём, что и меню, затем ждём, пока кадры
                         // успокоятся (первая загрузка кадров кальки — законная полная перерисовка),
@@ -329,20 +343,12 @@ fun main(args: Array<String>) {
                         } else {
                             println("Calque: в стартовом документе нет соседних кадров — проверен только путь 'без полных перерисовок'")
                         }
-                        // Hide Layer 1 -> signature changes, still differs from blank because Layer 2 is visible
-                        val beforeHide = preview.framesCompleted
-                        SwingUtilities.invokeLater { preview.toggleLayerVisibility(0) }
+                        // Калька снова выключена и кадр успокоился: дальше смоук сравнивает
+                        // подписи кадров, а включённая калька рисует соседние кадры поверх.
+                        val onionOffFrame = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.setOnionSettings(OnionSkinSettings(enabled = false)) }
                         attempts = 0
-                        while (preview.framesCompleted <= beforeHide && attempts++ < 100) delay(100)
-                        check(preview.frameSignature != afterBothLayersSig && preview.frameSignature != blankSig) {
-                            "Hiding Layer 1 did not isolate Layer 2 stroke"
-                        }
-                        // Unhide Layer 1 -> restores combined signature
-                        val beforeUnhide = preview.framesCompleted
-                        SwingUtilities.invokeLater { preview.toggleLayerVisibility(0) }
-                        attempts = 0
-                        while (preview.framesCompleted <= beforeUnhide && attempts++ < 100) delay(100)
-                        check(preview.frameSignature == afterBothLayersSig) { "Restoring Layer 1 visibility did not restore composite" }
+                        while (preview.framesCompleted <= onionOffFrame && attempts++ < 50) delay(100)
                         // Add blank frame, draw on Frame 2, and export PNG/ZIP/GIF/MOV with strokes
                         val beforeBlankAdd = preview.framesCompleted
                         SwingUtilities.invokeLater { preview.applyTimelineAction(RendererPreview.WorkingTimelineAction.ADD_BLANK) }
