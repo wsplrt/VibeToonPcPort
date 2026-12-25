@@ -753,9 +753,12 @@ int main() {
         // 2. Запись прямоугольника (Undo/Redo) не читает слой насквозь.
         const std::vector<uint8_t> blueRect = solid(10, 6, 0, 0, 255, 255);
         const uint64_t layerReadbacksBeforeBlit = renderer->stats().layerReadbacks;
+        const uint64_t regionUploadsBeforeBlit = renderer->stats().regionUploads;
         check(renderer->uploadLayerRegion(7, 40, 10, 10, 6, blueRect.data(), static_cast<size_t>(10) * 4, error),
               std::string("snapshot: region upload: " + error).c_str());
-        check(renderer->stats().regionUploads == 1, "snapshot: region upload counted");
+        // Прирост, а не абсолютное «1»: раньше счётчик был нулевым только потому, что ни один
+        // предыдущий блок smoke не писал прямоугольник слоя.
+        check(renderer->stats().regionUploads == regionUploadsBeforeBlit + 1, "snapshot: region upload counted");
         check(renderer->stats().layerReadbacks == layerReadbacksBeforeBlit,
               "snapshot: region upload needs no readback");
         std::vector<uint8_t> afterBlit;
