@@ -303,7 +303,9 @@ smoke раньше стояло абсолютное `regionUploads == 1`, а н
 прямоугольник слоя. Коммит `c60b177` заменил абсолютное сравнение на прирост относительно метки
 перед загрузкой — проверка стала точной и не зависит от порядка блоков.
 
-### Прогоны CI (ветка `arena/5a0e7b7c-vibetoonpcport`, коммит `c60b177`)
+### Прогоны CI (ветка `arena/5a0e7b7c-vibetoonpcport`)
+
+Коммит кода `c60b177`:
 
 * `Sprint 1 Windows build` — [51816891764](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51816891764), успех;
   артефакт `vibetoon-experimental-windows-x64-portable-sprint22` = **86 869 433 B**;
@@ -312,6 +314,15 @@ smoke раньше стояло абсолютное `regionUploads == 1`, а н
   (включая `StudioIconTest` и `InputPlanLogThrottleTest`).
 * `D3D11 Renderer Smoke` — [51816891826](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51816891826), успех
   (включая «Undo-область — частичная пересборка» и `полных-причин=…`).
+
+Коммит с этим отчётом `f45f28a` (код тот же) — все три гейта тоже зелёные:
+
+* `Sprint 1 Windows build` — [51817952232](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51817952232), успех;
+  артефакт = **86 869 472 B**.
+* `Compose Kotlin check` — [51817952228](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51817952228), успех.
+* `D3D11 Renderer Smoke` — [51817952225](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51817952225), успех.
+
+Размер zip слегка плавает от прогона к прогону (метки времени внутри архива): ≈86,87 МБ.
 
 `git diff --check` — чисто. Портируемые C++-тесты прогнаны локально (`SmudgePolicyTest`,
 `WindowThemePolicyTest`), Kotlin и D3D11 проверяются только CI (локального JDK/MSVC нет).
