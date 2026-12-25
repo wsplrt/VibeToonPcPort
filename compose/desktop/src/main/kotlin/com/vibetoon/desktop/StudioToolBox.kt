@@ -1,6 +1,7 @@
 package com.vibetoon.desktop
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +47,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -121,13 +124,39 @@ internal fun toolShortLabel(tool: StudioTool): String = when (tool) {
     StudioTool.ZOOM -> "Zoom"
 }
 
+/** Размер иконки инструмента в левой панели: 20 dp, как и было у векторных глифов. */
+private val TOOL_GLYPH_SIZE = 20.dp
+
 /**
- * Vector glyph for each studio tool — no raster icon dependency at runtime. Every path is drawn
- * inside the same 0.08..0.92 box with one stroke weight so the row reads as a single icon family.
+ * Иконка инструмента в левой панели — **тот же реальный ассет**, что и в секторе колеса-пирога
+ * ([StudioIcons.assetFor]). Синтетические векторные глифы убраны: они отличались от иконок колеса
+ * по толщине штриха и «плыли» при масштабе экрана.
+ *
+ * Если ассет почему-то не растеризовался, ниже остаётся прежний векторный глиф — панель не должна
+ * оставаться с пустой плиткой, но это именно аварийный путь, а не штатный вид.
  */
 @Composable
 private fun ToolGlyph(tool: StudioTool, tint: Color) {
-    Canvas(Modifier.size(20.dp)) {
+    val density = LocalDensity.current
+    val sizePx = with(density) { TOOL_GLYPH_SIZE.roundToPx() }.coerceAtLeast(8)
+    val argb = tint.toArgb()
+    val asset = remember(tool) { StudioIcons.assetFor(tool) }
+    val bitmap = remember(asset, sizePx, argb) { StudioIcons.bitmap(asset, sizePx, argb) }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = null,
+            modifier = Modifier.size(TOOL_GLYPH_SIZE),
+        )
+        return
+    }
+    ToolGlyphFallback(tool, tint)
+}
+
+/** Аварийный векторный глиф: используется, только если SVG-ассет не загрузился. */
+@Composable
+private fun ToolGlyphFallback(tool: StudioTool, tint: Color) {
+    Canvas(Modifier.size(TOOL_GLYPH_SIZE)) {
         val w = size.width
         val h = size.height
         val stroke = 1.5.dp.toPx()

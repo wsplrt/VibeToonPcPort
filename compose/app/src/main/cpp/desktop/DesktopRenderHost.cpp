@@ -3,6 +3,9 @@
 #include "render/core/ComposeCore.h"
 #include "desktop/ViewportPolicy.h"
 #include <chrono>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -99,7 +102,21 @@ bool DesktopRenderHost::lostFailure(std::string& error) {
     return false;
 }
 
+namespace {
+/**
+ * Консоль Windows по умолчанию печатает в OEM-кодировке (CP866/CP1251), поэтому UTF-8-строки
+ * журнала превращались в «╨╕╨╖…» — в первую очередь строки `[warmup]`. Переключаем вывод
+ * консоли на UTF-8 один раз, до прогрева: остальной журнал (файл) уже пишется в UTF-8.
+ */
+void ensureUtf8ConsoleOutput() {
+#ifdef _WIN32
+    if (::GetConsoleOutputCP() != CP_UTF8) ::SetConsoleOutputCP(CP_UTF8);
+#endif
+}
+}  // namespace
+
 bool DesktopRenderHost::initialize(int width, int height, std::string& error, bool triangle) {
+    ensureUtf8ConsoleOutput();
     if (!validPreviewSize(width, height)) {
         error = "invalid preview size (1..8192)";
         return false;
@@ -534,14 +551,15 @@ std::string DesktopRenderHost::frameStats() const {
     if (!renderer_) return "renderer=нет";
     const auto& stats = renderer_->stats();
     const uint64_t layerBytes = renderer_->layerTextureBytesForDiagnostics();
-    char buffer[768];
+    char buffer[896];
     std::snprintf(buffer, sizeof(buffer),
                   "слоёв=%d отсечено=%d калька=%d групп=%d/плоско=%d регион=%d%s полных=%llu по области=%llu "
                   "только-вывод=%llu%s readback=%llu layer-readback=%llu history-readback=%llu "
                   "snapshot-poll=%llu штрих-readback=%llu кэш-слоя=%llu промах-кэша=%llu "
                   "чужой-поток=%llu без-Undo=%llu калька-вывод=%llu калька-полных=%llu "
                   "подготовка=%llu us прогрев=%llu us present=%llu ресурсы-слоёв=%llu/%llu KiB "
-                  "живой-забор=%llu живой-оттисков=%d frame=%llu us",
+                  "живой-забор=%llu живой-оттисков=%d полных-причин=force:%llu/новый:%llu/кадр:%llu/область:%llu "
+                  "frame=%llu us",
                   stats.compositedLayers, stats.skippedLayers, stats.onionLayers, stats.groupBuffers,
                   stats.flatGroups, stats.lastRegionArea, stats.lastRedrawPartial ? "(частично)" : "(полностью)",
                   static_cast<unsigned long long>(stats.fullRedraws),
@@ -566,6 +584,10 @@ std::string DesktopRenderHost::frameStats() const {
                   static_cast<unsigned long long>(layerBytes / 1024),
                   static_cast<unsigned long long>(smudgeLiveCells_),
                   liveStamps_.size(),
+                  static_cast<unsigned long long>(stats.fullRedrawForced),
+                  static_cast<unsigned long long>(stats.fullRedrawNewCanvas),
+                  static_cast<unsigned long long>(stats.fullRedrawFrame),
+                  static_cast<unsigned long long>(stats.fullRedrawRegion),
                   static_cast<unsigned long long>(lastFrameMicros_));
     return std::string(buffer);
 }

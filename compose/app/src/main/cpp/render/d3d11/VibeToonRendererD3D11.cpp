@@ -1566,8 +1566,9 @@ bool RendererD3D11::uploadLayerRegion(int layerId, int x, int y, int w, int h,
     ++stats_.regionUploads;
     // Прямоугольник правки попадает в грязную зону слоя: следующий кадр пересоберёт
     // только его, а не весь холст (иначе Undo/Redo на 4800x7000 стоит кадр целиком).
+    // Раньше здесь стоял ещё и markFrame(), и он ровно это обещание и отменял: каждая
+    // загрузка прямоугольника (Undo/Redo, откат штриха) пересобирала холст целиком.
     dirty_.markLayer(layerId, rect);
-    dirty_.markFrame();
     return true;
 }
 
@@ -2393,6 +2394,17 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
             context_->ClearRenderTargetView(canvasARtv_.Get(), clear);
             context_->ClearRenderTargetView(canvasBRtv_.Get(), clear);
             ++stats_.fullRedraws;
+            // Причина видна в статистике кадра (`полных-причин=...`): локальный мазок
+            // обязан попадать в ветку «по области», а не сюда.
+            if (force) {
+                ++stats_.fullRedrawForced;
+            } else if (!canvasValid_) {
+                ++stats_.fullRedrawNewCanvas;
+            } else if (dirty_.frameFull()) {
+                ++stats_.fullRedrawFrame;
+            } else {
+                ++stats_.fullRedrawRegion;
+            }
         } else {
             const D3D11_RECT clearRect{region.x0, region.y0, region.x1, region.y1};
             context1_->ClearView(canvasARtv_.Get(), clear, &clearRect, 1);

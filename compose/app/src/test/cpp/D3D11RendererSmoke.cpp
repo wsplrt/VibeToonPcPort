@@ -530,6 +530,31 @@ int main() {
         check(nearColor(renderer->pixelAt(52, 42), 255, 255, 255, 4),
               "cache: pixels outside the region keep the previous composite");
 
+        // Undo/Redo заливает прямоугольник слоя (uploadLayerRegion). Это правка ОБЛАСТИ, а не
+        // структуры сцены: кадр обязан остаться частичным. Раньше uploadLayerRegion вызывал
+        // markFrame(), и каждый Undo пересобирал холст целиком — это и есть лишние «полных=».
+        {
+            std::vector<uint8_t> patch(static_cast<size_t>(8) * 8 * 4, 128);
+            for (size_t p = 3; p < patch.size(); p += 4) patch[p] = 255;
+            const uint64_t partialU = renderer->stats().partialRedraws;
+            const uint64_t fullU = renderer->stats().fullRedraws;
+            const uint64_t frameFullU = renderer->stats().fullRedrawFrame;
+            check(renderer->uploadLayerRegion(32, 40, 30, 8, 8, patch.data(), static_cast<size_t>(8) * 4, error),
+                  std::string("undo: region upload: " + error).c_str());
+            check(renderer->render(false, error), std::string("undo: frame: " + error).c_str());
+            check(renderer->stats().partialRedraws == partialU + 1,
+                  "undo: region upload uses a partial redraw");
+            check(renderer->stats().fullRedraws == fullU,
+                  "undo: region upload does not rebuild the whole canvas");
+            check(renderer->stats().fullRedrawFrame == frameFullU,
+                  "undo: region upload does not mark the frame full");
+            std::printf("полных-причин: force=%llu/новый=%llu/кадр=%llu/область=%llu\n",
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawForced),
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawNewCanvas),
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawFrame),
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawRegion));
+        }
+
         // Смена сцены (скрыли активный слой) — структура изменилась, кадр полный.
         renderer->setScene({paper});
         const uint64_t fullBefore = renderer->stats().fullRedraws;

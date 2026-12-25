@@ -1541,11 +1541,32 @@ class RendererPreview(
         strokeEngine.taper,
     )
 
+    /**
+     * Публикация режима входной цепочки: **по смене режима**, а не по каждому вызову сеттера.
+     *
+     * Почему так. Раньше сравнивался сам [StrokeInputPlan] (в нём `Float`-поля), и стоило
+     * силе сглаживания дрогнуть на тысячную — план считался другим, а строка
+     * `[input] ввод: ...` уходила в журнал прямо из EDT. На быстром пере и при перетаскивании
+     * окна это давало запись каждые 4–6 мс: лишняя работа на UI-потоке плюс запись на диск
+     * во время рисования. Теперь ключ — округлённое описание режима ([StrokeInputPlan.describe]
+     * печатает проценты и пиксели целыми), поэтому «дрожание» настроек ничего не пишет, а
+     * смена режима (raw ⇄ EMA ⇄ дуги ⇄ хвост) видна в логе сразу.
+     *
+     * Частые смены (протяжка слайдера) ограничены интервалом [InputPlanLogThrottle];
+     * отложенная строка досылается один раз в начале следующего штриха, чтобы в журнале
+     * остался именно тот режим, с которым рисовали.
+     */
     private fun publishStrokeInputPlan() {
         val plan = currentStrokeInputPlan()
-        if (plan == lastStrokeInputPlan) return
         lastStrokeInputPlan = plan
-        VtLog.i("input", plan.describe())
+        val key = plan.describe()
+        if (inputPlanLogThrottle.submit(key, System.nanoTime())) VtLog.i("input", key)
+    }
+
+    /** Досылает отложенную строку режима: раз в штрих, а не на каждый сэмпл пера. */
+    private fun flushStrokeInputPlanLog() {
+        val pending = inputPlanLogThrottle.takePending(System.nanoTime()) ?: return
+        VtLog.i("input", pending)
     }
 
     /** Работает ли EMA прямо сейчас: включён и сила выше порога. */
@@ -1557,6 +1578,9 @@ class RendererPreview(
     internal fun strokeInputPlan(): StrokeInputPlan = lastStrokeInputPlan ?: currentStrokeInputPlan()
 
     private var lastStrokeInputPlan: StrokeInputPlan? = null
+
+    /** Троттлинг журнала режима ввода: строка пишется по смене режима, а не на каждый сэмпл. */
+    private val inputPlanLogThrottle = InputPlanLogThrottle()
 
     /** Выдаёт готовые сэмплы движка в очередь: первый получает [firstPhase], остальные — MOVE. */
     private fun drainStrokeEngine(firstPhase: PenPhase): Boolean {
@@ -1801,6 +1825,8 @@ class RendererPreview(
         strokeEngine.brushRadius = brushRadius
         when (phase) {
             PenPhase.DOWN -> {
+                // Режим ввода, с которым начинается штрих: одна запись на штрих, не на сэмпл.
+                flushStrokeInputPlanLog()
                 // Касание проходит стабилизатор без фильтра: старт мазка ровно под пером.
                 stabilizer.beginPoint(rawX, rawY)
                 strokeEngine.begin(stabilizer.outX, stabilizer.outY, lastPressure)

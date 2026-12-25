@@ -228,10 +228,28 @@ jobs:
             $archiveSource = Join-Path $env:GITHUB_WORKSPACE 'compose/desktop/build/compose/binaries/main/app/VibeToonPreview'
             $archive = Join-Path $env:RUNNER_TEMP ('VibeToonPreview-portable-windows-x64-{0}.zip' -f $env:VIBETOON_SPRINT)
             $unpacked = Join-Path $env:RUNNER_TEMP 'portable archive verification with spaces'
-            Compress-Archive -LiteralPath $archiveSource -DestinationPath $archive -CompressionLevel Optimal -Force
+            # Один плоский архив: в корне zip — сами файлы приложения (VibeToonPreview.exe,
+            # runtime/, README-RUNTIME.txt, ...), без вложенной папки VibeToonPreview, а значит
+            # и без «архива в архиве» после распаковки пользователем. Элементы перечисляем
+            # через Get-ChildItem -Force, чтобы скрытые файлы тоже попали в архив.
+            $archiveItems = @(Get-ChildItem -LiteralPath $archiveSource -Force | ForEach-Object { $_.FullName })
+            if ($archiveItems.Count -eq 0) { throw 'Portable archive source is empty' }
+            Compress-Archive -LiteralPath $archiveItems -DestinationPath $archive -CompressionLevel Optimal -Force
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zipReader = [System.IO.Compression.ZipFile]::OpenRead($archive)
+            try {
+              $archiveEntries = @($zipReader.Entries | ForEach-Object { $_.FullName })
+            } finally {
+              $zipReader.Dispose()
+            }
+            if (!($archiveEntries -contains 'VibeToonPreview.exe')) { throw "Portable archive is not flat: launcher is not at the root (entries: $($archiveEntries -join ', '))" }
+            $nestedArchives = @($archiveEntries | Where-Object { $_ -match '\.(zip|7z|tar|gz)$' })
+            if ($nestedArchives.Count -ne 0) { throw "Portable archive contains a nested archive: $($nestedArchives -join ', ')" }
+            Note "Flat portable archive entries: $($archiveEntries.Count) (launcher at root, no nested archives)"
             Expand-Archive -LiteralPath $archive -DestinationPath $unpacked -Force
-            $archiveRoot = Join-Path $unpacked 'VibeToonPreview'
+            $archiveRoot = $unpacked
             if (!(Test-Path -LiteralPath (Join-Path $archiveRoot 'VibeToonPreview.exe') -PathType Leaf)) { throw 'Archived launcher missing' }
+            if (Test-Path -LiteralPath (Join-Path $archiveRoot 'VibeToonPreview')) { throw 'Archived portable still contains a nested VibeToonPreview folder' }
             Run 'Archived portable SHA-256 inventory' { & $python tools/windows/check_package_manifest.py $archiveRoot }
             $archiveOutput = Join-Path $smoke 'archive flat output.png'
             $archiveStdout = Join-Path $smoke 'archive-flat-stdout.txt'

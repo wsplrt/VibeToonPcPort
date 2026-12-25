@@ -93,6 +93,74 @@ internal data class StrokeInputPlan(
     }
 }
 
+/**
+ * Троттлинг журнала режима ввода (`[input] ввод: ...`).
+ *
+ * Строка о бюджете ввода пишется **по смене режима**, а не по каждому сеттеру настроек:
+ * иначе на быстром пере и при перетаскивании окна журнал получал запись каждые 4–6 мс прямо
+ * из EDT — лишняя работа на UI-потоке и запись на диск во время рисования.
+ *
+ * Правила:
+ * 1. тот же ключ (режим) второй раз не пишется;
+ * 2. смена ключа пишется сразу, если с прошлой записи прошёл [intervalNanos];
+ * 3. если интервал не прошёл, ключ становится отложенным — и досылается один раз в начале
+ *    следующего штриха ([takePending]), чтобы в журнале остался режим, с которым рисовали.
+ *
+ * Класс портируемый (никакого AWT/нативного кода), поэтому поведение проверяется обычным
+ * unit-тестом [InputPlanLogThrottleTest] с подставными часами.
+ */
+internal class InputPlanLogThrottle(private val intervalNanos: Long = DEFAULT_INTERVAL_NANOS) {
+
+    private var lastKey: String? = null
+    private var lastLogNanos = 0L
+    /** Была ли уже запись: ноль на часах — валидное время, поэтому нужен отдельный флаг. */
+    private var logged = false
+    private var pendingKey: String? = null
+
+    /** Ключ режима, отложенный из-за интервала (для журнала и проверок). */
+    fun pending(): String? = pendingKey
+
+    /** Ключ последнего записанного режима (null — ещё ничего не писали). */
+    fun recorded(): String? = lastKey
+
+    /**
+     * Решение по ключу в момент [nowNanos].
+     *
+     * @return true, если строку нужно записать прямо сейчас.
+     */
+    fun submit(key: String, nowNanos: Long): Boolean {
+        if (key == lastKey && pendingKey == null) return false
+        if (logged && nowNanos - lastLogNanos < intervalNanos) {
+            pendingKey = key
+            return false
+        }
+        record(key, nowNanos)
+        return true
+    }
+
+    /**
+     * Забирает отложенный ключ (или null): вызывается на старте штриха, то есть не чаще
+     * одного раза на штрих, а не на каждый сэмпл пера.
+     */
+    fun takePending(nowNanos: Long): String? {
+        val key = pendingKey ?: return null
+        record(key, nowNanos)
+        return key
+    }
+
+    private fun record(key: String, nowNanos: Long) {
+        lastKey = key
+        lastLogNanos = nowNanos
+        logged = true
+        pendingKey = null
+    }
+
+    companion object {
+        /** Не чаще ~6 строк в секунду: протяжка слайдера больше не заливает журнал. */
+        const val DEFAULT_INTERVAL_NANOS = 150_000_000L
+    }
+}
+
 /** Разрешение входной цепочки штриха из настроек пера и пресета кисти. */
 internal object StrokeInputSmoothing {
     /** Порог силы: ниже него EMA не работает (и не должен ничего добавлять). */
