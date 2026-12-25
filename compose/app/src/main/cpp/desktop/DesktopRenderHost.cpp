@@ -28,6 +28,14 @@ constexpr int kFlagMaskInvert = 16;
 constexpr int kMaxLayerSide = 16384;   // предел текстуры D3D11 FL11_0
 
 std::atomic<int64_t> nextGeneration{1};
+
+// Микросекунды монотонных часов: по ним измеряется подготовка штриха (снятие CPU-копии,
+// выделение буферов патча) — то, что раньше происходило прямо на нажатие пера.
+uint64_t strokePrepNow() {
+    using clock = std::chrono::steady_clock;
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(clock::now().time_since_epoch()).count());
+}
 int64_t freshGeneration() {
     const auto value = nextGeneration.fetch_add(1);
     if (value <= 0 || value == std::numeric_limits<int64_t>::max()) std::abort();
@@ -106,8 +114,27 @@ bool DesktopRenderHost::initialize(int width, int height, std::string& error, bo
     if (!resize(width, height, error)) return false;
     renderer_->setCanvas(1024, 768);
     renderer_->setBackground(0.93f, 0.93f, 0.93f, 1.0f);
+    // Буферы Undo-патча выделяются один раз под бюджет истории: раньше первый штрих
+    // каждого размера области переводил `patchBefore_.resize()` в новую аллокацию на
+    // завершении мазка.
+    patchBefore_.reserve(static_cast<size_t>(vt::history::kDefaultPatchBudgetBytes));
+    pendingPatch_.reserve(static_cast<size_t>(vt::history::kDefaultPatchBudgetBytes));
     initialized_ = true;
     std::fprintf(stderr, "DesktopRenderHost: D3D11=%s warp=%d\n", adapterName_.c_str(), warp_ ? 1 : 0);
+    // Прогрев шейдеров/состояний/ресурсов сразу после создания устройства: иначе первый
+    // draw (шрифт композита, оттиск кисти, калька) компилируется драйвером на открытии
+    // документа и на первом мазке — это и был «ступор».
+    if (!triangle) {
+        std::string warmupError;
+        const uint64_t warmStart = strokePrepNow();
+        if (!renderer_->warmup(warmupError)) {
+            std::fprintf(stderr, "[warmup] прогрев не выполнен: %s\n", warmupError.c_str());
+        } else {
+            warmupMicros_ = strokePrepNow() - warmStart;
+            std::fprintf(stderr, "[warmup] GPU-прогрев хоста: %llu us (warp=%d)\n",
+                         static_cast<unsigned long long>(warmupMicros_), warp_ ? 1 : 0);
+        }
+    }
     return true;
 }
 
@@ -512,7 +539,8 @@ std::string DesktopRenderHost::frameStats() const {
                   "слоёв=%d отсечено=%d калька=%d групп=%d/плоско=%d регион=%d%s полных=%llu по области=%llu "
                   "только-вывод=%llu%s readback=%llu layer-readback=%llu history-readback=%llu "
                   "snapshot-poll=%llu штрих-readback=%llu кэш-слоя=%llu промах-кэша=%llu "
-                  "чужой-поток=%llu без-Undo=%llu present=%llu ресурсы-слоёв=%llu/%llu KiB frame=%llu us",
+                  "чужой-поток=%llu без-Undo=%llu калька-вывод=%llu калька-полных=%llu "
+                  "подготовка=%llu us прогрев=%llu us present=%llu ресурсы-слоёв=%llu/%llu KiB frame=%llu us",
                   stats.compositedLayers, stats.skippedLayers, stats.onionLayers, stats.groupBuffers,
                   stats.flatGroups, stats.lastRegionArea, stats.lastRedrawPartial ? "(частично)" : "(полностью)",
                   static_cast<unsigned long long>(stats.fullRedraws),
@@ -528,6 +556,10 @@ std::string DesktopRenderHost::frameStats() const {
                   static_cast<unsigned long long>(mirrorFallbacks_),
                   static_cast<unsigned long long>(wrongThreadCalls_),
                   static_cast<unsigned long long>(historySkipped_),
+                  static_cast<unsigned long long>(stats.onionOverlayFrames),
+                  static_cast<unsigned long long>(stats.onionFullRepaints),
+                  static_cast<unsigned long long>(lastStrokePrepMicros_),
+                  static_cast<unsigned long long>(warmupMicros_),
                   static_cast<unsigned long long>(stats.presents),
                   static_cast<unsigned long long>(renderer_->layerTextureCountForDiagnostics()),
                   static_cast<unsigned long long>(layerBytes / 1024),
@@ -639,6 +671,13 @@ bool DesktopRenderHost::renderFrame(bool& needsMore, std::string& error) {
     } else {
         redrawn = renderer_->render(!frameValid_, frameBuffers_[back], error);
         if (!redrawn && !error.empty()) { renderer_->classifyDeviceLoss(error); return false; }
+    }
+    if (pendingMirrorPrefetch_ >= 0 && !strokeActive_) {
+        // Кадр уже готов: снимаем CPU-копию слоя сейчас, а не на следующем нажатии пера.
+        const int prefetchLayer = pendingMirrorPrefetch_;
+        pendingMirrorPrefetch_ = -1;
+        std::string prefetchError;
+        prefetchStrokeMirror(prefetchLayer, prefetchError);
     }
     if (presenting) {
         // Даже неизменившийся кадр презентуется: мог сдвинуться курсор кисти, и кольцо
@@ -1060,9 +1099,16 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
         strokeLayer_ = previewLayer_;
         strokeWidth_ = previewWidth_;
         strokeHeight_ = previewHeight_;
-        if (!captureStrokeBefore(error)) {
+        const uint64_t prepStart = strokePrepNow();
+        const bool prepared = captureStrokeBefore(error);
+        lastStrokePrepMicros_ = strokePrepNow() - prepStart;
+        if (!prepared) {
             strokeActive_ = false;
             return false;
+        }
+        if (lastStrokePrepMicros_ > 2000ull) {
+            std::fprintf(stderr, "[stroke] подготовка штриха заняла %llu us (копия слоя/буферы)\n",
+                         static_cast<unsigned long long>(lastStrokePrepMicros_));
         }
     }
 
@@ -1365,6 +1411,10 @@ bool DesktopRenderHost::commitStrokePatch(int phase, std::string& error) {
                 mirrors_.erase(it);
             }
             ++historySkipped_;
+            // Копия слоя сброшена (она больше не совпадает с видеопамятью) — снимем её
+            // заново в конце ближайшей задачи рендера, чтобы следующий штрих не платил за
+            // чтение слоя на нажатие пера.
+            pendingMirrorPrefetch_ = strokeLayer_;
             std::fprintf(stderr,
                          "[history] штрих оставлен без шага Undo: патч %llu байт больше бюджета "
                          "(область %dx%d)\n",
@@ -1380,6 +1430,7 @@ bool DesktopRenderHost::commitStrokePatch(int phase, std::string& error) {
         // Копии нет (слой переключили без повторной загрузки) — история не пишется, но
         // рисование продолжается: лучше потерять один шаг Undo, чем кадр.
         ++historySkipped_;
+        pendingMirrorPrefetch_ = strokeLayer_;
         pendingPatch_.clear();
         patchPending_ = false;
         return true;
@@ -1484,6 +1535,18 @@ uint64_t DesktopRenderHost::strokeReadbacks() const {
 
 uint64_t DesktopRenderHost::historySnapshots() const {
     return renderer_ ? renderer_->stats().historySnapshots : 0;
+}
+
+uint64_t DesktopRenderHost::layerReadbacks() const {
+    return renderer_ ? renderer_->stats().layerReadbacks : 0;
+}
+
+bool DesktopRenderHost::prefetchStrokeMirror(int layerId, std::string& error) {
+    if (!onOwnerThread() || !renderer_ || contextLost_) return false;
+    if (layerId < 0 || strokeActive_) return false;
+    if (mirrorFor(layerId) != nullptr) return true;
+    // Читаем слой один раз в спокойный момент: нажатие пера больше не платит за это.
+    return ensureMirror(layerId, error);
 }
 
 std::vector<uint8_t> DesktopRenderHost::takeStrokePatch() {

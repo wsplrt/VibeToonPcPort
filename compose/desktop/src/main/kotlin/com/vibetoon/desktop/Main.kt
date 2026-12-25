@@ -100,6 +100,15 @@ fun main(args: Array<String>) {
     if (System.getProperty("compose.layers.type") == null) {
         System.setProperty("compose.layers.type", "WINDOW")
     }
+    // Skiko по умолчанию ждёт вертикальную синхронизацию внутри Present на EDT. Пока
+    // Windows двигает окно, этот Present встаёт (в журнале «vibetoon-edt-watchdog:
+    // Direct3DContextHandler.flush <- SkiaLayer.paint»), и окно перестаёт ходить за
+    // курсором. Окно — не холст: его кадры не нужно привязывать к развёртке, а свой Present
+    // (холст) живёт на vibetoon-render со своей политикой. Явный -D из командной строки
+    // по-прежнему главнее.
+    if (System.getProperty("skiko.vsync.enabled") == null) {
+        System.setProperty("skiko.vsync.enabled", "false")
+    }
     // Smoke-режимы проверяют содержимое кадра и подпись пикселей: им нужен AWT-путь,
     // а не презентация в окно, где кадр не копируется в CPU.
     if (args.any { it == "--renderer-smoke" || it == "--psd-smoke" || it == "--triangle-smoke" }) {
@@ -246,6 +255,16 @@ fun main(args: Array<String>) {
                         while ((preview.frameSignature == blankSig || preview.strokePending()) && attempts++ < 100) delay(100)
                         check(!preview.strokePending() && preview.frameSignature != blankSig) { "Starter canvas mouse drag did not draw" }
                         val afterLayer1Sig = preview.frameSignature
+                        // Спринт 20, п.2: прогрев шейдеров/состояний выполнен до первого штриха.
+                        check(preview.gpuWarmupMicros > 0L) { "Фоновый прогрев GPU не выполнился" }
+                        // Спринт 20, п.3: нажатие пера не читает слой с GPU и не готовит «before»
+                        // синхронно — копия уже снята заранее (prefetchStrokeMirror).
+                        check(preview.layerReadbackCount == 0L) {
+                            "Штрих читал слой с GPU: readbacks=${preview.layerReadbackCount}"
+                        }
+                        check(preview.lastStrokePrepMicros < 8_000L) {
+                            "Подготовка штриха заняла ${preview.lastStrokePrepMicros} us (ждём < 8000)"
+                        }
                         // Отмена/повтор через тот же путь, что и хоткеи (`undoSmart`): команда,
                         // поданная при готовом документе, выполняется сразу, а не встаёт в
                         // очередь — в логе раунда 23 она оставалась «отложенной» навсегда.
@@ -272,6 +291,34 @@ fun main(args: Array<String>) {
                         while ((preview.frameSignature == afterLayer1Sig || preview.strokePending()) && attempts++ < 100) delay(100)
                         val afterBothLayersSig = preview.frameSignature
                         check(afterBothLayersSig != afterLayer1Sig) { "Layer 2 marker stroke did not render" }
+                        // Спринт 20, п.4: калька не должна превращать локальный мазок в полный кадр.
+                        // Экран включается тем же путём, что и меню, затем ждём, пока кадры
+                        // успокоятся (первая загрузка кадров кальки — законная полная перерисовка),
+                        // и только после этого меряем следующий мазок.
+                        val onionWarm = preview.framesCompleted
+                        SwingUtilities.invokeLater { preview.setOnionSettings(OnionSkinSettings(enabled = true)) }
+                        attempts = 0
+                        while (preview.framesCompleted <= onionWarm && attempts++ < 100) delay(100)
+                        val fullBeforeOnionDab = preview.fullRedraws
+                        val overlayBeforeOnionDab = preview.onionOverlayFrames
+                        val prepFrameBefore = preview.framesCompleted
+                        SwingUtilities.invokeLater {
+                            preview.setTool(StrokeTool.BRUSH)
+                            preview.syntheticMouse(center.first - 10, center.second + 10, center.first + 10, center.second + 10)
+                        }
+                        attempts = 0
+                        while ((preview.strokePending() || preview.framesCompleted <= prepFrameBefore) && attempts++ < 100) delay(100)
+                        check(preview.fullRedraws - fullBeforeOnionDab <= 1L) {
+                            "Калька вызвала полную перерисовку холста: полных=${preview.fullRedraws} " +
+                                "(было $fullBeforeOnionDab), калька-полных=${preview.onionFullRepaints}"
+                        }
+                        if (preview.onionLayerCount > 0) {
+                            check(preview.onionOverlayFrames > overlayBeforeOnionDab) {
+                                "Калька не пересобиралась дешёвым выводом: калька-вывод=${preview.onionOverlayFrames}"
+                            }
+                        } else {
+                            println("Calque: в стартовом документе нет соседних кадров — проверен только путь 'без полных перерисовок'")
+                        }
                         // Hide Layer 1 -> signature changes, still differs from blank because Layer 2 is visible
                         val beforeHide = preview.framesCompleted
                         SwingUtilities.invokeLater { preview.toggleLayerVisibility(0) }

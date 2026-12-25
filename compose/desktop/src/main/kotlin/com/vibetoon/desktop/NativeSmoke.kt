@@ -66,6 +66,19 @@ object NativeSmoke {
     external fun strokeReadbacks(host: Long): Long
     /** Штрихи, оставленные на холсте без шага Undo (патч больше бюджета истории). */
     external fun historySkipped(host: Long): Long
+    /**
+     * Заранее снимает CPU-копию слоя («before» для Undo и пигмент смоука).
+     *
+     * Вызывается в спокойный момент (после открытия документа, после штриха, при смене
+     * слоя): тогда нажатие пера не платит за чтение слоя с GPU.
+     */
+    external fun prefetchStrokeMirror(host: Long, layerId: Int): Boolean
+    /** Чтения слоя целиком с GPU (промахи CPU-копии): на штрихе расти не должны. */
+    external fun layerReadbacks(host: Long): Long
+    /** Микросекунды подготовки «before» в последнем нажатии пера. */
+    external fun strokePrepMicros(host: Long): Long
+    /** Микросекунды фонового прогрева шейдеров/ресурсов (0 — прогрев не выполнялся). */
+    external fun warmupMicros(host: Long): Long
 
     /** Смоук: сила, длина переноса, spacing и влияние давления. */
     external fun setSmudgeParams(host: Long, strength: Float, lengthPx: Float, spacingPx: Float, pressureInfluence: Float)

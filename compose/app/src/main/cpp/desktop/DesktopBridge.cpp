@@ -797,6 +797,57 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_history
     return static_cast<jlong>(host->historySkipped());
 }
 
+// Заранее снять CPU-копию слоя: тогда нажатие пера не платит за чтение слоя с GPU.
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_prefetchStrokeMirror(
+    JNIEnv* env, jobject, jlong handle, jint layerId) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "null host");
+        return JNI_FALSE;
+    }
+    try {
+        std::string error;
+        if (!host->prefetchStrokeMirror(layerId, error)) return JNI_FALSE;
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
+// Чтения слоя целиком с GPU: на штрихе не должны расти (smoke-критерий).
+extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_layerReadbacks(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "null host");
+        return 0;
+    }
+    return static_cast<jlong>(host->layerReadbacks());
+}
+
+// Сколько микросекунд заняла подготовка «before» в последнем нажатии пера (smoke-критерий).
+extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_strokePrepMicros(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "null host");
+        return 0;
+    }
+    return static_cast<jlong>(host->lastStrokePrepMicros());
+}
+
+// Микросекунды фонового прогрева GPU (0 — прогрев не удался и не считается).
+extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_warmupMicros(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "null host");
+        return 0;
+    }
+    return static_cast<jlong>(host->warmupMicros());
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setSmudgeParams(
     JNIEnv* env, jobject, jlong handle, jfloat strength, jfloat lengthPx, jfloat spacingPx,
     jfloat pressureInfluence) {

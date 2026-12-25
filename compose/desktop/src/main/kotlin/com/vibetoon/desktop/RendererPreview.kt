@@ -159,7 +159,7 @@ class RendererPreview(
     internal var onCameraChanged: ((CameraState) -> Unit)? = null // EDT only
     private var operationLocked = false // EDT: metadata/export must not race with input
     @Volatile private var operationEpoch = 0L // native callback producer may be off-EDT
-    private var mouseDown = false // one active mouse, touch, or pen stroke (EDT)
+    @Volatile private var mouseDown = false // one active mouse, touch, or pen stroke (EDT)
     private var activeId = 0
     private var activeKind = PointerKind.MOUSE
     private var lastPressure = 1f
@@ -306,6 +306,42 @@ class RendererPreview(
     @Volatile internal var frameSignature = 0L
         private set
     @Volatile var framesCompleted = 0
+    /**
+     * Диагностика последнего кадра, снятая на рабочем потоке (там же, где живёт хост):
+     *  * [lastStrokePrepMicros] — сколько заняла подготовка «before» в последнем нажатии пера;
+     *  * [gpuWarmupMicros] — фоновый прогрев шейдеров/состояний (0 — не выполнялся);
+     *  * [layerReadbackCount] — чтения слоя целиком с GPU (на штрихе расти не должны);
+     *  * [onionOverlayFrames] — кадры, где калька пересобралась дешёвым выводом;
+     *  * [onionFullRepaints] — кадры, где калька совпала с полной перерисовкой холста;
+     *  * [fullRedraws] — полные перерисовки холста (критерий «калька не стоит целого кадра»).
+     */
+    @Volatile var lastStrokePrepMicros: Long = 0L
+        private set
+    @Volatile var gpuWarmupMicros: Long = 0L
+        private set
+    @Volatile var layerReadbackCount: Long = 0L
+        private set
+    @Volatile var onionLayerCount: Int = 0
+        private set
+    @Volatile var onionOverlayFrames: Long = 0L
+        private set
+    @Volatile var onionFullRepaints: Long = 0L
+        private set
+    @Volatile var fullRedraws: Long = 0L
+        private set
+
+    /** Рабочий поток: обновить счётчики диагностики (дешёвые геттеры нативного хоста). */
+    private fun refreshHostCounters() {
+        if (host == 0L) return
+        lastStrokePrepMicros = runCatching { NativeSmoke.strokePrepMicros(host) }.getOrDefault(lastStrokePrepMicros)
+        gpuWarmupMicros = runCatching { NativeSmoke.warmupMicros(host) }.getOrDefault(gpuWarmupMicros)
+        layerReadbackCount = runCatching { NativeSmoke.layerReadbacks(host) }.getOrDefault(layerReadbackCount)
+        val stats = runCatching { NativeSmoke.renderStats(host) }.getOrNull() ?: return
+        RenderStatsTokens.long(stats, "калька")?.let { onionLayerCount = it.toInt() }
+        RenderStatsTokens.long(stats, "калька-вывод")?.let { onionOverlayFrames = it }
+        RenderStatsTokens.long(stats, "калька-полных")?.let { onionFullRepaints = it }
+        RenderStatsTokens.long(stats, "полных")?.let { fullRedraws = it }
+    }
     /**
      * Стартовый экран закрывает холст: кадры не рисуются и не презентуются.
      *
@@ -650,9 +686,13 @@ class RendererPreview(
             when (kind) {
                 1 -> {
                     noteWindowInteraction(400)
+                    // Тот же признак нужен интерфейсу: пока жест идёт, окно не перерисовывается
+                    // без нужды (на стартовом экране это Skia-Present на EDT).
+                    WindowGestureState.begin(1)
                     VtLog.i("render", "окно: начался жест перемещения/ресайза")
                 }
                 2 -> {
+                    WindowGestureState.end()
                     // Жест закончился: размер фиксируем сразу, полный кадр — следующим шагом.
                     lastSizeChangeNanos = System.nanoTime() - (ResizeSmoothing.SETTLE_MILLIS + 1) * 1_000_000L
                     interactionUntilNanos = 0L
@@ -2072,7 +2112,39 @@ class RendererPreview(
             !model.isLayerLockedEffective(spec.activeLayerId)
         check(layerState.open(model.documentId, model.currentLayerInfos)) { "Layer state sync failed: ${layerState.error}" }
         check(layerState.selectPhysicalIndex(model.selectedIndex)) { "Layer selection sync failed" }
+        // Активный слой только что выбран: снимаем его CPU-копию здесь, в спокойный момент,
+        // а не на первом нажатии пера (иначе чтение слоя попадает в strokeDown).
+        prefetchActiveStrokeMirror(spec.activeLayerId)
     }
+
+    /** Слой, чью CPU-копию нужно снять заранее (просьба с EDT, исполнение — на рендер-потоке). */
+    private val pendingMirrorPrefetchLayer = java.util.concurrent.atomic.AtomicInteger(-1)
+    private val mirrorPrefetchQueued = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Заранее готовит CPU-копию активного слоя для следующего штриха.
+     *
+     * Чтение слоя с GPU разрешено только на рендер-потоке, поэтому с EDT (смена слоя,
+     * открытие документа) просьба ставится в очередь рабочего потока. Ошибка не критична —
+     * тогда копию снимет сам штрих, как раньше.
+     */
+    private fun prefetchActiveStrokeMirror(layerId: Int) {
+        if (host == 0L || layerId < 0 || strokeActiveForPrefetch()) return
+        pendingMirrorPrefetchLayer.set(layerId)
+        if (!mirrorPrefetchQueued.compareAndSet(false, true)) return
+        worker.execute {
+            mirrorPrefetchQueued.set(false)
+            val target = pendingMirrorPrefetchLayer.getAndSet(-1)
+            if (target < 0 || closed || failed || host == 0L) return@execute
+            noteD3DAccess("prefetch-mirror")
+            runCatching { NativeSmoke.prefetchStrokeMirror(host, target) }
+        }
+    }
+
+    /** Штрих в полёте: снимать копию слоя нельзя, её обновляет сам штрих. */
+    private fun strokeActiveForPrefetch(): Boolean =
+        mouseDown || finishingStroke || pendingPatchWaiting ||
+            runCatching { NativeSmoke.strokePatchPending(host) }.getOrDefault(false)
 
     /**
      * Фиксирует Undo-патч завершённого штриха.
@@ -2207,6 +2279,9 @@ class RendererPreview(
         val (before, after) = decodeNativeStrokePatch(blob, target)
         check(model.recordStroke(layerId, before, after)) { "Stroke patch rejected by working session budget" }
         uploadedCelBuffers.remove(layerId) // The patch changed this texture without a full upload.
+        // Копия слоя обновлена патчем; если её не было (штрих ушёл без шага Undo) — снимаем
+        // заранее, чтобы следующее нажатие пера не платило за чтение слоя.
+        prefetchActiveStrokeMirror(layerId)
         if (model.activeCelIsSharedWithOnionNeighbor(
                 layerId, onionSettings.before, onionSettings.after, onionSettings.keyframesOnly,
             )) onionRevision.incrementAndGet()
@@ -3583,6 +3658,7 @@ class RendererPreview(
                         dropPresentMode(host, "привязка окна после первого кадра")
                     }
                 }
+                refreshHostCounters()
                 SwingUtilities.invokeLater {
                     if (!closed && !failed) {
                         busy = false
