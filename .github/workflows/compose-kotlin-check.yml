@@ -35,10 +35,25 @@ jobs:
           if (!$env:JAVA_HOME_17_X64) { throw 'JDK 17 unavailable' }
           $env:JAVA_HOME = $env:JAVA_HOME_17_X64
           $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+          $log = Join-Path $env:RUNNER_TEMP 'kotlin-check.txt'
+          Set-Content $log 'Compose Kotlin check' -Encoding utf8
           function Run([string] $label, [scriptblock] $command) {
             Write-Host "`n=== $label ==="
-            & $command
-            if ($LASTEXITCODE -ne 0) { throw "$label failed with exit code $LASTEXITCODE" }
+            Add-Content $log "`n=== $label ===" -Encoding utf8
+            $ErrorActionPreference = 'Continue'
+            & $command 2>&1 | ForEach-Object { "$_" | Tee-Object -FilePath $log -Append }
+            $code = $LASTEXITCODE
+            $ErrorActionPreference = 'Stop'
+            if ($code -ne 0) {
+              # Логи прогона недоступны извне, поэтому ошибки компиляции дублируем
+              # аннотациями: Kotlin пишет их как «e: file:...», Gradle — как «error:».
+              Get-Content $log | Where-Object { $_ -match '^\s*e: |error:|FAILED|Unresolved reference|error [A-Z]+[0-9]+' } |
+                Select-Object -First 10 | ForEach-Object {
+                  $text = ($_ -replace '%', '%25') -replace "`r", ''
+                  Write-Host "::error::$text"
+                }
+              throw "$label failed with exit code $code"
+            }
           }
           Run 'compile main' { .\compose\gradlew.bat -p compose :desktop:compileKotlin --no-daemon }
           Run 'compile tests' { .\compose\gradlew.bat -p compose :desktop:compileTestKotlin --no-daemon }
