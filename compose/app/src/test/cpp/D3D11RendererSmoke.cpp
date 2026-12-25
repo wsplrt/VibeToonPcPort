@@ -860,33 +860,55 @@ int main() {
         // раньше брал предштриховой цвет, и перенос «не видел» собственной работы. Теперь
         // штрих ведёт журнал оттисков, а забор компонирует их поверх копии на CPU.
         {
+            // Свежий слой: красная краска слева (x < 20), справа прозрачно. Старт смоука —
+            // на краске, поэтому кисть сразу набирает пигмент, а не идёт пустой.
+            const int rlw = 96, rlh = 32;
+            std::vector<uint8_t> fresh(static_cast<size_t>(rlw) * rlh * 4, 0);
+            for (int y = 0; y < rlh; ++y) {
+                for (int x = 0; x < 20; ++x) {
+                    uint8_t* texel = fresh.data() + (static_cast<size_t>(y) * rlw + x) * 4;
+                    texel[0] = 255;
+                    texel[1] = 0;
+                    texel[2] = 0;
+                    texel[3] = 255;
+                }
+            }
+            check(host.showLayer(11, rlw, rlh, fresh.data(), static_cast<size_t>(rlw) * 4, error),
+                  std::string("smudge repeat: showLayer: " + error).c_str());
+            // Умеренная сила: первый проход не насыщает альфу до 255, иначе второй проход
+            // физически не может «добавить пигмент» и проверка ничего не доказывает.
+            check(host.setSmudgeParams(0.35f, 4096.0f, 0.0f, 0.5f, error),
+                  std::string("smudge repeat: params: " + error).c_str());
+            bool more11 = false;
+            check(host.renderFrame(more11, error), std::string("smudge repeat: frame: " + error).c_str());
+
             std::vector<uint8_t> before;
             int bw = 0, bh = 0;
-            check(host.readLayerPixels(9, before, bw, bh, error),
+            check(host.readLayerPixels(11, before, bw, bh, error),
                   std::string("smudge repeat: baseline read: " + error).c_str());
             const uint64_t readbacksBeforeRepeat = host.strokeReadbacks();
 
-            // Штрих: старт в чистой правой части, проход влево по краске, возврат вправо
-            // по только что размазанному следу (тот самый «повторный проход»).
-            check(host.penEvent(0, 1, 1, 3, 88.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error),
+            // Штрих: старт на краске (16,16), ход вправо до (60,16), затем возврат влево
+            // по только что размазанному следу — тот самый повторный проход.
+            check(host.penEvent(0, 1, 1, 3, 16.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error),
                   std::string("smudge repeat: down: " + error).c_str());
             std::vector<float> outbound;
-            for (int step = 1; step <= 50; ++step) {
-                outbound.insert(outbound.end(), {88.0f - static_cast<float>(step) * 1.5f, 16.0f, 1.0f, 6.0f});
+            for (int step = 1; step <= 44; ++step) {
+                outbound.insert(outbound.end(), {16.0f + static_cast<float>(step), 16.0f, 1.0f, 6.0f});
             }
-            check(host.penMoveBatch(outbound.data(), 50, error),
+            check(host.penMoveBatch(outbound.data(), 44, error),
                   std::string("smudge repeat: outbound: " + error).c_str());
             std::vector<float> back;
-            for (int step = 1; step <= 50; ++step) {
-                back.insert(back.end(), {13.0f + static_cast<float>(step) * 1.5f, 16.0f, 1.0f, 6.0f});
+            for (int step = 1; step <= 30; ++step) {
+                back.insert(back.end(), {60.0f - static_cast<float>(step), 16.0f, 1.0f, 6.0f});
             }
-            check(host.penMoveBatch(back.data(), 50, error),
+            check(host.penMoveBatch(back.data(), 30, error),
                   std::string("smudge repeat: return pass: " + error).c_str());
-            check(host.penEvent(2, 1, 1, 3, 88.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error),
+            check(host.penEvent(2, 1, 1, 3, 30.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error),
                   std::string("smudge repeat: up: " + error).c_str());
 
-            // Приёмка 1: журнал штриха реально пополнялся и забор шёл по нему.
-            // Журнал очищается на каждом DOWN: > 0 оттисков — это оттиски именно этого штриха.
+            // Приёмка 1: журнал очищается на каждом DOWN, поэтому > 0 оттисков — это оттиски
+            // именно текущего штриха, а живой забор реально их использовал.
             check(host.smudgeLiveStamps() > 10, "smudge repeat: stroke keeps a live stamp log");
             check(host.smudgeLiveCells() > 0,
                   "smudge repeat: pickup composites the live stamps of the current stroke");
@@ -894,27 +916,22 @@ int main() {
             check(host.strokeReadbacks() == readbacksBeforeRepeat,
                   "smudge repeat: readback=0 across the repeated pass");
 
-            // Приёмка 3: возврат по размазанному следу добавил пигмент, а не «стёр» его.
+            // Приёмка 3: возврат по размазанному следу добавил пигмент в области, где
+            // CPU-копия слоя всё ещё прозрачна (x > 20). Без живого носителя забор вернул бы
+            // прозрачность, заряд обнулился бы и второй проход ничего не оставил.
             std::vector<uint8_t> after;
             int aw = 0, ah = 0;
-            check(host.readLayerPixels(9, after, aw, ah, error),
+            check(host.readLayerPixels(11, after, aw, ah, error),
                   std::string("smudge repeat: read after: " + error).c_str());
             int denser = 0;
-            for (int x = 28; x < 84; ++x) {
+            int painted = 0;
+            for (int x = 26; x < 58; ++x) {
                 const size_t index = (static_cast<size_t>(16) * aw + x) * 4 + 3;
-                if (after[index] > before[index]) ++denser;
+                if (after[index] > 8) ++painted;
+                if (after[index] > before[index] + 4) ++denser;
             }
-            check(denser > 8, "smudge repeat: the return pass deposits more pigment on the smeared trail");
-            // Самое показательное место — за концом прошлого штриха: в CPU-копии слоя там
-            // пусто, пигмент есть только в живом журнале текущего штриха. Без живого носителя
-            // возврат по этому участку не оставил бы ничего.
-            int carriedBeyond = 0;
-            for (int x = 74; x < 86; ++x) {
-                const size_t index = (static_cast<size_t>(16) * aw + x) * 4 + 3;
-                if (after[index] > before[index]) ++carriedBeyond;
-            }
-            check(carriedBeyond > 4,
-                  "smudge repeat: pigment is carried past the previous stroke by the live carrier");
+            check(painted > 20, "smudge repeat: the outbound pass painted the transparent strip");
+            check(denser > 10, "smudge repeat: the return pass deposits more pigment on the smeared trail");
 
             // Приёмка 4: Undo/Redo ровно восстанавливает слой (побайтово).
             for (int attempt = 0; host.strokePatchPending() && attempt < 200; ++attempt) {
@@ -944,20 +961,20 @@ int main() {
                     }
                 }
                 check(matchesBaseline, "smudge repeat: patch 'before' equals the pre-stroke layer");
-                check(host.restoreStrokePatch(host.layerGeneration(9), px2, py2, pw2, ph2, beforePlane,
+                check(host.restoreStrokePatch(host.layerGeneration(11), px2, py2, pw2, ph2, beforePlane,
                                               planeBytes2, error),
                       std::string("smudge repeat: undo: " + error).c_str());
                 std::vector<uint8_t> undone2;
                 int uw = 0, uh = 0;
-                check(host.readLayerPixels(9, undone2, uw, uh, error), "smudge repeat: read after undo");
+                check(host.readLayerPixels(11, undone2, uw, uh, error), "smudge repeat: read after undo");
                 check(undone2 == before, "smudge repeat: undo restores the layer byte-for-byte");
                 std::vector<uint8_t> redo2(afterPlane, afterPlane + planeBytes2);
-                check(host.restoreStrokePatch(host.layerGeneration(9), px2, py2, pw2, ph2, redo2.data(),
+                check(host.restoreStrokePatch(host.layerGeneration(11), px2, py2, pw2, ph2, redo2.data(),
                                               redo2.size(), error),
                       std::string("smudge repeat: redo: " + error).c_str());
                 std::vector<uint8_t> redone2;
                 int rw2 = 0, rh2 = 0;
-                check(host.readLayerPixels(9, redone2, rw2, rh2, error), "smudge repeat: read after redo");
+                check(host.readLayerPixels(11, redone2, rw2, rh2, error), "smudge repeat: read after redo");
                 check(redone2 == after, "smudge repeat: redo restores the smudged layer byte-for-byte");
             }
             std::printf("smudge repeat: живой-забор=%llu оттисков=%d штрих-readback=%llu\n",
