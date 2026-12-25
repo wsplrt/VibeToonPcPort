@@ -3,7 +3,8 @@
 // Проверяем правила, которые заменили полный `readLayer()` на каждом касании пера:
 //   1. пустой/нулевой прямоугольник не порождает патч;
 //   2. прямоугольник обрезается по границам слоя;
-//   3. бюджет истории ограничивает патч, и перебор означает откат штриха;
+//   3. бюджет истории ограничивает патч, но перебор НЕ откатывает штрих
+//      (длинная линия по большой области раньше исчезала целиком);
 //   4. отложенный снимок конечен: опросы прекращаются по лимиту;
 //   5. размер патча считается как before + after + заголовок.
 #include "render/StrokeHistoryPolicy.h"
@@ -20,7 +21,7 @@ int main() {
     {
         const SnapshotPlan plan = planStrokeSnapshot(Rect{}, 100, 100, kDefaultPatchBudgetBytes);
         assert(!plan.valid);
-        assert(!plan.rollback);
+        assert(!plan.exceedsBudget);
         assert(plan.bytes == 0);
         // Слой без размера — тоже ничего не планируем.
         assert(!planStrokeSnapshot(Rect{0, 0, 10, 10}, 0, 100, kDefaultPatchBudgetBytes).valid);
@@ -38,26 +39,34 @@ int main() {
         const SnapshotPlan outside = planStrokeSnapshot(Rect{200, 200, 300, 300}, 100, 100,
                                                         kDefaultPatchBudgetBytes);
         assert(!outside.valid);
-        assert(!outside.rollback);   // за пределами слоя — нечего откатывать
+        assert(!outside.exceedsBudget);   // за пределами слоя — нечего сохранять
     }
 
-    // --- 3. Бюджет и откат ---
+    // --- 3. Бюджет: перебор не стирает штрих ---
     {
         // 64x64 = 16 КБ пикселей: патч 16 + 2 * 16384 = 32800 байт.
         const SnapshotPlan plan = planStrokeSnapshot(Rect{0, 0, 64, 64}, 100, 100,
                                                      kDefaultPatchBudgetBytes);
         assert(plan.valid);
         assert(plan.bytes == 16ull + 64ull * 64ull * 8ull);
-        // Тот же прямоугольник с маленьким бюджетом — штрих откатывается.
+        // Тот же прямоугольник с маленьким бюджетом: шага Undo нет, но и признака
+        // «стереть штрих» тоже нет — откат из политики убран намеренно.
         const SnapshotPlan tight = planStrokeSnapshot(Rect{0, 0, 64, 64}, 100, 100, 1024);
         assert(!tight.valid);
-        assert(tight.rollback);
-        // Нулевой бюджет означает «история запрещена».
-        assert(planStrokeSnapshot(Rect{0, 0, 4, 4}, 100, 100, 0).rollback);
+        assert(tight.exceedsBudget);
+        assert(tight.rect.width() == 64 && tight.rect.height() == 64);  // область известна
+        // Длинный штрих по всему холсту 4800x7000 — тот самый случай «линия исчезла».
+        const SnapshotPlan diagonal = planStrokeSnapshot(Rect{0, 0, 4800, 7000}, 4800, 7000,
+                                                         kDefaultPatchBudgetBytes);
+        assert(!diagonal.valid);
+        assert(diagonal.exceedsBudget);
+        assert(diagonal.bytes > kDefaultPatchBudgetBytes);
+        // Нулевой бюджет означает «история запрещена», а не «сотри рисунок».
+        assert(planStrokeSnapshot(Rect{0, 0, 4, 4}, 100, 100, 0).exceedsBudget);
         // Ровно в бюджет — помещается.
         const uint64_t exact = 16ull + 16ull * 16ull * 8ull;
         assert(planStrokeSnapshot(Rect{0, 0, 16, 16}, 100, 100, exact).valid);
-        assert(planStrokeSnapshot(Rect{0, 0, 16, 16}, 100, 100, exact - 1).rollback);
+        assert(planStrokeSnapshot(Rect{0, 0, 16, 16}, 100, 100, exact - 1).exceedsBudget);
     }
 
     // --- 4. Отложенный снимок ---
@@ -81,6 +90,6 @@ int main() {
         assert(!mirrorUpdateRequired(false));
     }
 
-    std::printf("StrokeHistoryPolicy: снимок по dirty rect, бюджет, отложенное ожидание OK\n");
+    std::printf("StrokeHistoryPolicy: снимок по dirty rect, бюджет без отката штриха, ожидание OK\n");
     return 0;
 }

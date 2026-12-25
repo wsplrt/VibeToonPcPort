@@ -115,6 +115,9 @@ fun main(args: Array<String>) {
         return
     }
     installEdtWatchdog()
+    // Первое чтение jar и загрузка горячих классов — в фоне (см. StartupWarmup): на EDT это
+    // давало «EDT занят >1.5 c» при первом же перетаскивании стартового окна.
+    StartupWarmup.start()
     application {
         val triangleSmoke = args.contains("--triangle-smoke")
         val psdSmoke = args.contains("--psd-smoke")
@@ -812,6 +815,7 @@ fun main(args: Array<String>) {
         // Стартовая заставка: показываем лого, пока не готовы устройство, шейдеры и первый кадр.
         var startupReady by remember { mutableStateOf(false) }
         var warmupStage by remember { mutableStateOf("Инициализация библиотек…") }
+        var warmupProgress by remember { mutableFloatStateOf(0.15f) }
         var pendingRecentPath by remember { mutableStateOf<String?>(null) }
         var pendingRecentTitle by remember { mutableStateOf<String?>(null) }
 
@@ -1516,34 +1520,51 @@ fun main(args: Array<String>) {
                     startupReady = true
                     return@LaunchedEffect
                 }
-                var waited = 0
+                if (showStart) {
+                    // Стартовый экран — это Compose-интерфейс, ему кадр GPU не нужен. Раньше
+                    // здесь ждали первый кадр, а при задержке шейдеров человек смотрел на
+                    // заставку поверх стартового экрана все 4 секунды.
+                    startupReady = true
+                    return@LaunchedEffect
+                }
+                var waited = 0L
                 while (true) {
                     val p = preview
-                    warmupStage = when {
-                        startup == null -> "Инициализация библиотек…"
-                        p == null -> "Создание устройства D3D11…"
-                        p.lastError != null -> "Инициализация рендерера: ${p.lastError?.take(80)}"
-                        p.framesCompleted == 0 -> "Компиляция шейдеров и первый кадр…"
-                        else -> "Готово"
-                    }
+                    val librariesLoaded = startup != null
+                    val previewCreated = p != null
+                    val frames = p?.framesCompleted ?: 0
+                    val stage = startupStageLabel(librariesLoaded, previewCreated, p?.lastError, frames)
+                    val progress = startupStageProgress(librariesLoaded, previewCreated, frames)
+                    if (progress != warmupProgress) warmupProgress = progress
+                    // Композиция обновляется только при СМЕНЕ этапа. Раньше строка писалась
+                    // каждые 60 мс, и всё окно перерисовывалось 16 раз в секунду; во время
+                    // перетаскивания окна это упиралось в Skiko-Present на EDT («EDT занят
+                    // >1.5 c»). Теперь за весь прогрев — единицы перерисовок.
+                    if (stage != warmupStage) warmupStage = stage
                     if (p != null && p.framesCompleted > 0) break
                     if (p != null && p.lastError != null) {
                         delay(800)
                         break
                     }
-                    waited += 60
-                    if (waited == 2_000) {
+                    waited += WARMUP_POLL_MILLIS
+                    if (waited == 2_000L) {
                         VtLog.w("startup", "2 c без первого кадра (сцена: $warmupStage)")
                     }
-                    if (waited > 4_000) {
+                    if (waited > 4_000L) {
                         // Держать человека на заставке нельзя: интерфейс показываем, а первый
                         // кадр догревается в фоне (в шапке виден статус «Starting renderer…»).
                         VtLog.w("startup", "4 c без первого кадра (сцена: $warmupStage) — показываем интерфейс")
                         break
                     }
-                    delay(60)
+                    delay(WARMUP_POLL_MILLIS)
                 }
                 startupReady = true
+            }
+            // Пока стартовый экран закрывает холст, превью не рисует и не презентует кадры:
+            // ровно тот же контур, что в открытом проекте (там кадры идут только по запросу
+            // видимого холста). Первый кадр заказывается в момент скрытия стартового экрана.
+            LaunchedEffect(preview, showStart) {
+                preview?.setStartScreenCovered(showStart)
             }
             LaunchedEffect(preview, showStart) {
                 val p = preview
@@ -2282,7 +2303,7 @@ fun main(args: Array<String>) {
                     }
                     if (!triangle) StudioWindowResizeHandles(window = awtWindow)
                     // Заставка поверх всего: пользователь видит лого и этапы прогрева.
-                    if (!startupReady) StartupSplash(warmupStage)
+                    if (!startupReady) StartupSplash(warmupStage, warmupProgress)
                 }
             }
         }

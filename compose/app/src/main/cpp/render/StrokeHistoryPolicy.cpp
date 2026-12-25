@@ -17,8 +17,9 @@ SnapshotPlan planStrokeSnapshot(const vt::core::Rect& dirty, int layerWidth, int
     plan.rect = rect;
     plan.bytes = bytes;
     if (budgetBytes == 0 || bytes > budgetBytes) {
-        // Не влезает — штрих откатывается, как и раньше: иначе история съест память.
-        plan.rollback = true;
+        // Не влезает в бюджет: пиксели штриха НЕ откатываются (раньше откат стирал длинную
+        // линию по большой области целиком) — просто не пишем шаг Undo.
+        plan.exceedsBudget = true;
         plan.valid = false;
         return plan;
     }

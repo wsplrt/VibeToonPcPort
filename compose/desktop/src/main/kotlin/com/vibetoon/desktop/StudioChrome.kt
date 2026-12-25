@@ -465,7 +465,7 @@ internal object StudioPopups {
  * поэтому пользователь не видит «полусобранный» интерфейс.
  */
 @Composable
-internal fun StartupSplash(stage: String) {
+internal fun StartupSplash(stage: String, progress: Float = 0.15f) {
     Box(
         Modifier.fillMaxSize().background(StudioPalette.Window),
         contentAlignment = Alignment.Center,
@@ -485,8 +485,12 @@ internal fun StartupSplash(stage: String) {
                 color = StudioPalette.TextDim,
             )
             Spacer(Modifier.height(26.dp))
+            // Детерминированный индикатор вместо бесконечной анимации: пока на заставке
+            // крутится indeterminate-прогресс, Compose перерисовывает окно каждый кадр, а на
+            // перетаскивании окна это Skiko-Present на EDT (в журнале «EDT занят >1.5 c»).
             androidx.compose.material.LinearProgressIndicator(
-                Modifier.width(180.dp).height(3.dp),
+                progress = progress.coerceIn(0f, 1f),
+                modifier = Modifier.width(180.dp).height(3.dp),
                 color = StudioPalette.Accent,
                 backgroundColor = StudioPalette.PanelRaised,
             )

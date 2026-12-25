@@ -107,6 +107,13 @@ public:
     /** Пиксели слоя, прочитанные во время активного штриха: критерий приёмки — ноль. */
     uint64_t strokeReadbacks() const;
     uint64_t historySnapshots() const;
+    /**
+     * Штрихи, оставленные на холсте без шага Undo (патч больше бюджета истории).
+     *
+     * Счётчик существует, чтобы «Ctrl+Z не отменил этот длинный штрих» было видно в
+     * статистике кадра, а не выглядело потерей истории.
+     */
+    uint64_t historySkipped() const { return historySkipped_; }
     /** Вызовы нативного хоста не с рабочего потока (их не должно быть вовсе). */
     uint64_t wrongThreadCalls() const { return wrongThreadCalls_; }
     /** Смоук: сила, длина переноса, spacing и влияние давления. */
@@ -248,6 +255,7 @@ private:
     size_t mirrorBytes_ = 0;
     uint64_t mirrorTick_ = 0;
     uint64_t mirrorFallbacks_ = 0;
+    uint64_t historySkipped_ = 0;
 
     vt::d3d11::OnionLayer onionSlots_[vt::core::kMaxOnionSlots]{};
 

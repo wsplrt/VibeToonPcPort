@@ -65,12 +65,18 @@ jobs:
           if (-not $tag) { $tag = "build-$runId" }
 
           $json = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$runId/artifacts" | ConvertFrom-Json
-          $artifact = $json.artifacts | Where-Object { $_.name -eq 'vibetoon-experimental-windows-x64-portable' } | Select-Object -First 1
+          # Имя артефакта содержит номер спринта (…-portable-sprint19): ищем по префиксу и
+          # берём самый свежий, чтобы публикация не зависела от текущего номера спринта.
+          $artifact = $json.artifacts |
+            Where-Object { $_.name -like 'vibetoon-experimental-windows-x64-portable*' } |
+            Sort-Object created_at -Descending |
+            Select-Object -First 1
           if (-not $artifact) { Write-Error "У прогона $runId нет портативного артефакта"; exit 1 }
           if ($artifact.expired) { Write-Error "Артефакт прогона $runId истёк (артефакты живут 90 дней)"; exit 1 }
 
           Write-Host ("Публикуем прогон {0} -> релиз {1} ({2:N1} МиБ)" -f $runId, $tag, ($artifact.size_in_bytes / 1MB))
           "run_id=$runId" >> $env:GITHUB_OUTPUT
+          "artifact_name=$($artifact.name)" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
           # Заметки бывают многострочными (в publish-build.json это обычный текст с абзацами).
           # Формат "key=value" для них не годится: GitHub отвечает "Invalid format", поэтому
@@ -83,7 +89,7 @@ jobs:
       - name: Download the portable build
         uses: actions/download-artifact@v4
         with:
-          name: vibetoon-experimental-windows-x64-portable
+          name: ${{ steps.resolve.outputs.artifact_name }}
           run-id: ${{ steps.resolve.outputs.run_id }}
           github-token: ${{ github.token }}
           path: dist
