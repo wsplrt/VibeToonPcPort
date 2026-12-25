@@ -52,7 +52,11 @@ class WindowThemeTest {
         assertEquals(0x00302010L, StudioWindowTheme.colorRef(0xFF102030L))
         assertEquals(0x00CC6633L, StudioWindowTheme.colorRef(0xFF3366CCL))
         // Для серого оттенка каналы совпадают — край окна не окрашивается.
-        assertEquals(StudioWindowTheme.WINDOW_ERASE_ARGB, StudioWindowTheme.colorRef(StudioWindowTheme.WINDOW_ERASE_ARGB))
+        // COLORREF не содержит альфы: сравниваем младшие 24 бита.
+        assertEquals(
+            StudioWindowTheme.WINDOW_ERASE_ARGB and 0xFFFFFFL,
+            StudioWindowTheme.colorRef(StudioWindowTheme.WINDOW_ERASE_ARGB),
+        )
         // Прозрачность в COLORREF не входит.
         assertEquals(0L, StudioWindowTheme.colorRef(0xFF3366CCL) shr 24)
     }
