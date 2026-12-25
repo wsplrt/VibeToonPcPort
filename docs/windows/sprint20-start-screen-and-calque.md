@@ -115,6 +115,20 @@ FPS падал до `0,3–6,3 кадр/с`. Причина: `uploadOnion()`, `s
 | Разбор строки диагностики (токены `калька`, `калька-вывод`, `полных`, `подготовка`, `прогрев`) | `RenderStatsTokensTest` |
 | Признак жеста окна, интервал и склейка записей геометрии | `WindowGestureTest` |
 
+## Прогоны и коммиты
+
+* PR: [#18](https://github.com/wsplrt/VibeToonPcPort/pull/18), ветка `arena/2737f8d0-vibetoonpcport`.
+* Коммиты: `10bdbf7` (п.1–п.4 в коде), `bc0d677` (смоук-критерии, тесты, отчёт),
+  `6a0df26` (порядок проверок кальки в смоуке).
+* Зелёные проверки: `Sprint 1 Windows build`
+  ([run 51777609723](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51777609723)),
+  `Compose Kotlin check`
+  ([run 51777609742](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51777609742)),
+  `D3D11 Renderer Smoke`
+  ([run 51777609734](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51777609734)).
+* В смоуке этого прогона: `калька-полных=1` (только первая загрузка кадров кальки),
+  `подготовка=3 us`, `прогрев=10213 us`, `layer-readback=0`.
+
 ## Артефакты
 
 `VIBETOON_SPRINT: sprint20`; архив — **`VibeToonPreview-portable-windows-x64-sprint20.zip`**,
