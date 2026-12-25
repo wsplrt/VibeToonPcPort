@@ -193,7 +193,9 @@ public:
         int groupBuffers = 0;   // группы, нарисованные в собственный буфер
         int flatGroups = 0;     // группы, нарисованные плоско (без буфера)
         uint64_t redraws = 0;
+        // Frame readbacks and layer snapshots are separate GPU->CPU synchronization paths.
         uint64_t readbacks = 0;
+        uint64_t layerReadbacks = 0;
         uint64_t presents = 0;
         uint64_t swapChainRecreates = 0;
         uint64_t dabBatches = 0;

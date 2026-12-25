@@ -93,4 +93,32 @@ class StrokeSampleQueueTest {
         assertEquals(0.25f, out[0]); assertEquals(0.75f, out[1]); assertEquals(0.5f, out[2])
             ; assertEquals(-1, queue.poll(out))
     }
+
+    @Test fun rapidZigzagKeepsEveryPointAcrossBoundedQueueBackpressure() {
+        val queue = StrokeSampleQueue() // production capacity, with no lossy soft watermark
+        val total = 20_000
+        val producer = Thread {
+            for (index in 0 until total) {
+                val x = if ((index and 1) == 0) index.toFloat() else -index.toFloat()
+                // Model a bounded producer under backpressure: retry instead of dropping samples.
+                while (!queue.offer(PenPhase.MOVE, x, -x, (index % 101) / 100f)) Thread.yield()
+            }
+        }
+        producer.start()
+        for (index in 0 until total) {
+            var phase: Int
+            do {
+                phase = queue.poll(out)
+                if (phase < 0) Thread.yield()
+            } while (phase < 0)
+            val expectedX = if ((index and 1) == 0) index.toFloat() else -index.toFloat()
+            assertEquals(PenPhase.MOVE.wire, phase)
+            assertEquals(expectedX, out[0], "zigzag sample $index must stay in sequence")
+            assertEquals(-expectedX, out[1])
+            assertEquals((index % 101) / 100f, out[2])
+        }
+        producer.join(5_000)
+        assertFalse(producer.isAlive, "bounded producer should finish after the drain catches up")
+        assertTrue(queue.isEmpty)
+    }
 }

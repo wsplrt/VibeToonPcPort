@@ -1278,6 +1278,7 @@ bool RendererD3D11::readLayer(int layerId, std::vector<uint8_t>& out, int& width
                     static_cast<size_t>(width) * 4);
     }
     context_->Unmap(staging.Get(), 0);
+    ++stats_.layerReadbacks;
     return true;
 }
 

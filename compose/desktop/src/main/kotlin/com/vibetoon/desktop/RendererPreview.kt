@@ -230,8 +230,7 @@ class RendererPreview(
     private val inputBacklog: Int get() = inputQueue.size + (if (drainScheduled) 1 else 0)
 
     private companion object {
-        /** Мягкий предел очереди: выше него штрих отменяется, как и раньше при перегрузке. */
-        const val INPUT_QUEUE_SOFT_LIMIT = 1024
+        /** Жёсткий предел задаётся ёмкостью StrokeSampleQueue; не отменяем штрих на мягком пороге. */
         /** Фаза «перо в воздухе»: пришла позиция, штриха нет. */
         const val HOVER_PHASE = 4
         /** Сколько кадров подряд можно «лечить» повтором, прежде чем честно остановить превью. */
@@ -478,7 +477,7 @@ class RendererPreview(
                 if (!mouseDown || activeKind != PointerKind.MOUSE) return
                 if (!readPointForMouse(e)) return cancelMouseStroke()
                 lastPointX = pendingPointX; lastPointY = pendingPointY
-                if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT && inputOverflowed()) {
+                if (inputQueue.isFull && inputOverflowed()) {
                     cancelMouseStroke()
                 } else {
                     queueInput(PenPhase.MOVE, pendingPointX, pendingPointY)
@@ -694,7 +693,7 @@ class RendererPreview(
         lastTiltX = tiltX; lastTiltY = tiltY
         when (phase) {
             0 -> queueInput(PenPhase.DOWN, pointX, pointY)
-            1 -> if (inputQueue.size >= INPUT_QUEUE_SOFT_LIMIT && inputOverflowed()) {
+            1 -> if (inputQueue.isFull && inputOverflowed()) {
                 cancelMouseStroke()
             } else {
                 queueInput(PenPhase.MOVE, pointX, pointY)

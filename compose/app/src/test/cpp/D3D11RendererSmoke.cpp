@@ -145,7 +145,10 @@ int main() {
     check(renderer->paintDab(2, 16.0f, 12.0f, 6.0f, 0.7f, 0.0f, 0.0f, 1.0f, 1.0f, false, false, error), "paint dab");
     std::vector<uint8_t> layer;
     int lw = 0, lh = 0;
+    const uint64_t layerReadbacksBefore = renderer->stats().layerReadbacks;
     check(renderer->readLayer(2, layer, lw, lh, error), "read layer 2");
+    check(renderer->stats().layerReadbacks == layerReadbacksBefore + 1,
+          "layer snapshot is counted separately from frame readback");
     check(lw == w && lh == h, "layer 2 size");
     const size_t dabIndex = (static_cast<size_t>(12) * w + 16) * 4;
     check(layer[dabIndex + 2] > 200, "brush deposits blue on the active layer");

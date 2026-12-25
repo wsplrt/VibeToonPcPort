@@ -507,7 +507,7 @@ std::string DesktopRenderHost::frameStats() const {
     char buffer[512];
     std::snprintf(buffer, sizeof(buffer),
                   "слоёв=%d отсечено=%d калька=%d групп=%d/плоско=%d регион=%d%s полных=%llu по области=%llu "
-                  "только-вывод=%llu%s readback=%llu present=%llu ресурсы-слоёв=%llu/%llu KiB frame=%llu us",
+                  "только-вывод=%llu%s readback=%llu layer-readback=%llu present=%llu ресурсы-слоёв=%llu/%llu KiB frame=%llu us",
                   stats.compositedLayers, stats.skippedLayers, stats.onionLayers, stats.groupBuffers,
                   stats.flatGroups, stats.lastRegionArea, stats.lastRedrawPartial ? "(частично)" : "(полностью)",
                   static_cast<unsigned long long>(stats.fullRedraws),
@@ -515,6 +515,7 @@ std::string DesktopRenderHost::frameStats() const {
                   static_cast<unsigned long long>(stats.presentOnlyFrames),
                   stats.lastPresentOnly ? "(камера)" : "",
                   static_cast<unsigned long long>(stats.readbacks),
+                  static_cast<unsigned long long>(stats.layerReadbacks),
                   static_cast<unsigned long long>(stats.presents),
                   static_cast<unsigned long long>(renderer_->layerTextureCountForDiagnostics()),
                   static_cast<unsigned long long>(layerBytes / 1024),
