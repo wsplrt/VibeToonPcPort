@@ -1453,6 +1453,7 @@ class RendererPreview(
     internal fun setStrokeInterpolation(mode: StrokeInterpolation) {
         check(SwingUtilities.isEventDispatchThread())
         strokeEngine.interpolation = mode
+        publishStrokeInputPlan()
     }
 
     /** Жёсткость края оттиска 0..1: мягкая кисть или резкий маркер. */
@@ -1513,6 +1514,7 @@ class RendererPreview(
     internal fun setStrokeTaper(taper: StrokeTaper) {
         check(SwingUtilities.isEventDispatchThread())
         strokeEngine.taper = taper
+        publishStrokeInputPlan()
     }
 
     /** Forward-only stroke stabilizer; committed stamps are never altered retroactively. */
@@ -1520,8 +1522,41 @@ class RendererPreview(
         check(SwingUtilities.isEventDispatchThread())
         stabilizerEnabled = enabled
         if (strength.isFinite()) stabilizerStrength = strength.coerceIn(0f, 1f)
+        // Off обязан быть честным: ни состояния EMA, ни разгона с прошлого штриха.
         if (!enabled) stabilizer.reset()
+        publishStrokeInputPlan()
     }
+
+    /**
+     * Бюджет входной цепочки штриха: перо → EMA → дуги → хвост Taper → [StrokeInputPipeline].
+     *
+     * Разложение печатается в журнал при каждом изменении настроек, поэтому «Off» проверяется
+     * по логу, а не на ощупь: в режиме Off вклад EMA равен нулю, а если запаздывание всё-таки
+     * есть, в строке видно его источник (дуги пресета или придержанный хвост Taper).
+     */
+    private fun currentStrokeInputPlan(): StrokeInputPlan = StrokeInputSmoothing.resolve(
+        stabilizerEnabled,
+        stabilizerStrength,
+        strokeEngine.interpolation,
+        strokeEngine.taper,
+    )
+
+    private fun publishStrokeInputPlan() {
+        val plan = currentStrokeInputPlan()
+        if (plan == lastStrokeInputPlan) return
+        lastStrokeInputPlan = plan
+        VtLog.i("input", plan.describe())
+    }
+
+    /** Работает ли EMA прямо сейчас: включён и сила выше порога. */
+    private fun stabilizerActive(): Boolean =
+        stabilizerEnabled && stabilizerStrength.isFinite() &&
+            stabilizerStrength > StrokeInputSmoothing.MIN_STRENGTH
+
+    /** Последний опубликованный бюджет ввода (диагностика и проверки пайплайна). */
+    internal fun strokeInputPlan(): StrokeInputPlan = lastStrokeInputPlan ?: currentStrokeInputPlan()
+
+    private var lastStrokeInputPlan: StrokeInputPlan? = null
 
     /** Выдаёт готовые сэмплы движка в очередь: первый получает [firstPhase], остальные — MOVE. */
     private fun drainStrokeEngine(firstPhase: PenPhase): Boolean {
@@ -1785,12 +1820,22 @@ class RendererPreview(
                 }
             }
             PenPhase.MOVE -> {
-                stabilizer.filterPoint(rawX, rawY, stabilizerEnabled, stabilizerStrength)
+                // Off — это действительно Off: в режиме без стабилизатора точка идёт в движок
+                // как есть, ни EMA, ни разгона, ни промежуточного буфера.
+                if (stabilizerActive()) {
+                    stabilizer.filterPoint(rawX, rawY, true, stabilizerStrength)
+                } else {
+                    stabilizer.passthrough(rawX, rawY)
+                }
                 strokeEngine.move(stabilizer.outX, stabilizer.outY, lastPressure)
                 drainStrokeEngine(PenPhase.MOVE)
             }
             PenPhase.UP -> {
-                stabilizer.finishPoint(rawX, rawY, stabilizerEnabled, stabilizerStrength)
+                if (stabilizerActive()) {
+                    stabilizer.finishPoint(rawX, rawY, true, stabilizerStrength)
+                } else {
+                    stabilizer.passthrough(rawX, rawY)
+                }
                 strokeEngine.end(stabilizer.outX, stabilizer.outY, lastPressure)
                 drainStrokeEngine(PenPhase.MOVE)
                 // UP терминален: пайплайн сохраняет его даже под переполнением, а отмена

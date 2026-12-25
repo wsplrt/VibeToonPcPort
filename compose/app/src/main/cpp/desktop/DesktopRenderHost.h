@@ -108,6 +108,16 @@ public:
     uint64_t strokeReadbacks() const;
     uint64_t historySnapshots() const;
     /**
+     * Сколько клеток сетки забора смоука изменил композит живых оттисков текущего штриха.
+     *
+     * Критерий приёмки «живой носитель работает»: на повторном проходе внутри одного штриха
+     * счётчик обязан расти, иначе забор снова читает только предштриховую копию слоя
+     * (и перенос «не видит» собственной работы кисти). Растёт без единого чтения слоя с GPU.
+     */
+    uint64_t smudgeLiveCells() const { return smudgeLiveCells_; }
+    /** Оттисков в живом журнале текущего штриха (диагностика; кольцо ограничено). */
+    int smudgeLiveStamps() const { return liveStamps_.size(); }
+    /**
      * Штрихи, оставленные на холсте без шага Undo (патч больше бюджета истории).
      *
      * Счётчик существует, чтобы «Ctrl+Z не отменил этот длинный штрих» было видно в
@@ -198,6 +208,16 @@ private:
     // ---- смоук ------------------------------------------------------------
     vt::smudge::Params smudgeParams_{};
     vt::smudge::PigmentCarrier smudgeCarrier_{};
+    /**
+     * Журнал оттисков текущего штриха: «живой» слой для забора пигмента.
+     *
+     * CPU-копия слоя — это состояние до штриха, поэтому повторный проход смоука по уже
+     * размазанному месту раньше видел старый цвет. Чтение слоя с GPU в горячем пути
+     * запрещено (readback=0), поэтому штрих ведёт журнал своих оттисков, а забор
+     * компонирует их поверх копии на CPU.
+     */
+    vt::smudge::StampLog liveStamps_{};
+    uint64_t smudgeLiveCells_ = 0;
     bool smudgeStarted_ = false;
     float smudgeLastPickupX_ = 0.0f;
     float smudgeLastPickupY_ = 0.0f;
@@ -209,6 +229,9 @@ private:
     bool appendStrokeDab(float cx, float cy, float radius, float opacity, std::string& error,
                          bool accumulate = true);
     bool flushStrokeDabs(std::string& error);
+
+    /** Записывает оттиск в журнал «живого» носителя (без чтения слоя с GPU). */
+    void recordLiveStamp(const vt::d3d11::RendererD3D11::DabInstance& dab, vt::smudge::StampKind kind);
     bool strokeSampleDabs(const vt::desktopstroke::Sample& sample, float radius, std::string& error);
 
     std::unique_ptr<vt::d3d11::RendererD3D11> renderer_;

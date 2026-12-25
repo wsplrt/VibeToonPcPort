@@ -179,6 +179,129 @@ float dabAlpha(const Params& params, float pressure, float travelled) {
     return clamp01(p.strength * clamp01(pressureScale) * lengthFade(p, travelled));
 }
 
+// --- Живой носитель: журнал оттисков штриха -------------------------------------------
+
+void StampLog::clear() {
+    start_ = 0;
+    count_ = 0;
+    dropped_ = 0;
+}
+
+bool StampLog::push(const Stamp& stamp) {
+    if (!std::isfinite(stamp.alpha) || stamp.alpha <= 1e-4f) return false;
+    if (!std::isfinite(stamp.radiusX) || stamp.radiusX <= 0.0f) return false;
+    if (!std::isfinite(stamp.x) || !std::isfinite(stamp.y)) return false;
+    if (count_ == kCapacity) {
+        // Кольцо: самый старый оттиск уступает место новому. Далеко позади кисти он уже не
+        // нужен — забор пигмента смотрит только под текущий оттиск.
+        start_ = (start_ + 1) % kCapacity;
+        --count_;
+        ++dropped_;
+    }
+    stamps_[(start_ + count_) % kCapacity] = stamp;
+    ++count_;
+    return true;
+}
+
+const Stamp& StampLog::at(int index) const {
+    const int clamped = std::clamp(index, 0, count_ > 0 ? count_ - 1 : 0);
+    return stamps_[(start_ + clamped) % kCapacity];
+}
+
+float dabCoverage(const Stamp& stamp, float px, float py) {
+    const float rx = std::max(stamp.radiusX, 0.5f);
+    const float ry = std::max(std::isfinite(stamp.radiusY) ? stamp.radiusY : rx, 0.5f);
+    const float dx = (px - stamp.x) / rx;
+    const float dy = (py - stamp.y) / ry;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    const float hard = clamp01(stamp.hardness);
+    if (dist <= hard) return 1.0f;
+    if (dist >= 1.0f) return 0.0f;
+    // smoothstep(hard, 1, dist) = t*t*(3 - 2t), t = (dist - hard) / (1 - hard)
+    const float span = std::max(1.0f - hard, 1e-4f);
+    const float t = clamp01((dist - hard) / span);
+    return clamp01(1.0f - t * t * (3.0f - 2.0f * t));
+}
+
+float stampAlphaAt(const Stamp& stamp, float px, float py) {
+    const float coverage = dabCoverage(stamp, px, py);
+    if (coverage <= 0.0f) return 0.0f;
+    const float single = clamp01(coverage * clamp01(stamp.alpha));
+    const float accum = std::isfinite(stamp.accumulation) ? stamp.accumulation : 1.0f;
+    if (accum >= 0.999f || single >= 0.999f) return single;
+    // 1 - (1 - a)^(1/k): ровно столько нужно на оттиск, чтобы k оттисков дали «a».
+    const float a = clamp01(accum <= 0.0f ? 1.0f : accum);
+    return clamp01(1.0f - std::pow(std::max(1.0f - single, 1e-5f), a));
+}
+
+Pigment compositeLive(Pigment base, const StampLog& log, float px, float py) {
+    Pigment out = base;
+    for (int i = 0; i < log.size(); ++i) {
+        const Stamp& stamp = log.at(i);
+        // Дешёвый AABB-отсев: за один забор пробегает весь журнал, а точка обычно
+        // накрыта лишь несколькими свежими оттисками.
+        const float rx = std::max(stamp.radiusX, 0.5f);
+        const float ry = std::max(std::isfinite(stamp.radiusY) ? stamp.radiusY : rx, 0.5f);
+        if (px < stamp.x - rx || px > stamp.x + rx || py < stamp.y - ry || py > stamp.y + ry) continue;
+        const float a = stampAlphaAt(stamp, px, py);
+        if (a <= 1e-5f) continue;
+        if (stamp.kind == StampKind::AlphaLock) {
+            // alpha-lock: оттиск не может сделать пиксель непрозрачнее базы.
+            const float clamped = std::min(a, out.a);
+            const float keepClamped = 1.0f - clamped;
+            out.r = clamp01(clamp01(stamp.r) * clamped + out.r * keepClamped);
+            out.g = clamp01(clamp01(stamp.g) * clamped + out.g * keepClamped);
+            out.b = clamp01(clamp01(stamp.b) * clamped + out.b * keepClamped);
+            out.a = clamp01(clamped + out.a * keepClamped);
+            continue;
+        }
+        if (stamp.kind == StampKind::Erase) {
+            // Ластик: пигмент убирается, цвет не добавляется.
+            const float keep = 1.0f - a;
+            out.r *= keep;
+            out.g *= keep;
+            out.b *= keep;
+            out.a *= keep;
+            continue;
+        }
+        // Source-over в premultiplied: src + dst * (1 - a).
+        const float keep = 1.0f - a;
+        out.r = clamp01(clamp01(stamp.r) * a + out.r * keep);
+        out.g = clamp01(clamp01(stamp.g) * a + out.g * keep);
+        out.b = clamp01(clamp01(stamp.b) * a + out.b * keep);
+        out.a = clamp01(a + out.a * keep);
+    }
+    return out;
+}
+
+bool pickUpLive(const uint8_t* rgba, int width, int height, float cx, float cy, float radius,
+                const StampLog& log, Pigment* outGrid, int* liveCells) {
+    if (!pickUp(rgba, width, height, cx, cy, radius, outGrid)) return false;
+    if (log.empty()) {
+        if (liveCells) *liveCells = 0;
+        return true;
+    }
+    const float half = std::max(radius, 0.5f);
+    int changed = 0;
+    for (int iy = 0; iy < kGrid; ++iy) {
+        for (int ix = 0; ix < kGrid; ++ix) {
+            const float fx = (float(ix) + 0.5f) / float(kGrid);
+            const float fy = (float(iy) + 0.5f) / float(kGrid);
+            const float px = cx + (fx * 2.0f - 1.0f) * half;
+            const float py = cy + (fy * 2.0f - 1.0f) * half;
+            const int index = iy * kGrid + ix;
+            const Pigment base = outGrid[index];
+            const Pigment live = compositeLive(base, log, px, py);
+            const bool differs = std::fabs(live.r - base.r) > 1e-4f || std::fabs(live.g - base.g) > 1e-4f ||
+                                 std::fabs(live.b - base.b) > 1e-4f || std::fabs(live.a - base.a) > 1e-4f;
+            if (differs) ++changed;
+            outGrid[index] = live;
+        }
+    }
+    if (liveCells) *liveCells = changed;
+    return true;
+}
+
 Dab deposit(PigmentCarrier& carrier, const Params& params, float x, float y, float prevX, float prevY,
             float radius, float pressure) {
     const Params p = params.sanitized();

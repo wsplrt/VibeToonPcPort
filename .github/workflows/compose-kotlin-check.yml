@@ -58,7 +58,8 @@ jobs:
           Run 'compile main' { .\compose\gradlew.bat -p compose :desktop:compileKotlin --no-daemon }
           Run 'compile tests' { .\compose\gradlew.bat -p compose :desktop:compileTestKotlin --no-daemon }
           # Чистые тесты без JNI/D3D: очередь и пайплайн ввода, движок штриха,
-          # параметры смоука и учёт обращений к D3D-хосту по потокам.
+          # параметры смоука, бюджет входной цепочки (Off = zero-lag), пресеты кальки
+          # и учёт обращений к D3D-хосту по потокам.
           Run 'stroke hot path tests' {
             .\compose\gradlew.bat -p compose :desktop:test --no-daemon `
               --tests 'com.vibetoon.desktop.StrokeInputPipelineTest' `
@@ -72,5 +73,7 @@ jobs:
               --tests 'com.vibetoon.desktop.CursorRingPolicyTest' `
               --tests 'com.vibetoon.desktop.StartupWarmupTest' `
               --tests 'com.vibetoon.desktop.WindowThemeTest' `
-              --tests 'com.vibetoon.desktop.MenuAnimationTest'
+              --tests 'com.vibetoon.desktop.MenuAnimationTest' `
+              --tests 'com.vibetoon.desktop.StrokeInputSmoothingTest' `
+              --tests 'com.vibetoon.desktop.OnionPresetsTest'
           }

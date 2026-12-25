@@ -1791,6 +1791,18 @@ fun main(args: Array<String>) {
                                 },
                                 null,
                                 StudioMenuEntry("Onion Skin", "", interactiveReady) { onionSkin = !onionSkin },
+                                null,
+                                // Быстрые пресеты кальки: тот же D3D11-контур, меняются только
+                                // параметры отображения. Включённость кальки не трогаем.
+                                *ONION_PRESETS.map { preset ->
+                                    StudioMenuEntry(
+                                        "Onion ${preset.label} · ${preset.hint}",
+                                        "",
+                                        interactiveReady,
+                                    ) {
+                                        onionSettings = onionSettings.applyPreset(preset)
+                                    }
+                                }.toTypedArray(),
                             ),
                         ),
                         StudioMenu(

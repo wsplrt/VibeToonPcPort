@@ -249,6 +249,144 @@ int main() {
         assert(dab.r > dab.g + 0.4f);
     }
 
-    std::printf("SmudgePolicy: перенос пигмента, длина, давление, dirty rect и кэш без readback OK\n");
+    // --- 8. Живой носитель: повторный проход внутри одного штриха ---
+    //
+    // Сценарий из отчёта: смоук красит, потом ведёт второй проход по тому же месту.
+    // Предштриховая копия слоя второй проход «не видит» — поэтому штрих ведёт журнал
+    // своих оттисков, и забор композит их поверх копии на CPU (readback остаётся нулевым).
+    {
+        Params params{};
+        params.strength = 1.0f;
+        params.lengthPx = 4096.0f;
+        params.depletionPerPx = 0.0f;
+        StampLog log;
+        assert(log.empty());
+        assert(log.size() == 0);
+
+        // Первый проход: красный оттиск на прозрачном месте (x >= 32 в слое пусто).
+        Stamp first;
+        first.x = 60.0f;
+        first.y = 32.0f;
+        first.radiusX = 30.0f;   // забор (radius 9) целиком внутри ядра оттиска
+        first.radiusY = 30.0f;
+        first.alpha = 1.0f;
+        first.accumulation = 1.0f;
+        first.r = 1.0f;
+        first.g = 0.0f;
+        first.b = 0.0f;
+        first.hardness = 0.5f;
+        assert(log.push(first));
+        assert(log.size() == 1);
+
+        // Живой забор видит свой же оттиск, хотя копия слоя ещё прозрачна.
+        Pigment live[kGrid * kGrid];
+        assert(pickUpLive(layer.data(), kWidth, kHeight, 60.0f, 32.0f, 9.0f, log, live));
+        float sumAlpha = 0.0f;
+        float sumRed = 0.0f;
+        for (int i = 0; i < kGrid * kGrid; ++i) {
+            sumAlpha += live[i].a;
+            sumRed += live[i].r;
+        }
+        assert(sumAlpha > 10.0f);          // пигмент появился
+        assert(sumRed > 10.0f);            // и он красный (перенос, а не цвет кисти)
+
+        // Без журнала тот же забор пуст — это и был баг «повторный проход ничего не тянет».
+        Pigment cold[kGrid * kGrid];
+        assert(pickUp(layer.data(), kWidth, kHeight, 60.0f, 32.0f, 9.0f, cold));
+        float coldAlpha = 0.0f;
+        for (int i = 0; i < kGrid * kGrid; ++i) coldAlpha += cold[i].a;
+        assert(coldAlpha < 0.01f);
+
+        // Забор из живого буфера даёт носитель, способный рисовать.
+        PigmentCarrier carrier;
+        carrier.set(live);
+        assert(carrier.load() > 0.5f);
+        const Dab dab = deposit(carrier, params, 60.0f, 32.0f, 60.0f, 32.0f, 9.0f, 1.0f);
+        assert(dab.visible);
+        assert(dab.r > 0.9f && dab.g < 0.1f);
+    }
+
+    // --- 9. Геометрия живого оттиска совпадает с шейдером оттиска ---
+    {
+        Stamp stamp;
+        stamp.x = 32.0f;
+        stamp.y = 32.0f;
+        stamp.radiusX = 16.0f;
+        stamp.radiusY = 8.0f;   // маркер: вторая полуось уже первой
+        stamp.alpha = 0.5f;
+        stamp.hardness = 0.5f;
+        // В центре — полное покрытие, альфа без компенсации = альфа оттиска.
+        assert(near(dabCoverage(stamp, 32.0f, 32.0f), 1.0f, 1e-4f));
+        assert(near(stampAlphaAt(stamp, 32.0f, 32.0f), 0.5f, 1e-4f));
+        // Внутри жёсткого ядра — тоже 1, на границе эллипса — 0.
+        assert(near(dabCoverage(stamp, 32.0f + 8.0f, 32.0f), 1.0f, 1e-4f));
+        assert(near(dabCoverage(stamp, 32.0f + 16.0f, 32.0f), 0.0f, 1e-4f));
+        // Эллипс: по вертикали край ближе.
+        assert(near(dabCoverage(stamp, 32.0f, 32.0f + 8.0f), 0.0f, 1e-4f));
+        // Мягкий край монотонно убывает от ядра к границе.
+        const float edge = dabCoverage(stamp, 32.0f + 13.0f, 32.0f);
+        assert(edge > 0.0f && edge < 0.5f);
+        // Поправка на перекрытие: k=4 даёт на оттиск альфу ≈ 1 - (1-a)^(1/4).
+        Stamp accum = stamp;
+        accum.accumulation = 0.25f;
+        const float perDab = stampAlphaAt(accum, 32.0f, 32.0f);
+        const float fourDabs = 1.0f - std::pow(1.0f - perDab, 4.0f);
+        assert(near(fourDabs, 0.5f, 1e-3f));
+    }
+
+    // --- 10. Ластик в журнале убирает пигмент, а не красит ---
+    {
+        StampLog log;
+        Stamp paint;
+        paint.x = 40.0f;
+        paint.y = 32.0f;
+        paint.radiusX = 12.0f;
+        paint.radiusY = 12.0f;
+        paint.alpha = 1.0f;
+        paint.r = 0.0f;
+        paint.g = 0.0f;
+        paint.b = 1.0f;
+        paint.hardness = 0.9f;
+        assert(log.push(paint));
+        Stamp erase;
+        erase.x = 40.0f;
+        erase.y = 32.0f;
+        erase.radiusX = 12.0f;
+        erase.radiusY = 12.0f;
+        erase.alpha = 1.0f;
+        erase.hardness = 0.9f;
+        erase.kind = StampKind::Erase;
+        assert(log.push(erase));
+        const Pigment out = compositeLive(Pigment{}, log, 40.0f, 32.0f);
+        assert(out.a < 1e-3f);
+        // Оттиски с нулевой альфой в журнал не попадают (иначе кольцо вытесняло бы живые).
+        Stamp invisible = paint;
+        invisible.alpha = 0.0f;
+        assert(!log.push(invisible));
+        assert(log.size() == 2);
+    }
+
+    // --- 11. Кольцевой журнал ограничен и не аллоцирует ---
+    {
+        StampLog log;
+        Stamp stamp;
+        stamp.radiusX = 4.0f;
+        stamp.radiusY = 4.0f;
+        stamp.alpha = 0.4f;
+        for (int i = 0; i < StampLog::kCapacity + 40; ++i) {
+            stamp.x = float(i);
+            assert(log.push(stamp));
+        }
+        assert(log.size() == StampLog::kCapacity);
+        assert(log.dropped() == 40);
+        // Живыми остаются самые свежие оттиски: их x — последние kCapacity.
+        assert(near(log.at(0).x, 40.0f, 1e-3f));
+        assert(near(log.at(log.size() - 1).x, float(StampLog::kCapacity + 39), 1e-3f));
+        log.clear();
+        assert(log.empty());
+        assert(log.dropped() == 0);
+    }
+
+    std::printf("SmudgePolicy: перенос, длина, давление, dirty rect, кэш без readback и живой носитель OK\n");
     return 0;
 }

@@ -3,6 +3,7 @@
 // Запускается на раннере windows-2022 без GPU: устройство создаётся через WARP.
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -853,6 +854,118 @@ int main() {
             for (int x = 24; x < 72; ++x) redone += alphaAt(x, 16) > 8 ? 1 : 0;
             check(redone == painted, "smudge: redo restores the smudged pixels");
         }
+        // ---- повторный проход внутри одного штриха: «живой» носитель пигмента ----
+        //
+        // Копия слоя — это состояние ДО штриха. Возврат кисти по уже размазанному месту
+        // раньше брал предштриховой цвет, и перенос «не видел» собственной работы. Теперь
+        // штрих ведёт журнал оттисков, а забор компонирует их поверх копии на CPU.
+        {
+            std::vector<uint8_t> before;
+            int bw = 0, bh = 0;
+            check(host.readLayerPixels(9, before, bw, bh, error),
+                  std::string("smudge repeat: baseline read: " + error).c_str());
+            const uint64_t readbacksBeforeRepeat = host.strokeReadbacks();
+
+            // Штрих: старт в чистой правой части, проход влево по краске, возврат вправо
+            // по только что размазанному следу (тот самый «повторный проход»).
+            check(host.penEvent(0, 1, 1, 3, 88.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error),
+                  std::string("smudge repeat: down: " + error).c_str());
+            std::vector<float> outbound;
+            for (int step = 1; step <= 50; ++step) {
+                outbound.insert(outbound.end(), {88.0f - static_cast<float>(step) * 1.5f, 16.0f, 1.0f, 6.0f});
+            }
+            check(host.penMoveBatch(outbound.data(), 50, error),
+                  std::string("smudge repeat: outbound: " + error).c_str());
+            std::vector<float> back;
+            for (int step = 1; step <= 50; ++step) {
+                back.insert(back.end(), {13.0f + static_cast<float>(step) * 1.5f, 16.0f, 1.0f, 6.0f});
+            }
+            check(host.penMoveBatch(back.data(), 50, error),
+                  std::string("smudge repeat: return pass: " + error).c_str());
+            check(host.penEvent(2, 1, 1, 3, 88.0f, 16.0f, 1.0f, 0.0f, 0.0f, 6.0f, error),
+                  std::string("smudge repeat: up: " + error).c_str());
+
+            // Приёмка 1: журнал штриха реально пополнялся и забор шёл по нему.
+            // Журнал очищается на каждом DOWN: > 0 оттисков — это оттиски именно этого штриха.
+            check(host.smudgeLiveStamps() > 10, "smudge repeat: stroke keeps a live stamp log");
+            check(host.smudgeLiveCells() > 0,
+                  "smudge repeat: pickup composites the live stamps of the current stroke");
+            // Приёмка 2: за весь цикл ни одного чтения слоя с GPU.
+            check(host.strokeReadbacks() == readbacksBeforeRepeat,
+                  "smudge repeat: readback=0 across the repeated pass");
+
+            // Приёмка 3: возврат по размазанному следу добавил пигмент, а не «стёр» его.
+            std::vector<uint8_t> after;
+            int aw = 0, ah = 0;
+            check(host.readLayerPixels(9, after, aw, ah, error),
+                  std::string("smudge repeat: read after: " + error).c_str());
+            int denser = 0;
+            for (int x = 28; x < 84; ++x) {
+                const size_t index = (static_cast<size_t>(16) * aw + x) * 4 + 3;
+                if (after[index] > before[index]) ++denser;
+            }
+            check(denser > 8, "smudge repeat: the return pass deposits more pigment on the smeared trail");
+            // Самое показательное место — за концом прошлого штриха: в CPU-копии слоя там
+            // пусто, пигмент есть только в живом журнале текущего штриха. Без живого носителя
+            // возврат по этому участку не оставил бы ничего.
+            int carriedBeyond = 0;
+            for (int x = 74; x < 86; ++x) {
+                const size_t index = (static_cast<size_t>(16) * aw + x) * 4 + 3;
+                if (after[index] > before[index]) ++carriedBeyond;
+            }
+            check(carriedBeyond > 4,
+                  "smudge repeat: pigment is carried past the previous stroke by the live carrier");
+
+            // Приёмка 4: Undo/Redo ровно восстанавливает слой (побайтово).
+            for (int attempt = 0; host.strokePatchPending() && attempt < 200; ++attempt) {
+                check(host.pollStrokePatch(error), std::string("smudge repeat: poll: " + error).c_str());
+                if (host.strokePatchPending()) std::this_thread::sleep_for(std::chrono::microseconds(200));
+            }
+            const std::vector<uint8_t> repeatPatch = host.takeStrokePatch();
+            check(repeatPatch.size() > 16, "smudge repeat: undo patch is available");
+            if (repeatPatch.size() > 16) {
+                const auto readInt2 = [&](size_t offset) {
+                    return int(uint32_t(repeatPatch[offset]) | (uint32_t(repeatPatch[offset + 1]) << 8) |
+                               (uint32_t(repeatPatch[offset + 2]) << 16) |
+                               (uint32_t(repeatPatch[offset + 3]) << 24));
+                };
+                const int px2 = readInt2(0), py2 = readInt2(4), pw2 = readInt2(8), ph2 = readInt2(12);
+                const size_t rowBytes2 = static_cast<size_t>(pw2) * 4;
+                const size_t planeBytes2 = rowBytes2 * static_cast<size_t>(ph2);
+                check(repeatPatch.size() == 16 + planeBytes2 * 2, "smudge repeat: patch planes");
+                const uint8_t* beforePlane = repeatPatch.data() + 16;
+                const uint8_t* afterPlane = beforePlane + planeBytes2;
+                bool matchesBaseline = true;
+                for (int y = 0; y < ph2 && matchesBaseline; ++y) {
+                    const size_t src = (static_cast<size_t>(py2 + y) * aw + px2) * 4;
+                    if (std::memcmp(before.data() + src, beforePlane + static_cast<size_t>(y) * rowBytes2,
+                                    rowBytes2) != 0) {
+                        matchesBaseline = false;
+                    }
+                }
+                check(matchesBaseline, "smudge repeat: patch 'before' equals the pre-stroke layer");
+                check(host.restoreStrokePatch(host.layerGeneration(9), px2, py2, pw2, ph2, beforePlane,
+                                              planeBytes2, error),
+                      std::string("smudge repeat: undo: " + error).c_str());
+                std::vector<uint8_t> undone2;
+                int uw = 0, uh = 0;
+                check(host.readLayerPixels(9, undone2, uw, uh, error), "smudge repeat: read after undo");
+                check(undone2 == before, "smudge repeat: undo restores the layer byte-for-byte");
+                std::vector<uint8_t> redo2(afterPlane, afterPlane + planeBytes2);
+                check(host.restoreStrokePatch(host.layerGeneration(9), px2, py2, pw2, ph2, redo2.data(),
+                                              redo2.size(), error),
+                      std::string("smudge repeat: redo: " + error).c_str());
+                std::vector<uint8_t> redone2;
+                int rw2 = 0, rh2 = 0;
+                check(host.readLayerPixels(9, redone2, rw2, rh2, error), "smudge repeat: read after redo");
+                check(redone2 == after, "smudge repeat: redo restores the smudged layer byte-for-byte");
+            }
+            std::printf("smudge repeat: живой-забор=%llu оттисков=%d штрих-readback=%llu\n",
+                        static_cast<unsigned long long>(host.smudgeLiveCells()),
+                        host.smudgeLiveStamps(),
+                        static_cast<unsigned long long>(host.strokeReadbacks()));
+        }
+
         // Кэш слоя (CPU-копия) не читает GPU: промахов не было, потому что слой загружен.
         std::printf("smudge: штрих-readback=%llu, история-снимков=%llu, кэш=%s\n",
                     static_cast<unsigned long long>(host.strokeReadbacks()),

@@ -562,6 +562,25 @@ internal fun StudioTimelineDock(
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         Text("Onion skin · ${onion.before} before / ${onion.after} after", fontSize = 11.sp, color = StudioPalette.Text)
+                        // Быстрые пресеты: один клик вместо четырёх слайдеров. Чип не включает и не
+                        // выключает кальку — включённость остаётся на отдельном тумблере.
+                        val activePreset = onion.matchingPreset()
+                        Text(
+                            if (activePreset != null) {
+                                "Presets · ${activePreset.hint}"
+                            } else {
+                                "Presets · настройки собраны вручную"
+                            },
+                            fontSize = 10.sp,
+                            color = StudioPalette.TextDisabled,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (preset in ONION_PRESETS) {
+                                StudioChip(preset.label, activePreset?.id == preset.id, canEdit) {
+                                    onOnionSettings(onion.applyPreset(preset))
+                                }
+                            }
+                        }
                         Text("Before", fontSize = 10.sp, color = StudioPalette.TextDisabled)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (choice in 1..ONION_MAX_DISTANCE) {
