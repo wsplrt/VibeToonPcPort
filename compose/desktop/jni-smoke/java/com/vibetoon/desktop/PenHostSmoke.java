@@ -164,11 +164,15 @@ public final class PenHostSmoke {
             }
             b.penEvent(h, 2, 32, 0, 0, 1980, 960, 1, 0, 0, 12);
             check(takePatch(b, h) == null, "long stroke returned an undo patch above budget");
-            int[] longDrawn = b.renderHost(h);
-            check(!Arrays.equals(longBlank, longDrawn), "long stroke was erased from drawFrame");
-            int startAlpha = longDrawn[60 * wide + 60] >>> 24;
-            int endAlpha = longDrawn[960 * wide + 1980] >>> 24;
-            int middleAlpha = longDrawn[510 * wide + 1020] >>> 24;
+            check(!Arrays.equals(longBlank, b.renderHost(h)), "long stroke was erased from drawFrame");
+            // Пиксели слоя читаем в его собственных координатах: кадр 128x128 масштабирует
+            // слой 2049x1024, и по кадру «начало/конец» линии не проверить.
+            byte[] longPixels = b.readLayerPixels(h, 4);
+            check(longPixels != null && longPixels.length == wide * tall * 4,
+                "long stroke layer readback has wrong size");
+            int startAlpha = longPixels[(60 * wide + 60) * 4 + 3] & 255;
+            int endAlpha = longPixels[(960 * wide + 1980) * 4 + 3] & 255;
+            int middleAlpha = longPixels[(510 * wide + 1020) * 4 + 3] & 255;
             check(startAlpha > 0, "long stroke lost its start: alpha=" + startAlpha);
             check(endAlpha > 0, "long stroke lost its end: alpha=" + endAlpha);
             check(middleAlpha > 0, "long stroke has a hole in the middle: alpha=" + middleAlpha);
