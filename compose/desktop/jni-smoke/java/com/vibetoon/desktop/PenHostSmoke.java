@@ -215,10 +215,10 @@ public final class PenHostSmoke {
             // Краска слева (x < 16), справа прозрачно. Штрих смоука тащит красный пигмент
             // в чистую область: readback=0 на всём цикле, патч Undo/Redo на месте.
             ByteBuffer smudgeLayer = ByteBuffer.allocateDirect(64 * 64 * 4);
-            for (int y = 0; y < 64; ++y) {
-                for (int x = 0; x < 64; ++x) {
-                    int offset = (y * 64 + x) * 4;
-                    if (x < 16) { smudgeLayer.put(offset, (byte) 255); smudgeLayer.put(offset + 3, (byte) 255); }
+            for (int row = 0; row < 64; ++row) {
+                for (int col = 0; col < 64; ++col) {
+                    int offset = (row * 64 + col) * 4;
+                    if (col < 16) { smudgeLayer.put(offset, (byte) 255); smudgeLayer.put(offset + 3, (byte) 255); }
                 }
             }
             b.showLayer(h, 12, 64, 64, smudgeLayer, 256);
@@ -238,8 +238,8 @@ public final class PenHostSmoke {
             byte[] smudged = b.readLayerPixels(h, 12);
             check(smudged != null && smudged.length == 64 * 64 * 4, "smudge layer readback size");
             int carried = 0;
-            for (int x = 16; x < 44; ++x) {
-                int offset = (32 * 64 + x) * 4;
+            for (int col = 16; col < 44; ++col) {
+                int offset = (32 * 64 + col) * 4;
                 if ((smudged[offset + 3] & 255) > 8) {
                     ++carried;
                     check((smudged[offset] & 255) > 8, "smudge deposited something other than canvas pigment");
@@ -250,12 +250,12 @@ public final class PenHostSmoke {
             b.restoreLayerStrokePatch(h, 12, smudgeGen, sx, sy, sw, st, Arrays.copyOfRange(smudgePatch, 16, 16 + sn));
             byte[] undone = b.readLayerPixels(h, 12);
             int undoneCarried = 0;
-            for (int x = 16; x < 44; ++x) undoneCarried += (undone[(32 * 64 + x) * 4 + 3] & 255) > 8 ? 1 : 0;
+            for (int col = 16; col < 44; ++col) undoneCarried += (undone[(32 * 64 + col) * 4 + 3] & 255) > 8 ? 1 : 0;
             check(undoneCarried == 0, "smudge undo did not restore the layer");
             b.restoreLayerStrokePatch(h, 12, smudgeGen, sx, sy, sw, st, Arrays.copyOfRange(smudgePatch, 16 + sn, smudgePatch.length));
             byte[] redone = b.readLayerPixels(h, 12);
             int redoneCarried = 0;
-            for (int x = 16; x < 44; ++x) redoneCarried += (redone[(32 * 64 + x) * 4 + 3] & 255) > 8 ? 1 : 0;
+            for (int col = 16; col < 44; ++col) redoneCarried += (redone[(32 * 64 + col) * 4 + 3] & 255) > 8 ? 1 : 0;
             check(redoneCarried == carried, "smudge redo did not restore the smudged pixels");
             System.out.println("Smudge pigment transfer, readback=0 and Undo/Redo OK: " + carried + " px");
             // Multi-layer host retention, scene composition, per-layer generation restore, and pixel readback.
