@@ -74,6 +74,16 @@
 
 Kotlin-тесты добавлены в список `Compose Kotlin check`, ctest — в `Sprint 1 Windows build`.
 
+## Прогоны и коммиты
+
+* PR: [#18](https://github.com/wsplrt/VibeToonPcPort/pull/18), ветка `arena/2737f8d0-vibetoonpcport`.
+* Коммиты: `ba6c11e` (п.1 и п.2, тесты, ctest, `sprint21`), `c8def81` (тест `COLORREF` сравнивает
+  младшие 24 бита, этот отчёт).
+* Зелёные проверки на `c8def81`:
+  `Sprint 1 Windows build` ([run 51787823381](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51787823381)),
+  `Compose Kotlin check` ([run 51787823428](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51787823428)),
+  `D3D11 Renderer Smoke` ([run 51787823407](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51787823407)).
+
 ## Артефакты
 
 `VIBETOON_SPRINT: sprint21`; архив — **`VibeToonPreview-portable-windows-x64-sprint21.zip`**,
