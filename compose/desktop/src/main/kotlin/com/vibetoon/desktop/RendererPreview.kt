@@ -329,6 +329,8 @@ class RendererPreview(
         private set
     @Volatile var fullRedraws: Long = 0L
         private set
+    @Volatile var partialRedraws: Long = 0L
+        private set
 
     /** Рабочий поток: обновить счётчики диагностики (дешёвые геттеры нативного хоста). */
     private fun refreshHostCounters() {
@@ -341,6 +343,7 @@ class RendererPreview(
         RenderStatsTokens.long(stats, "калька-вывод")?.let { onionOverlayFrames = it }
         RenderStatsTokens.long(stats, "калька-полных")?.let { onionFullRepaints = it }
         RenderStatsTokens.long(stats, "полных")?.let { fullRedraws = it }
+        RenderStatsTokens.long(stats, "по области")?.let { partialRedraws = it }
     }
     /**
      * Стартовый экран закрывает холст: кадры не рисуются и не презентуются.

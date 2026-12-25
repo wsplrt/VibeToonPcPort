@@ -89,6 +89,9 @@ internal class WindowGeometryThrottle(
     private val schedule: (delayMillis: Int, action: () -> Unit) -> Unit = ::scheduleSwingOnce,
 ) {
     private var lastAppliedNanos = 0L
+    // Первое событие применяется всегда: окно обязано сдвинуться без задержки, иначе начало
+    // жеста «отстаёт» от курсора на интервал (часы в момент старта могут быть любыми).
+    private var appliedOnce = false
     private var pendingLocation: Point? = null
     private var pendingBounds: Rectangle? = null
     private var retryScheduled = false
@@ -105,7 +108,7 @@ internal class WindowGeometryThrottle(
         if (location != null) pendingLocation = location
         if (bounds != null) pendingBounds = bounds
         val idle = clock() - lastAppliedNanos
-        if (windowGeometryDue(idle, minIntervalNanos)) {
+        if (!appliedOnce || windowGeometryDue(idle, minIntervalNanos)) {
             applyPending()
             return
         }
@@ -139,6 +142,7 @@ internal class WindowGeometryThrottle(
         pendingLocation = null
         pendingBounds = null
         lastAppliedNanos = clock()
+        appliedOnce = true
         applied++
         apply(location, bounds)
     }

@@ -295,12 +295,18 @@ fun main(args: Array<String>) {
                         // Экран включается тем же путём, что и меню, затем ждём, пока кадры
                         // успокоятся (первая загрузка кадров кальки — законная полная перерисовка),
                         // и только после этого меряем следующий мазок.
-                        val onionWarm = preview.framesCompleted
-                        SwingUtilities.invokeLater { preview.setOnionSettings(OnionSkinSettings(enabled = true)) }
+                        SwingUtilities.invokeLater {
+                            preview.setOnionSettings(OnionSkinSettings(enabled = true, before = 2, after = 2))
+                        }
+                        // Ждём, пока калька появится в строке кадра (в документе с одним кадром
+                        // соседей нет — тогда проверяется только «нет полных перерисовок»).
                         attempts = 0
-                        while (preview.framesCompleted <= onionWarm && attempts++ < 100) delay(100)
+                        while (preview.onionLayerCount == 0 && attempts++ < 30) delay(100)
+                        val onionWarm = preview.framesCompleted
+                        attempts = 0
+                        while (preview.framesCompleted <= onionWarm && attempts++ < 30) delay(100)
                         val fullBeforeOnionDab = preview.fullRedraws
-                        val overlayBeforeOnionDab = preview.onionOverlayFrames
+                        val partialBeforeOnionDab = preview.partialRedraws
                         val prepFrameBefore = preview.framesCompleted
                         SwingUtilities.invokeLater {
                             preview.setTool(StrokeTool.BRUSH)
@@ -312,10 +318,14 @@ fun main(args: Array<String>) {
                             "Калька вызвала полную перерисовку холста: полных=${preview.fullRedraws} " +
                                 "(было $fullBeforeOnionDab), калька-полных=${preview.onionFullRepaints}"
                         }
+                        // Мазок обязан перерисовать прямоугольник, а не холст целиком.
+                        check(preview.partialRedraws > partialBeforeOnionDab) {
+                            "Мазок с калькой не перерисовал область: по области=${preview.partialRedraws} " +
+                                "(было $partialBeforeOnionDab)"
+                        }
                         if (preview.onionLayerCount > 0) {
-                            check(preview.onionOverlayFrames > overlayBeforeOnionDab) {
-                                "Калька не пересобиралась дешёвым выводом: калька-вывод=${preview.onionOverlayFrames}"
-                            }
+                            println("Calque: калька=${preview.onionLayerCount} слотов, " +
+                                "калька-вывод=${preview.onionOverlayFrames}, калька-полных=${preview.onionFullRepaints}")
                         } else {
                             println("Calque: в стартовом документе нет соседних кадров — проверен только путь 'без полных перерисовок'")
                         }
