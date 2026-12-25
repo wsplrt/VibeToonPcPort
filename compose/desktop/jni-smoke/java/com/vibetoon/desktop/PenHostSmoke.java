@@ -168,7 +168,8 @@ public final class PenHostSmoke {
             check(Arrays.equals(markerBlank, b.renderHost(h)), "marker undo failed");
             b.restoreStrokePatch(h, markerGen, mx, my, mw, mt, Arrays.copyOfRange(markerPatch, 16 + mn, markerPatch.length));
             check(Arrays.equals(markerDrawn, b.renderHost(h)), "marker redo failed");
-            rejected(() -> b.penEvent(h, 0, 34, 0, 3, 32, 32, 1, 0, 0, 9));
+            // Инструмент 3 (смоук) теперь валиден, поэтому проверяем выход за диапазон: 4.
+            rejected(() -> b.penEvent(h, 0, 34, 0, 4, 32, 32, 1, 0, 0, 9));
             System.out.println("Synthetic marker chisel shape and generation-checked drawFrame undo/redo OK");
             long upright = markerAlpha(b, h, 0, 0, 0), tilted = markerAlpha(b, h, 0, 90, 0);
             long mouseTilt = markerAlpha(b, h, 1, 90, 0);
