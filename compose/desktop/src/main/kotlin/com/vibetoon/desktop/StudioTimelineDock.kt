@@ -463,6 +463,11 @@ internal fun StudioTimelineDock(
     onDuplicateCel: () -> Unit,
     onExtendCel: () -> Unit,
     onDeleteCel: () -> Unit,
+    /** Sprint 23: очистить рисунок активного слоя кадра (cel остаётся на месте). */
+    onClearLayer: () -> Unit = {},
+    /** Sprint 23: переход по ключевым кадрам — навигация без правок истории. */
+    onPrevKey: () -> Unit = {},
+    onNextKey: () -> Unit = {},
     onUndoTimeline: () -> Unit,
     onRedoTimeline: () -> Unit,
     onion: OnionSkinSettings = OnionSkinSettings(),
@@ -713,6 +718,14 @@ internal fun StudioTimelineDock(
             StudioChip("+ Cel", false, canEdit && selectedLayerId != null) { onAddCel() }
             StudioChip("Dup Cel", false, canEdit && selectedLayerId != null && frameCount < EditableSessionModel.MAX_FRAMES) { onDuplicateCel() }
             StudioChip("Del Cel", false, canEdit && selectedLayerId != null) { onDeleteCel() }
+            // Sprint 23: быстрые действия над кадрами. «Clear Layer» стирает рисунок, но
+            // оставляет cel (экспозиция не меняется); переходы по ключам — чистая навигация.
+            val activeHasArt = selectedLayerId?.let { id ->
+                timeline?.cels?.get(id)?.any { activeIndex == it.start } == true
+            } == true
+            StudioChip("Clear Layer", false, canEdit && activeHasArt) { onClearLayer() }
+            StudioChip("\u25C0 Key", false, canEdit && frameCount > 1) { onPrevKey() }
+            StudioChip("Key \u25B6", false, canEdit && frameCount > 1) { onNextKey() }
             StudioHairlineVertical()
             val activeSpan = selectedLayerId?.let { id ->
                 cels[id].orEmpty().firstOrNull { activeIndex >= it.start && activeIndex < it.start + it.length }

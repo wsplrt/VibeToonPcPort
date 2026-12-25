@@ -141,7 +141,10 @@ private fun ToolGlyph(tool: StudioTool, tint: Color) {
     val sizePx = with(density) { TOOL_GLYPH_SIZE.roundToPx() }.coerceAtLeast(8)
     val argb = tint.toArgb()
     val asset = remember(tool) { StudioIcons.assetFor(tool) }
-    val bitmap = remember(asset, sizePx, argb) { StudioIcons.bitmap(asset, sizePx, argb) }
+    // Иконка в панели стоит на пару пикселей ниже центра слота (приёмка sprint22): так она
+    // встаёт на оптическую линию с подписью. Колесо-пирог рисует тот же ассет без сдвига.
+    val glyphDrop = remember(sizePx) { StudioIcons.toolGlyphOffsetPx(sizePx) }
+    val bitmap = remember(asset, sizePx, argb, glyphDrop) { StudioIcons.bitmap(asset, sizePx, argb, glyphDrop) }
     if (bitmap != null) {
         Image(
             bitmap = bitmap,

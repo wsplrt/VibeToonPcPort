@@ -3085,7 +3085,16 @@ class RendererPreview(
         if (timelinePlaybackActive) invalidateFrame()
     }
 
-    enum class WorkingTimelineAction { PREVIOUS, NEXT, NEXT_WRAP, SEEK, ADD_BLANK, DUPLICATE, HOLD, DELETE, UNDO, REDO }
+    enum class WorkingTimelineAction {
+        PREVIOUS, NEXT, NEXT_WRAP, SEEK, ADD_BLANK, DUPLICATE, HOLD, DELETE, UNDO, REDO,
+
+        /** Sprint 23: очистить рисунок активного слоя на текущем кадре (cel остаётся). */
+        CLEAR_CEL,
+
+        /** Sprint 23: переход к следующему/предыдущему ключевому кадру — навигация, не правка. */
+        NEXT_KEY,
+        PREV_KEY,
+    }
 
     internal fun applyTimelineAction(action: WorkingTimelineAction, seekIndex: Int? = null): Boolean =
         runTimelineAction(action, seekIndex, playback = false)
@@ -3135,6 +3144,9 @@ class RendererPreview(
                     WorkingTimelineAction.DELETE -> model.deleteActiveFrame()
                     WorkingTimelineAction.UNDO -> model.undoTimeline()
                     WorkingTimelineAction.REDO -> model.redoTimeline()
+                    WorkingTimelineAction.CLEAR_CEL -> model.selectedEntry?.let { model.clearActiveCel(it.info.id) } ?: false
+                    WorkingTimelineAction.NEXT_KEY -> model.stepKeyframe(1)
+                    WorkingTimelineAction.PREV_KEY -> model.stepKeyframe(-1)
                 }
                 if (!changed && (action == WorkingTimelineAction.UNDO || action == WorkingTimelineAction.REDO)) {
                     // В таймлайне нечего отменять: отдаём нажатие штриховой истории,
@@ -3146,7 +3158,8 @@ class RendererPreview(
                 if (changed) {
                     val navigation = when (action) {
                         WorkingTimelineAction.PREVIOUS, WorkingTimelineAction.NEXT,
-                        WorkingTimelineAction.NEXT_WRAP, WorkingTimelineAction.SEEK -> true
+                        WorkingTimelineAction.NEXT_WRAP, WorkingTimelineAction.SEEK,
+                        WorkingTimelineAction.NEXT_KEY, WorkingTimelineAction.PREV_KEY -> true
                         else -> false
                     }
                     onionRevision.incrementAndGet()

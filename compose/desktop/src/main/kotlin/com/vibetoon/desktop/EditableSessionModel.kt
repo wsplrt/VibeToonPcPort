@@ -1697,6 +1697,57 @@ internal class EditableSessionModel(
         return true
     }
 
+    // --- Быстрые операции с кадрами (sprint 23) ---
+
+    /**
+     * Очищает рисунок одного слоя на кадре: cel остаётся на месте (экспозиция не меняется),
+     * но пиксели становятся прозрачными. Это «стереть кадр», а не «удалить cel».
+     *
+     * Undo побайтовый: снимок таймлайна держит ссылку на прежний буфер, поэтому отмена
+     * возвращает ровно те же байты (и ничего не копирует). Если стирать нечего — пустая
+     * запись истории не создаётся.
+     */
+    fun clearActiveCel(layerId: Int): Boolean {
+        val entry = layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
+        val start = celStartIndex(layerId, activeFrameIndex) ?: return false
+        val cell = frames[start]
+        val existing = cell.layerBuffers[layerId] ?: return false
+        if (existing.all { it == 0.toByte() }) return false
+        if (workingBytesUsed() + existing.size > workingPixelBudget) return false
+        pushTimelineUndo()
+        cell.layerBuffers[layerId] = ByteArray(existing.size)
+        cell.celArt.remove(layerId)
+        invalidateAllCelThumbnails()
+        return true
+    }
+
+    /**
+     * Ключевые кадры дорожки: кадры, где начинается cel слоя (плюс кадр 0).
+     *
+     * @param layerId слой, чью дорожку смотрим; null — все видимые слои вместе
+     */
+    fun keyframeIndices(layerId: Int? = null): List<Int> {
+        val starts = sortedSetOf<Int>()
+        for ((index, cell) in frames.withIndex()) {
+            for (id in cell.layerBuffers.keys) {
+                if (layerId != null && id != layerId) continue
+                starts.add(index)
+            }
+        }
+        return TimelineFrameOps.keyframeIndices(starts, frames.size)
+    }
+
+    /**
+     * Переход к следующему/предыдущему ключевому кадру. Это навигация: история и текстуры
+     * слоёв не трогаются, обновляется только калька вокруг нового активного кадра.
+     */
+    fun stepKeyframe(direction: Int, wrap: Boolean = true, layerId: Int? = null): Boolean {
+        if (frames.size <= 1) return false
+        val target = TimelineFrameOps.nextKey(keyframeIndices(layerId), activeFrameIndex, direction, wrap) ?: return false
+        if (target == activeFrameIndex) return false
+        return seekFrame(target)
+    }
+
     // --- Per-layer cel (exposure sheet) operations ---
 
     /** Starts a new empty drawing for one layer at [frameIndex]; other tracks are untouched. */

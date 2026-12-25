@@ -55,18 +55,42 @@ internal object StudioIcons {
         return icon(path, sizePx, rgb)
     }
 
-    /** Перекрашенная иконка в заданный цвет (`0xRRGGBB`). */
-    fun icon(path: String, sizePx: Int, rgb: Int): BufferedImage? =
-        tinted.getOrPut(CacheKey(path, sizePx, rgb)) {
-            val mono = mono.getOrPut(CacheKey(path, sizePx, 0)) { rasterize(path, sizePx) }
+    /**
+     * Перекрашенная иконка в заданный цвет (`0xRRGGBB`).
+     *
+     * Смещения нет: колесо-пирог рисует глиф ровно в центре сектора.
+     */
+    fun icon(path: String, sizePx: Int, rgb: Int): BufferedImage? = icon(path, sizePx, rgb, 0)
+
+    /** То же самое со сдвигом вниз на [offsetY] px (левая панель, см. [toolGlyphOffsetPx]). */
+    fun icon(path: String, sizePx: Int, rgb: Int, offsetY: Int): BufferedImage? =
+        tinted.getOrPut(CacheKey(path, sizePx, rgb, offsetY)) {
+            val mono = mono.getOrPut(CacheKey(path, sizePx, 0, offsetY)) { rasterize(path, sizePx, offsetY) }
             mono?.let { paint(it, rgb) }
         }
 
-    /** Та же иконка как [ImageBitmap] для Compose (левая панель инструментов). */
-    fun bitmap(path: String, sizePx: Int, argb: Int): ImageBitmap? =
-        bitmaps.getOrPut(CacheKey(path, sizePx, argb)) {
-            icon(path, sizePx, argb and 0xFFFFFF)?.toComposeImageBitmap()
+    /**
+     * Та же иконка как [ImageBitmap] для Compose (левая панель инструментов).
+     *
+     * [offsetY] — небольшой вертикальный сдвиг внутри слота: приёмка sprint22 показала, что
+     * глиф, поставленный строго по центру квадрата, в плитке инструмента читается чуть выше
+     * подписи. Сдвиг считается от размера ([toolGlyphOffsetPx]) и не выходит за нижний край:
+     * вписывание уменьшает рабочую высоту на величину сдвига.
+     */
+    fun bitmap(path: String, sizePx: Int, argb: Int, offsetY: Int = 0): ImageBitmap? =
+        bitmaps.getOrPut(CacheKey(path, sizePx, argb, offsetY)) {
+            icon(path, sizePx, argb and 0xFFFFFF, offsetY)?.toComposeImageBitmap()
         }
+
+    /**
+     * Вертикальный сдвиг иконки инструмента в левой панели, px.
+     *
+     * Доля от размера (а не константа в px), чтобы при DPI 125/150/200 % сдвиг оставался тем
+     * же визуально: ~1 px при 20 dp, 2 px при 40 px растра. Ограничен четвертью слота, чтобы
+     * глиф физически не мог уехать под нижний край.
+     */
+    fun toolGlyphOffsetPx(sizePx: Int): Int =
+        kotlin.math.round(sizePx * TOOL_GLYPH_DROP).toInt().coerceIn(0, (sizePx / 4).coerceAtLeast(0))
 
     /** Сбрасывает кэши: нужно тестам и смене масштаба экрана. */
     fun clearCaches() {
@@ -78,7 +102,7 @@ internal object StudioIcons {
     private const val IDLE_RGB = 0x9A9A9A
     private const val ACTIVE_RGB = 0xF3F3F3
 
-    private data class CacheKey(val path: String, val sizePx: Int, val rgb: Int)
+    private data class CacheKey(val path: String, val sizePx: Int, val rgb: Int, val offsetY: Int = 0)
 
     private val mono = BoundedCache<CacheKey, BufferedImage?>()
     private val tinted = BoundedCache<CacheKey, BufferedImage?>()
@@ -101,7 +125,7 @@ internal object StudioIcons {
         return out
     }
 
-    private fun rasterize(path: String, sizePx: Int): BufferedImage? = runCatching {
+    private fun rasterize(path: String, sizePx: Int, offsetY: Int = 0): BufferedImage? = runCatching {
         val stream = StudioIcons::class.java.getResourceAsStream("/$path") ?: return null
         val bytes = stream.use { it.readBytes() }
         val renderSize = (sizePx * 3).coerceAtLeast(24)
@@ -114,11 +138,17 @@ internal object StudioIcons {
         val data = surface.makeImageSnapshot().encodeToData() ?: return null
         val image = ImageIO.read(java.io.ByteArrayInputStream(data.bytes)) ?: return null
         surface.close()
-        normalize(image, sizePx)
+        normalize(image, sizePx, offsetY)
     }.getOrNull()
 
-    /** Обрезает прозрачные поля и вписывает содержимое в квадрат [sizePx] по центру. */
-    internal fun normalize(source: BufferedImage, sizePx: Int): BufferedImage {
+    /**
+     * Обрезает прозрачные поля и вписывает содержимое в квадрат [sizePx] по центру.
+     *
+     * @param offsetY сдвиг вниз внутри квадрата (0 — строго по центру, как в колесе). Рабочая
+     * высота уменьшается на величину сдвига, поэтому нижний край глифа никогда не обрезается,
+     * а горизонтальное центрирование остаётся точным при любом значении.
+     */
+    internal fun normalize(source: BufferedImage, sizePx: Int, offsetY: Int = 0): BufferedImage {
         var minX = source.width
         var minY = source.height
         var maxX = -1
@@ -136,15 +166,20 @@ internal object StudioIcons {
         if (maxX < minX || maxY < minY) return out
         val boxW = maxX - minX + 1
         val boxH = maxY - minY + 1
-        val fit = minOf(sizePx.toDouble() / boxW, sizePx.toDouble() / boxH) * ICON_FIT
+        // Сдвиг вниз уменьшает рабочую высоту: вписывание остаётся внутри квадрата.
+        val drop = offsetY.coerceIn(0, sizePx / 4)
+        val usable = (sizePx - drop).coerceAtLeast(1)
+        val fit = minOf(sizePx.toDouble() / boxW, usable.toDouble() / boxH) * ICON_FIT
         val drawW = (boxW * fit).toInt().coerceAtLeast(1)
         val drawH = (boxH * fit).toInt().coerceAtLeast(1)
+        val left = (sizePx - drawW) / 2
+        val top = ((sizePx - drawH) / 2 + drop).coerceIn(0, (sizePx - drawH).coerceAtLeast(0))
         val g = out.createGraphics()
         try {
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
             g.drawImage(
                 source,
-                (sizePx - drawW) / 2, (sizePx - drawH) / 2, (sizePx - drawW) / 2 + drawW, (sizePx - drawH) / 2 + drawH,
+                left, top, left + drawW, top + drawH,
                 minX, minY, maxX + 1, maxY + 1,
                 null,
             )
@@ -156,4 +191,12 @@ internal object StudioIcons {
 
     /** Небольшой воздух вокруг иконки: 24x24 tabler-глиф не должен липнуть к краю плитки. */
     internal const val ICON_FIT = 0.94
+
+    /**
+     * Насколько ниже центра рисуется иконка инструмента в левой панели (доля от размера).
+     *
+     * 0.05 → ~1 px при 20 dp и 2 px при 40 px: этого достаточно, чтобы глиф встал на
+     * оптическую линию плитки с подписью, и мало, чтобы сдвиг читался как «съехавшая» иконка.
+     */
+    internal const val TOOL_GLYPH_DROP = 0.05
 }

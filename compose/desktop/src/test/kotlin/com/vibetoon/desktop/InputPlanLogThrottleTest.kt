@@ -84,6 +84,42 @@ internal class InputPlanLogThrottleTest {
         assertEquals(raw, keys.first(), "Off печатается как «raw»")
     }
 
+    /**
+     * Долгая сессия рисования (sprint 23): 200 000 сэмплов пера с четырьмя сменами режима.
+     *
+     * Критерий приёмки — журнал не «залит»: строк о режиме не больше, чем смен режима, хотя
+     * сэмплов двести тысяч. Раньше на этом объёме в лог уходила строка каждые 4–6 мс.
+     */
+    @Test
+    fun longDrawingSessionDoesNotFloodTheLog() {
+        val throttle = InputPlanLogThrottle()
+        val modes = listOf(raw, ema(0.4f), ema(0.7f))
+        var logged = 0
+        var now = 0L
+        val sampleMicros = 4_000_000L   // 4 мс между сэмплами: быстрый перо/планшет
+        for (sample in 0 until 200_000) {
+            now += sampleMicros
+            // Режим меняется ровно на границе блока из 50 000 сэмплов, внутри блока — стабилен.
+            val key = modes[(sample / 50_000) % modes.size]
+            if (throttle.submit(key, now)) ++logged
+        }
+        assertTrue(logged <= 8, "строк о режиме должно быть единицы, а не тысячи (было $logged)")
+        assertTrue(logged >= 1, "первый режим всё же попадает в журнал")
+    }
+
+    @Test
+    fun steadyModeIsLoggedOncePerSession() {
+        val throttle = InputPlanLogThrottle()
+        var logged = 0
+        var now = 0L
+        for (sample in 0 until 100_000) {
+            now += 5_000_000L
+            if (throttle.submit(raw, now)) ++logged
+        }
+        assertEquals(1, logged, "режим не менялся — одна строка за сессию")
+        assertNull(throttle.pending(), "нечего досылать")
+    }
+
     @Test
     fun defaultIntervalIsShortEnoughForAHumanAndLongEnoughForTheLog() {
         assertTrue(interval in 50_000_000L..500_000_000L, "интервал должен быть 50–500 мс, было $interval нс")
