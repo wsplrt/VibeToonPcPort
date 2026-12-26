@@ -164,11 +164,14 @@ CI (последний прогон ветки):
 
 | Проверка | Прогон | Итог |
 | --- | --- | --- |
-| `Compose Kotlin check` | [52010163324](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52010163324) | ✅ 28 новых тестов sprint 27 (`SelectionTransformTest` 8, `EditKeysTest` 7, `SystemFileDialogsTest` 8, `Sprint27SourceTest` 5) вместе со всем набором |
-| `Sprint 1 Windows build` | [52010163257](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52010163257) | ✅ сборка, `FileDialogPolicyTest` (ctest), JNI/pbuffer, `Compose triangle and renderer smoke`, `flat PSD preview`, экспорт PNG/ZIP/GIF/MOV, упаковка портатива и SHA-256 |
-| `D3D11 Renderer Smoke` | [52011218079](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52011218079) | ✅ (событие PR; правки в `cpp/render/**` и `CMakeLists.txt` есть) |
-| Артефакт | `sprint1-native.yml` | **`vibetoon-experimental-windows-x64-portable-sprint27`**, 87 182 646 Б (≈ 83,1 MiB), внутри `VibeToonPreview-portable-windows-x64-sprint27.zip` |
-| Красные прогоны по пути | `52002359273`, `52004806762`, `52008232076`, `52009150378` | регрессия дока (§3), исправлена; последний зелёный — `2705dd4` |
+| `Compose Kotlin check` (коммит `be4b3b6`) | [52011348615](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52011348615) | ✅ 28 новых тестов sprint 27 (`SelectionTransformTest` 8, `EditKeysTest` 7, `SystemFileDialogsTest` 8, `Sprint27SourceTest` 5) вместе со всем набором |
+| `Sprint 1 Windows build` (коммит `be4b3b6`) | [52011348665](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52011348665) | ✅ сборка, `FileDialogPolicyTest` (ctest), JNI/pbuffer, `Compose triangle and renderer smoke`, `flat PSD preview`, экспорт PNG/ZIP/GIF/MOV, упаковка портатива и SHA-256 |
+| `D3D11 Renderer Smoke` (коммит `be4b3b6`) | [52011348617](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52011348617) | ✅ (событие PR; правки в `cpp/render/**` и `CMakeLists.txt` есть) |
+| Артефакт | `sprint1-native.yml` | **`vibetoon-experimental-windows-x64-portable-sprint27`**, 87 182 964 Б (≈ 83,1 MiB), внутри `VibeToonPreview-portable-windows-x64-sprint27.zip` |
+| Красные прогоны по пути | `52002359273`, `52004806762`, `52008232076`, `52009150378` | регрессия дока (§3), исправлена; первый полностью зелёный прогон — `2705dd4`, финальный — `be4b3b6` |
+
+Doc-only коммиты после `be4b3b6` перезапускают те же workflow с тем же кодом: содержимое
+отчёта на результат не влияет.
 
 Зелёный прогон `Sprint 1` заканчивается строкой `RESULT: build, policy, JNI, pbuffer and Compose
 process smokes passed; visual, actual DPI and physical GPU tests NOT performed.` — то есть
