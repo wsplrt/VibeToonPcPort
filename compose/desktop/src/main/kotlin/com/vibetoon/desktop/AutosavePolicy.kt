@@ -70,11 +70,14 @@ internal object AutosavePolicy {
      * недопустимые символы, а имя оставляет возможность понять, чей это файл.
      */
     fun recoveryPathFor(projectPath: String): Path {
-        val absolute = runCatching { Paths.get(projectPath).toAbsolutePath().normalize() }
-            .getOrElse { Paths.get(projectPath) }
-        val name = absolute.fileName?.toString()?.removeSuffix(".vtproj") ?: "project"
+        // Строку пути нельзя разбирать через Paths.get(): она может быть недопустимой для
+        // текущей ОС («:», «?», «*» из чужого/перенесённого проекта) — тогда InvalidPathException
+        // убил бы автосейв целиком. Имя recovery строится из текста, а не из объекта Path.
+        val absolute = runCatching { Paths.get(projectPath).toAbsolutePath().normalize().toString() }
+            .getOrElse { projectPath }
+        val name = absolute.replace('\\', '/').substringAfterLast('/').removeSuffix(".vtproj")
         val safe = name.replace(Regex("[^A-Za-z0-9._-]"), "-").take(48).ifBlank { "project" }
-        val hash = absolute.toString().hashCode().toUInt().toString(16)
+        val hash = absolute.hashCode().toUInt().toString(16)
         return recoveryDir().resolve("$safe-$hash.vtproj")
     }
 

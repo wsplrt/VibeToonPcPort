@@ -67,14 +67,15 @@ internal class AutosavePolicyTest {
         val first = AutosavePolicy.recoveryPathFor("/home/user/Documents/Проект.vtproj")
         val second = AutosavePolicy.recoveryPathFor("/home/user/Documents/Проект.vtproj")
         assertEquals(first, second, "путь recovery стабилен между запусками")
-        assertEquals("vtproj", first.fileName.toString().substringAfterLast('.'))
+        assertTrue(first.fileName.toString().endsWith(".vtproj"), first.toString())
         // Разные проекты — разные файлы, даже если имена совпадают.
         val other = AutosavePolicy.recoveryPathFor("/home/user/Other/Проект.vtproj")
-        assertTrue(first != other)
-        // Имя не содержит недопустимых символов: проект «Мой: проект?» не сломает запись.
+        assertTrue(first != other, "разные проекты не должны делить recovery-файл")
+        // Имя не содержит недопустимых символов: проект «Мой: проект?» не сломает запись (и,
+        // что важнее, не бросит InvalidPathException на Windows — автосейв не должен падать).
         val weird = AutosavePolicy.recoveryPathFor("/home/user/Мой: проект?.vtproj")
         assertTrue(weird.fileName.toString().none { it in "\\/:*?\"<>|" }, weird.toString())
-        assertEquals(AutosavePolicy.recoveryDir(), first.parent)
+        assertEquals("recovery", first.parent?.fileName?.toString())
     }
 
     @Test

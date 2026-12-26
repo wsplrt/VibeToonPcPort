@@ -70,7 +70,13 @@ internal class TimelineModesTest {
         assertEquals(3, messy.sortedKeys.size)
         assertEquals(listOf(1, 5, 5), messy.sortedKeys.map { it.frame })
         assertEquals(KeyKind.TRANSFORM, messy.sortedKeys[1].kind, "в одном кадре ключи упорядочены по типу")
-        assertEquals(2, messy.withKey(TimelineKey(7, KeyKind.WARP)).keysAt(7).size)
+        val added = messy.withKey(TimelineKey(7, KeyKind.WARP))
+        assertEquals(1, added.keysAt(7).size, "новый ключ добавляется один раз")
+        assertEquals(4, added.keys.size)
+        // Повторное добавление того же ключа ничего не добавляет: список не «пухнет».
+        assertEquals(4, added.withKey(TimelineKey(7, KeyKind.WARP)).keys.size)
+        assertEquals(1, messy.withoutKeysAt(5).keys.size, "удаление кадра убирает все ключи этого кадра")
+        assertEquals(listOf(1), messy.withoutKeysAt(5).keys.map { it.frame })
     }
 
     @Test
