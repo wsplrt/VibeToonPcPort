@@ -112,7 +112,9 @@ internal class SystemFileDialogsTest {
         assertEquals(listOf("png", "gif"), spec.extensions)
         // Шаблоны без звёздочки тоже понимаем («png»), а «*» отбрасываем: это не расширение.
         assertEquals(listOf("png"), FileFilterSpec.of("Bad", "png", "*").extensions)
-        assertEquals("*.png", FileFilterSpec.of("Bad", "png", "*").nativePatterns)
+        // Нативный слой получает шаблоны как есть и нормализует их сам (FileDialogPolicy
+        // отбрасывает «*» и дописывает звёздочку) — дублирующей фильтрации в Kotlin нет.
+        assertEquals("png;*", FileFilterSpec.of("Bad", "png", "*").nativePatterns)
     }
 
     @Test
