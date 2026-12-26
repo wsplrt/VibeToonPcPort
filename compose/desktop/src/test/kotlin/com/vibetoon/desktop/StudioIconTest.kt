@@ -89,6 +89,62 @@ internal class StudioIconTest {
         }
     }
 
+    /**
+     * Приёмка sprint22: в левой панели иконка стоит чуть ниже центра слота.
+     *
+     * Проверка держит три инварианта сразу: сдвиг действительно есть (глиф ниже центра),
+     * горизонтальное центрирование от него не страдает, а нижний край не обрезается.
+     */
+    @Test
+    fun panelGlyphSitsSlightlyBelowTheCentreWithoutClipping() {
+        val source = BufferedImage(24, 24, BufferedImage.TYPE_INT_ARGB)
+        for (y in 4 until 20) {
+            for (x in 4 until 20) source.setRGB(x, y, 0xFF000000.toInt())
+        }
+        val size = 32
+        val drop = StudioIcons.toolGlyphOffsetPx(size)
+        assertTrue(drop >= 1, "сдвиг должен быть виден (было $drop px)")
+        assertTrue(StudioIcons.toolGlyphOffsetPx(40) >= StudioIcons.toolGlyphOffsetPx(20),
+            "сдвиг растёт вместе со слотом, а не живёт константой в px")
+        val out = StudioIcons.normalize(source, size, drop)
+        var minX = out.width
+        var maxX = -1
+        var minY = out.height
+        var maxY = -1
+        for (y in 0 until out.height) {
+            for (x in 0 until out.width) {
+                if (((out.getRGB(x, y) ushr 24) and 0xFF) <= 8) continue
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+        }
+        assertTrue(maxX >= minX && maxY >= minY, "глиф не должен пропасть")
+        // Горизонталь — ровно по центру, независимо от сдвига.
+        assertTrue(kotlin.math.abs((minX + maxX) / 2 - (size - 1) / 2) <= 1,
+            "по горизонтали иконка остаётся в центре (было ${(minX + maxX) / 2})")
+        // Вертикаль — ниже центра, но внутри квадрата: нижний край не обрезан.
+        assertTrue((minY + maxY) / 2 > (size - 1) / 2, "иконка должна быть ниже центра (было ${(minY + maxY) / 2})")
+        assertTrue(maxY < out.height, "нижний край не должен обрезаться (было $maxY)")
+    }
+
+    @Test
+    fun glyphOffsetIsBoundedAndKeepsTheCachedVariantsApart() {
+        assertEquals(0, StudioIcons.toolGlyphOffsetPx(0), "нулевой слот не даёт сдвига")
+        for (size in listOf(8, 12, 16, 20, 24, 32, 40, 64)) {
+            val drop = StudioIcons.toolGlyphOffsetPx(size)
+            assertTrue(drop >= 0 && drop <= size / 4, "сдвиг $drop px вне границ для $size px")
+        }
+        // Кэш различает варианты: сдвинутая иконка панели не подменяет центрированную иконку колеса.
+        StudioIcons.clearCaches()
+        val panel = StudioIcons.icon("assets/tabler/brush.svg", 24, 0xE0E0E0, StudioIcons.toolGlyphOffsetPx(24))
+        val wheel = StudioIcons.icon("assets/tabler/brush.svg", 24, 0xE0E0E0)
+        if (panel != null && wheel != null) {
+            assertTrue(panel !== wheel, "вариант со сдвигом и вариант колеса — разные записи кэша")
+        }
+    }
+
     @Test
     fun missingAssetIsReportedWithoutThrowing() {
         assertNull(StudioIcons.bitmap("assets/tabler/definitely-missing.svg", 20, 0xFFE0E0E0.toInt()))

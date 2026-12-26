@@ -24,6 +24,23 @@ class RenderStatsTokensTest {
         assertEquals(4200L, RenderStatsTokens.long(line, "прогрев"))
     }
 
+    @Test fun readsFullRedrawCauses() {
+        // Sprint 23: блок причин полного кадра. `полных=` не должен «съесть» его значение,
+        // а причины разбираются по именам, а не по порядку.
+        val withCauses = line.replace(
+            "frame=2100 us",
+            "живой-забор=0 живой-оттисков=0 полных-причин=force:2/новый:0/кадр:34/область:1 frame=2100 us",
+        )
+        assertEquals(17L, RenderStatsTokens.long(withCauses, "полных"), "«полных» читается как раньше")
+        assertEquals(2L, RenderStatsTokens.fullRedrawCause(withCauses, "force"))
+        assertEquals(0L, RenderStatsTokens.fullRedrawCause(withCauses, "новый"))
+        assertEquals(34L, RenderStatsTokens.fullRedrawCause(withCauses, "кадр"))
+        assertEquals(1L, RenderStatsTokens.fullRedrawCause(withCauses, "область"))
+        assertNull(RenderStatsTokens.fullRedrawCause(withCauses, "нет-такой"), "неизвестная причина — null")
+        assertNull(RenderStatsTokens.fullRedrawCause(line, "кадр"), "без блока причин — null, а не ноль")
+        assertNull(RenderStatsTokens.fullRedrawCause(withCauses, ""), "пустое имя причины")
+    }
+
     @Test fun distinguishesPrefixTokens() {
         // `калька` не должен съесть значение `калька-вывод`/`калька-полных`.
         assertEquals(2L, RenderStatsTokens.long(line, "калька"))

@@ -768,6 +768,9 @@ fun main(args: Array<String>) {
             mutableStateOf(StrokeTaper(enabled = true, entryLength = 18f, exitLength = 18f))
         }
         var brushHardness by remember { mutableStateOf(0.6f) }
+        // Smudge: параметры переноса пигмента. Приходят из быстрых пресетов кисти (sprint 23)
+        // и применяются к хосту со следующего штриха — readback при этом не нужен.
+        var smudgeSettings by remember { mutableStateOf(SmudgeSettings()) }
         // Конструктор кистей: пресет с историей правок, библиотека на диске и QR-обмен.
         var brushLabOpen by remember { mutableStateOf(false) }
         // Настройки (отдельное окно): сейчас раздел «Нажим пера».
@@ -800,6 +803,9 @@ fun main(args: Array<String>) {
                 ),
             )
         }
+        // Быстрые пресеты кисти (sprint 23): выбранный чип и состояние «изменено вручную».
+        // Пользовательские чипы — сохранённые в библиотеке `.vtbrush` пресеты.
+        var quickPresetId by remember { mutableStateOf<String?>(null) }
         // Правка панели применяется к движку штриха сразу: предпросмотр и холст не расходятся.
         val applyPreset: (BrushPreset) -> Unit = { preset ->
             brushDiameter = preset.diameter.coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
@@ -1568,6 +1574,7 @@ fun main(args: Array<String>) {
             }
             LaunchedEffect(brushDiameter) { preview?.setBrushDiameter(brushDiameter) }
             LaunchedEffect(brushHardness) { preview?.setBrushHardness(brushHardness) }
+            LaunchedEffect(smudgeSettings) { preview?.setSmudgeParams(smudgeSettings) }
             // Onion skin is a display overlay of the neighbouring frames; toggling it never edits pixels.
             LaunchedEffect(onionSkin, onionSettings) {
                 // Включённость хранится отдельным тумблером/меню, остальные параметры — в onionSettings.
@@ -1979,6 +1986,51 @@ fun main(args: Array<String>) {
                                 Spacer(Modifier.weight(1f))
                             }
                             StudioHairline()
+                            // Быстрые пресеты кисти: один чип — это размер, прозрачность,
+                            // spacing, стабилизация, сглаживание и (для смоука) перенос пигмента.
+                            run {
+                                val quickPresets = BrushQuickPresets.all(labPresets)
+                                val quickSelection = quickPresetId?.let { id -> quickPresets.firstOrNull { it.id == id } }
+                                val quickCurrent = remember(
+                                    labRevision, brushDiameter, strokeOpacity, brushHardness, stabilizerEnabled,
+                                    smoothingAmount, strokeInterpolation, taperSpec, studioTool,
+                                ) {
+                                    BrushPreset(
+                                        name = brushLab.current.name,
+                                        tool = studioTool,
+                                        diameter = brushDiameter,
+                                        opacity = strokeOpacity,
+                                        hardness = brushHardness,
+                                        spacing = brushLab.current.spacing,
+                                        stabilizer = stabilizerEnabled,
+                                        stabilizerStrength = smoothingAmount,
+                                        interpolation = strokeInterpolation,
+                                        taper = taperSpec,
+                                        pressureSize = brushLab.current.pressureSize,
+                                        pressureOpacity = brushLab.current.pressureOpacity,
+                                    )
+                                }
+                                val quickModified = quickSelection
+                                    ?.let { quick -> BrushQuickPresets.differences(quick, quickCurrent, smudgeSettings) }
+                                    .orEmpty()
+                                val applyQuickPreset: (BrushQuickPreset) -> Unit = { quick ->
+                                    if (brushLab.replace(quick.preset)) labRevision++
+                                    applyPreset(quick.preset)
+                                    quick.smudge?.let { smudgeSettings = it.sanitized() }
+                                    quickPresetId = quick.id
+                                    labStatus = "Пресет: ${quick.label}"
+                                }
+                                StudioQuickPresetBar(
+                                    presets = quickPresets,
+                                    selectedId = quickPresetId,
+                                    modified = quickModified,
+                                    enabled = interactiveReady,
+                                    onPick = applyQuickPreset,
+                                    onRevert = {
+                                        quickPresets.firstOrNull { it.id == quickPresetId }?.let(applyQuickPreset)
+                                    },
+                                )
+                            }
                             Row(Modifier.weight(1f).fillMaxWidth()) {
                                 StudioToolBox(
                                     modifier = Modifier.width(leftDockWidth.coerceIn(220.dp, 420.dp)),
@@ -2281,6 +2333,15 @@ fun main(args: Array<String>) {
                                 onDuplicateCel = { preview?.duplicateCelForSelectedLayer() },
                                 onExtendCel = { preview?.extendCelForSelectedLayer() },
                                 onDeleteCel = { preview?.deleteCelForSelectedLayer() },
+                                onClearLayer = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.CLEAR_CEL)
+                                },
+                                onPrevKey = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.PREV_KEY)
+                                },
+                                onNextKey = {
+                                    preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.NEXT_KEY)
+                                },
                                 onUndoTimeline = {
                                     preview?.applyTimelineAction(RendererPreview.WorkingTimelineAction.UNDO)
                                 },

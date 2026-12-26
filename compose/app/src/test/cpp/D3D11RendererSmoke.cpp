@@ -548,6 +548,56 @@ int main() {
                   "undo: region upload does not rebuild the whole canvas");
             check(renderer->stats().fullRedrawFrame == frameFullU,
                   "undo: region upload does not mark the frame full");
+        }
+
+        // Долгая сессия: мазки + Undo/Redo подряд. Критерий приёмки sprint 23 — полных
+        // пересборок холста не появляется ни на одном кадре, а «полных-причин» остаётся
+        // прежним. Раньше здесь ловилась регрессия uploadLayerRegion (markFrame на каждую
+        // загрузку прямоугольника): Undo пересобирал холст целиком.
+        {
+            const uint64_t fullLong = renderer->stats().fullRedraws;
+            const uint64_t frameFullLong = renderer->stats().fullRedrawFrame;
+            const uint64_t regionFullLong = renderer->stats().fullRedrawRegion;
+            const uint64_t presentOnlyLong = renderer->stats().presentOnlyFrames;
+            const uint64_t partialLong = renderer->stats().partialRedraws;
+            int frames = 0;
+            for (int step = 0; step < 40; ++step) {
+                // Три оттиска за итерацию: локальный мазок, как у кисти и смоука.
+                for (int dabIndex = 0; dabIndex < 3; ++dabIndex) {
+                    const float x = 8.0f + static_cast<float>((step * 3 + dabIndex) % 48);
+                    const float y = 8.0f + static_cast<float>((step * 5 + dabIndex) % 32);
+                    check(renderer->paintDab(32, x, y, 3.0f, 0.6f, 0.0f, 0.0f, 0.0f, 1.0f, false, false, error),
+                          std::string("long: dab: " + error).c_str());
+                }
+                check(renderer->render(false, error), std::string("long: dab frame: " + error).c_str());
+                ++frames;
+                // Каждая пятая итерация — «Undo/Redo»: загрузка прямоугольника слоя.
+                if (step % 5 == 4) {
+                    std::vector<uint8_t> undoPatch(static_cast<size_t>(6) * 6 * 4, 200);
+                    for (size_t p = 3; p < undoPatch.size(); p += 4) undoPatch[p] = 255;
+                    check(renderer->uploadLayerRegion(32, 12, 10, 6, 6, undoPatch.data(), static_cast<size_t>(6) * 4, error),
+                          std::string("long: undo region: " + error).c_str());
+                    check(renderer->render(false, error), std::string("long: undo frame: " + error).c_str());
+                    ++frames;
+                }
+            }
+            check(renderer->stats().fullRedraws == fullLong, "long: no full redraws during smudge/undo session");
+            check(renderer->stats().fullRedrawFrame == frameFullLong, "long: no markFrame-driven redraws");
+            check(renderer->stats().fullRedrawRegion == regionFullLong, "long: dirty region never covered the canvas");
+            check(renderer->stats().presentOnlyFrames == presentOnlyLong, "long: painting frames are not present-only");
+            check(renderer->stats().partialRedraws >= partialLong + static_cast<uint64_t>(frames),
+                  "long: every frame is a partial redraw");
+            std::printf("long session: кадров=%d полных=%llu/%llu/%llu/%llu по-области=%llu (причин force=%llu новый=%llu кадр=%llu область=%llu)\n",
+                        frames,
+                        static_cast<unsigned long long>(fullLong),
+                        static_cast<unsigned long long>(frameFullLong),
+                        static_cast<unsigned long long>(regionFullLong),
+                        static_cast<unsigned long long>(presentOnlyLong),
+                        static_cast<unsigned long long>(renderer->stats().partialRedraws - partialLong),
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawForced),
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawNewCanvas),
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawFrame),
+                        static_cast<unsigned long long>(renderer->stats().fullRedrawRegion));
             std::printf("полных-причин: force=%llu/новый=%llu/кадр=%llu/область=%llu\n",
                         static_cast<unsigned long long>(renderer->stats().fullRedrawForced),
                         static_cast<unsigned long long>(renderer->stats().fullRedrawNewCanvas),
