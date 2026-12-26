@@ -26,10 +26,18 @@ internal class Sprint25SourceTest {
     ).firstOrNull { Files.isDirectory(it) }
 
     private fun readDesktop(name: String): String? =
-        desktopSrc?.resolve(name)?.takeIf { Files.isRegularFile(it) }?.let { Files.readString(it) }
+        desktopSrc?.resolve(name)?.takeIf { Files.isRegularFile(it) }?.let { stripComments(Files.readString(it)) }
+
+    /**
+     * Убирает комментарии: в KDoc этого же файла перечислены **удалённые** конструкции
+     * (`Color(0xA6000000)`, `widthIn(...)`), иначе проверка «этого больше нет» ловила бы
+     * собственное описание бага вместо кода.
+     */
+    private fun stripComments(source: String): String =
+        source.replace(Regex("/\\*[\\s\\S]*?\\*/"), "").replace(Regex("//[^\\n]*"), "")
 
     private fun readCpp(name: String): String? =
-        cppSrc?.resolve(name)?.takeIf { Files.isRegularFile(it) }?.let { Files.readString(it) }
+        cppSrc?.resolve(name)?.takeIf { Files.isRegularFile(it) }?.let { stripComments(Files.readString(it)) }
 
     @Test
     fun consoleIsSwitchedToUtf8BeforeTheFirstLogLine() {
