@@ -65,6 +65,9 @@ jobs:
           # отсутствие полосы пресетов над холстом, UTF-8 лог-файла и учёт обращений
           # к D3D-хосту по потокам. Sprint 25: решение Play/Pause (Space), сводка и пресеты
           # диапазона экспорта, единая UTF-8-консоль на всю сессию, вёрстка окна экспорта.
+          # Sprint 26: «Анимация» вместо «Покадровая анимация», курсоры всех инструментов,
+          # режимы таймлайна с пятью формами ключей и заполнением промежутков, автосейв
+          # строго после первого сохранения и восстановление сессии.
           Run 'stroke hot path tests' {
             .\compose\gradlew.bat -p compose :desktop:test --no-daemon `
               --tests 'com.vibetoon.desktop.StrokeInputPipelineTest' `
@@ -95,5 +98,9 @@ jobs:
               --tests 'com.vibetoon.desktop.export.ExportEdgeTest' `
               --tests 'com.vibetoon.desktop.PlaybackToggleTest' `
               --tests 'com.vibetoon.desktop.Sprint25SourceTest' `
-              --tests 'com.vibetoon.desktop.export.ExportSummaryTest'
+              --tests 'com.vibetoon.desktop.export.ExportSummaryTest' `
+              --tests 'com.vibetoon.desktop.TimelineModesTest' `
+              --tests 'com.vibetoon.desktop.AutosavePolicyTest' `
+              --tests 'com.vibetoon.desktop.ToolCursorsTest' `
+              --tests 'com.vibetoon.desktop.Sprint26SourceTest'
           }

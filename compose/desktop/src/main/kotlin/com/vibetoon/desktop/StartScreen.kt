@@ -270,7 +270,10 @@ internal fun NewProjectDialog(
             Text("MODE", fontSize = 10.sp, color = StudioPalette.TextDim)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StudioChip("Покадровая анимация", mode == ProjectMode.ANIMATION) { mode = ProjectMode.ANIMATION }
+                // Sprint 26: подпись сокращена до «Анимация» — логика, состояние и поведение кнопки
+                // (ProjectMode.ANIMATION, тот же пресет/кадры/калька) не менялись; вторая кнопка
+                // «Чистое рисование» осталась как была.
+                StudioChip("Анимация", mode == ProjectMode.ANIMATION) { mode = ProjectMode.ANIMATION }
                 StudioChip("Чистое рисование", mode == ProjectMode.DRAWING) { mode = ProjectMode.DRAWING }
             }
             Spacer(Modifier.height(4.dp))
