@@ -250,8 +250,20 @@ fun main(args: Array<String>) {
                 val startupResult = startup ?: return@LaunchedEffect
                 try {
                     check(preview != null) { "Native startup: ${startupResult.exceptionOrNull()}" }
-                    delay(4000)
-                    check(preview.lastError == null && preview.framesCompleted >= if (triangle) 2 else 1) { "Preview did not start: ${preview.lastError}" }
+                    // Ожидание первых кадров — с запасом по времени, а не фиксированные 4 с.
+                    // Причина (sprint 27): на загруженном раннере с WARP программный рендерер
+                    // и раскладка текста стартового экрана вместе легко уходят за 4 секунды
+                    // («Preview did not start» при полностью рабочем приложении). Утверждение
+                    // прежнее — ждём столько, сколько нужно, но не больше 25 с.
+                    val requiredFrames = if (triangle) 2 else 1
+                    var startupWaited = 0
+                    while (startupWaited < 250 && preview.framesCompleted < requiredFrames && preview.lastError == null) {
+                        delay(100)
+                        startupWaited += 1
+                    }
+                    check(preview.lastError == null && preview.framesCompleted >= requiredFrames) {
+                        "Preview did not start: ${preview.lastError} (кадров ${preview.framesCompleted} из $requiredFrames за ${startupWaited * 100} мс)"
+                    }
                     if (!triangle) {
                         val idle = preview.framesCompleted
                         delay(1000)
