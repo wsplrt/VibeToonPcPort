@@ -1,14 +1,19 @@
 # Спринт 25 — Space/Play, вёрстка окна экспорта, UTF-8 консоли, пресеты диапазона и сводка
 
 Отчёт по спринту 25. Ветка `arena/63dc77e6-vibetoonpcport` от `main` = `571659c`
-(мёрж PR #21 / sprint 24); пулл-реквест — <!-- PR-LINK -->. Все правки — внутри `compose/`
+(мёрж PR #21 / sprint 24); пулл-реквест — [#22](https://github.com/wsplrt/VibeToonPcPort/pull/22). Все правки — внутри `compose/`
 (включая `compose/app/src/main/cpp/`) и `.github/workflows`; `qt/` не тронут, untracked
 `.agents/`, `.claude/`, `skills-lock.json` не тронуты. Авторство и лицензии (`compose/` под
 VibeToon Joint License 1.0) сохранены.
 
-Архив сборки: **`vibetoon-experimental-windows-x64-portable-sprint25`**, внутри —
-`VibeToonPreview-portable-windows-x64-sprint25.zip` (`VIBETOON_SPRINT=sprint25`); точный
-размер — в таблице CI ниже. Упаковку «архив в архиве» не трогали.
+Архив сборки: **`vibetoon-experimental-windows-x64-portable-sprint25`** — 86 964 917 байт
+(≈ 82.9 MiB); внутри `VibeToonPreview-portable-windows-x64-sprint25.zip`
+(`VIBETOON_SPRINT=sprint25`). Упаковку «архив в архиве» не трогали.
+
+| Коммит | Что внутри |
+| --- | --- |
+| `dea5add` | все правки спринта: PlaybackToggle/Space, вёрстка окна экспорта, `ConsoleEncoding` + UTF-8 в `VtLog`, пресеты диапазона, сводка экспорта, тесты, `VIBETOON_SPRINT=sprint25` |
+| `181b638` | `Sprint25SourceTest` читает источники со снятыми комментариями (первая версия падала на собственном KDoc) |
 
 ## 1. Приёмка sprint 24: первопричины трёх багов
 
@@ -139,7 +144,19 @@ Windows по умолчанию работает в OEM-кодировке. Ко
 
 ## 5. CI
 
-<!-- CI-TABLE -->
+| Гейт | Прогон | Коммит | Итог |
+| --- | --- | --- | --- |
+| Compose Kotlin check | [51962434502](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51962434502) | `181b638` | success (176 тестов, включая новые `PlaybackToggleTest`, `Sprint25SourceTest`, `export.ExportSummaryTest`) |
+| Sprint 1 Windows build | [51962434509](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51962434509) | `181b638` | success, артефакт `vibetoon-experimental-windows-x64-portable-sprint25` = 86 964 917 B |
+| D3D11 Renderer Smoke | [51961830696](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51961830696) | `dea5add` | success |
+
+Смоук срабатывает по путям нативного рендерера (`compose/app/src/main/cpp/render/**`, смоук-
+исходники, `CMakeLists.txt`), поэтому он зелёный на `dea5add` — коммите с C++-правкой;
+`181b638` меняет только тест, нативный код тот же.
+
+История падений по пути: `dea5add` — `Sprint25SourceTest.exportDialogFillsItsWindow` упал на
+собственном KDoc (в описании бага перечислены удалённые `Color(0xA6000000)` и `widthIn(...)`).
+Исправлено в `181b638`: тест снимает комментарии перед проверкой.
 
 ## 6. Ручная проверка (Windows 11, GTX 1650)
 
