@@ -1,7 +1,7 @@
 # Спринт 27 — выделение и рамка Move/Scale/Rotate, сетка Mesh/Warp, системные диалоги IFileDialog
 
 Отчёт по спринту 27. Ветка `arena/ea86efef-vibetoonpcport` от `main` = `38185eb`
-(мёрж PR #23 / sprint 26); PR — <!-- PR-LINK -->. Все правки — в `compose/` (Kotlin, `src/main/cpp/`,
+(мёрж PR #23 / sprint 26); PR — [#25](https://github.com/wsplrt/VibeToonPcPort/pull/25). Все правки — в `compose/` (Kotlin, `src/main/cpp/`,
 тесты, workflow); `qt/` не тронут, untracked `.agents/`, `.claude/`, `skills-lock.json` не тронуты.
 Авторство и лицензии (`compose/` под VibeToon Joint License 1.0) сохранены.
 
@@ -166,7 +166,7 @@ CI (последний прогон ветки):
 | --- | --- | --- |
 | `Compose Kotlin check` | [52010163324](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52010163324) | ✅ 28 новых тестов sprint 27 (`SelectionTransformTest` 8, `EditKeysTest` 7, `SystemFileDialogsTest` 8, `Sprint27SourceTest` 5) вместе со всем набором |
 | `Sprint 1 Windows build` | [52010163257](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52010163257) | ✅ сборка, `FileDialogPolicyTest` (ctest), JNI/pbuffer, `Compose triangle and renderer smoke`, `flat PSD preview`, экспорт PNG/ZIP/GIF/MOV, упаковка портатива и SHA-256 |
-| `D3D11 Renderer Smoke` | <!-- D3D11-LINK --> | правки в `compose/app/src/main/cpp/render/**` и `CMakeLists.txt` есть → workflow триггерится по PR |
+| `D3D11 Renderer Smoke` | [52011218079](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52011218079) | ✅ (событие PR; правки в `cpp/render/**` и `CMakeLists.txt` есть) |
 | Артефакт | `sprint1-native.yml` | **`vibetoon-experimental-windows-x64-portable-sprint27`**, 87 182 646 Б (≈ 83,1 MiB), внутри `VibeToonPreview-portable-windows-x64-sprint27.zip` |
 | Красные прогоны по пути | `52002359273`, `52004806762`, `52008232076`, `52009150378` | регрессия дока (§3), исправлена; последний зелёный — `2705dd4` |
 
