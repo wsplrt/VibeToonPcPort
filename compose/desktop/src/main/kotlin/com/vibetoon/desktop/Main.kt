@@ -265,6 +265,13 @@ fun main(args: Array<String>) {
                             val edtStack = Thread.getAllStackTraces().entries
                                 .firstOrNull { it.key.name.contains("AWT-EventQueue") }
                                 ?.value?.take(10)?.joinToString(" <- ") { it.toString().substringAfter("(").take(48) }
+                            val ancestry = generateSequence(preview as java.awt.Component) { it.parent }
+                                .take(6)
+                                .joinToString(" <- ") { "${it.javaClass.simpleName}:${it.size.width}x${it.size.height}:vis=${it.isVisible}" }
+                            VtLog.w(
+                                "smoke",
+                                "instance=${System.identityHashCode(preview)} ancestry=[$ancestry]"
+                            )
                             VtLog.w(
                                 "smoke",
                                 "ждём кадры ${startupWaited / 10} c: frames=${preview.framesCompleted} " +
@@ -2531,6 +2538,17 @@ fun main(args: Array<String>) {
                                     StudioHairline()
                                     Box(Modifier.weight(1f).fillMaxWidth().background(StudioPalette.CanvasBackdrop)) {
                                         if (preview != null) {
+                                            if (smoke) {
+                                                // Диагностика смоука: доказать, что ветка с холстом действительно
+                                                // собрана, и что это тот же экземпляр, которого ждёт смоук.
+                                                androidx.compose.runtime.SideEffect {
+                                                    VtLog.i(
+                                                        "smoke",
+                                                        "SwingPanel собран: instance=${System.identityHashCode(preview)} " +
+                                                            "size=${preview.size} showing=${preview.isShowing}",
+                                                    )
+                                                }
+                                            }
                                             SwingPanel(factory = { preview }, modifier = Modifier.fillMaxSize())
                                         } else {
                                             Text(
