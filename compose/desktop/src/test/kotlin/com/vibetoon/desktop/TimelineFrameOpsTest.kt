@@ -89,8 +89,16 @@ internal class TimelineFrameOpsTest {
         assertTrue(TimelineFrameOps.canRun(TimelineFrameOp.PREV_KEY, 2, true, true))
         // Операции знают, structural они или навигация: по этому флагу панель решает,
         // перезагружать ли текстуры слоёв после действия.
-        assertTrue(TimelineFrameOps.entries.filter { it.structural }.map { it.name }.toSet() ==
-            setOf("DUPLICATE", "INSERT_EMPTY", "CLEAR_LAYER"))
+        assertEquals(
+            setOf("DUPLICATE", "INSERT_EMPTY", "CLEAR_LAYER"),
+            TimelineFrameOp.entries.filter { it.structural }.map { it.name }.toSet(),
+            "структурные правки — те, что пишут историю",
+        )
+        assertEquals(
+            setOf("NEXT_KEY", "PREV_KEY"),
+            TimelineFrameOp.entries.filterNot { it.structural }.map { it.name }.toSet(),
+            "переходы по ключам историю не трогают",
+        )
         assertTrue(TimelineFrameOp.NEXT_KEY.label.isNotBlank() && TimelineFrameOp.CLEAR_LAYER.label.isNotBlank())
     }
 
@@ -145,8 +153,8 @@ internal class TimelineFrameOpsTest {
         // У слоя 1 нет cel'а на кадре 1: ключи его дорожки — {0, 2}.
         assertTrue(model.deleteCel(1, 1))
         assertEquals(listOf(0, 2), model.keyframeIndices(1), "ключи дорожки слоя")
-        // Дорожка «все слои»: слой 2 начинает cel на каждом кадре.
-        assertEquals(listOf(0, 1, 2), model.keyframeIndices())
+        // Дорожка «все слои» здесь та же: у слоя 2 рисунок только на кадре 0.
+        assertEquals(listOf(0, 2), model.keyframeIndices())
 
         assertTrue(model.seekFrame(0))
         val pixelsBefore = assertNotNull(model.layerPixelsForFrame(1, 0)).copyOf()

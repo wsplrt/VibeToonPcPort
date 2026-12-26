@@ -109,7 +109,7 @@ internal class BrushQuickPresetsTest {
             BrushPreset(name = "My Ink", diameter = 30f),
         )
         val all = BrushQuickPresets.all(library)
-        assertEquals(BUILTINS.size + 2, all.size, "дубликаты по имени схлопываются")
+        assertEquals(builtins.size + 2, all.size, "дубликаты по имени схлопываются")
         assertEquals(all.size, all.map { it.id }.toSet().size, "идентификаторы уникальны вместе с библиотекой")
         val user = all.filter { !it.builtin }
         assertEquals(listOf("user:my ink", "user:rough"), user.map { it.id })
@@ -127,6 +127,6 @@ internal class BrushQuickPresetsTest {
     fun libraryOverflowIsBounded() {
         val library = (1..(BrushQuickPresets.MAX_USER + 10)).map { BrushPreset(name = "Brush $it") }
         val all = BrushQuickPresets.all(library)
-        assertEquals(BUILTINS.size + BrushQuickPresets.MAX_USER, all.size, "пользовательских чипов не больше лимита")
+        assertEquals(builtins.size + BrushQuickPresets.MAX_USER, all.size, "пользовательских чипов не больше лимита")
     }
 }
