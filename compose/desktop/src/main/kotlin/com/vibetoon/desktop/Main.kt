@@ -262,11 +262,17 @@ fun main(args: Array<String>) {
                         startupWaited += 1
                         if (startupWaited % 50 == 0) {
                             // Диагностика смоука: видно, живёт ли насос кадров и что мешает.
+                            val edtStack = Thread.getAllStackTraces().entries
+                                .firstOrNull { it.key.name.contains("AWT-EventQueue") }
+                                ?.value?.take(10)?.joinToString(" <- ") { it.toString().substringAfter("(").take(48) }
                             VtLog.w(
                                 "smoke",
                                 "ждём кадры ${startupWaited / 10} c: frames=${preview.framesCompleted} " +
                                     "error=${preview.lastError} canvas=${preview.canvasSize()} " +
-                                    "pointer=${preview.pointerInstalled} redraws=${preview.fullRedraws}",
+                                    "pointer=${preview.pointerInstalled} redraws=${preview.fullRedraws} " +
+                                    "size=${preview.size} showing=${preview.isShowing} " +
+                                    "threads=${Thread.getAllStackTraces().keys.joinToString(",") { it.name }} " +
+                                    "edt=[$edtStack]",
                             )
                         }
                     }
