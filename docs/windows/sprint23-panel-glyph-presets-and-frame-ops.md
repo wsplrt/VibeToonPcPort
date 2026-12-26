@@ -9,11 +9,26 @@ GitHub Actions); `qt/` не тронут, untracked `.agents/`, `.claude/`, `ski
 | Коммит | Что внутри |
 | --- | --- |
 | `fc7a2a3` | пункты 1–3 и тесты: сдвиг глифа панели, быстрые пресеты кисти, операции с кадрами таймлайна, разбор `полных-причин`, долгая сессия в smoke, `VIBETOON_SPRINT=sprint23` |
-| `docs` | этот отчёт: имя архива, величина сдвига, таблица пресетов, метрики, ссылки CI |
+| `6c05dba` | этот отчёт (первая редакция) |
+| `407e299` | исправление компиляции новых тестов: `builtins` вместо невидимого снаружи `BUILTINS`, `TimelineFrameOp.entries` вместо `TimelineFrameOps.entries` |
+| `1b35e89` | согласование ожиданий с политикой ключевых кадров: единственный ключ — не цель для `wrap`; объединённая дорожка в сценарии навигации — `{0, 1, 2}` |
+| `docs` | финальная редакция отчёта: ссылки CI, размер архива |
 
-Архив сборки: **`VibeToonPreview-portable-windows-x64-sprint23.zip`**
-(артефакт `vibetoon-experimental-windows-x64-portable-sprint23`). Упаковку «архив в
-архиве» в этом спринте не трогали — отложено, как и договаривались.
+### Гейты CI (прогоны на `1b35e89`)
+
+| Проверка | Прогон | Итог |
+| --- | --- | --- |
+| `Sprint 1 Windows build` | [51925137098](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51925137098) | **success** |
+| `Compose Kotlin check` | [51925137121](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51925137121) | **success** (115 тестов) |
+| `D3D11 Renderer Smoke` | [51925137116](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51925137116) | **success** |
+
+Артефакт сборки: `vibetoon-experimental-windows-x64-portable-sprint23`, **86 899 570 B**
+(`sprint1-diagnostics` — 31 134 B). Для сравнения: sprint 22 давал 86 869 472 B, то есть
+новая фича добавила ~30 KB и упаковка «архив в архиве» не разъехалась.
+
+Имя архива: **`VibeToonPreview-portable-windows-x64-sprint23.zip`**. Упаковку «архив в
+архиве» в этом спринте не трогали — отложено, как и договаривались; вложенность
+осталась прежней (размер изменился только на объём нового кода).
 
 ## 1. Полировка иконок левой панели
 
