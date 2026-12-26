@@ -4,18 +4,17 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -46,101 +45,97 @@ internal fun StudioEditKeysPanel(
     val transform = EditPipeline.transformFor(settings, payloads, frame)
     val mesh = EditPipeline.gridFor(settings, payloads, frame, KeyKind.MESH)
     val activeKeys = settings.sortedKeys.filter { it.frame == frame }
-    Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Правка кадра $frame",
-                color = StudioPalette.TextDim,
-                fontSize = 10.sp,
-                modifier = Modifier.width(96.dp),
+    // Одна невысокая строка: док таймлайна и без того занимает низ окна, и на маленьком
+    // окне (960x640 в смоуке) лишние ~110 dp отбирали всю высоту у холста — превью
+    // оставалось 0x0 и кадры не заказывались вовсе. Плотность важнее размера миниатюры.
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            "Правка кадра $frame",
+            color = StudioPalette.TextDim,
+            fontSize = 10.sp,
+            maxLines = 1,
+            modifier = Modifier.width(84.dp),
+        )
+        for (kind in listOf(KeyKind.TRANSFORM, KeyKind.MESH, KeyKind.WARP)) {
+            val present = activeKeys.any { it.kind == kind }
+            StudioChip(
+                label = (if (present) "● " else "+ ") + kind.label,
+                selected = present,
+                enabled = enabled,
+                onClick = { if (present) onClearKeys(kind) else onAddKey(kind) },
             )
-            for (kind in listOf(KeyKind.TRANSFORM, KeyKind.MESH, KeyKind.WARP)) {
-                val present = activeKeys.any { it.kind == kind }
-                StudioChip(
-                    label = (if (present) "● " else "+ ") + kind.label,
-                    selected = present,
-                    enabled = enabled,
-                    onClick = { if (present) onClearKeys(kind) else onAddKey(kind) },
+        }
+        Spacer(Modifier.width(6.dp))
+        // Мини-превью сетки: узлы и линии, посчитанные тем же warp(), что и деформация.
+        Canvas(
+            Modifier
+                .width(34.dp)
+                .height(34.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(StudioPalette.Sunken)
+                .border(1.dp, StudioPalette.BorderSoft, RoundedCornerShape(4.dp)),
+        ) {
+            fun point(col: Int, row: Int): Offset {
+                val base = mesh.templatePoint(col, row)
+                val warped = mesh.warp(base.x, base.y)
+                return Offset(warped.x * size.width, warped.y * size.height)
+            }
+            for (row in 0 until mesh.rows) {
+                for (col in 0 until mesh.cols - 1) {
+                    drawLine(StudioPalette.BorderSoft, point(col, row), point(col + 1, row), strokeWidth = 1f)
+                }
+            }
+            for (col in 0 until mesh.cols) {
+                for (row in 0 until mesh.rows - 1) {
+                    drawLine(StudioPalette.BorderSoft, point(col, row), point(col, row + 1), strokeWidth = 1f)
+                }
+            }
+            // Узлы: сдвинутые подсвечены акцентом — видно, что именно правили.
+            for (node in mesh.nodes) {
+                val moved = node.dx != 0f || node.dy != 0f
+                drawCircle(
+                    color = if (moved) StudioPalette.AccentCel else StudioPalette.TextDim,
+                    radius = if (moved) 1.5f else 1f,
+                    center = point(node.col, node.row),
                 )
-                Spacer(Modifier.width(4.dp))
+            }
+            if (!mesh.isIdentity) {
+                drawRect(StudioPalette.Accent, Offset.Zero, size, style = Stroke(width = 1f))
             }
         }
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // Мини-превью сетки: узлы и линии, посчитанные тем же warp(), что и деформация.
-            Canvas(
-                Modifier
-                    .width(84.dp)
-                    .height(84.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(StudioPalette.Sunken)
-                    .border(1.dp, StudioPalette.BorderSoft, RoundedCornerShape(4.dp))
-                    .padding(6.dp),
-            ) {
-                fun point(col: Int, row: Int): Offset {
-                    val base = mesh.templatePoint(col, row)
-                    val warped = mesh.warp(base.x, base.y)
-                    return Offset(warped.x * size.width, warped.y * size.height)
-                }
-                for (row in 0 until mesh.rows) {
-                    for (col in 0 until mesh.cols - 1) {
-                        drawLine(StudioPalette.BorderSoft, point(col, row), point(col + 1, row), strokeWidth = 1f)
-                    }
-                }
-                for (col in 0 until mesh.cols) {
-                    for (row in 0 until mesh.rows - 1) {
-                        drawLine(StudioPalette.BorderSoft, point(col, row), point(col, row + 1), strokeWidth = 1f)
-                    }
-                }
-                // Узлы: сдвинутые подсвечены акцентом — видно, что именно правили.
-                for (node in mesh.nodes) {
-                    val p = point(node.col, node.row)
-                    val moved = node.dx != 0f || node.dy != 0f
-                    drawCircle(
-                        color = if (moved) StudioPalette.AccentCel else StudioPalette.TextDim,
-                        radius = if (moved) 2.5f else 1.5f,
-                        center = p,
-                    )
-                }
-                if (!mesh.isIdentity) {
-                    // Рамка вокруг превью: деформация активна, это не шаблон.
-                    drawRect(
-                        color = StudioPalette.Accent,
-                        topLeft = Offset(0f, 0f),
-                        size = size,
-                        style = Stroke(width = 1f),
-                    )
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.fillMaxWidth()) {
-                Text(
-                    TransformPolicy.describe(transform),
-                    color = StudioPalette.Text,
-                    fontSize = 10.sp,
-                )
-                Text(
-                    if (mesh.isIdentity) "Сетка ${mesh.cols}×${mesh.rows}: без деформации"
-                    else "Сетка ${mesh.cols}×${mesh.rows}: узлов изменено " + mesh.nodes.count { it.dx != 0f || it.dy != 0f },
-                    color = StudioPalette.TextDim,
-                    fontSize = 10.sp,
-                )
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    StudioChip(
-                        label = "Сброс сетки",
-                        selected = false,
-                        enabled = enabled && !mesh.isIdentity,
-                        onClick = { onResetGrid(KeyKind.MESH) },
-                    )
-                    StudioChip(
-                        label = "Сброс warp",
-                        selected = false,
-                        enabled = enabled,
-                        onClick = { onResetGrid(KeyKind.WARP) },
-                    )
-                }
-            }
-        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            TransformPolicy.describe(transform),
+            color = StudioPalette.Text,
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Text(
+            if (mesh.isIdentity) "Сетка ${mesh.cols}×${mesh.rows}"
+            else "Сетка ${mesh.cols}×${mesh.rows}: узлов " + mesh.nodes.count { it.dx != 0f || it.dy != 0f },
+            color = StudioPalette.TextDim,
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.weight(1f))
+        StudioChip(
+            label = "Сброс сетки",
+            selected = false,
+            enabled = enabled && !mesh.isIdentity,
+            onClick = { onResetGrid(KeyKind.MESH) },
+        )
+        StudioChip(
+            label = "Сброс warp",
+            selected = false,
+            enabled = enabled,
+            onClick = { onResetGrid(KeyKind.WARP) },
+        )
     }
 }
