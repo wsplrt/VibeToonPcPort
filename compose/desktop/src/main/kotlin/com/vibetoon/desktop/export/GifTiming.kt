@@ -44,8 +44,13 @@ internal object GifTiming {
         require(frameCount >= 1) { "frameCount must be >= 1" }
         require(fps >= 1) { "fps must be >= 1" }
         val exact = frameCount.toLong() * 100L
-        // Общая длительность в сантисекундах, округлённая к ближайшей.
-        var total = (exact + fps / 2) / fps
+        // Общая длительность в сантисекундах. Берём не «просто округление», а лучший из двух
+        // соседних вариантов: при коротком ролике целые сантисекунды не выражают FPS точно
+        // (48 fps — это 2.08 cs), и ближайшая сумма даёт минимальную ошибку среднего.
+        val low = (exact / fps).coerceAtLeast(1L)
+        var total = listOf(low, low + 1L).minBy { candidate ->
+            kotlin.math.abs(frameCount.toDouble() * 100.0 / candidate.toDouble() - fps)
+        }
         // Кадр не может быть короче 1 сантисекунды: сумма обязана быть не меньше числа кадров.
         if (total < frameCount.toLong()) total = frameCount.toLong()
         val delays = IntArray(frameCount)

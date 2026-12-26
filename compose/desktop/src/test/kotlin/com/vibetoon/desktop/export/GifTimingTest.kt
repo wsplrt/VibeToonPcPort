@@ -23,11 +23,28 @@ internal class GifTimingTest {
             val delays = GifTiming.delaysCs(24, fps)
             assertEquals(24, delays.size, "$fps fps: по задержке на каждый кадр")
             assertTrue(delays.all { it >= GifTiming.MIN_DELAY_CS }, "$fps fps: задержка не меньше 1 cs")
-            // Средний FPS не должен уезжать от заданного больше чем на полкадра на весь ролик.
+            // Допуск — теоретический предел квантования: ±0.5 cs на весь ролик дают ошибку
+            // среднего около fps²/(200·кадров). Для коротких роликов это и есть «аппроксимация»,
+            // про которую честно пишет GifTiming.note.
+            val bound = fps.toDouble() * fps / (200.0 * 24) + 0.05
             val average = GifTiming.averageFps(delays)
             assertTrue(
-                kotlin.math.abs(average - fps) <= 0.6,
-                "$fps fps: средний получился $average — расхождение больше допустимого",
+                kotlin.math.abs(average - fps) <= bound,
+                "$fps fps: средний получился $average, предел $bound",
+            )
+        }
+    }
+
+    @Test
+    fun longClipHitsEveryTargetFpsAlmostExactly() {
+        // 48 кадров: все «проблемные» FPS становятся представимыми — 100/fps укладывается в целые
+        // сантисекунды или в их равномерную смесь. Это и есть цель квантования.
+        for (fps in listOf(12, 24, 30, 48, 60)) {
+            val delays = GifTiming.delaysCs(48, fps)
+            val average = GifTiming.averageFps(delays)
+            assertTrue(
+                kotlin.math.abs(average - fps) <= 0.05,
+                "$fps fps на длинном ролике: средний $average",
             )
         }
     }
@@ -60,10 +77,25 @@ internal class GifTimingTest {
     }
 
     @Test
-    fun sixtyFpsIsTwoCentisecondsPerFrame() {
+    fun sixtyFpsAlternatesOneAndTwoCentiseconds() {
+        // 100/60 = 1.67 cs: формат не умеет дробную задержку, поэтому кадры чередуют 1 и 2 cs,
+        // а средний FPS остаётся ровно 60. До sprint 24 такой FPS вообще не экспортировался.
         val delays = GifTiming.delaysCs(12, 60)
-        assertTrue(delays.all { it == 2 }, "60 fps — 2 cs на кадр")
-        assertEquals(0.0, kotlin.math.abs(GifTiming.averageFps(delays) - 60.0), 1e-9)
+        assertEquals(setOf(1, 2), delays.toSet(), "60 fps — чередование 1 и 2 cs")
+        assertEquals(20, delays.sum(), "12 кадров при 60 fps — 20 cs")
+        assertTrue(kotlin.math.abs(GifTiming.averageFps(delays) - 60.0) < 1e-9)
+    }
+
+    @Test
+    fun shortClipExplainsItsQuantisationHonestly() {
+        // 6 кадров при 48 fps: 12.5 cs на ролик не делится на целые задержки без потерь.
+        // Главное — не отказ и не враньё: пометка говорит, что именно получилось.
+        val delays = GifTiming.delaysCs(6, 48)
+        assertTrue(delays.all { it >= 1 })
+        val average = GifTiming.averageFps(delays)
+        assertTrue(kotlin.math.abs(average - 48.0) <= 2.0, "короткий ролик: средний $average близок к 48")
+        val note = assertNotNull(GifTiming.note(6, 48))
+        assertTrue(note.contains("48"), "пометка называет запрошенный FPS: $note")
     }
 
     @Test
