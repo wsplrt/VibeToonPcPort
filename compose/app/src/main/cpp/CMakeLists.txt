@@ -20,7 +20,7 @@ if(WIN32)
     # Канва рисуется встроенным Direct3D 11 / DXGI-конвейером: никаких EGL/ANGLE и
     # промежуточных OpenGL-контекстов. d3dcompiler компилирует HLSL на старте.
     add_library(vibetoon_native SHARED
-        desktop/DesktopBridge.cpp desktop/DesktopRenderHost.cpp desktop/WinPointer.cpp
+        desktop/ConsoleEncoding.cpp desktop/DesktopBridge.cpp desktop/DesktopRenderHost.cpp desktop/WinPointer.cpp
         jni/RenderBridge.cpp
         render/SmudgePolicy.cpp render/StrokeHistoryPolicy.cpp
         render/core/ComposeCore.cpp render/core/PendingUploads.cpp render/d3d11/VibeToonRendererD3D11.cpp)
@@ -44,7 +44,7 @@ if(WIN32)
     # Хост включён в smoke, чтобы смоук, отложенный Undo-патч и кэш слоя проверялись на
     # реальном production-пути, а не на «голом» рендерере.
     add_executable(D3D11RendererSmoke ../../test/cpp/D3D11RendererSmoke.cpp
-        desktop/DesktopRenderHost.cpp render/SmudgePolicy.cpp render/StrokeHistoryPolicy.cpp
+        desktop/ConsoleEncoding.cpp desktop/DesktopRenderHost.cpp render/SmudgePolicy.cpp render/StrokeHistoryPolicy.cpp
         render/core/ComposeCore.cpp render/d3d11/VibeToonRendererD3D11.cpp)
     target_include_directories(D3D11RendererSmoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(D3D11RendererSmoke PRIVATE d3d11 dxgi d3dcompiler comctl32 user32)

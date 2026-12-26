@@ -713,18 +713,38 @@ fun main(args: Array<String>) {
             val delayMs = (1000L / exportFps.coerceIn(1, 60)).coerceAtLeast(16L)
             var sampleFrames = preview.framesCompleted
             var sampleAt = System.nanoTime()
+            // Sprint 25: остановка проигрывания всегда объясняется.
+            //
+            // Раньше цикл гасил `timelinePlaying` молча — в том числе по условию
+            // `latestLayerPanel.unavailable`, которое описывает **панель слоёв**, а не
+            // таймлайн. Внешне это выглядело как «Space не переключает воспроизведение»:
+            // индикатор мигал на «играет» и сразу возвращался в паузу без причины в журнале.
+            fun stopPlayback(reason: String) {
+                VtLog.i("play", "воспроизведение остановлено: $reason")
+                // Строка статуса — через тот же канал, что и отказы таймлайна: `metadataMessage`
+                // объявлен ниже этого эффекта, а `onActionRejected` уже связан с ним.
+                preview.onActionRejected?.invoke("Воспроизведение остановлено: $reason")
+                setTimelinePlayback(false)
+            }
             while (timelinePlaying) {
                 delay(delayMs)
                 val snap = preview.latestTimelineSnapshot
-                if (snap == null || snap.frameCount <= 1 || preview.latestLayerPanel.unavailable) {
-                    setTimelinePlayback(false)
+                if (snap == null) {
+                    stopPlayback("снапшот таймлайна ещё не получен")
+                    break
+                }
+                if (snap.frameCount < PlaybackToggle.MIN_FRAMES) {
+                    stopPlayback("в таймлайне ${snap.frameCount} кадр(ов), нужно ≥ ${PlaybackToggle.MIN_FRAMES}")
                     break
                 }
                 val first = loopIn.coerceIn(0, snap.frameCount - 1)
                 val last = loopOut.coerceIn(0, snap.frameCount - 1)
-                if (first > last) { setTimelinePlayback(false); break }
+                if (first > last) {
+                    stopPlayback("пустой диапазон Loop In/Out (in=${loopIn + 1}, out=${loopOut + 1})")
+                    break
+                }
                 if (!loopPlayback && snap.activeIndex >= last) {
-                    setTimelinePlayback(false)
+                    stopPlayback("достигнут конец диапазона (Out = ${last + 1})")
                     break
                 }
                 if (!preview.strokePending() && !preview.latestLayerPanel.selecting) {
@@ -953,27 +973,59 @@ fun main(args: Array<String>) {
             )
         }
 
-        fun toggleTimelinePlay() {
+        // Троттлинг строк «воспроизведение отклонено»: удержание Space не заливает журнал.
+        val playbackThrottle = remember { PlaybackLogThrottle() }
+        /**
+         * Число кадров для решения о проигрывании.
+         *
+         * Раньше брался только `preview.latestTimelineSnapshot`: на старте он ещё `null`,
+         * поэтому Space отклонялся как «0 кадров», хотя ролик уже открыт. Теперь берём
+         * максимум из снапшота превью и состояния панели таймлайна.
+         */
+        fun playbackFrameCount(): Int = PlaybackToggle.frameCount(
+            snapshot = preview?.latestTimelineSnapshot?.frameCount,
+            panel = timelineSnap?.frameCount,
+        )
+        /**
+         * Переключение воспроизведения — одно для Space, кнопки Play и пункта меню.
+         *
+         * Здесь только побочные эффекты; само решение (старт/пауза/отказ и текст причины)
+         * принимает [PlaybackToggle], поэтому клавиша и кнопка не могут разойтись в поведении.
+         */
+        fun toggleTimelinePlay(source: String = "UI") {
             val p = preview
-            if (p == null) {
-                VtLog.w("play", "воспроизведение: превью ещё не создано")
-                return
+            val frames = playbackFrameCount()
+            val decision = PlaybackToggle.decide(
+                playing = timelinePlaying,
+                textInput = false,
+                hasPreview = p != null,
+                interactive = p?.isInteractiveSession == true,
+                strokePending = p?.strokePending() == true,
+                frameCount = frames,
+            )
+            when (decision.intent) {
+                PlaybackIntent.START -> {
+                    setTimelinePlayback(true)
+                    playbackThrottle.reset()
+                    VtLog.i(
+                        "play",
+                        "$source → воспроизведение: старт, кадров=$frames, fps=$exportFps, loop=$loopPlayback",
+                    )
+                }
+                PlaybackIntent.STOP -> {
+                    setTimelinePlayback(false)
+                    playbackThrottle.reset()
+                    VtLog.i("play", "$source → воспроизведение: пауза")
+                }
+                else -> {
+                    // Отказ виден и в журнале (с троттлингом), и в строке статуса — раньше
+                    // Space молча ничего не делал, и причина была неотличима от «не дошло».
+                    if (playbackThrottle.allow("${decision.reason}", System.currentTimeMillis())) {
+                        VtLog.w("play", "$source → воспроизведение отклонено: ${decision.reason}")
+                    }
+                    decision.reason?.let { metadataMessage = "Воспроизведение: $it" }
+                }
             }
-            if (timelinePlaying) {
-                setTimelinePlayback(false)
-                return
-            }
-            val frames = p.latestTimelineSnapshot?.frameCount ?: 0
-            if (frames <= 1) {
-                // Раньше это был тихий выход: Space/кнопка «не работали» без причины в журнале.
-                VtLog.w("play", "воспроизведение не начато: в таймлайне $frames кадр(ов), нужно ≥ 2")
-                return
-            }
-            if (!editorReady()) {
-                VtLog.w("play", "воспроизведение не начато: редактор ещё не готов")
-                return
-            }
-            setTimelinePlayback(true)
         }
 
         fun startNewProject(config: NewProjectConfig) {
@@ -1178,7 +1230,19 @@ fun main(args: Array<String>) {
             val p = preview ?: return
             if (metadataBusy || timelinePlaying || p.strokePending()) return
             val ext = format.name.lowercase()
-            val rangeText = range?.summary(p.latestTimelineSnapshot?.frameCount ?: 1) ?: "весь ролик"
+            // Сводка перед экспортом: формат, разрешение, диапазон, число кадров и расчётная
+            // длительность (для GIF — по квантованным задержкам GifTiming). Та же строка уходит
+            // в журнал `[export]`, поэтому «что экспортировали» видно и в логе, и в статусе.
+            val summary = com.vibetoon.desktop.export.ExportSummaryBuilder.build(
+                format = format,
+                fps = exportFps,
+                range = range,
+                frameCount = p.latestTimelineSnapshot?.frameCount ?: 1,
+                canvas = p.canvasSize(),
+            )
+            val rangeText = summary.range.summary(summary.timelineFrames)
+            VtLog.i("export", "сводка: ${summary.headline()}")
+            summary.gifNote?.let { VtLog.i("export", it) }
             val chooser = JFileChooser().apply {
                 dialogTitle = "Export ${format.name} · $rangeText (new file; includes working strokes & visibility)"
                 fileFilter = FileNameExtensionFilter("${format.name} (*.$ext)", ext)
@@ -1326,15 +1390,29 @@ fun main(args: Array<String>) {
             // Поэтому: пока идёт настоящий ввод текста — ничего не делаем (пробел печатается),
             // иначе пробуем воспроизведение и говорим в журнал, почему не вышло.
             if (code == java.awt.event.KeyEvent.VK_SPACE && !event.isControlDown && !event.isAltDown &&
-                !event.isShiftDown && !textFocus.editing
+                !event.isShiftDown
             ) {
-                val played = runAction(ActionId.PLAY_TOGGLE)
-                val snapshot = preview?.latestTimelineSnapshot
+                val p = preview
+                val snapshot = p?.latestTimelineSnapshot
+                val frames = PlaybackToggle.frameCount(snapshot?.frameCount, timelineSnap?.frameCount)
+                val decision = PlaybackToggle.decide(
+                    playing = timelinePlaying,
+                    textInput = textFocus.editing,
+                    hasPreview = p != null,
+                    interactive = p?.isInteractiveSession == true,
+                    strokePending = p?.strokePending() == true,
+                    frameCount = frames,
+                )
+                // Поле ввода: пробел печатается как обычно, воспроизведение не трогаем.
+                if (decision.intent == PlaybackIntent.TEXT_INPUT) return false
+                toggleTimelinePlay("Space")
                 VtLog.i(
                     "keys",
-                    "Space → воспроизведение: playing=${timelinePlaying}, кадров=${snapshot?.frameCount ?: 0} " +
-                        "active=${snapshot?.activeIndex ?: -1}, действие=${if (played) "выполнено" else "отклонено"}",
+                    "Space → воспроизведение: ${decision.actionText()}, playing=$timelinePlaying, " +
+                        "кадров=$frames, active=${snapshot?.activeIndex ?: -1}",
                 )
+                // Клавишу забираем себе в любом случае: иначе пробел улетел бы в сфокусированную
+                // кнопку Compose и «нажимал» её вместо переключения.
                 return true
             }
             // Единая маршрутизация через реестр действий. Ниже остаётся резервный разбор для
@@ -1554,6 +1632,11 @@ fun main(args: Array<String>) {
             DisposableEffect(preview) {
                 preview?.onStrokeHistoryChanged = { undo, redo -> strokeUndo = undo; strokeRedo = redo }
                 preview?.onActionRejected = { reason -> metadataMessage = reason }
+                // Клик по холсту = конец ввода: без этого «залипший» флаг текстового поля
+                // глушил Space до конца сессии (sprint 25).
+                preview?.onCanvasPressed = {
+                    if (textFocus.clear()) VtLog.i("keys", "ввод сброшен: клик по холсту")
+                }
                 // Пирог-меню по правой кнопке: окно живёт в AWT, холст только сообщает позицию.
                 val pie = pieMenu
                 preview?.pieMenuHost = object : RendererPreview.PieMenuHost {
@@ -2481,14 +2564,20 @@ fun main(args: Array<String>) {
                         DialogWindow(
                             onCloseRequest = { showExportDialog = false },
                             title = "Export",
-                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(600.dp, 660.dp)),
-                            resizable = false,
+                            // Sprint 25: окно и карточка одного размера. Раньше карточка
+                            // ограничивалась 560 dp по ширине и «по содержимому» по высоте —
+                            // внутри 600×660 она выглядела маленькой тёмной панелью среди
+                            // серых полей (затемняющий scrim нужен оверлею, а не окну).
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(560.dp, 640.dp)),
+                            resizable = true,
                         ) {
                             StudioExportDialog(
                                 format = exportFormat,
                                 fps = exportFps,
                                 frameCount = timelineSnap?.frameCount ?: 1,
                                 range = exportRange,
+                                canvas = canvasGeometry,
+                                activeIndex = timelineSnap?.activeIndex ?: 0,
                                 onFormat = { exportFormat = it },
                                 onFps = { exportFps = it.coerceIn(1, 60) },
                                 onRange = { exportRange = it },

@@ -43,7 +43,16 @@ internal object VtLog {
     /** Открывает файл лога, ставит обработчики необработанных исключений. Идемпотентно. */
     fun install() {
         if (logFile != null) return
-        installConsole()
+        // Sprint 25: консоль переключается на UTF-8 ДО создания System.err.
+        //
+        // Первопричина «кракозябр после [warmup]»: кодовую страницу консоли менял нативный
+        // хост уже посреди сессии (`SetConsoleOutputCP(CP_UTF8)` в прогреве). JVM к этому
+        // моменту создала свой PrintStream с кодировкой CP866/CP1251, поэтому всё, что
+        // печаталось после `[warmup]` (начиная с `хост создан`), уходило в консоль байтами
+        // старой кодировки, а консоль читала их как UTF-8. Теперь кодировка одна на процесс
+        // и выставлена заранее — до первой строки журнала.
+        val utf8Console = requestUtf8Console()
+        installConsole(utf8Console)
         val dir = dataDir()
         runCatching { Files.createDirectories(dir) }
         val file = dir.resolve("vibetoon.log")
@@ -76,6 +85,7 @@ internal object VtLog {
 
         i("app", buildString {
             append("VibeToon запускается: java=").append(System.getProperty("java.version"))
+            append(" консоль=").append(if (utf8Console || console == Charsets.UTF_8) "UTF-8" else console.name())
             append(" os=").append(System.getProperty("os.name")).append(' ').append(System.getProperty("os.version"))
             append(" arch=").append(System.getProperty("os.arch"))
             append(" user.dir=").append(System.getProperty("user.dir"))
@@ -118,8 +128,28 @@ internal object VtLog {
      * (это ровно те кракозябры из отчёта). Теперь stderr собирается с кодировкой консоли,
      * а непредставимые символы заменяются ASCII-аналогами.
      */
-    private fun installConsole() {
-        console = runCatching { consoleCharset() }.getOrDefault(Charsets.UTF_8)
+    /**
+     * Просит нативный слой переключить консоль процесса на UTF-8.
+     *
+     * `false` — библиотека ещё не собрана/недоступна, консоли нет или ОС отказала: тогда
+     * зеркало печатается в кодировке консоли ([consoleCharset]) как раньше.
+     */
+    internal fun requestUtf8Console(): Boolean =
+        runCatching {
+            NativeSmoke.load()
+            NativeSmoke.ensureUtf8Console()
+        }.getOrDefault(false)
+
+    /**
+     * Кодировка зеркала журнала: UTF-8, если нативный слой подтвердил переключение консоли,
+     * иначе — кодировка консоли. Вынесено отдельной функцией, чтобы тест проверял именно то
+     * решение, которое принимает [installConsole], без запуска нативной библиотеки.
+     */
+    internal fun mirrorCharset(utf8Console: Boolean, console: Charset): Charset =
+        if (utf8Console) Charsets.UTF_8 else console
+
+    private fun installConsole(utf8Console: Boolean = false) {
+        console = mirrorCharset(utf8Console, runCatching { consoleCharset() }.getOrDefault(Charsets.UTF_8))
         runCatching {
             System.setErr(PrintStream(FileOutputStream(java.io.FileDescriptor.err), true, console))
         }.onFailure { System.err.println("VibeToon: stderr остаётся в системной кодировке (${it.message})") }

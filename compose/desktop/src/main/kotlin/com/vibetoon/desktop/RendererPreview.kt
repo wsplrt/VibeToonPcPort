@@ -411,6 +411,16 @@ class RendererPreview(
     }
 
     internal var pieMenuHost: PieMenuHost? = null
+
+    /**
+     * Клик по холсту (sprint 25): UI-слой сбрасывает по нему «ввод текста».
+     *
+     * Первопричина: флаг `TextFieldFocusTracker.editing` мог «залипнуть» (поле исчезло из
+     * композиции, не прислав `onFocusChanged(false)`), и тогда Space не переключал
+     * воспроизведение до конца сессии. Клик по холсту — однозначный признак, что ввод
+     * закончен: он приходит на EDT и стоит один раз на нажатие.
+     */
+    internal var onCanvasPressed: (() -> Unit)? = null // EDT only
     private var pieTracking = false
 
     val currentDocumentId: String?
@@ -496,6 +506,7 @@ class RendererPreview(
             }
 
             override fun mousePressed(e: MouseEvent) {
+                onCanvasPressed?.invoke()
                 cursorX = e.x; cursorY = e.y; cursorVisible = true
                 // Правая кнопка — круговое меню инструментов/кистей и поворот холста.
                 if (e.button == MouseEvent.BUTTON3 && !closed && isInteractiveSession && !timelinePlaybackActive &&
