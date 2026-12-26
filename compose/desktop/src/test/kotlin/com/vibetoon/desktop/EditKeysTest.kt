@@ -104,12 +104,12 @@ internal class EditKeysTest {
             .withTransform(0, TransformState(translateX = 0f, scaleX = 1f))
             .withTransform(10, TransformState(translateX = 100f, scaleX = 3f))
 
-        val hold = EditKeyBinding.transformAt(settings(gap = GapFillMode.HOLD), 5, payloads)
-        assertEquals(0f, hold?.translateX, 1e-3f, "hold держит значение предыдущего ключа")
+        val hold = assertNotNull(EditKeyBinding.transformAt(settings(gap = GapFillMode.HOLD), 5, payloads))
+        assertEquals(0f, hold.translateX, 1e-3f, "hold держит значение предыдущего ключа")
 
-        val linear = EditKeyBinding.transformAt(settings(gap = GapFillMode.LINEAR), 5, payloads)
-        assertEquals(50f, linear?.translateX, 1e-3f, "линейно — половина пути")
-        assertEquals(2f, linear?.scaleX, 1e-3f)
+        val linear = assertNotNull(EditKeyBinding.transformAt(settings(gap = GapFillMode.LINEAR), 5, payloads))
+        assertEquals(50f, linear.translateX, 1e-3f, "линейно — половина пути")
+        assertEquals(2f, linear.scaleX, 1e-3f)
 
         val eased = EditKeyBinding.transformAt(
             settings(gap = GapFillMode.CURVE, curve = CurvePreset.EASE_IN), 5, payloads,
