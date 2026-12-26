@@ -294,9 +294,29 @@ fun main(args: Array<String>) {
                         "Preview did not start: ${preview.lastError} (кадров ${preview.framesCompleted} из $requiredFrames за ${startupWaited * 100} мс)"
                     }
                     if (!triangle) {
-                        val idle = preview.framesCompleted
-                        delay(1000)
-                        check(preview.framesCompleted == idle) { "Idle renderer kept rendering" }
+                        // «Праздный рендерер не рисует» — но проверять это надо после того, как
+                        // насос успокоится: сразу после первого кадра ещё идут отложенные
+                        // пере-презентации (ResizeSmoothing, повторная привязка окна), и старая
+                        // проверка «за эту конкретную секунду кадров не прибавилось» ловила их,
+                        // а не настоящий цикл. Ждём окно тишины 1.2 с, но не дольше 20 с.
+                        var quiet = 0
+                        var lastFrames = preview.framesCompleted
+                        var idleWaited = 0
+                        while (quiet < 12 && idleWaited < 200) {
+                            delay(100)
+                            idleWaited += 1
+                            val nowFrames = preview.framesCompleted
+                            if (nowFrames == lastFrames) {
+                                quiet += 1
+                            } else {
+                                quiet = 0
+                                lastFrames = nowFrames
+                            }
+                        }
+                        check(quiet >= 12) {
+                            "Idle renderer kept rendering (кадров ${preview.framesCompleted}, " +
+                                "тишины ${quiet * 100} мс за ${idleWaited * 100} мс)"
+                        }
                     }
                     if (rendererSmoke) {
                         // Verify starter canvas interactive drawing (no --psd required!) + Brush/Eraser/Marker + per-layer retention + PNG/ZIP/GIF/MOV export
