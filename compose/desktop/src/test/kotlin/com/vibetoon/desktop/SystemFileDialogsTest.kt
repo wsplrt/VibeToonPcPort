@@ -110,8 +110,9 @@ internal class SystemFileDialogsTest {
         assertEquals("*.png;*.PNG;*.gif", spec.nativePatterns)
         // Swing ждёт расширения без звёздочек и в нижнем регистре, без дублей.
         assertEquals(listOf("png", "gif"), spec.extensions)
-        // Мусорные шаблоны не превращаются в «все файлы».
-        assertEquals(emptyList(), FileFilterSpec.of("Bad", "png", "*").extensions)
+        // Шаблоны без звёздочки тоже понимаем («png»), а «*» отбрасываем: это не расширение.
+        assertEquals(listOf("png"), FileFilterSpec.of("Bad", "png", "*").extensions)
+        assertEquals("*.png", FileFilterSpec.of("Bad", "png", "*").nativePatterns)
     }
 
     @Test

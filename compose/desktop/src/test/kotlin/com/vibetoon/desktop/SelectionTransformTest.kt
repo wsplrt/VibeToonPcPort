@@ -43,7 +43,7 @@ internal class SelectionTransformTest {
             .commit()!!
         assertTrue(lasso.isActive, "три точки — это контур, а не клик")
         assertTrue(lasso.contains(ImagePoint(30f, 30f)), "центр треугольника выделен")
-        assertFalse(lasso.contains(ImagePoint(55f, 55f)), "за гипотенузой — нет")
+        assertFalse(lasso.contains(ImagePoint(20f, 55f)), "за гипотенузой — нет")
         assertFalse(lasso.contains(ImagePoint(-10f, -10f)), "снаружи рамки — нет")
 
         // Две точки лассо вырождены: трансформировать нечего.

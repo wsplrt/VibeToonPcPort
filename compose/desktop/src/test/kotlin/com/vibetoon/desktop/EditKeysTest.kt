@@ -91,11 +91,15 @@ internal class EditKeysTest {
             EditKeyBinding.bindGrid(updated, 5, updatedPayloads, KeyKind.OPACITY, DeformGrid.template())
         }
 
-        // Удаление ключа кадра убирает и данные: «ключ пропал, значение осталось» невозможно.
+        // Удаление ключа кадра убирает и данные своего типа: «ключ пропал, значение осталось»
+        // невозможно. Данные другого типа не задеваются — их ключ ещё жив.
         val (cleared, clearedPayloads) = EditKeyBinding.unbind(meshSettings, 5, meshPayloads, KeyKind.MESH)
         assertTrue(cleared.sortedKeys.none { it.frame == 5 })
         assertNull(clearedPayloads.meshAt(5))
-        assertNull(clearedPayloads.transformAt(5))
+        assertEquals(9f, clearedPayloads.transformAt(5)?.translateX)
+        val (_, fullyCleared) = EditKeyBinding.unbind(cleared, 5, clearedPayloads, KeyKind.TRANSFORM)
+        assertNull(fullyCleared.transformAt(5))
+        assertTrue(fullyCleared.isEmpty)
     }
 
     @Test
