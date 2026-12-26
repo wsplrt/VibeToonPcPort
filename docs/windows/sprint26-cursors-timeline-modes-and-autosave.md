@@ -156,8 +156,8 @@ workflow); `qt/` не тронут, untracked `.agents/`, `.claude/`, `skills-lo
 
 | Гейт | Прогон | Итог |
 | --- | --- | --- |
-| `Compose Kotlin check` | [51967617410](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51967617410) | ✅ success — 201 тест, включая новые `TimelineModesTest` (8), `AutosavePolicyTest` (6), `ToolCursorsTest` (6), `Sprint26SourceTest` (5) |
-| `Sprint 1 Windows build` | [51967617364](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51967617364) | ✅ success — артефакт `vibetoon-experimental-windows-x64-portable-sprint26` = **87 052 459 B** (`VibeToonPreview-portable-windows-x64-sprint26.zip` внутри) |
+| `Compose Kotlin check` | [51969399044](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51969399044) | ✅ success — 201 тест, включая новые `TimelineModesTest` (8), `AutosavePolicyTest` (6), `ToolCursorsTest` (6), `Sprint26SourceTest` (5) |
+| `Sprint 1 Windows build` | [51969398985](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51969398985) | ✅ success — артефакт `vibetoon-experimental-windows-x64-portable-sprint26` = **87 052 225 B** (`VibeToonPreview-portable-windows-x64-sprint26.zip` внутри) |
 | `D3D11 Renderer Smoke` | последний зелёный — [51961830696](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51961830696) (sprint 25) | ⏸ в sprint 26 не перезапускался: workflow запускается только по путям `compose/app/src/main/cpp/render/**` и тестам нативного слоя, а нативный рендерер в этом спринте не менялся (`workflow_dispatch` для бота без прав не доступен). Кода, который мог бы его сломать, в ветке нет |
 
 Первые прогоны ветки были красными по делу и это полезно зафиксировать: `AutosavePolicyTest`
