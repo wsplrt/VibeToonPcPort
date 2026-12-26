@@ -1,7 +1,7 @@
 # Спринт 24 — приёмка sprint 23 и новые фичи экспорта/воспроизведения
 
 Отчёт по спринту 24. Ветка `arena/63dc77e6-vibetoonpcport` от `main` = `0797458`
-(мёрж PR #20 / sprint 23). Все правки — внутри `compose/` (включая
+(мёрж PR #20 / sprint 23); пулл-реквест — [#21](https://github.com/wsplrt/VibeToonPcPort/pull/21). Все правки — внутри `compose/` (включая
 `compose/app/src/main/cpp/`) и `.github/workflows`; `qt/` не тронут, untracked `.agents/`,
 `.claude/`, `skills-lock.json` не тронуты. Авторство и лицензии (`compose/` под
 VibeToon Joint License 1.0) сохранены.
