@@ -12,6 +12,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class FrameExporterTest {
@@ -58,6 +59,38 @@ class FrameExporterTest {
             }
         } finally { dir.toFile().deleteRecursively() }
     }
+    @Test fun gifAcceptsArbitraryFpsAndReportsQuantisation() {
+        val dir = Files.createTempDirectory("vibetoon-export-gif-fps")
+        try {
+            val frames = (0 until 6).map { image(0xFF000000.toInt() or (it * 0x202020)) }
+            // 12/24/30/48/60 — значения из отчёта: экспорт обязан пройти, а не отказать.
+            for (fps in listOf(12, 24, 30, 48, 60)) {
+                val out = dir.resolve("clip-$fps.gif")
+                val result = FrameExporter.export(frames, fps, ExportFormat.GIF, out)
+                assertIs<ExportResult.Success>(result, "$fps FPS должен экспортироваться")
+                assertEquals(frames.size, result.frameCount)
+                assertTrue(Files.size(out) > 0, "$fps FPS: файл не пустой")
+                // Задержка квантована — об этом говорит пометка; для точных FPS её нет.
+                assertNotNull(result.note, "$fps FPS: нужна пометка об аппроксимации")
+                assertTrue(result.note!!.contains("cs"), "$fps FPS: пометка про сантисекунды")
+                // Файл читается штатным GIF-ридером столько же раз, сколько кадров.
+                val reader = ImageIO.getImageReadersByFormatName("gif").next()
+                try {
+                    ImageIO.createImageInputStream(out.toFile()).use { input ->
+                        reader.input = input
+                        assertEquals(frames.size, reader.getNumImages(true), "$fps FPS: кадров в файле")
+                    }
+                } finally {
+                    reader.dispose()
+                }
+            }
+            // Точный FPS (20) — без пометки: задержка ровно 5 сантисекунд.
+            val exact = FrameExporter.export(frames, 20, ExportFormat.GIF, dir.resolve("clip-20.gif"))
+            assertIs<ExportResult.Success>(exact)
+            assertNull(exact.note, "20 FPS делит 100 — аппроксимации нет")
+        } finally { dir.toFile().deleteRecursively() }
+    }
+
     @Test fun transparentPngAndFailuresDoNotReplaceOutput() {
         val dir = Files.createTempDirectory("vibetoon-export-errors")
         try {
@@ -69,7 +102,9 @@ class FrameExporterTest {
             assertContentEquals(existing, Files.readAllBytes(path))
             assertIs<ExportResult.Failure>(FrameExporter.export(emptyList(), 10, ExportFormat.ZIP, dir.resolve("bad.zip")))
             assertIs<ExportResult.Failure>(FrameExporter.export(listOf(img, img), 10, ExportFormat.PNG, dir.resolve("two.png")))
-            assertIs<ExportResult.Failure>(FrameExporter.export(listOf(img), 24, ExportFormat.GIF, dir.resolve("bad.gif")))
+            // Sprint 24: 24 FPS больше НЕ является ошибкой для GIF (раньше здесь стоял отказ
+            // «GIF FPS must divide 100»). Осталась проверка настоящей ошибки — FPS вне 1..60.
+            assertIs<ExportResult.Failure>(FrameExporter.export(listOf(img), 61, ExportFormat.MOV, dir.resolve("bad.mov")))
             assertIs<ExportResult.Failure>(FrameExporter.export(listOf(img), 10, ExportFormat.PNG, dir.resolve("missing/file.png")))
             assertTrue(Files.list(dir).use { it.count() } == 1L)
         } finally { dir.toFile().deleteRecursively() }

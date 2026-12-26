@@ -2396,12 +2396,19 @@ bool RendererD3D11::render(bool force, std::vector<uint8_t>& frame, std::string&
             ++stats_.fullRedraws;
             // Причина видна в статистике кадра (`полных-причин=...`): локальный мазок
             // обязан попадать в ветку «по области», а не сюда.
-            if (force) {
-                ++stats_.fullRedrawForced;
-            } else if (!canvasValid_) {
+            //
+            // Порядок проверок — «сначала объективные причины». Раньше `force` стоял первым,
+            // и ресайз окна (он сбрасывает frameValid_, поэтому хост зовёт render(true))
+            // целиком уезжал в `force:` — по журналу казалось, что принудительных полных
+            // перерисовок «развелось» много, хотя это был тот же самый кадр после смены
+            // back buffer'а. Теперь `force` — это только те случаи, где не нашлось ни новой
+            // канвы, ни отметки кадра: то есть действительно «попросили перерисовать без причины».
+            if (!canvasValid_) {
                 ++stats_.fullRedrawNewCanvas;
             } else if (dirty_.frameFull()) {
                 ++stats_.fullRedrawFrame;
+            } else if (force) {
+                ++stats_.fullRedrawForced;
             } else {
                 ++stats_.fullRedrawRegion;
             }

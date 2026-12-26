@@ -60,8 +60,10 @@ jobs:
           # Чистые тесты без JNI/D3D: очередь и пайплайн ввода, движок штриха,
           # параметры смоука, бюджет входной цепочки (Off = zero-lag), пресеты кальки,
           # троттлинг журнала режима ввода, иконки студии (общий набор ассетов, сдвиг глифа),
-          # быстрые пресеты кисти, операции с кадрами таймлайна, разбор «полных-причин»
-          # и учёт обращений к D3D-хосту по потокам.
+          # быстрые пресеты кисти, операции с кадрами таймлайна, разбор «полных-причин»,
+          # квантование FPS для GIF, диапазон кадров экспорта, Space → воспроизведение,
+          # отсутствие полосы пресетов над холстом, UTF-8 лог-файла и учёт обращений
+          # к D3D-хосту по потокам.
           Run 'stroke hot path tests' {
             .\compose\gradlew.bat -p compose :desktop:test --no-daemon `
               --tests 'com.vibetoon.desktop.StrokeInputPipelineTest' `
@@ -82,5 +84,11 @@ jobs:
               --tests 'com.vibetoon.desktop.StudioIconTest' `
               --tests 'com.vibetoon.desktop.BrushQuickPresetsTest' `
               --tests 'com.vibetoon.desktop.TimelineFrameOpsTest' `
-              --tests 'com.vibetoon.desktop.RenderStatsTokensTest'
+              --tests 'com.vibetoon.desktop.RenderStatsTokensTest' `
+              --tests 'com.vibetoon.desktop.VtLogEncodingTest' `
+              --tests 'com.vibetoon.desktop.SpacePlaybackShortcutTest' `
+              --tests 'com.vibetoon.desktop.StudioLayoutSourceTest' `
+              --tests 'com.vibetoon.desktop.export.GifTimingTest' `
+              --tests 'com.vibetoon.desktop.export.ExportRangeTest' `
+              --tests 'com.vibetoon.desktop.export.FrameExporterTest'
           }

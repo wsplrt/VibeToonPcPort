@@ -651,7 +651,14 @@ internal fun StudioTimelineDock(
             TransportButton("next", canEdit && activeIndex < frameCount - 1) { onStep(1) }
             Spacer(Modifier.width(6.dp))
             Text(sceneName, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = StudioPalette.Text)
-            Text("${"%.1f".format(actualFps)} / $fps fps", fontSize = 10.sp, color = StudioPalette.TextDim)
+            // Sprint 24: индикатор воспроизведения — текущий кадр и FPS. Значения уже
+            // посчитаны превью (активный кадр из снимка таймлайна, FPS из счётчика кадров),
+            // поэтому индикатор не делает ни одного readLayer/flush на EDT.
+            Text(
+                "кадр ${activeIndex + 1}/$frameCount · ${"%.1f".format(actualFps)} / $fps fps",
+                fontSize = 10.sp,
+                color = if (playing) StudioPalette.Accent else StudioPalette.TextDim,
+            )
             Spacer(Modifier.width(8.dp))
             Box {
                 StudioChip("$fps fps ▾", fpsMenuOpen, canEdit) { fpsMenuOpen = true }

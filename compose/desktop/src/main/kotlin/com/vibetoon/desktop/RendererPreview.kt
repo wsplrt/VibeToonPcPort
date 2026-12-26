@@ -3180,7 +3180,13 @@ class RendererPreview(
 
     /** Renders working timeline frames (including all drawn layer strokes, visibility, and layer order) on the render worker
      * and encodes them to PNG/ZIP/GIF/MOV using FrameExporter's non-overwriting publication. */
-    internal fun exportWorkingSession(format: ExportFormat, fps: Int, output: Path, onResult: (ExportResult) -> Unit): Boolean {
+    internal fun exportWorkingSession(
+        format: ExportFormat,
+        fps: Int,
+        output: Path,
+        range: com.vibetoon.desktop.export.ExportFrameRange? = null,
+        onResult: (ExportResult) -> Unit,
+    ): Boolean {
         check(SwingUtilities.isEventDispatchThread())
         if (!lockOperations()) return false
         worker.execute {
@@ -3192,7 +3198,12 @@ class RendererPreview(
                         "Output must differ from input"
                     }
                 }
-                val frames = model.renderAllExportFrames(singleActiveOnly = format == ExportFormat.PNG)
+                // PNG — один кадр (активный), остальные форматы — ролик или выбранный диапазон.
+                val frames = model.renderExportFrames(range, singleActiveOnly = format == ExportFormat.PNG)
+                require(frames.isNotEmpty()) { "Export range is empty" }
+                if (range != null) {
+                    VtLog.i("export", "диапазон: ${range.summary(model.frameCount)}, кадров к записи ${frames.size}")
+                }
                 FrameExporter.export(frames, fps, format, output)
             } catch (e: Exception) {
                 ExportResult.Failure(

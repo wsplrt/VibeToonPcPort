@@ -51,6 +51,14 @@ internal object VtLog {
             if (Files.exists(file) && Files.size(file) > MAX_BYTES) {
                 Files.move(file, dir.resolve("vibetoon.prev.log"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             }
+            // Файл мог остаться от сборки, которая писала в системной кодировке (или в него
+            // дописали строки нативной консоли): тогда после UTF-8-строк идут «кракозябры».
+            // Дописывать UTF-8 в такой файл нельзя — он навсегда останется нечитаемым.
+            // Сдвигаем его в prev-лог и начинаем новый: история не теряется, кодировка честная.
+            if (Files.exists(file) && Files.size(file) > 0L && !isUtf8File(file)) {
+                Files.move(file, dir.resolve("vibetoon.mixed.log"), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                mixedLogRotations.incrementAndGet()
+            }
             Files.createDirectories(dir)
             logFile = file
             // BOM в начале файла: без него PowerShell 5.1 (`Get-Content`) и часть редакторов
@@ -181,6 +189,44 @@ internal object VtLog {
         }
         return text.toByteArray(Charsets.UTF_8)
     }
+
+    /**
+     * Похож ли файл на честный UTF-8 (без учёта BOM).
+     *
+     * Лог пишется только этой функцией, поэтому любой невалидный UTF-8 в файле означает
+     * «сюда писали в другой кодировке»: CP1251/CP866-байты кириллицы почти всегда ломают
+     * последовательность. Строгая проверка, а не «прочитать с заменой»: нам нужно именно
+     * отличить испорченный файл от корректного.
+     */
+    internal fun looksLikeUtf8(bytes: ByteArray, from: Int = 0): Boolean {
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        return runCatching {
+            decoder.decode(java.nio.ByteBuffer.wrap(bytes, from, bytes.size - from))
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Проверка файла: пропускает UTF-8 BOM и ограничивает чтение (файл бывает до 8 МиБ). */
+    internal fun isUtf8File(path: Path, limit: Long = 1L * 1024 * 1024): Boolean = runCatching {
+        val size = Files.size(path)
+        val head = Files.newInputStream(path).use { input ->
+            val buffer = ByteArray(minOf(size, limit).toInt())
+            var read = 0
+            while (read < buffer.size) {
+                val step = input.read(buffer, read, buffer.size - read)
+                if (step <= 0) break
+                read += step
+            }
+            if (read == buffer.size) buffer else buffer.copyOf(read)
+        }
+        val skip = if (head.size >= 3 && head[0] == FILE_BOM[0] && head[1] == FILE_BOM[1] && head[2] == FILE_BOM[2]) 3 else 0
+        looksLikeUtf8(head, skip)
+    }.getOrDefault(true) // не смогли прочитать — не мешаем логированию
+
+    /** Сколько раз лог-файл откладывался из-за чужой кодировки (для теста и диагностики). */
+    internal val mixedLogRotations = AtomicLong()
 
     /** BOM UTF-8: по нему Windows-инструменты (PowerShell 5.1, часть редакторов) узнают UTF-8. */
     internal val FILE_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
