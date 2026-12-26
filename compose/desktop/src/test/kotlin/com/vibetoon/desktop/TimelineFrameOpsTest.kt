@@ -69,7 +69,10 @@ internal class TimelineFrameOpsTest {
         assertEquals(2, TimelineFrameOps.nextKey(keys, 5, -1), "назад — ближайший предыдущий ключ")
         assertNull(TimelineFrameOps.nextKey(keys, 0, -1), "перед первым ключом без wrap — никуда")
         assertEquals(5, TimelineFrameOps.nextKey(keys, 0, -1, wrap = true), "с wrap — к последнему ключу")
-        assertEquals(2, TimelineFrameOps.nextKey(listOf(2), 2, +1, wrap = true), "единственный ключ — не цель для wrap")
+        assertNull(
+            TimelineFrameOps.nextKey(listOf(2), 2, +1, wrap = true),
+            "единственный ключ — переходить некуда, wrap не выдумывает цель",
+        )
         assertNull(TimelineFrameOps.nextKey(emptyList(), 0, +1, wrap = true))
         assertNull(TimelineFrameOps.nextKey(keys, 0, 0), "нулевое направление не двигает")
     }
@@ -153,8 +156,8 @@ internal class TimelineFrameOpsTest {
         // У слоя 1 нет cel'а на кадре 1: ключи его дорожки — {0, 2}.
         assertTrue(model.deleteCel(1, 1))
         assertEquals(listOf(0, 2), model.keyframeIndices(1), "ключи дорожки слоя")
-        // Дорожка «все слои» здесь та же: у слоя 2 рисунок только на кадре 0.
-        assertEquals(listOf(0, 2), model.keyframeIndices())
+        // Дорожка «все слои»: у слоя 2 cel'ы есть на каждом кадре (стартовые пиксели + addBlankFrame).
+        assertEquals(listOf(0, 1, 2), model.keyframeIndices())
 
         assertTrue(model.seekFrame(0))
         val pixelsBefore = assertNotNull(model.layerPixelsForFrame(1, 0)).copyOf()
