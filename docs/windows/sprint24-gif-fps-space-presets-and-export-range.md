@@ -11,12 +11,13 @@ VibeToon Joint License 1.0) сохранены.
 | `dde42a2` | все исправления приёмки (GIF FPS, Space, пресеты в меню `Brush`, `frames=`/`128x128`, `force:`, кодировка лога) и новые фичи (диалог экспорта с диапазоном, индикатор воспроизведения) |
 | `0da2d5c` | GIF-квантование: выбор лучшей суммы сантисекунд, честные ожидания среднего FPS в тестах |
 | `c91d182` | `ExportEdgeTest` переведён на новый контракт GIF (раньше он требовал отказа — это и валило Windows-сборку) |
-| `docs` | этот отчёт; `export.ExportEdgeTest` добавлен в обязательный список `Compose Kotlin check` |
+| `46d4c0b` | отчёт sprint 24; `export.ExportEdgeTest` добавлен в обязательный список `Compose Kotlin check` |
+| `edb7ea0` | комментарии в workflow: почему полный `:desktop:test` и smoke обязательны (логика не менялась) |
 
-Архив сборки: **`vibetoon-experimental-windows-x64-portable-sprint24`**,
-86 942 015 байт (86 942 015 B ≈ 82.9 MiB), внутри —
-`VibeToonPreview-portable-windows-x64-sprint24.zip` (`VIBETOON_SPRINT=sprint24`).
-Упаковку «архив в архиве» не трогали — сборке `sprint24` она не мешает.
+Архив сборки: **`vibetoon-experimental-windows-x64-portable-sprint24`**, 86 941 959 байт
+(≈ 82.9 MiB), внутри — `VibeToonPreview-portable-windows-x64-sprint24.zip`
+(`VIBETOON_SPRINT=sprint24`). Упаковку «архив в архиве» не трогали — сборке `sprint24`
+она не мешает.
 
 ## 1. Приёмка sprint 23: что было сломано и почему
 
@@ -205,15 +206,22 @@ Kotlin (обязательный список `Compose Kotlin check`):
 
 ## 5. CI
 
+Гейты на финальном состоянии ветки (`edb7ea0` = `c91d182` + комментарии в workflow,
+`46d4c0b` = тот же код + отчёт):
+
 | Гейт | Прогон | Коммит | Итог |
 | --- | --- | --- | --- |
-| Compose Kotlin check | [51934138948](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51934138948) | `c91d182` | success |
-| Sprint 1 Windows build | [51934138970](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51934138970) | `c91d182` | success, артефакт `…-sprint24` = 86 942 015 B |
-| D3D11 Renderer Smoke | [51932318676](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51932318676) | `dde42a2` | success |
+| Compose Kotlin check | [51947977368](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51947977368) | `46d4c0b` | success (в списке тестов теперь и `export.ExportEdgeTest`) |
+| Sprint 1 Windows build | [51948695021](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51948695021) | `edb7ea0` | success, артефакт `vibetoon-experimental-windows-x64-portable-sprint24` = 86 941 959 B |
+| D3D11 Renderer Smoke | [51948695020](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51948695020) | `edb7ea0` | success |
 
-Смоук запускается по фильтру путей (`compose/app/src/main/cpp/render/**`, смоук-исходники,
-`CMakeLists.txt`); нативный код в `c91d182` тот же, что в `dde42a2`, поэтому прогон
-`51932318676` покрывает и финальное состояние.
+Архив: **86 941 959 байт (≈ 82.9 MiB)**, внутри `VibeToonPreview-portable-windows-x64-sprint24.zip`.
+
+Каждый гейт срабатывает по своим путям (`compose/**` у Kotlin-проверки,
+`compose/app/src/main/cpp/render/**` и смоук-исходники у D3D11, весь `compose/` у Windows
+сборки), поэтому коммит с одними комментариями в workflow перезапускает Windows-сборку и
+smoke, а Kotlin-гейт — только при правках `compose/**`. Все три итога относятся к одному и
+тому же коду; последний коммит ветки меняет лишь `docs/`.
 
 История падений по пути:
 * `dde42a2` — `GifTimingTest` падал: тест ошибочно утверждал, что 60 fps даёт ровно 2 cs
@@ -223,7 +231,8 @@ Kotlin (обязательный список `Compose Kotlin check`):
 * `0da2d5c` — Sprint 1 Windows build падал на `ExportEdgeTest`, который ещё требовал
   отказа GIF для 3/24/60 FPS (полный прогон `:desktop:test`, а не быстрый список). Исправлено
   в `c91d182`, тест добавлен в обязательный список Kotlin-гейта, чтобы такой дрейф ловился
-  сразу.
+  сразу. Главный вывод: `GifTimingTest` проверял новую формулу, а старый контракт жил в
+  другом тесте — искали по всем местам, где ожидался `Failure` для GIF.
 
 ## 6. Ручная проверка (Windows 11, GTX 1650)
 
