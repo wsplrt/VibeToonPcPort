@@ -227,6 +227,14 @@ fun main(args: Array<String>) {
         val canvasGeometry: Pair<Int, Int>? = preview?.canvasSize()
         var exportFormat by remember { mutableStateOf(ExportFormat.GIF) }
         var showExportDialog by remember { mutableStateOf(false) }
+        // Sprint 26: режим таймлайна (покадровая/ключевые кадры), заполнение промежутков,
+        // профиль кривой и ключи. Живут рядом с остальным состоянием таймлайна и пишутся
+        // sidecar-файлом `<проект>.timeline`, поэтому формат `.vtproj` не меняется.
+        var timelineSettings by remember { mutableStateOf(TimelineSettings()) }
+        // Автосейв: включается только после первого реального сохранения проекта (см. AutosavePolicy).
+        var autosaveLastAtMs by remember { mutableStateOf(0L) }
+        var autosaveWrites by remember { mutableIntStateOf(0) }
+        var recoveryCandidate by remember { mutableStateOf<java.nio.file.Path?>(null) }
         // Playback options are declared before the playback effect that reads them.
         var loopPlayback by remember { mutableStateOf(true) }
         var loopIn by remember { mutableIntStateOf(0) }
@@ -1028,6 +1036,70 @@ fun main(args: Array<String>) {
             }
         }
 
+        /**
+         * Дешёвый признак «документ изменился» для автосейва.
+         *
+         * Полноценного dirty-флага в модели нет, а обходить всю историю штрихов на каждом
+         * тике дорого. Берём дешёвые, но чувствительные к правкам величины: число кадров,
+         * активный кадр, версию истории и настройки таймлайна. Ошибиться это может только в
+         * сторону «лишняя запись» (настройка таймлайна), а не в сторону потери правок.
+         */
+        fun autosaveToken(): String =
+            "${timelineSnap?.frameCount}:${timelineSnap?.activeIndex}:${historyVersion}:${timelineSettings.hashCode()}"
+
+        // Sprint 26, блок 5: фоновый автосейв.
+        //
+        // Пишем ТОЛЬКО когда у документа есть валидный путь после первого реального сохранения
+        // (AutosavePolicy). Запись идёт через нативный saveProject (свой рабочий поток) и
+        // никогда не ждёт штрих: при `strokePending` тик просто пропускается.
+        LaunchedEffect(preview) {
+            var lastToken = autosaveToken()
+            while (true) {
+                delay(AutosavePolicy.INTERVAL_MS)
+                val p = preview ?: continue
+                val path = p.activeProjectPath ?: continue
+                val token = autosaveToken()
+                val decision = AutosavePolicy.decide(
+                    projectPath = path,
+                    dirty = token != lastToken || autosaveLastAtMs == 0L,
+                    sinceLastSaveMs = System.currentTimeMillis() - autosaveLastAtMs,
+                    strokePending = p.strokePending(),
+                    playing = timelinePlaying,
+                    documentLoading = documentLoading,
+                )
+                if (!decision.shouldSave) {
+                    if (autosaveWrites == 0 && autosaveLastAtMs == 0L) {
+                        VtLog.i("autosave", "автосейв ждёт: ${decision.reason}")
+                    }
+                    continue
+                }
+                val recovery = AutosavePolicy.recoveryPathFor(path)
+                runCatching { java.nio.file.Files.createDirectories(recovery.parent) }
+                lastToken = token
+                autosaveLastAtMs = System.currentTimeMillis()
+                // Sidecar настроек — в IO-пуле: на EDT не должно быть файловых операций,
+                // а сам проект пишет нативный saveProject на своём рабочем потоке.
+                withContext(Dispatchers.IO) { TimelineSettingsStore.write(recovery, timelineSettings) }
+                p.saveProject(recovery.toAbsolutePath().toString()) { failure ->
+                    if (failure == null) {
+                        autosaveWrites++
+                        VtLog.i("autosave", "записан recovery #$autosaveWrites: ${recovery.fileName}")
+                    } else {
+                        VtLog.w("autosave", "recovery не записан: $failure")
+                    }
+                }
+            }
+        }
+
+        // Восстановление после сбоя: если рядом с проектом есть более свежий recovery-файл,
+        // показываем баннер (данные не подменяем молча — решение за пользователем).
+        LaunchedEffect(preview) {
+            val p = preview ?: return@LaunchedEffect
+            val path = p.activeProjectPath ?: return@LaunchedEffect
+            recoveryCandidate = AutosavePolicy.restoreCandidate(path)
+            recoveryCandidate?.let { VtLog.w("recovery", "найден несохранённый вариант: $it") }
+        }
+
         fun startNewProject(config: NewProjectConfig) {
             val validated = config.validated()
             setTimelinePlayback(false)
@@ -1109,6 +1181,13 @@ fun main(args: Array<String>) {
                 } else {
                     projectName = path.fileName.toString().removeSuffix(".vtproj")
                     metadataMessage = "Project saved: ${path.fileName}"
+                    // Sprint 26: настройки таймлайна едут рядом с проектом; автосейв включается
+                    // именно с этого момента (у документа появился валидный путь и имя).
+                    TimelineSettingsStore.write(path, timelineSettings)
+                    AutosavePolicy.clearRecovery(path.toAbsolutePath().toString())
+                    recoveryCandidate = null
+                    autosaveLastAtMs = System.currentTimeMillis()
+                    VtLog.i("save", "автосейв разрешён: ${path.toAbsolutePath()}")
                     val title = path.fileName.toString().removeSuffix(".vtproj")
                     val size = p.canvasSize()
                     p.captureThumbnail { thumb ->
@@ -1834,6 +1913,15 @@ fun main(args: Array<String>) {
                         if (!p.openProjectDocument(projectFile)) {
                             documentLoading = false
                             metadataMessage = "Проект не открыт: ${p.openDocumentRejection ?: "неизвестная причина"}"
+                        } else {
+                            // Sprint 26: sidecar настроек таймлайна рядом с проектом. Файла может
+                            // не быть (старый проект) — тогда остаются значения по умолчанию.
+                            timelineSettings = TimelineSettingsStore.read(java.nio.file.Path.of(projectFile))
+                            VtLog.i(
+                                "timeline",
+                                "настройки открыты: режим=${timelineSettings.mode.name}, " +
+                                    "промежутки=${timelineSettings.gapFill.name}, ключей=${timelineSettings.sortedKeys.size}",
+                            )
                         }
                     } else if (psd != null) {
                         if (!p.openPsdDocument(psd)) {
@@ -2453,8 +2541,58 @@ fun main(args: Array<String>) {
                                     timelineTracksHeight = (timelineTracksHeight - dy.dp).coerceIn(88.dp, 420.dp)
                                 }
                             }
+                            // Sprint 26, блок 5: баннер восстановления после сбоя. Показывается
+                            // только когда recovery новее файла проекта; данные не подменяются молча.
+                            val pendingRecovery = recoveryCandidate
+                            if (!drawingOnly && pendingRecovery != null) {
+                                Row(
+                                    Modifier.fillMaxWidth().background(StudioPalette.PanelRaised)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "Найден несохранённый вариант после сбоя: ${pendingRecovery.fileName}",
+                                        fontSize = 10.sp,
+                                        color = StudioPalette.Text,
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    StudioChip("Восстановить", true) {
+                                        VtLog.w("recovery", "восстановление: $pendingRecovery")
+                                        pendingProjectFile = pendingRecovery.toAbsolutePath().toString()
+                                        pendingPsdOpen = null
+                                        recoveryCandidate = null
+                                        metadataMessage = "Открыт recovery-файл: сохраните его как проект"
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    StudioChip("Удалить", false) {
+                                        val original = preview?.activeProjectPath
+                                        if (original != null) AutosavePolicy.clearRecovery(original)
+                                        recoveryCandidate = null
+                                        VtLog.i("recovery", "recovery-файл удалён пользователем")
+                                    }
+                                }
+                            }
                             if (!drawingOnly) StudioTimelineDock(
                                 tracksHeight = timelineTracksHeight,
+                                settings = timelineSettings,
+                                onSettings = { updated ->
+                                    timelineSettings = updated
+                                    VtLog.i(
+                                        "timeline",
+                                        "режим=${updated.mode.name}, промежутки=${updated.gapFill.name}, " +
+                                            "кривая=${updated.curve.name}, ключей=${updated.sortedKeys.size}",
+                                    )
+                                },
+                                onToggleKeyAt = { frame ->
+                                    val key = TimelineKey(frame, KeyKind.TRANSFORM)
+                                    val exists = timelineSettings.sortedKeys.any { it.frame == frame && it.kind == KeyKind.TRANSFORM }
+                                    timelineSettings = if (exists) {
+                                        timelineSettings.copy(keys = timelineSettings.keys.filterNot { it.frame == frame && it.kind == KeyKind.TRANSFORM })
+                                    } else {
+                                        timelineSettings.withKey(key)
+                                    }
+                                    VtLog.i("timeline", "ключ трансформа на кадре ${frame + 1}: ${if (exists) "убран" else "добавлен"}")
+                                },
                                 sceneName = sceneName,
                                 timeline = timelineSnap,
                                 panel = layerPanel,

@@ -60,6 +60,14 @@ internal data class CameraState(
  * Объявлен на верхнем уровне, потому что init-блок класса обращается к нему раньше,
  * чем инициализировались бы поля экземпляра, объявленные ниже по тексту.
  */
+/**
+ * Масштаб системы для курсоров инструментов (sprint 26).
+ *
+ * Объявлен на верхнем уровне по той же причине, что и [hiddenAwtCursor]: `refreshCanvasCursor()`
+ * вызывается из init-блока раньше, чем инициализировались бы поля экземпляра.
+ */
+private val toolCursorDpiScale: Float by lazy { ToolCursorPolicy.dpiScale() }
+
 private val hiddenAwtCursor: java.awt.Cursor by lazy {
     runCatching {
         val image = BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
@@ -1411,9 +1419,25 @@ class RendererPreview(
      * или перекрестие, а стилус вообще оставлял системную стрелку, потому что не присылал
      * AWT mouseMoved.
      */
+    /**
+     * Курсор холста по политике инструмента (sprint 26).
+     *
+     * Кисти/ластик/смадж оставляют системный курсор скрытым: точный диаметр в пикселях холста
+     * рисует D3D-прицел. Остальные инструменты (пипетка, панорама, зум) получают собственный
+     * читаемый курсор — раньше у них не было ни прицела, ни стрелки, и курсор просто исчезал.
+     * Кэш курсоров держит готовые картинки: смена инструмента не создаёт новые на каждое
+     * движение пера, а DPI и зум учитываются в размере.
+     */
     private fun refreshCanvasCursor() {
-        canvas.cursor = hiddenAwtCursor
+        val spec = ToolCursorPolicy.specFor(
+            tool = studioTool,
+            brushDiameterPx = brushDiameterForRadius(brushRadius),
+            zoom = cameraZoom,
+            dpiScale = toolCursorDpiScale,
+        )
+        canvas.cursor = ToolCursors.cursorFor(spec)
     }
+
 
 
     /** Colour/opacity/alpha-lock for the next stroke; applied on the render thread before paintBegin. */
@@ -1648,9 +1672,13 @@ class RendererPreview(
 
     internal fun setCameraZoom(zoom: Float) {
         check(SwingUtilities.isEventDispatchThread())
+        val previous = cameraZoom
         cameraZoom = clampZoom(zoom)
         cameraDirty = true
         publishCamera()
+        // Размер курсора прицельных инструментов зависит от зума: обновляем только при
+        // реальном изменении масштаба (сравнение в процентах, чтобы не дёргать toolkit зря).
+        if ((previous * 100f).toInt() != (cameraZoom * 100f).toInt()) refreshCanvasCursor()
         if (!mouseDown) invalidateFrame()
     }
 

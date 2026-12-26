@@ -482,6 +482,11 @@ internal fun StudioTimelineDock(
     onResizeCelStart: (layerId: Int, frameIndex: Int, newStart: Int) -> Unit = { _, _, _ -> },
     onStepCelLength: (layerId: Int, frameIndex: Int, delta: Int) -> Unit = { _, _, _ -> },
     onShiftCelGroup: (groupId: Int, delta: Int) -> Unit = { _, _ -> },
+    /** Sprint 26: режим таймлайна, заполнение промежутков, профиль кривой и ключи. */
+    settings: TimelineSettings = TimelineSettings(),
+    onSettings: (TimelineSettings) -> Unit = {},
+    /** Клик по кадру в полосе ключей: добавить/убрать ключ трансформа на этом кадре. */
+    onToggleKeyAt: (Int) -> Unit = {},
 ) {
     val frameCount = timeline?.frameCount ?: 0
     val activeIndex = timeline?.activeIndex ?: 0
@@ -700,6 +705,34 @@ internal fun StudioTimelineDock(
                     color = StudioPalette.TextDim,
                 )
             }
+        }
+        // Sprint 26: режим таймлайна, заполнение промежутков и профиль кривой.
+        // Отдельная строка, чтобы не менять существующие группы операций с кадрами.
+        Row(
+            Modifier.fillMaxWidth().background(StudioPalette.Panel)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            StudioTimelineModeBar(
+                settings = settings,
+                enabled = enabled,
+                onMode = { mode -> onSettings(settings.copy(mode = mode)) },
+                onGapFill = { gap -> onSettings(settings.copy(gapFill = gap)) },
+                onCurve = { preset -> onSettings(settings.copy(curve = preset)) },
+            )
+        }
+        // Полоса ключей: фигуры по типам (ромб/квадрат/круг/треугольник/шестиугольник),
+        // контрастная обводка и оверлей кривой заполнения промежутков.
+        Row(
+            Modifier.fillMaxWidth().background(StudioPalette.Panel)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            TimelineKeyStrip(
+                settings = settings,
+                frameCount = frameCount,
+                activeIndex = activeIndex,
+                enabled = canEdit,
+                onClickFrame = onToggleKeyAt,
+            )
         }
         // Управление кадрами и cel'ами: две группы, без дублей. Всё, что касается длины
         // рисунка, делается мышью за края cel'а, поэтому кнопок «Hold» больше нет.
