@@ -220,6 +220,13 @@ fun main(args: Array<String>) {
             if (SwingUtilities.isEventDispatchThread()) apply() else SwingUtilities.invokeLater(apply)
         }
         var exportFps by remember { mutableIntStateOf(10) }
+        // Sprint 24: диалог экспорта с диапазоном кадров. null — весь ролик.
+        var exportRange by remember { mutableStateOf<com.vibetoon.desktop.export.ExportFrameRange?>(null) }
+        // Размер холста для журнала: обновляется с той же частотой, что и панель слоёв, и не
+        // дёргает readLayer — это значение уже посчитано превью.
+        val canvasGeometry: Pair<Int, Int>? = preview?.canvasSize()
+        var exportFormat by remember { mutableStateOf(ExportFormat.GIF) }
+        var showExportDialog by remember { mutableStateOf(false) }
         // Playback options are declared before the playback effect that reads them.
         var loopPlayback by remember { mutableStateOf(true) }
         var loopIn by remember { mutableIntStateOf(0) }
@@ -947,9 +954,26 @@ fun main(args: Array<String>) {
         }
 
         fun toggleTimelinePlay() {
-            val p = preview ?: return
-            if (timelinePlaying) setTimelinePlayback(false)
-            else if (editorReady() && (p.latestTimelineSnapshot?.frameCount ?: 0) > 1) setTimelinePlayback(true)
+            val p = preview
+            if (p == null) {
+                VtLog.w("play", "воспроизведение: превью ещё не создано")
+                return
+            }
+            if (timelinePlaying) {
+                setTimelinePlayback(false)
+                return
+            }
+            val frames = p.latestTimelineSnapshot?.frameCount ?: 0
+            if (frames <= 1) {
+                // Раньше это был тихий выход: Space/кнопка «не работали» без причины в журнале.
+                VtLog.w("play", "воспроизведение не начато: в таймлайне $frames кадр(ов), нужно ≥ 2")
+                return
+            }
+            if (!editorReady()) {
+                VtLog.w("play", "воспроизведение не начато: редактор ещё не готов")
+                return
+            }
+            setTimelinePlayback(true)
         }
 
         fun startNewProject(config: NewProjectConfig) {
@@ -1150,12 +1174,13 @@ fun main(args: Array<String>) {
             }
         }
 
-        fun exportSession(format: ExportFormat) {
+        fun exportSession(format: ExportFormat, range: com.vibetoon.desktop.export.ExportFrameRange? = null) {
             val p = preview ?: return
             if (metadataBusy || timelinePlaying || p.strokePending()) return
             val ext = format.name.lowercase()
+            val rangeText = range?.summary(p.latestTimelineSnapshot?.frameCount ?: 1) ?: "весь ролик"
             val chooser = JFileChooser().apply {
-                dialogTitle = "Export ${format.name} (new file; includes working strokes & visibility)"
+                dialogTitle = "Export ${format.name} · $rangeText (new file; includes working strokes & visibility)"
                 fileFilter = FileNameExtensionFilter("${format.name} (*.$ext)", ext)
             }
             if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION || p.strokePending()) return
@@ -1164,11 +1189,19 @@ fun main(args: Array<String>) {
                 out = out.resolveSibling("${out.fileName}.$ext")
             }
             metadataBusy = true
-            if (!p.exportWorkingSession(format, exportFps, out) { result ->
+            if (!p.exportWorkingSession(format, exportFps, out, range) { result ->
                     metadataBusy = false
                     metadataMessage = when (result) {
-                        is ExportResult.Success ->
-                            "Exported ${result.frameCount} frame(s) to ${result.path.fileName} (${format.name} @ $exportFps FPS)"
+                        is ExportResult.Success -> {
+                            // Пометка об аппроксимации задержки GIF видна и в журнале, и в статусе:
+                            // экспорт не блокируется, но пользователь знает про квантование.
+                            result.note?.let { VtLog.i("export", it) }
+                            listOf(
+                                "Exported ${result.frameCount} frame(s) to ${result.path.fileName} " +
+                                    "(${format.name} @ $exportFps FPS, $rangeText)",
+                                result.note,
+                            ).filterNotNull().joinToString(" · ")
+                        }
                         is ExportResult.Failure -> (listOf(result.message) + result.details).joinToString(" · ")
                     }
                 }) {
@@ -1277,6 +1310,31 @@ fun main(args: Array<String>) {
                     VtLog.i("keys", "переназначено ${target.name} -> ${chord.token()}")
                 }
                 hotkeyRevision++
+                return true
+            }
+            // Space — отдельная ветка ПЕРЕД общим разбором.
+            //
+            // Первопричина бага sprint 23: Space не запускал воспроизведение, хотя Ctrl+S/Ctrl+Z
+            // доходили. Все три пути доставки клавиш (диспетчер, пост-процессор, глобальный
+            // слушатель) отдают в общий разбор только Ctrl-комбинации, а не-Ctrl клавиши идут
+            // единственным путём — и там Space мог тихо потеряться дважды:
+            //   * `resolve()` в режиме `inTextField` отбрасывает действия без `worksInText`
+            //     (PLAY_TOGGLE такой), а флаг ввода оставался «залипшим» после того, как поле
+            //     с фокусом исчезло из композиции (док пересобрался) — тогда Space умирал
+            //     до конца сессии, а Ctrl-хоткеи продолжали работать: они `worksInText = true`;
+            //   * `popupOpen` (пирог-меню) гасит все не-GLOBAL действия, то есть и Space.
+            // Поэтому: пока идёт настоящий ввод текста — ничего не делаем (пробел печатается),
+            // иначе пробуем воспроизведение и говорим в журнал, почему не вышло.
+            if (code == java.awt.event.KeyEvent.VK_SPACE && !event.isControlDown && !event.isAltDown &&
+                !event.isShiftDown && !textFocus.editing
+            ) {
+                val played = runAction(ActionId.PLAY_TOGGLE)
+                val snapshot = preview?.latestTimelineSnapshot
+                VtLog.i(
+                    "keys",
+                    "Space → воспроизведение: playing=${timelinePlaying}, кадров=${snapshot?.frameCount ?: 0} " +
+                        "active=${snapshot?.activeIndex ?: -1}, действие=${if (played) "выполнено" else "отклонено"}",
+                )
                 return true
             }
             // Единая маршрутизация через реестр действий. Ниже остаётся резервный разбор для
@@ -1665,8 +1723,23 @@ fun main(args: Array<String>) {
                     delay(50)
                     attempts++
                 }
-                VtLog.i("open", "открытие документа: hostReady=${p.hostReady} frames=${p.framesCompleted} " +
-                    "error=${p.lastError} project=${project != null} psd=$psd ожидание=${attempts * 50} ms")
+                // Ярлыки названы честно. `framesCompleted` — МОНОТОННЫЙ счётчик кадров,
+                // которые хост отрисовал с момента создания (отсюда «frames=15519» в отчёте:
+                // это не кадры таймлайна, а накопленные кадры рендерера). Кадры таймлайна и
+                // реальный размер холста печатаются отдельными полями — раньше строка
+                // смешивала их, и просадка холста до превью-размера читалась как аномалия.
+                val timelineFrames = p.latestTimelineSnapshot?.frameCount ?: 0
+                val canvas = p.canvasSize()
+                val canvasText = canvas?.let { "${it.first}x${it.second}" } ?: "нет"
+                VtLog.i(
+                    "open",
+                    "открытие документа: hostReady=${p.hostReady} кадров-нарисовано=${p.framesCompleted} " +
+                        "кадров-таймлайна=$timelineFrames холст=$canvasText " +
+                        "error=${p.lastError} project=${project != null} psd=$psd ожидание=${attempts * 50} ms",
+                )
+                // Явный след смены холста: «128x128» — размер превью-хоста до загрузки документа,
+                // а не уменьшение рисунка. Видно и загрузку настоящего документа.
+                VtLog.i("canvas", "перед открытием: холст=$canvasText кадров-таймлайна=$timelineFrames")
                 if (p.hostReady && p.lastError == null) {
                     documentLoading = true
                     if (project != null) {
@@ -1707,6 +1780,16 @@ fun main(args: Array<String>) {
                     metadataMessage = "Документ не открылся за 30 с: " +
                         (preview?.lastError ?: "нет ответа рендерера")
                 }
+            }
+            // Размер холста меняется при открытии/новом проекте. Логируем только реальные
+            // изменения: строка «128x128» в отчёте была размером превью-хоста, а не холста.
+            LaunchedEffect(layerPanel.loaded, canvasGeometry) {
+                val size = canvasGeometry ?: return@LaunchedEffect
+                VtLog.i(
+                    "canvas",
+                    "холст=${size.first}x${size.second} документ=${layerPanel.loaded} " +
+                        "слоёв=${layerPanel.layers.size}",
+                )
             }
             // Record the document geometry in the recent list once the session is actually loaded.
             LaunchedEffect(layerPanel, pendingRecentPath) {
@@ -1750,6 +1833,10 @@ fun main(args: Array<String>) {
                                 StudioMenuEntry("Save Tool Metadata…", "", interactiveReady) { saveMetadata() },
                                 StudioMenuEntry("Load Tool Metadata…", "", interactiveReady) { loadMetadata() },
                                 null,
+                                StudioMenuEntry("Export…", "", interactiveReady) {
+                                    exportRange = null
+                                    showExportDialog = true
+                                },
                                 StudioMenuEntry("Export PNG…", "", interactiveReady) { exportSession(ExportFormat.PNG) },
                                 StudioMenuEntry("Export ZIP…", "", interactiveReady) { exportSession(ExportFormat.ZIP) },
                                 StudioMenuEntry("Export GIF…", "", interactiveReady) { exportSession(ExportFormat.GIF) },
@@ -1944,51 +2031,8 @@ fun main(args: Array<String>) {
                                 }
                                 StudioChip("Save", false, interactiveReady) { saveProjectQuick() }
                                 Spacer(Modifier.width(10.dp))
-                                StudioBrushMenu(
-                                    currentName = labPresets.firstOrNull { it.name == brushLab.current.name }?.name
-                                        ?: brushLab.current.name,
-                                    presets = labPresets,
-                                    current = brushLab.current,
-                                    enabled = interactiveReady,
-                                    onPick = { preset ->
-                                        brushLab.replace(preset)
-                                        labRevision++
-                                        applyPreset(preset)
-                                        labStatus = "Пресет: ${preset.name}"
-                                    },
-                                    onOpenLab = { brushLabOpen = true },
-                                )
-                                StudioSliderBar(
-                                    "Opacity",
-                                    "${(strokeOpacity * 100f).toInt()}%",
-                                    strokeOpacity,
-                                    interactiveReady,
-                                    { strokeOpacity = it.coerceIn(0.01f, 1f) },
-                                    modifier = Modifier.width(188.dp),
-                                    number = StudioSliderNumber(0f..100f, strokeOpacity * 100f, "%", 0) {
-                                        strokeOpacity = (it / 100f).coerceIn(0.01f, 1f)
-                                    },
-                                )
-                                StudioSliderBar(
-                                    "Size",
-                                    "${brushDiameter.toInt()} px",
-                                    (brushDiameter - MIN_BRUSH_DIAMETER) / (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER),
-                                    interactiveReady,
-                                    {
-                                        brushDiameter = (MIN_BRUSH_DIAMETER + it * (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER))
-                                            .coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
-                                    },
-                                    modifier = Modifier.width(188.dp),
-                                    number = StudioSliderNumber(MIN_BRUSH_DIAMETER..MAX_BRUSH_DIAMETER, brushDiameter, " px", 0) {
-                                        brushDiameter = it.coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
-                                    },
-                                )
-                                Spacer(Modifier.weight(1f))
-                            }
-                            StudioHairline()
-                            // Быстрые пресеты кисти: один чип — это размер, прозрачность,
-                            // spacing, стабилизация, сглаживание и (для смоука) перенос пигмента.
-                            run {
+                                // Быстрые пресеты: данные готовятся здесь, меню только рисует.
+                                // Отдельной полосы над холстом больше нет (sprint 24).
                                 val quickPresets = BrushQuickPresets.all(labPresets)
                                 val quickSelection = quickPresetId?.let { id -> quickPresets.firstOrNull { it.id == id } }
                                 val quickCurrent = remember(
@@ -2020,17 +2064,55 @@ fun main(args: Array<String>) {
                                     quickPresetId = quick.id
                                     labStatus = "Пресет: ${quick.label}"
                                 }
-                                StudioQuickPresetBar(
-                                    presets = quickPresets,
-                                    selectedId = quickPresetId,
-                                    modified = quickModified,
+                                StudioBrushMenu(
+                                    currentName = labPresets.firstOrNull { it.name == brushLab.current.name }?.name
+                                        ?: brushLab.current.name,
+                                    presets = labPresets,
+                                    current = brushLab.current,
                                     enabled = interactiveReady,
-                                    onPick = applyQuickPreset,
-                                    onRevert = {
+                                    onPick = { preset ->
+                                        brushLab.replace(preset)
+                                        labRevision++
+                                        applyPreset(preset)
+                                        labStatus = "Пресет: ${preset.name}"
+                                    },
+                                    onOpenLab = { brushLabOpen = true },
+                                    quickPresets = quickPresets,
+                                    selectedQuickId = quickPresetId,
+                                    quickModified = quickModified,
+                                    onPickQuick = applyQuickPreset,
+                                    onRevertQuick = {
                                         quickPresets.firstOrNull { it.id == quickPresetId }?.let(applyQuickPreset)
                                     },
                                 )
+                                StudioSliderBar(
+                                    "Opacity",
+                                    "${(strokeOpacity * 100f).toInt()}%",
+                                    strokeOpacity,
+                                    interactiveReady,
+                                    { strokeOpacity = it.coerceIn(0.01f, 1f) },
+                                    modifier = Modifier.width(188.dp),
+                                    number = StudioSliderNumber(0f..100f, strokeOpacity * 100f, "%", 0) {
+                                        strokeOpacity = (it / 100f).coerceIn(0.01f, 1f)
+                                    },
+                                )
+                                StudioSliderBar(
+                                    "Size",
+                                    "${brushDiameter.toInt()} px",
+                                    (brushDiameter - MIN_BRUSH_DIAMETER) / (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER),
+                                    interactiveReady,
+                                    {
+                                        brushDiameter = (MIN_BRUSH_DIAMETER + it * (MAX_BRUSH_DIAMETER - MIN_BRUSH_DIAMETER))
+                                            .coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
+                                    },
+                                    modifier = Modifier.width(188.dp),
+                                    number = StudioSliderNumber(MIN_BRUSH_DIAMETER..MAX_BRUSH_DIAMETER, brushDiameter, " px", 0) {
+                                        brushDiameter = it.coerceIn(MIN_BRUSH_DIAMETER, MAX_BRUSH_DIAMETER)
+                                    },
+                                )
+                                Spacer(Modifier.weight(1f))
                             }
+                            // Полоса быстрых пресетов убрана: пресеты живут в меню Brush (sprint 24).
                             Row(Modifier.weight(1f).fillMaxWidth()) {
                                 StudioToolBox(
                                     modifier = Modifier.width(leftDockWidth.coerceIn(220.dp, 420.dp)),
@@ -2392,6 +2474,29 @@ fun main(args: Array<String>) {
                                 onDismiss = { newProjectOpen = false },
                                 onTextFocus = onInputFocus,
                                 scrim = false,
+                            )
+                        }
+                    }
+                    if (showExportDialog) {
+                        DialogWindow(
+                            onCloseRequest = { showExportDialog = false },
+                            title = "Export",
+                            state = rememberDialogState(size = androidx.compose.ui.unit.DpSize(600.dp, 660.dp)),
+                            resizable = false,
+                        ) {
+                            StudioExportDialog(
+                                format = exportFormat,
+                                fps = exportFps,
+                                frameCount = timelineSnap?.frameCount ?: 1,
+                                range = exportRange,
+                                onFormat = { exportFormat = it },
+                                onFps = { exportFps = it.coerceIn(1, 60) },
+                                onRange = { exportRange = it },
+                                onExport = {
+                                    showExportDialog = false
+                                    exportSession(exportFormat, exportRange)
+                                },
+                                onDismiss = { showExportDialog = false },
                             )
                         }
                     }

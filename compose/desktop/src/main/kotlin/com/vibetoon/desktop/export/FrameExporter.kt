@@ -27,7 +27,7 @@ import org.jcodec.containers.mp4.muxer.MP4Muxer
 
 internal enum class ExportFormat { PNG, ZIP, GIF, MOV }
 internal sealed interface ExportResult {
-    data class Success(val path: Path, val frameCount: Int) : ExportResult
+    data class Success(val path: Path, val frameCount: Int, val note: String? = null) : ExportResult
     data class Failure(val message: String, val details: List<String> = emptyList()) : ExportResult
 }
 
@@ -93,7 +93,10 @@ internal object FrameExporter {
             require(w in 1..4096 && h in 1..4096 && w.toLong() * h * frames.size <= 32_000_000L) { "Frame budget exceeded" }
             require(frames.all { it.width == w && it.height == h }) { "Frame sizes differ" }
             require(format != ExportFormat.PNG || frames.size == 1) { "PNG accepts exactly one frame" }
-            require(format != ExportFormat.GIF || 100 % fps == 0) { "GIF FPS must divide 100 (centisecond timing)" }
+            // GIF считает задержку в сантисекундах, но это ограничение формата, а не повод
+            // отказывать в экспорте: 12/24/30/48/60 FPS квантуются с распределением остатка
+            // по кадрам (см. GifTiming), средний FPS ролика остаётся заданным.
+            require(format != ExportFormat.GIF || fps <= GifTiming.MAX_USEFUL_FPS) { "GIF FPS must be 1..100" }
             val target = destination.toAbsolutePath().normalize()
             require(target.fileName.toString().lowercase().endsWith(".${format.name.lowercase()}")) { "Output extension does not match format" }
             require(!Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "Output already exists" }
@@ -103,7 +106,10 @@ internal object FrameExporter {
             // Create-new hard link refuses even a target created after the preflight.
             files.move(temp, target)
             temp = null
-            ExportResult.Success(target, frames.size)
+            // Пометка об аппроксимации задержки: экспорт не блокируется, но пользователь
+            // (и журнал) видят, что FPS в GIF квантован.
+            val note = if (format == ExportFormat.GIF) GifTiming.note(frames.size, fps) else null
+            ExportResult.Success(target, frames.size, note)
         } catch (e: Exception) {
             val failedTemp = temp
             temp = null // cleanup is attempted exactly once on this path, and failures are reported
@@ -131,11 +137,14 @@ internal object FrameExporter {
 
     private fun writeGif(path: Path, frames: List<BufferedImage>, fps: Int) {
         val writer = ImageIO.getImageWritersByFormatName("gif").asSequence().firstOrNull() ?: error("GIF encoder unavailable")
+        // Задержки на каждый кадр: для 10/20/25/50 FPS все одинаковые, для 12/24/30/48/60 —
+        // ровно распределённый остаток (было целочисленное 100 / fps с запретом неделимых FPS).
+        val delays = GifTiming.delaysCs(frames.size, fps)
         withEncoderCleanup({ writer.dispose() }) {
             val output = checkNotNull(ImageIO.createImageOutputStream(path.toFile()))
             withEncoderCleanup({ output.close() }) {
                 writer.output = output; writer.prepareWriteSequence(null)
-                for (frame in frames) {
+                for ((index, frame) in frames.withIndex()) {
                     val indexed = gifIndexed(frame)
                     val meta = writer.getDefaultImageMetadata(javax.imageio.ImageTypeSpecifier.createFromRenderedImage(indexed), writer.defaultWriteParam)
                     val name = meta.nativeMetadataFormatName
@@ -157,7 +166,7 @@ internal object FrameExporter {
                     // interlacing for predictable decoding across readers.
                     nodes.first { it.nodeName == "ImageDescriptor" }.setAttribute("interlaceFlag", "FALSE")
                     val gce = nodes.first { it.nodeName == "GraphicControlExtension" }
-                    gce.setAttribute("delayTime", (100 / fps).toString())
+                    gce.setAttribute("delayTime", delays[index].toString())
                     gce.setAttribute("disposalMethod", "restoreToBackgroundColor")
                     gce.setAttribute("transparentColorFlag", "TRUE")
                     gce.setAttribute("transparentColorIndex", "0")

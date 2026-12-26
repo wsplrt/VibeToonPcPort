@@ -258,7 +258,26 @@ class ExportEdgeTest {
                     }
                 } finally { reader.dispose() }
             }
-            for (fps in listOf(3, 24, 60)) assertIs<ExportResult.Failure>(FrameExporter.export(listOf(frame), fps, ExportFormat.GIF, dir.resolve("invalid-$fps.gif")))
+            // Sprint 24: одиночный GIF на 3/24/60 FPS — уже не ошибка (снят запрет
+            // «GIF FPS must divide 100»). Кадр пишется с квантованной задержкой, поэтому
+            // проверяем успех и корректную задержку, а не отказ.
+            for ((fps, expectedCs) in listOf(3 to "33", 24 to "4", 60 to "2")) {
+                val single = dir.resolve("single-$fps.gif")
+                val result = FrameExporter.export(listOf(frame), fps, ExportFormat.GIF, single)
+                assertIs<ExportResult.Success>(result, "$fps FPS должен экспортироваться")
+                ImageIO.createImageInputStream(single.toFile()).use { input ->
+                    val reader = ImageIO.getImageReadersByFormatName("gif").next()
+                    try {
+                        reader.input = input
+                        val tree = reader.getImageMetadata(0).getAsTree("javax_imageio_gif_image_1.0")
+                        val node = (0 until tree.childNodes.length).map { tree.childNodes.item(it) }
+                            .first { it.nodeName == "GraphicControlExtension" }
+                        assertEquals(expectedCs, node.attributes.getNamedItem("delayTime").nodeValue, "$fps fps")
+                    } finally { reader.dispose() }
+                }
+            }
+            // Настоящая ошибка осталась одна: FPS вне диапазона 1..60.
+            assertIs<ExportResult.Failure>(FrameExporter.export(listOf(frame), 61, ExportFormat.GIF, dir.resolve("invalid-61.gif")))
         } finally { dir.toFile().deleteRecursively() }
     }
     @Test fun gifPalettePreservesAllCubeColorsAndTransparentIndexOnOnePixelRow() {

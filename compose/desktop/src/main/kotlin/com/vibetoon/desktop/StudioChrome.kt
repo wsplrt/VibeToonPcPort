@@ -576,6 +576,14 @@ internal fun StudioBrushMenu(
     onPick: (BrushPreset) -> Unit,
     onOpenLab: () -> Unit,
     current: BrushPreset? = null,
+    // Sprint 24: быстрые пресеты (7 встроенных + пользовательские `.vtbrush`) живут здесь,
+    // а не отдельной полосой над холстом. Параметры с дефолтами, чтобы меню можно было
+    // использовать и без пресетов (например, в тестах компоновки).
+    quickPresets: List<BrushQuickPreset> = emptyList(),
+    selectedQuickId: String? = null,
+    quickModified: List<String> = emptyList(),
+    onPickQuick: (BrushQuickPreset) -> Unit = {},
+    onRevertQuick: () -> Unit = {},
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -597,6 +605,17 @@ internal fun StudioBrushMenu(
         StudioDropdown(expanded = expanded, onDismissRequest = { expanded = false }, width = 552.dp, maxHeight = 520.dp) {
             // Выбор кисти — отдельное меню с превью ВСЕХ кистей, а не лаборатория:
             // Brush Lab отвечает только за создание и правку пресета.
+            StudioQuickPresetSection(
+                presets = quickPresets,
+                selectedId = selectedQuickId,
+                modified = quickModified,
+                enabled = enabled,
+                onPick = { quick ->
+                    expanded = false
+                    onPickQuick(quick)
+                },
+                onRevert = onRevertQuick,
+            )
             Text("Кисти · ${presets.size}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.Text)
             Spacer(Modifier.height(6.dp))
             if (presets.isEmpty()) {

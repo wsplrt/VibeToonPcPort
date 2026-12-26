@@ -2404,8 +2404,24 @@ internal class EditableSessionModel(
     }
 
     fun renderAllExportFrames(singleActiveOnly: Boolean = false): List<BufferedImage> =
-        if (singleActiveOnly) listOf(renderExportFrame(activeFrameIndex))
-        else frames.indices.map { renderExportFrame(it) }
+        renderExportFrames(range = null, singleActiveOnly = singleActiveOnly)
+
+    /**
+     * Кадры для экспорта в заданном диапазоне (sprint 24).
+     *
+     * [range] = null — весь ролик (поведение до sprint 24). Диапазон зажимается по таймлайну
+     * через [com.vibetoon.desktop.export.ExportFrameRange.resolve], поэтому «от 5 до 2»
+     * из диалога не даёт пустой список: границы меняются местами, а не отбрасываются.
+     */
+    fun renderExportFrames(
+        range: com.vibetoon.desktop.export.ExportFrameRange?,
+        singleActiveOnly: Boolean = false,
+    ): List<BufferedImage> {
+        if (singleActiveOnly) return listOf(renderExportFrame(activeFrameIndex))
+        if (frames.isEmpty()) return emptyList()
+        val resolved = com.vibetoon.desktop.export.ExportFrameRange.resolve(range, frames.size)
+        return resolved.indices().map { renderExportFrame(it) }
+    }
 
     private fun sanitizePremultiplied(rgba: ByteArray): ByteArray {
         var needsClamp = false

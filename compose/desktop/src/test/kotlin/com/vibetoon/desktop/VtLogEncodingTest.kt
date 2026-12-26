@@ -28,6 +28,42 @@ internal class VtLogEncodingTest {
     }
 
     @Test
+    fun mixedEncodingLogIsDetectedAndNotAppendedTo() {
+        // Первопричина «кракозябр после [warmup]»: в файл, начатый в CP1251 (или с дописанными
+        // нативными строками), продолжали писать UTF-8 — файл становился нечитаемым целиком.
+        val cyrillic = "открытие документа: холст=1024x768"
+        val utf8 = cyrillic.toByteArray(Charsets.UTF_8)
+        assertTrue(VtLog.looksLikeUtf8(utf8), "честный UTF-8 распознаётся")
+        assertTrue(VtLog.looksLikeUtf8(VtLog.FILE_BOM + utf8, from = 3), "BOM (3 байта) не мешает проверке")
+
+        val cp1251 = cyrillic.toByteArray(Charset.forName("windows-1251"))
+        assertTrue(!VtLog.looksLikeUtf8(cp1251), "CP1251-байты кириллицы не являются валидным UTF-8")
+
+        // Файл, в котором UTF-8-начало и CP1251-хвост, считается испорченным целиком:
+        // лучше отложить его в prev-лог, чем дописывать дальше.
+        val mixed = utf8 + "\n".toByteArray() + cp1251
+        assertTrue(!VtLog.looksLikeUtf8(mixed), "смешанная кодировка — это порча, а не «частично ок»")
+    }
+
+    @Test
+    fun utf8LogFileOnDiskIsRecognised() {
+        val dir = java.nio.file.Files.createTempDirectory("vibetoon-log")
+        try {
+            val file = dir.resolve("vibetoon.log")
+            java.nio.file.Files.write(file, VtLog.FILE_BOM + VtLog.encodeRecord("кадр 12: калька обновлена"))
+            assertTrue(VtLog.isUtf8File(file), "наш собственный лог с BOM — валидный UTF-8")
+            assertTrue(VtLog.encodeRecord("кадр 12").toList().take(2) == "к".toByteArray().toList(),
+                "запись начинается с UTF-8 байтов кириллицы, а не с CP1251")
+
+            val broken = dir.resolve("broken.log")
+            java.nio.file.Files.write(broken, "кадр 12".toByteArray(Charset.forName("windows-1251")))
+            assertTrue(!VtLog.isUtf8File(broken), "лог в CP1251 распознаётся как испорченный")
+        } finally {
+            java.nio.file.Files.walk(dir).sorted(Comparator.reverseOrder()).forEach { java.nio.file.Files.deleteIfExists(it) }
+        }
+    }
+
+    @Test
     fun stackTraceIsAppendedAndAlsoUtf8() {
         val bytes = VtLog.encodeRecord("кадр упал", IllegalStateException("пустой буфер"))
         val text = String(bytes, Charsets.UTF_8)
