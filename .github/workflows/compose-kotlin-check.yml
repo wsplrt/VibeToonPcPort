@@ -90,5 +90,6 @@ jobs:
               --tests 'com.vibetoon.desktop.StudioLayoutSourceTest' `
               --tests 'com.vibetoon.desktop.export.GifTimingTest' `
               --tests 'com.vibetoon.desktop.export.ExportRangeTest' `
-              --tests 'com.vibetoon.desktop.export.FrameExporterTest'
+              --tests 'com.vibetoon.desktop.export.FrameExporterTest' `
+              --tests 'com.vibetoon.desktop.export.ExportEdgeTest'
           }
