@@ -135,18 +135,33 @@ internal data class TimelineKey(val frame: Int, val kind: KeyKind)
 internal object TimelineSettingsCodec {
 
     private const val MAGIC = 0x56545431 // VTT1
-    private const val VERSION = 1
+    private const val VERSION_LEGACY = 1
+    private const val VERSION_PAYLOADS = 2
     const val MAX_BYTES = 256 * 1024
     const val MAX_KEYS = 4096
     private const val MAX_FRAME = 100_000
 
-    fun encode(settings: TimelineSettings): ByteArray {
+    /**
+     * Содержимое sidecar: настройки таймлайна и (начиная с версии 2) данные правок —
+     * параметры `TRANSFORM`, сетки `MESH`/`WARP`.
+     */
+    data class File(val settings: TimelineSettings = TimelineSettings(), val payloads: EditPayloads = EditPayloads.EMPTY)
+
+    /**
+     * Кодирует настройки.
+     *
+     * Без данных правок формат остаётся **байт в байт прежним** (версия 1): файл, записанный
+     * sprint 26, читается и пишется той же сборкой без изменений. Как только появляются данные
+     * ключей, пишется версия 2 — старые сборки её отвергают и открывают проект со значениями по
+     * умолчанию, а `.vtproj` не страдает ни в одном из случаев.
+     */
+    fun encode(settings: TimelineSettings, payloads: EditPayloads = EditPayloads.EMPTY): ByteArray {
         val keys = settings.sortedKeys
         require(keys.size <= MAX_KEYS) { "слишком много ключей" }
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
             out.writeInt(MAGIC)
-            out.writeInt(VERSION)
+            out.writeInt(if (payloads.isEmpty) VERSION_LEGACY else VERSION_PAYLOADS)
             out.writeByte(settings.mode.ordinal)
             out.writeByte(settings.gapFill.ordinal)
             out.writeByte(settings.curve.ordinal)
@@ -155,17 +170,24 @@ internal object TimelineSettingsCodec {
                 out.writeInt(key.frame)
                 out.writeByte(key.kind.ordinal)
             }
+            if (!payloads.isEmpty) EditPayloadsCodec.write(out, payloads)
         }
         return bytes.toByteArray().also { require(it.size <= MAX_BYTES) }
     }
 
     /** Бросает [IOException] на мусоре; вызывающая сторона подставляет значения по умолчанию. */
-    fun decode(bytes: ByteArray): TimelineSettings {
+    fun decode(bytes: ByteArray): TimelineSettings = decodeFile(bytes).settings
+
+    /** Полное содержимое sidecar: настройки и данные правок. */
+    fun decodeFile(bytes: ByteArray): File {
         if (bytes.size > MAX_BYTES) throw IOException("Файл настроек таймлайна слишком велик")
         try {
             val input = DataInputStream(ByteArrayInputStream(bytes))
             if (input.readInt() != MAGIC) throw IOException("Не файл настроек таймлайна")
-            if (input.readInt() != VERSION) throw IOException("Неизвестная версия настроек таймлайна")
+            val version = input.readInt()
+            if (version != VERSION_LEGACY && version != VERSION_PAYLOADS) {
+                throw IOException("Неизвестная версия настроек таймлайна")
+            }
             val mode = enumAt(TimelineMode.entries, input.readUnsignedByte(), "режим")
             val gap = enumAt(GapFillMode.entries, input.readUnsignedByte(), "заполнение")
             val curve = enumAt(CurvePreset.entries, input.readUnsignedByte(), "кривая")
@@ -177,8 +199,9 @@ internal object TimelineSettingsCodec {
                 if (frame !in 0..MAX_FRAME) throw IOException("Кадр ключа вне диапазона")
                 keys.add(TimelineKey(frame, enumAt(KeyKind.entries, input.readUnsignedByte(), "тип ключа")))
             }
+            val payloads = if (version >= VERSION_PAYLOADS) EditPayloadsCodec.read(input) else EditPayloads.EMPTY
             if (input.available() != 0) throw IOException("Лишние байты в настройках таймлайна")
-            return TimelineSettings(mode, gap, curve, keys)
+            return File(TimelineSettings(mode, gap, curve, keys), payloads)
         } catch (e: IllegalArgumentException) {
             throw IOException("Повреждённые настройки таймлайна", e)
         }

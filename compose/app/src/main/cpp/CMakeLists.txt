@@ -21,12 +21,13 @@ if(WIN32)
     # промежуточных OpenGL-контекстов. d3dcompiler компилирует HLSL на старте.
     add_library(vibetoon_native SHARED
         desktop/ConsoleEncoding.cpp desktop/DesktopBridge.cpp desktop/DesktopRenderHost.cpp desktop/WinPointer.cpp
-        jni/RenderBridge.cpp
+        desktop/FileDialogPolicy.cpp desktop/FileDialogWin32.cpp
+        jni/RenderBridge.cpp jni/FileDialogBridge.cpp
         render/SmudgePolicy.cpp render/StrokeHistoryPolicy.cpp
         render/core/ComposeCore.cpp render/core/PendingUploads.cpp render/d3d11/VibeToonRendererD3D11.cpp)
     target_include_directories(vibetoon_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${JNI_INCLUDE_DIRS})
     target_link_libraries(vibetoon_native PRIVATE
-        d3d11 dxgi d3dcompiler ${JAVA_AWT_LIBRARY} comctl32 user32)
+        d3d11 dxgi d3dcompiler ${JAVA_AWT_LIBRARY} comctl32 user32 ole32 shell32)
     target_compile_definitions(vibetoon_native PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0602)
     # Русские строки в исходниках должны попадать в лог как настоящий UTF-8, а не как
     # «╨╕╨╖»: без /utf-8 MSVC читает файл в системной кодовой странице и портит литералы.
@@ -71,6 +72,13 @@ if(WIN32)
     target_include_directories(PaintUndoBudgetTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(PaintUndoBudgetTest PRIVATE /UNDEBUG)
     add_test(NAME PaintUndoBudget COMMAND PaintUndoBudgetTest)
+    # Политика системных диалогов (sprint 27): фильтры, расширения, классификация результата
+    # и решение о фолбэке на Swing. Портативная часть, без COM и без GUI.
+    add_executable(FileDialogPolicyTest ../../test/cpp/FileDialogPolicyTest.cpp
+        desktop/FileDialogPolicy.cpp)
+    target_include_directories(FileDialogPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_options(FileDialogPolicyTest PRIVATE /UNDEBUG)
+    add_test(NAME FileDialogPolicy COMMAND FileDialogPolicyTest)
     add_executable(PointerPolicyTest ../../test/cpp/PointerPolicyTest.cpp)
     target_include_directories(PointerPolicyTest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(PointerPolicyTest PRIVATE /UNDEBUG)

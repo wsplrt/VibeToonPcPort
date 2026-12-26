@@ -337,6 +337,14 @@ class RendererPreview(
     @Volatile var onionLayerCount: Int = 0
         private set
     @Volatile var onionOverlayFrames: Long = 0L
+
+    /**
+     * Сколько раз перерисовывалась накладка кальки (`калька-обновл=`).
+     *
+     * Sprint 27: критерий приёмки «калька выключена — проходов нет» проверяется по этому
+     * счётчику: он обязан остаться нулевым, как и [onionOverlayFrames].
+     */
+    @Volatile var onionOverlayUpdates: Long = 0L
         private set
     @Volatile var onionFullRepaints: Long = 0L
         private set
@@ -354,6 +362,7 @@ class RendererPreview(
         val stats = runCatching { NativeSmoke.renderStats(host) }.getOrNull() ?: return
         RenderStatsTokens.long(stats, "калька")?.let { onionLayerCount = it.toInt() }
         RenderStatsTokens.long(stats, "калька-вывод")?.let { onionOverlayFrames = it }
+        RenderStatsTokens.long(stats, "калька-обновл")?.let { onionOverlayUpdates = it }
         RenderStatsTokens.long(stats, "калька-полных")?.let { onionFullRepaints = it }
         RenderStatsTokens.long(stats, "полных")?.let { fullRedraws = it }
         RenderStatsTokens.long(stats, "по области")?.let { partialRedraws = it }

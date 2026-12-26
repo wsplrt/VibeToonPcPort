@@ -540,12 +540,12 @@ std::string DesktopRenderHost::frameStats() const {
     if (!renderer_) return "renderer=нет";
     const auto& stats = renderer_->stats();
     const uint64_t layerBytes = renderer_->layerTextureBytesForDiagnostics();
-    char buffer[896];
+    char buffer[1024];
     std::snprintf(buffer, sizeof(buffer),
                   "слоёв=%d отсечено=%d калька=%d групп=%d/плоско=%d регион=%d%s полных=%llu по области=%llu "
                   "только-вывод=%llu%s readback=%llu layer-readback=%llu history-readback=%llu "
                   "snapshot-poll=%llu штрих-readback=%llu кэш-слоя=%llu промах-кэша=%llu "
-                  "чужой-поток=%llu без-Undo=%llu калька-вывод=%llu калька-полных=%llu "
+                  "чужой-поток=%llu без-Undo=%llu калька-вывод=%llu калька-обновл=%llu калька-полных=%llu "
                   "подготовка=%llu us прогрев=%llu us present=%llu ресурсы-слоёв=%llu/%llu KiB "
                   "живой-забор=%llu живой-оттисков=%d полных-причин=force:%llu/новый:%llu/кадр:%llu/область:%llu "
                   "frame=%llu us",
@@ -565,6 +565,7 @@ std::string DesktopRenderHost::frameStats() const {
                   static_cast<unsigned long long>(wrongThreadCalls_),
                   static_cast<unsigned long long>(historySkipped_),
                   static_cast<unsigned long long>(stats.onionOverlayFrames),
+                  static_cast<unsigned long long>(stats.onionOverlayUpdates),
                   static_cast<unsigned long long>(stats.onionFullRepaints),
                   static_cast<unsigned long long>(lastStrokePrepMicros_),
                   static_cast<unsigned long long>(warmupMicros_),

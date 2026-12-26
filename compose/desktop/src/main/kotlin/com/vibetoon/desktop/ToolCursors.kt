@@ -38,6 +38,21 @@ internal enum class CursorGlyph {
 
     /** Перекрестье: запасной вариант для инструментов без своей графики. */
     CROSSHAIR,
+
+    /** Пунктирная рамка: выделение прямоугольником (sprint 27). */
+    MARQUEE,
+
+    /** Четырёхсторонняя стрелка: перемещение выделения. */
+    MOVE,
+
+    /** Диагональная стрелка с квадратом: масштабирование рамки. */
+    SCALE,
+
+    /** Круговая стрелка: поворот рамки. */
+    ROTATE,
+
+    /** Узел сетки: контрольная точка `Mesh`/`Warp`. */
+    NODE,
 }
 
 /**
@@ -97,6 +112,22 @@ internal object ToolCursorPolicy {
         return ToolCursorSpec(glyph, size, hotspot = hotspotFor(glyph, size))
     }
 
+    /**
+     * Курсор по глифу напрямую (sprint 27).
+     *
+     * Нужен инструментам правки: их размер не должен зависеть от диаметра кисти, но обязан
+     * учитывать DPI — на 200 % курсор-рамка обязан оставаться того же физического размера.
+     */
+    fun specForGlyph(glyph: CursorGlyph, zoom: Float = 1f, dpiScale: Float = 1f): ToolCursorSpec {
+        if (glyph == CursorGlyph.NATIVE_RING) return ToolCursorSpec(glyph, sizePx = 0, hotspot = Point(0, 0))
+        val safeZoom = if (zoom.isFinite() && zoom > 0f) zoom else 1f
+        val safeDpi = if (dpiScale.isFinite() && dpiScale > 0f) dpiScale.coerceIn(0.5f, 4f) else 1f
+        // Зум влияет мягко: графика «прилипает» к экрану, но чуть крупнеет на сильном приближении.
+        val zoomFactor = 1f + (safeZoom.coerceIn(0.05f, 32f).let { kotlin.math.ln(it) * 0.05f }).coerceIn(-0.2f, 0.2f)
+        val size = (BASE_SIZE_PX * zoomFactor * safeDpi).roundToIntSafe().coerceIn(MIN_SIZE_PX, MAX_SIZE_PX)
+        return ToolCursorSpec(glyph, size, hotspotFor(glyph, size))
+    }
+
     /** Точка «действия»: у пипетки это центр, у ладони — центр, у лупы — центр линзы. */
     fun hotspotFor(glyph: CursorGlyph, sizePx: Int): Point = when (glyph) {
         CursorGlyph.NATIVE_RING -> Point(0, 0)
@@ -104,6 +135,9 @@ internal object ToolCursorPolicy {
         CursorGlyph.HAND -> Point(sizePx / 2, sizePx / 2)
         CursorGlyph.MAGNIFIER -> Point(sizePx / 2, sizePx / 2)
         CursorGlyph.CROSSHAIR -> Point(sizePx / 2, sizePx / 2)
+        // Инструменты правки «действуют» центром графики: там же стоит и ручка рамки.
+        CursorGlyph.MARQUEE, CursorGlyph.MOVE, CursorGlyph.SCALE, CursorGlyph.ROTATE, CursorGlyph.NODE ->
+            Point(sizePx / 2, sizePx / 2)
     }
 
     private fun Float.roundToIntSafe(): Int = if (isFinite()) kotlin.math.round(this).toInt() else BASE_SIZE_PX.toInt()
@@ -174,6 +208,70 @@ internal object ToolCursorPolicy {
                         g.drawLine(inset.toInt() + (lens * 0.75).toInt(), inset.toInt() + (lens * 0.75).toInt(), size - inset.toInt(), size - inset.toInt())
                     }
                 }
+                CursorGlyph.MARQUEE -> {
+                    // Пунктирная рамка: сразу читается как «выделение», а не как «рисование».
+                    val box = extent.toInt()
+                    val dash = (extent / 6).toInt().coerceAtLeast(1)
+                    stroked(g, 3.0, Color(0x1A, 0x1A, 0x1A)) {
+                        dashedRect(g, inset.toInt(), inset.toInt(), box, box, dash)
+                    }
+                    stroked(g, 1.5, Color.WHITE) {
+                        dashedRect(g, inset.toInt(), inset.toInt(), box, box, dash)
+                    }
+                }
+                CursorGlyph.MOVE -> {
+                    val c = size / 2
+                    val arm = (extent / 2).toInt()
+                    for ((width, color) in listOf(3.0 to Color(0x1A, 0x1A, 0x1A), 1.5 to Color.WHITE)) {
+                        stroked(g, width, color) {
+                            g.drawLine(c, c - arm, c, c + arm)
+                            g.drawLine(c - arm, c, c + arm, c)
+                            // Наконечники стрелок на всех четырёх концах.
+                            g.drawLine(c, c - arm, c - arm / 3, c - arm + arm / 3)
+                            g.drawLine(c, c - arm, c + arm / 3, c - arm + arm / 3)
+                            g.drawLine(c, c + arm, c - arm / 3, c + arm - arm / 3)
+                            g.drawLine(c, c + arm, c + arm / 3, c + arm - arm / 3)
+                            g.drawLine(c - arm, c, c - arm + arm / 3, c - arm / 3)
+                            g.drawLine(c - arm, c, c - arm + arm / 3, c + arm / 3)
+                            g.drawLine(c + arm, c, c + arm - arm / 3, c - arm / 3)
+                            g.drawLine(c + arm, c, c + arm - arm / 3, c + arm / 3)
+                        }
+                    }
+                }
+                CursorGlyph.SCALE -> {
+                    val c = size / 2.0
+                    for ((width, color) in listOf(3.0 to Color(0x1A, 0x1A, 0x1A), 1.5 to Color.WHITE)) {
+                        stroked(g, width, color) {
+                            // Диагональ «юго-восток» и квадрат-ручка на конце.
+                            g.drawLine((c - extent / 2).toInt(), (c + extent / 2).toInt(), (c + extent / 4).toInt(), (c - extent / 4).toInt())
+                            g.drawRect((c + extent / 4).toInt(), (c - extent / 2).toInt(), (extent / 4).toInt(), (extent / 4).toInt())
+                        }
+                    }
+                }
+                CursorGlyph.ROTATE -> {
+                    val c = size / 2.0
+                    val r = (extent / 2).toInt()
+                    for ((width, color) in listOf(3.0 to Color(0x1A, 0x1A, 0x1A), 1.5 to Color.WHITE)) {
+                        stroked(g, width, color) {
+                            // Три четверти окружности + наконечник: направление вращения очевидно.
+                            g.drawArc((c - r).toInt(), (c - r).toInt(), r * 2, r * 2, 40, 280)
+                            val tipX = (c + r * 0.77).toInt()
+                            val tipY = (c - r * 0.64).toInt()
+                            g.drawLine(tipX, tipY, tipX - r / 3, tipY - r / 6)
+                            g.drawLine(tipX, tipY, tipX - r / 6, tipY + r / 3)
+                        }
+                    }
+                }
+                CursorGlyph.NODE -> {
+                    val c = size / 2.0
+                    val half = (extent / 5).toInt().coerceAtLeast(2)
+                    for ((width, color) in listOf(3.0 to Color(0x1A, 0x1A, 0x1A), 1.5 to Color.WHITE)) {
+                        stroked(g, width, color) {
+                            // Квадрат узла сетки: видно, что тянется именно узел деформации.
+                            g.drawRect(c.toInt() - half, c.toInt() - half, half * 2, half * 2)
+                        }
+                    }
+                }
                 CursorGlyph.NATIVE_RING, CursorGlyph.CROSSHAIR -> {
                     // Запасное перекрестье: используется, если инструмент не описан политикой.
                     stroked(g, 3.0, Color(0x1A, 0x1A, 0x1A)) {
@@ -190,6 +288,24 @@ internal object ToolCursorPolicy {
             g.dispose()
         }
         return image
+    }
+
+    /** Пунктирная рамка: у AWT нет готового «dashed rect», рисуем отрезками. */
+    private fun dashedRect(g: Graphics2D, x: Int, y: Int, width: Int, height: Int, dash: Int) {
+        var offset = 0
+        while (offset < width) {
+            val end = (offset + dash).coerceAtMost(width)
+            g.drawLine(x + offset, y, x + end, y)
+            g.drawLine(x + offset, y + height, x + end, y + height)
+            offset += dash * 2
+        }
+        offset = 0
+        while (offset < height) {
+            val end = (offset + dash).coerceAtMost(height)
+            g.drawLine(x, y + offset, x, y + end)
+            g.drawLine(x + width, y + offset, x + width, y + end)
+            offset += dash * 2
+        }
     }
 
     private inline fun stroked(g: Graphics2D, width: Double, color: Color, draw: () -> Unit) {
