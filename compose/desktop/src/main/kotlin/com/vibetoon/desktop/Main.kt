@@ -260,6 +260,22 @@ fun main(args: Array<String>) {
                     while (startupWaited < 250 && preview.framesCompleted < requiredFrames && preview.lastError == null) {
                         delay(100)
                         startupWaited += 1
+                        if (startupWaited % 50 == 0) {
+                            // Диагностика смоука: видно, живёт ли насос кадров и что мешает.
+                            VtLog.w(
+                                "smoke",
+                                "ждём кадры ${startupWaited / 10} c: frames=${preview.framesCompleted} " +
+                                    "error=${preview.lastError} canvas=${preview.canvasSize()} " +
+                                    "pointer=${preview.pointerInstalled} redraws=${preview.fullRedraws}",
+                            )
+                        }
+                    }
+                    if (!(preview.lastError == null && preview.framesCompleted >= requiredFrames)) {
+                        // Печатаем стеки: без них «0 кадров» не отличить от занятого EDT.
+                        for ((thread, stack) in Thread.getAllStackTraces()) {
+                            if (!thread.name.contains("AWT-EventQueue") && !thread.name.contains("render")) continue
+                            VtLog.w("smoke", "поток ${thread.name}: " + stack.take(18).joinToString(" <- ") { it.toString().substringAfter("com.vibetoon").take(80) })
+                        }
                     }
                     check(preview.lastError == null && preview.framesCompleted >= requiredFrames) {
                         "Preview did not start: ${preview.lastError} (кадров ${preview.framesCompleted} из $requiredFrames за ${startupWaited * 100} мс)"
