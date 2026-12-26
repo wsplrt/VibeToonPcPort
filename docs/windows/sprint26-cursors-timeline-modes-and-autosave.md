@@ -1,7 +1,7 @@
 # Спринт 26 — «Анимация», курсоры инструментов, режимы таймлайна, автосейв
 
 Отчёт по спринту 26. Ветка `arena/64d59fd0-vibetoonpcport` от `main` = `b5ede1d`
-(мёрж PR #22 / sprint 25); PR — <!-- PR-LINK -->. Все правки — в `compose/` (UI, тесты,
+(мёрж PR #22 / sprint 25); PR — [#23](https://github.com/wsplrt/VibeToonPcPort/pull/23). Все правки — в `compose/` (UI, тесты,
 workflow); `qt/` не тронут, untracked `.agents/`, `.claude/`, `skills-lock.json` не тронуты.
 Авторство и лицензии (`compose/` под VibeToon Joint License 1.0) сохранены.
 
@@ -154,7 +154,21 @@ workflow); `qt/` не тронут, untracked `.agents/`, `.claude/`, `skills-lo
 
 ## 8. CI
 
-<!-- CI-TABLE -->
+| Гейт | Прогон | Итог |
+| --- | --- | --- |
+| `Compose Kotlin check` | [51967617410](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51967617410) | ✅ success — 201 тест, включая новые `TimelineModesTest` (8), `AutosavePolicyTest` (6), `ToolCursorsTest` (6), `Sprint26SourceTest` (5) |
+| `Sprint 1 Windows build` | [51967617364](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51967617364) | ✅ success — артефакт `vibetoon-experimental-windows-x64-portable-sprint26` = **87 052 459 B** (`VibeToonPreview-portable-windows-x64-sprint26.zip` внутри) |
+| `D3D11 Renderer Smoke` | последний зелёный — [51961830696](https://github.com/wsplrt/VibeToonPcPort/actions/runs/51961830696) (sprint 25) | ⏸ в sprint 26 не перезапускался: workflow запускается только по путям `compose/app/src/main/cpp/render/**` и тестам нативного слоя, а нативный рендерер в этом спринте не менялся (`workflow_dispatch` для бота без прав не доступен). Кода, который мог бы его сломать, в ветке нет |
+
+Первые прогоны ветки были красными по делу и это полезно зафиксировать: `AutosavePolicyTest`
+поймал реальный дефект — `recoveryPathFor` разбирал строку пути через `Paths.get`, и путь с
+недопустимым для Windows символом (`:`/`?`, например из перенесённого проекта) бросал
+`InvalidPathException` и **убивал весь автосейв**; теперь имя recovery строится из текста.
+`TimelineModesTest` поймал второй — `withKey` дописывал ключ в сырой список, и повторный клик
+по тому же ключу бесконечно удлинял его; теперь добавление/удаление идут через `sortedKeys`
+(upsert, один компаратор порядка).
+
+
 
 ## 9. Ручная проверка (Windows 11, GTX 1650)
 
