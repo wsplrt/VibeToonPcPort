@@ -1,3 +1,4 @@
+#include "desktop/ConsoleEncoding.h"
 #include "desktop/DesktopRenderHost.h"
 
 #include "render/core/ComposeCore.h"
@@ -102,21 +103,9 @@ bool DesktopRenderHost::lostFailure(std::string& error) {
     return false;
 }
 
-namespace {
-/**
- * Консоль Windows по умолчанию печатает в OEM-кодировке (CP866/CP1251), поэтому UTF-8-строки
- * журнала превращались в «╨╕╨╖…» — в первую очередь строки `[warmup]`. Переключаем вывод
- * консоли на UTF-8 один раз, до прогрева: остальной журнал (файл) уже пишется в UTF-8.
- */
-void ensureUtf8ConsoleOutput() {
-#ifdef _WIN32
-    if (::GetConsoleOutputCP() != CP_UTF8) ::SetConsoleOutputCP(CP_UTF8);
-#endif
-}
-}  // namespace
 
 bool DesktopRenderHost::initialize(int width, int height, std::string& error, bool triangle) {
-    ensureUtf8ConsoleOutput();
+    vt::desktop::ensureUtf8ConsoleOutput();
     if (!validPreviewSize(width, height)) {
         error = "invalid preview size (1..8192)";
         return false;

@@ -20,6 +20,16 @@ object NativeSmoke {
     }
 
     external fun ping(): Int
+
+    /**
+     * Переключает консоль вывода процесса на UTF-8 (sprint 25).
+     *
+     * Вызывается из [VtLog.install] до создания `System.err`: раньше кодовую страницу менял
+     * нативный хост при прогреве, и весь журнал после `[warmup]` печатался в «старой»
+     * кодировке — то есть кракозябрами. `false` — переключить не удалось (нет консоли или
+     * запрет), тогда зеркало печатается в кодировке консоли.
+     */
+    external fun ensureUtf8Console(): Boolean
     external fun createHost(width: Int, height: Int): Long
     external fun createTriangleHost(width: Int, height: Int): Long
     external fun renderTriangleHost(host: Long, angle: Float): IntArray

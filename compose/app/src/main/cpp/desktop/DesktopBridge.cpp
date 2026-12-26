@@ -14,6 +14,7 @@
 #if defined(_WIN32)
 #include "desktop/WindowThemeWin32.h"
 #endif
+#include "desktop/ConsoleEncoding.h"
 #include "desktop/DesktopRenderHost.h"
 
 namespace {
@@ -46,7 +47,29 @@ bool directPixels(JNIEnv* env, jobject buffer, jint width, jint height, jint str
 }
 }  // namespace
 
+/**
+ * Кодировка консоли выравнивается **до** первого вывода журнала (sprint 25).
+ *
+ * Библиотека грузится из `VtLog.install()`, то есть раньше всех остальных вызовов:
+ * JVM успевает создать `System.err` уже с UTF-8, и переключения посреди сессии
+ * (после `[warmup]`, из-за которого весь дальнейший журнал становился «╤…╨╛╤Б╤В»)
+ * больше не происходит.
+ */
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) {
+    vt::desktop::ensureUtf8ConsoleOutput();
+    return JNI_VERSION_1_6;
+}
+
 extern "C" JNIEXPORT jint JNICALL Java_com_vibetoon_desktop_NativeSmoke_ping(JNIEnv*, jobject) { return 2026; }
+
+/**
+ * Переключает консоль вывода на UTF-8 из Kotlin (см. `VtLog.install`). Идемпотентно:
+ * повторные вызовы ничего не меняют. `false` — переключить не удалось (консоль чужого
+ * процесса/запрет), и тогда Kotlin-логгер печатает зеркало в кодировке консоли.
+ */
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_ensureUtf8Console(JNIEnv*, jobject) {
+    return vt::desktop::ensureUtf8ConsoleOutput() ? JNI_TRUE : JNI_FALSE;
+}
 
 extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_createHost(JNIEnv* env, jobject, jint w,
                                                                                     jint h) {

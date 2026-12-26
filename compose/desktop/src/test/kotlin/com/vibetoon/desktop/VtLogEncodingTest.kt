@@ -108,6 +108,18 @@ internal class VtLogConsoleEncodingTest {
     }
 
     @Test
+    fun mirrorIsUtf8OnceNativeConfirmsTheConsoleSwitch() {
+        // Sprint 25: кодовую страницу консоли теперь переключает нативный слой ДО создания
+        // System.err. Если он подтвердил переключение — зеркало печатается в UTF-8, как и файл,
+        // поэтому строки после `[warmup]` больше не расходятся с консолью.
+        val cp866 = Charset.forName("IBM866")
+        assertEquals(Charsets.UTF_8, VtLog.mirrorCharset(utf8Console = true, console = cp866))
+        assertEquals(cp866, VtLog.mirrorCharset(utf8Console = false, console = cp866))
+        // Консоли нет вовсе (вывод перенаправлен в файл) — UTF-8 тоже верен.
+        assertEquals(Charsets.UTF_8, VtLog.mirrorCharset(utf8Console = true, console = Charsets.UTF_8))
+    }
+
+    @Test
     fun consoleCharsetIsUsable() {
         val charset = VtLog.consoleCharset()
         assertTrue(charset.canEncode(), "кодировка консоли должна поддерживать вывод")
