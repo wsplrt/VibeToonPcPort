@@ -75,16 +75,24 @@ internal data class TimelineSettings(
     val keys: List<TimelineKey> = emptyList(),
 ) {
     /** Ключи в порядке кадров; одинаковые (кадр, тип) схлопываются — так их и рисуем. */
-    val sortedKeys: List<TimelineKey> get() = keys.distinctBy { it.frame to it.kind }.sortedWith(
-        compareBy({ it.frame }, { it.kind.ordinal }),
-    )
+    val sortedKeys: List<TimelineKey> get() = keys.distinctBy { it.frame to it.kind }.sortedWith(ORDER)
 
-    fun keysAt(frame: Int): List<TimelineKey> = keys.filter { it.frame == frame }
+    fun keysAt(frame: Int): List<TimelineKey> = sortedKeys.filter { it.frame == frame }
 
+    /**
+     * Добавляет ключ (upsert). Основа — [sortedKeys]: повторное нажатие на тот же ключ не должно
+     * удлинять список, иначе клик по полосе ключей бесконечно «пухнет» и уезжает в sidecar.
+     */
     fun withKey(key: TimelineKey): TimelineSettings =
-        copy(keys = keys.filterNot { it.frame == key.frame && it.kind == key.kind } + key)
+        copy(keys = (sortedKeys.filterNot { it.frame == key.frame && it.kind == key.kind } + key).sortedWith(ORDER))
 
-    fun withoutKeysAt(frame: Int): TimelineSettings = copy(keys = keys.filterNot { it.frame == frame })
+    fun withoutKeysAt(frame: Int): TimelineSettings =
+        copy(keys = sortedKeys.filterNot { it.frame == frame })
+
+    private companion object {
+        /** Сквозной порядок: по кадру, затем по типу — тот же, что у [sortedKeys]. */
+        val ORDER = compareBy<TimelineKey>({ it.frame }, { it.kind.ordinal })
+    }
 
     /** Кривая одного типа ключей — уже существующий движок, без второй математики. */
     fun curveFor(kind: KeyKind, value: (TimelineKey) -> Float = { 1f }): AnimationCurve = AnimationCurve(
