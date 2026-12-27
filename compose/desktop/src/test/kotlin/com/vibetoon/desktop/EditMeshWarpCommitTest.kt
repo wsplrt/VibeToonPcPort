@@ -156,7 +156,7 @@ internal class EditMeshWarpCommitTest {
         val route = assertNotNull(code("EditTools.kt"))
         assertTrue(route.contains("fun templateFor(kind: KeyKind)"), "сетка по умолчанию зависит от инструмента")
         assertTrue(
-            route.contains("DeformGrid.template(EditToolRack.WARP_LATTICE_STEPS"),
+            route.contains("DeformGrid.template(WARP_LATTICE_STEPS"),
             "Warp стартует на канонной решётке 4×4",
         )
     }

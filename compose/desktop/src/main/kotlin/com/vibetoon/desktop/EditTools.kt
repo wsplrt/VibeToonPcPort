@@ -173,12 +173,12 @@ internal object EditPipeline {
     /**
      * Сетка по умолчанию для инструмента.
      *
-     * Sprint 29-fix: `Warp` работает на канонной решётке 4×4 (`EditToolRack.WARP_LATTICE_STEPS`),
+     * Sprint 29-fix: `Warp` работает на канонной решётке 4×4 (`WARP_LATTICE_STEPS`),
      * а не на 3×3 от `Mesh`. Раньше `Warp` показывал 3×3 и «локальная деформация» двигала три
      * узла вместо шестнадцати — инструмент выглядел неработающим.
      */
     fun templateFor(kind: KeyKind): DeformGrid = when (kind) {
-        KeyKind.WARP -> DeformGrid.template(EditToolRack.WARP_LATTICE_STEPS, EditToolRack.WARP_LATTICE_STEPS)
+        KeyKind.WARP -> DeformGrid.template(WARP_LATTICE_STEPS, WARP_LATTICE_STEPS)
         else -> DeformGrid.template()
     }
 
