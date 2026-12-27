@@ -130,8 +130,13 @@ internal class TimelineSlotTest {
                 "миниатюра $entry не расходится с CurveMath.sample",
             )
         }
-        val describe = CurveProfileModel.describe(TimelineSettings(curve = CurvePreset.EASE_OUT, gapFill = GapFillMode.LINEAR))
-        assertTrue(describe.contains("Ease Out") && describe.contains("Linear"), "подпись контрола: $describe")
+        val settingsForLabel = TimelineSettings(curve = CurvePreset.EASE_OUT, gapFill = GapFillMode.LINEAR)
+        val describe = CurveProfileModel.describe(settingsForLabel)
+        assertTrue(describe.contains("Ease Out"), "подпись контрола называет профиль: $describe")
+        assertTrue(
+            describe.contains(settingsForLabel.gapFill.label),
+            "подпись контрола называет режим заполнения: $describe",
+        )
         assertEquals("In-Out", CurveProfileModel.shortLabel(CurvePreset.EASE_IN_OUT))
     }
 }

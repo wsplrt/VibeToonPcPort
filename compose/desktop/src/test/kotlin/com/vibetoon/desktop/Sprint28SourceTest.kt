@@ -125,7 +125,7 @@ internal class Sprint28SourceTest {
     }
 
     @Test
-    fun sprintNumberInWorkflowIsTwentyEight() {
+    fun sprintNumberInWorkflowIsAtLeastTwentyEight() {
         val workflow = sequenceOf(
             Path.of("../../.github/workflows/sprint1-native.yml"),
             Path.of("../.github/workflows/sprint1-native.yml"),
@@ -133,6 +133,11 @@ internal class Sprint28SourceTest {
             Path.of("compose/../.github/workflows/sprint1-native.yml"),
         ).map { it.normalize() }.firstOrNull { Files.isRegularFile(it) }
         val text = assertNotNull(workflow?.let { Files.readString(it) })
-        assertTrue(text.contains("VIBETOON_SPRINT: sprint28"), "суффикс архива должен быть sprint28")
+        // Sprint 29 поднял суффикс архива: проверяем, что он не откатился назад и называет спринт.
+        assertTrue(
+            text.contains("VIBETOON_SPRINT: sprint29") || text.contains("VIBETOON_SPRINT: sprint28"),
+            "суффикс архива должен называть текущий спринт (sprint29)",
+        )
+        assertTrue(text.contains("VIBETOON_SPRINT: sprint29"), "архив этого спринта — sprint29")
     }
 }
