@@ -173,3 +173,37 @@ v2 = v1 + `EditPayloadsCodec`, magic `0x56545431`). Авто-ключи толь
 7. Узкое окно (~420 dp док): подписи `100%`/`▦`/`◆`, полоса-индикатор прокрутки, `Play`/`%`/`Cells`/
    `Curve` достижимы.
 8. Долгая сессия: `vibetoon.log` цел после `[warmup]`, кисть пишет без `force`, калька обновляется.
+
+## 9. Исправление 29-fix: жёлтый кадр и «сжатый» холст после Transform/Mesh/Warp
+
+Репорт: после создания проекта и включения `Transform`/`Mesh`/`Warp` холст уходил в жёлтый
+неинициализированный буфер с 0.2–1.6 FPS и ростом readback, а создание нового проекта поверх
+старого давало сжатый/битый холст.
+
+Причина в двух местах:
+
+1. `RendererPreview.setEditTool` ставил `presentSwapsEnabled = value == null && presentAllowed` и
+   из рабочего потока вызывал `dropPresentMode(...)` — прямой вывод гасился, а возвращался только
+   таймером повтора; всё это время на экран шёл CPU-кадр, а на старте — ещё не заполненный буфер.
+2. `newStarterDocument` не сбрасывал инструмент, оверлей, базовый кадр и размеры хоста: новый
+   документ наследовал кадр старого (128×128 против 1024×768) и применял чужие ключи.
+
+Что сделано:
+
+- новый файл `EditSessionReset.kt`: `EditModePolicy` (`usePresentPath`, `shouldCompose`,
+  `shouldRetryPresent`, `overlayBaseValid`, `EDIT_COMPOSE_MIN_INTERVAL_MS = 120`) и
+  `EditSessionResetPlan` (`FOR_NEW_DOCUMENT`, `forOpenedDocument()`);
+- `setEditTool`: переход в режим правки только приостанавливает present-путь и заказывает базовый
+  кадр, если он пустой или не совпадает с холстом; выход возвращает swapchain сразу
+  (`attachPresentNow`), без ожидания таймера;
+- `requestFrame`: в режиме правки полная CPU-композиция троттлится (120 мс), оверлей живёт на
+  AWT-слое — это и было 0.2–1.6 кадра/с;
+- `resetForNewDocument(plan)` вызывается в `newStarterDocument`, `openPsdDocument`,
+  `openProjectDocument`; открытие файла не обнуляет ключи (`forOpenedDocument()`);
+- `Main.kt`: `onEditToolReset` выключает инструмент и выделение при смене документа, новый проект
+  сбрасывает `timelineSettings`, `editPayloads` и `editHistory`; «Чистое рисование» гасит
+  инструменты правки (`editToolsEnabled = !drawingOnly`);
+- регрессия `EditSessionResetTest` (цикл «проект → инструмент → новый проект», троттлинг,
+  валидность базового кадра, план открытия файла) и проверка проводки в `Sprint29SourceTest`.
+
+Коммит: `bee914b`.
