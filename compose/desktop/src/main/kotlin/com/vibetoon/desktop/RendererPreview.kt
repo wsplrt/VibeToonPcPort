@@ -307,14 +307,14 @@ class RendererPreview(
     @Volatile internal var latestLayerPanel = LayerPanelState()
         private set
     private var host = 0L // worker only
-    private var hostWidth = 0
+    @Volatile private var hostWidth = 0
     // Дебаунс ресайза: пока пользователь тянет край окна, размер меняется каждый кадр.
     // ResizeBuffers и переаллокация текстур в этом шторме дают лаги и падения в d3d11.
     private var lastCompWidth = 0
     private var lastCompHeight = 0
     private var lastSizeChangeNanos = 0L
     private var resizeRetry: javax.swing.Timer? = null
-    private var hostHeight = 0
+    @Volatile private var hostHeight = 0
     private var frame: BufferedImage? = null
     private var message = "Starting Direct3D 11..."
     private val samples = ArrayDeque<Double>()
@@ -456,6 +456,17 @@ class RendererPreview(
     internal var onEditCommit: ((EditStep) -> Unit)? = null
     /** Выделение изменилось (прямоугольник/лассо по холсту). */
     internal var onSelectionChanged: ((Selection) -> Unit)? = null
+
+    /**
+     * Спринт 29-fix: сброс инструмента правки по инициативе превью (новый проект/открытие файла).
+     *
+     * Состояние инструмента живёт в Compose (`editTool`), поэтому превью не может выключить его
+     * молча: оно сообщает UI, и тот делает полный сброс (инструмент, выделение, ключи).
+     */
+    internal var onEditToolReset: (() -> Unit)? = null
+
+    /** Когда последний раз считали базовый кадр — для троттлинга CPU-пути в режиме правки. */
+    @Volatile private var lastComposeAtMs = 0L
     private val editGesture = EditGesture()
     private var editDragging = false
     private var selectionDraft: SelectionDraft? = null
@@ -1478,17 +1489,113 @@ class RendererPreview(
         editTool = value
         editHoverTarget = EditTarget.NONE
         editLiveGrid = null
-        presentSwapsEnabled = value == null && presentAllowed
+        // Sprint 29-fix: политика режима — одна функция на оба перехода (см. `EditModePolicy`).
+        // Включение инструмента только приостанавливает present-путь, выключение возвращает его
+        // сразу: раньше `presentSwapsEnabled` оставался выключенным до таймера повтора, и человек
+        // секундами смотрел на CPU-кадр (а на старте — на неинициализированный жёлтый буфер).
+        presentSwapsEnabled = EditModePolicy.usePresentPath(value != null, presentAllowed)
         if (value != null) {
-            // present-режим живёт на рабочем потоке: гасим его там, а не из EDT.
+            // Базовый кадр для оверлея: если он есть и совпадает с холстом — оставляем его,
+            // иначе заказываем ровно один кадр и перерисовываем (без пустого/жёлтого буфера).
+            val baseValid = EditModePolicy.overlayBaseValid(
+                frame?.width ?: 0,
+                frame?.height ?: 0,
+                hostWidth,
+                hostHeight,
+            )
+            if (!baseValid) {
+                dirty = true
+                requestFrame()
+            }
+            // present-режим живёт на рабочем потоке: приостанавливаем его там, а не из EDT.
             worker.execute {
                 if (presentMode && host != 0L) {
-                    dropPresentMode(host, "инструмент правки: оверлей рисуется на CPU-кадре", penalize = false)
+                    dropPresentMode(host, "инструмент правки: оверлей на CPU-кадре (привязка вернётся сразу после выхода)", penalize = false)
                 }
             }
+        } else {
+            // Немедленное восстановление swapchain: не ждём `presentRetryAt`, а просим привязку
+            // прямо в рабочем потоке. Кадр после сброса считается от текущего документа.
+            presentRetryAt = 0L
+            worker.execute {
+                if (!closed && !failed && host != 0L && !presentMode && presentSwapsEnabled && presentHwnd != 0L) {
+                    attachPresentNow("выход из режима правки")
+                }
+            }
+            dirty = true
+            requestFrame()
         }
         refreshCanvasCursor()
         canvas.repaint()
+    }
+
+    /**
+     * Спринт 29-fix: сброс состояния правки при смене документа.
+     *
+     * Новый проект не должен наследовать инструмент, жест, базовый кадр, ключи и размеры
+     * предыдущего: именно это давало «сжатый»/битый холст и жёлтый кадр после повторного
+     * создания проекта при включённом Transform/Mesh/Warp.
+     */
+    internal fun resetForNewDocument(plan: EditSessionResetPlan = EditSessionResetPlan.FOR_NEW_DOCUMENT) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (plan.cancelGesture) {
+            if (editGesture.isDragging) editGesture.cancel()
+            editDragging = false
+        }
+        if (plan.clearTool) {
+            editTool = null
+            refreshCanvasCursor()
+            onEditToolReset?.invoke()
+        }
+        if (plan.clearOverlay) {
+            editHoverTarget = EditTarget.NONE
+            editLiveGrid = null
+            editLiveTransform = TransformState.IDENTITY
+            selectionDraft = null
+        }
+        if (plan.clearBaseFrame) {
+            frame = null
+            frameSignature = 0L
+        }
+        if (plan.resetHostSize) {
+            // Размеры пересчитает рабочий поток от нового документа: старые значения давали
+            // рассинхрон «кадр 128×128, холст 1024×768».
+            hostWidth = 0
+            hostHeight = 0
+        }
+        if (plan.restorePresent) {
+            presentSwapsEnabled = presentAllowed
+            presentRetryAt = 0L
+            presentRetryDelayMs = 2_000L
+        }
+        lastComposeAtMs = 0L
+        dirty = true
+        VtLog.i(
+            "edit",
+            "сброс правки под новый документ: инструмент=null, кадр=${if (plan.clearBaseFrame) "сброшен" else "оставлен"}, " +
+                "present=${presentSwapsEnabled}, ключи=${if (plan.clearTimelineKeys) "сброшены" else "из файла"}",
+        )
+        canvas.repaint()
+    }
+
+    /** Привязка present-поверхности «здесь и сейчас» (рабочий поток). */
+    private fun attachPresentNow(reason: String) {
+        if (presentHwnd == 0L || host == 0L) return
+        val attached = runCatching {
+            noteD3DAccess("attach")
+            NativeSmoke.attachPresentSurface(host, presentHwnd)
+        }.getOrDefault(false)
+        if (attached) {
+            presentMode = true
+            presentRetryDelayMs = 2_000L
+            presentRetryAttempts = 0
+            presentRetryExhaustedLogged = false
+            VtLog.i("render", "прямой вывод возвращён ($reason)")
+            SwingUtilities.invokeLater { if (!closed && !failed) { dirty = true; requestFrame() } }
+        } else {
+            VtLog.w("render", "прямой вывод не вернулся ($reason): остаёмся на CPU-кадре")
+            dropPresentMode(host, reason, penalize = false)
+        }
     }
 
     /** Переход «экран ↔ холст» с учётом зума, панорамы, поворота и масштаба компонента. */
@@ -2863,6 +2970,8 @@ class RendererPreview(
             onLayersChanged?.invoke(latestLayerPanel)
         }
         openDocumentRejection = null
+        // Sprint 29-fix: чужой документ не наследует режим правки, кадр и размеры старого.
+        resetForNewDocument(EditSessionResetPlan.forOpenedDocument())
         operationEpoch++
         latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
         onLayersChanged?.invoke(latestLayerPanel)
@@ -2948,6 +3057,8 @@ class RendererPreview(
             return false
         }
         openDocumentRejection = null
+        // Sprint 29-fix: чужой документ не наследует режим правки, кадр и размеры старого.
+        resetForNewDocument(EditSessionResetPlan.forOpenedDocument())
         operationEpoch++
         latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
         onLayersChanged?.invoke(latestLayerPanel)
@@ -3061,6 +3172,8 @@ class RendererPreview(
         ) {
             return false
         }
+        // Sprint 29-fix: новый проект не наследует инструмент правки, кадр и размеры старого.
+        resetForNewDocument(EditSessionResetPlan.FOR_NEW_DOCUMENT)
         operationEpoch++
         latestLayerPanel = latestLayerPanel.copy(selecting = true, error = null)
         onLayersChanged?.invoke(latestLayerPanel)
@@ -3655,6 +3768,16 @@ class RendererPreview(
         val compW = canvas.width.takeIf { it > 0 } ?: width
         val compH = canvas.height.takeIf { it > 0 } ?: height
         if (closed || failed || busy || !dirty || compW <= 0 || compH <= 0) return
+        // Sprint 29-fix: в режиме правки базовый кадр не пересчитывается на каждое движение мыши
+        // и каждый тик таймера. Оверлей рамки/сетки живёт на AWT-слое (`canvas.repaint()`),
+        // а полная CPU-композиция с readback — это и было 0.2–1.6 кадра/с.
+        if (editTool != null && frame != null) {
+            val sinceCompose = System.currentTimeMillis() - lastComposeAtMs
+            if (!EditModePolicy.shouldCompose(true, true, sinceCompose)) {
+                canvas.repaint()
+                return
+            }
+        }
         val nowNanos = System.nanoTime()
         val sizeChanged = compW != lastCompWidth || compH != lastCompHeight
         if (sizeChanged) {
@@ -4003,6 +4126,7 @@ class RendererPreview(
                     if (!closed && !failed) {
                         busy = false
                         frame = image
+                        lastComposeAtMs = System.currentTimeMillis()
                         paintedOnionImages = onionsForFrame
                         frameSignature = signature
                         framesCompleted++

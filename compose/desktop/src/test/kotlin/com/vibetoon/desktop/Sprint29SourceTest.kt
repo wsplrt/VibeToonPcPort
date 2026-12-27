@@ -106,6 +106,32 @@ internal class Sprint29SourceTest {
     }
 
     @Test
+    fun editModeResetFixIsWiredIntoPreviewAndUi() {
+        val preview = code("RendererPreview.kt") ?: return
+        assertTrue("resetForNewDocument(" in preview, "смена документа сбрасывает состояние правки")
+        assertTrue(
+            preview.contains("resetForNewDocument(EditSessionResetPlan.FOR_NEW_DOCUMENT)"),
+            "новый проект использует план полного сброса",
+        )
+        assertTrue(
+            preview.contains("EditSessionResetPlan.forOpenedDocument()"),
+            "открытие файла не обнуляет ключи из sidecar",
+        )
+        assertTrue("EditModePolicy.shouldCompose(" in preview, "CPU-кадр в режиме правки троттлится")
+        assertTrue("EditModePolicy.usePresentPath(" in preview, "present-путь управляется одной политикой")
+        assertTrue("attachPresentNow(" in preview, "выход из режима возвращает swapchain сразу")
+        assertTrue("onEditToolReset" in preview, "превью сообщает UI о сбросе инструмента")
+        val main = code("Main.kt") ?: return
+        assertTrue("target.onEditToolReset = {" in main, "UI выключает инструмент при смене документа")
+        assertTrue("timelineSettings = TimelineSettings()" in main, "новый проект не наследует ключи старого")
+        assertTrue("editPayloads = EditPayloads.EMPTY" in main, "новый проект не наследует payloads старого")
+        assertTrue("editToolsEnabled = !drawingOnly" in main, "в чистом рисовании инструменты правки выключены")
+        val policy = raw("EditSessionReset.kt") ?: return
+        assertTrue("EDIT_COMPOSE_MIN_INTERVAL_MS" in policy, "интервал пересчёта кадра задан явно")
+        assertTrue("FOR_NEW_DOCUMENT" in policy && "forOpenedDocument" in policy, "два плана сброса")
+    }
+
+    @Test
     fun timelineTopBarIsAdaptiveAndScrollable() {
         val dock = code("StudioTimelineDock.kt") ?: return
         assertTrue("AdaptiveHeader.layout(maxWidth.value)" in dock, "раскладка верхней панели зависит от ширины")

@@ -541,6 +541,8 @@ internal fun StudioToolBox(
      * панели инструментов, рядом с кистями, а не кнопками в строке кадра.
      */
     editTool: EditTool? = null,
+    /** Sprint 29-fix: в «Чистом рисовании» (без таймлайна) инструменты правки выключены. */
+    editToolsEnabled: Boolean = true,
     pivot: TransformPivot = TransformPivot.CENTER,
     editFrame: Int = 0,
     onEditTool: (EditTool?) -> Unit = {},
@@ -585,7 +587,7 @@ internal fun StudioToolBox(
                 active = editTool,
                 pivot = pivot,
                 frame = editFrame,
-                enabled = enabled,
+                enabled = enabled && editToolsEnabled,
                 onTool = onEditTool,
                 onPivot = onPivot,
             )

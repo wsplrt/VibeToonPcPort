@@ -358,11 +358,21 @@ fun main(args: Array<String>) {
                     selection = updated
                     VtLog.i("edit", "выделение: ${updated.shape.name}, точек ${updated.points.size}")
                 }
+                // Sprint 29-fix: превью сбрасывает режим правки при смене документа (новый проект,
+                // открытие проекта/PSD). UI обязан выключить инструмент и убрать рамку старого
+                // документа, иначе новый стартует «внутри» чужого кадра.
+                target.onEditToolReset = {
+                    editTool = null
+                    selection = Selection.NONE
+                    undoRouter.noteEditMode(false)
+                    VtLog.i("edit", "инструмент правки сброшен сменой документа")
+                }
             }
             onDispose {
                 target?.editSceneProvider = null
                 target?.onEditCommit = null
                 target?.onSelectionChanged = null
+                target?.onEditToolReset = null
             }
         }
         LaunchedEffect(preview, editTool) {
@@ -1021,6 +1031,16 @@ fun main(args: Array<String>) {
         var timelineTracksHeight by remember { mutableStateOf(TIMELINE_TRACKS_HEIGHT.dp) }
         // «Чистое рисование»: таймлайна нет совсем (выбор режима — в New Project).
         var drawingOnly by remember { mutableStateOf(false) }
+        // Sprint 29-fix: в «Чистом рисовании» нет таймлайна — инструменты правки, привязанные к
+        // ключам кадра, там бессмысленны и мешали истории слоя. Инструмент гасится сразу, как
+        // только проект становится рисовательным (и не включается, пока режим такой).
+        LaunchedEffect(drawingOnly) {
+            if (drawingOnly && editTool != null) {
+                editTool = null
+                selection = Selection.NONE
+                VtLog.i("edit", "чистое рисование: инструменты правки выключены")
+            }
+        }
         var labRevision by remember { mutableStateOf(0) }
         var labPresets by remember { mutableStateOf(listOf<BrushPreset>()) }
         var labStatus by remember { mutableStateOf<String?>(null) }
@@ -2159,6 +2179,18 @@ fun main(args: Array<String>) {
                         if (!p.newStarterDocument(project.width, project.height)) {
                             documentLoading = false
                             metadataMessage = "New project could not start: renderer is busy"
+                        } else {
+                            // Sprint 29-fix: ключи, история и выделение старого проекта не должны
+                            // применяться к новому — иначе новый холст стартовал «сжатым» и с
+                            // чужими трансформами (баг после включения Transform/Mesh/Warp).
+                            timelineSettings = TimelineSettings()
+                            editPayloads = EditPayloads.EMPTY
+                            editHistory.clear()
+                            selection = Selection.NONE
+                            VtLog.i(
+                                "timeline",
+                                "новый проект: ключи и история правок сброшены (mode=${timelineSettings.mode.name})",
+                            )
                         }
                     } else if (projectFile != null) {
                         if (!p.openProjectDocument(projectFile)) {
@@ -2602,6 +2634,7 @@ fun main(args: Array<String>) {
                                     onOpenBrushLab = { brushLabOpen = !brushLabOpen },
                                     // Sprint 29: три инструмента правки в основной панели.
                                     editTool = editTool,
+                                    editToolsEnabled = !drawingOnly,
                                     pivot = transformPivot,
                                     editFrame = timelineSnap?.activeIndex ?: 0,
                                     onEditTool = { next ->
