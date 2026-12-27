@@ -174,6 +174,23 @@ internal class LayerDeformEndToEndTest {
     }
 
     @Test
+    fun everyNativeRefusalCodeLeavesLayerAndHistoryUntouched() {
+        // Контракт натива: 0 — успех, -3 — идёт штрих, -1 — слой не загружен, -99 — ошибка.
+        // Ни один отказ не должен превращаться в «успешный» коммит или портить историю.
+        for (code in intArrayOf(-3, -1, -99)) {
+            val host = hostWithSquare()
+            host.replaceResult = code
+            val original = host.read()
+            assertEquals(
+                null,
+                bake(host, TransformState.IDENTITY, TransformState(translateX = 6f)),
+                "код $code — запекание не считается успешным",
+            )
+            assertTrue(host.read().contentEquals(original), "код $code — слой не изменился")
+        }
+    }
+
+    @Test
     fun compositeAfterUndoShowsOriginalStateAgain() {
         val host = hostWithSquare()
         val bg = background(64)

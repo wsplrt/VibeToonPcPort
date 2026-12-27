@@ -124,5 +124,6 @@ jobs:
               --tests 'com.vibetoon.desktop.Sprint30SourceTest' `
               --tests 'com.vibetoon.desktop.FxSymbolSerializationTest' `
               --tests 'com.vibetoon.desktop.Sprint31SourceTest' `
-              --tests 'com.vibetoon.desktop.LayerDeformEndToEndTest'
+              --tests 'com.vibetoon.desktop.LayerDeformEndToEndTest' `
+              --tests 'com.vibetoon.desktop.Sprint32DeformPipelineTest'
           }

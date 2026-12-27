@@ -53,6 +53,52 @@ internal object LayerDeform {
         val after: LayerPixelSnapshot,
     )
 
+    /**
+     * Рамка слоя внутри холста: размер холста и смещение буфера слоя.
+     *
+     * Ключи `TRANSFORM`/`MESH`/`WARP` живут в **координатах холста**: матрица строится вокруг
+     * опорной точки холста, а узлы сетки — доли холста. Буфер слоя может быть меньше холста и
+     * стоять со смещением (PSD-слой 800×600 на холсте 1920×1080 в точке 100, 50). Поэтому
+     * деформация всегда считается на холсте, а обратно в слой отдаётся его собственный
+     * прямоугольник — иначе слой масштабировался вокруг своего центра и «уезжал».
+     */
+    internal data class CanvasFrame(
+        val width: Int,
+        val height: Int,
+        val offsetX: Int = 0,
+        val offsetY: Int = 0,
+    ) {
+        /** Слой занимает весь холст без смещения — самый частый случай (стартовый холст). */
+        fun matchesLayer(layerWidth: Int, layerHeight: Int): Boolean =
+            offsetX == 0 && offsetY == 0 && width == layerWidth && height == layerHeight
+
+        /**
+         * Рамка, покрывающая и холст, и сам слой.
+         *
+         * Слой не обязан быть внутри холста (PSD-слой больше холста или с отрицательным
+         * смещением). Запекание по «только холсту» обрезало бы его содержимое навсегда,
+         * поэтому рабочий буфер расширяется до объединения двух прямоугольников, а обратно
+         * отдаётся ровно рамка слоя.
+         */
+        fun expandedFor(layerWidth: Int, layerHeight: Int): CanvasFrame {
+            val left = minOf(0, offsetX)
+            val top = minOf(0, offsetY)
+            val right = maxOf(width, offsetX + layerWidth)
+            val bottom = maxOf(height, offsetY + layerHeight)
+            return CanvasFrame(
+                width = (right - left).coerceAtLeast(1),
+                height = (bottom - top).coerceAtLeast(1),
+                offsetX = offsetX - left,
+                offsetY = offsetY - top,
+            )
+        }
+
+        companion object {
+            fun of(image: BufferedImage): CanvasFrame =
+                CanvasFrame(image.width, image.height, 0, 0)
+        }
+    }
+
     /** Нужно ли вообще что-то печь: тождественная правка пиксели не трогает. */
     fun isIdentity(transform: TransformState, grid: DeformGrid?): Boolean =
         transform.isIdentity && (grid == null || grid.isIdentity)
@@ -85,26 +131,95 @@ internal object LayerDeform {
         previousGrid: DeformGrid?,
         nextGrid: DeformGrid?,
         pivot: ImagePoint,
-    ): BufferedImage {
-        val matrixDelta = deltaMatrix(previous.matrix(pivot), next.matrix(pivot))
-        val gridDelta = deltaGrid(previousGrid, nextGrid)
-        return deformWith(
+        frame: CanvasFrame = CanvasFrame.of(source),
+    ): BufferedImage =
+        deformLayerInCanvas(
             source = source,
-            matrix = matrixDelta,
-            grid = gridDelta,
+            matrix = deltaMatrix(previous.matrix(pivot), next.matrix(pivot)),
+            grid = deltaGrid(previousGrid, nextGrid),
+            frame = frame,
             scale = 1f,
         )
-    }
 
-    /** Превью дельты тем же кодом, что и запекание, но на уменьшенном буфере. */
+    /**
+     * Превью дельты тем же кодом, что и запекание, но на уменьшенном буфере.
+     *
+     * Параметры совпадают с [bakeDelta] один в один — опорная точка, рамка холста и дельта.
+     * Раньше превью считало матрицу само (и вокруг центра холста), поэтому для `SCALE`/`ROTATE`
+     * с выбранной опорной точкой картинка под курсором и запечённый слой расходились.
+     */
     fun previewDelta(
         source: BufferedImage,
-        matrixDelta: FloatArray,
-        gridDelta: DeformGrid?,
+        previous: TransformState,
+        next: TransformState,
+        previousGrid: DeformGrid?,
+        nextGrid: DeformGrid?,
+        pivot: ImagePoint,
+        frame: CanvasFrame = CanvasFrame.of(source),
         maxWidth: Int = PREVIEW_MAX_WIDTH,
+    ): BufferedImage =
+        deformWith(
+            source = canvasOf(source, frame),
+            matrix = deltaMatrix(previous.matrix(pivot), next.matrix(pivot)),
+            grid = deltaGrid(previousGrid, nextGrid),
+            scale = scaleFor(frame, maxWidth),
+        )
+
+    /**
+     * Слой, положенный в буфер холста по своему смещению.
+     *
+     * Если слой занимает весь холст, копии не делается — возвращается тот же объект.
+     */
+    fun canvasOf(source: BufferedImage, frame: CanvasFrame = CanvasFrame.of(source)): BufferedImage {
+        if (frame.matchesLayer(source.width, source.height)) return source
+        val canvasW = frame.width.coerceAtLeast(1)
+        val canvasH = frame.height.coerceAtLeast(1)
+        val canvas = BufferedImage(canvasW, canvasH, BufferedImage.TYPE_INT_ARGB)
+        val g = canvas.createGraphics()
+        try {
+            g.drawImage(source, frame.offsetX, frame.offsetY, null)
+        } finally {
+            g.dispose()
+        }
+        return canvas
+    }
+
+    /** Масштаб маленького буфера: ограничение по ширине холста, не по ширине слоя. */
+    private fun scaleFor(frame: CanvasFrame, maxWidth: Int): Float =
+        if (maxWidth > 0 && frame.width > maxWidth) maxWidth.toFloat() / frame.width else 1f
+
+    /**
+     * Деформация слоя в координатах холста: слой кладётся по смещению, деформируется целиком
+     * и обрезается обратно по своей рамке. Размер результата всегда равен размеру слоя —
+     * именно его ждёт `replaceLayerChecked` (иначе натив пересоздаёт текстуру).
+     */
+    fun deformLayerInCanvas(
+        source: BufferedImage,
+        matrix: FloatArray,
+        grid: DeformGrid?,
+        frame: CanvasFrame,
+        scale: Float,
     ): BufferedImage {
-        val scale = if (source.width > maxWidth && maxWidth > 0) maxWidth.toFloat() / source.width else 1f
-        return deformWith(source, matrixDelta, gridDelta, scale)
+        val safeScale = if (scale.isFinite() && scale > 0f) scale else 1f
+        // Рабочий буфер покрывает и холст, и слой: иначе слой, выходящий за холст,
+        // терял бы содержимое при обрезке обратно в свою рамку.
+        val work = frame.expandedFor(source.width, source.height)
+        if (work.matchesLayer(source.width, source.height) && safeScale == 1f) {
+            return deformWith(source, matrix, grid, 1f)
+        }
+        val deformed = deformWith(canvasOf(source, work), matrix, grid, safeScale)
+        val outW = (source.width * safeScale).roundToInt().coerceAtLeast(1)
+        val outH = (source.height * safeScale).roundToInt().coerceAtLeast(1)
+        val out = BufferedImage(outW, outH, BufferedImage.TYPE_INT_ARGB)
+        val og = out.createGraphics()
+        try {
+            val dx = -(work.offsetX * safeScale).roundToInt()
+            val dy = -(work.offsetY * safeScale).roundToInt()
+            og.drawImage(deformed, dx, dy, null)
+        } finally {
+            og.dispose()
+        }
+        return out
     }
 
     /**

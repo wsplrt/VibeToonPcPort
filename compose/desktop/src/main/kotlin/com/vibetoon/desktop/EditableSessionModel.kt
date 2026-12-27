@@ -2154,7 +2154,11 @@ internal class EditableSessionModel(
     /** Builds the Renderer::setScene stream for the current layer stack and active selection.
      * In compositeCanvas mode, all visible loaded layers are composited bottom-to-top;
      * in isolated fallback mode (e.g. giant >4096 PSD canvas), only the selected layer is shown at (0,0) if visible. */
-    fun buildSceneSpec(uploadedLayerIds: Set<Int>, isolateSelectedLayer: Boolean = false): SceneSpec {
+    fun buildSceneSpec(
+        uploadedLayerIds: Set<Int>,
+        isolateSelectedLayer: Boolean = false,
+        excludeLayerId: Int = -1,
+    ): SceneSpec {
         val active = selectedEntry?.takeIf { it.previewable && uploadedLayerIds.contains(it.info.id) }
         if (isolateSelectedLayer && compositeCanvas) {
             val info = active?.info
@@ -2247,6 +2251,10 @@ internal class EditableSessionModel(
                 }
                 if (!entry.previewable || info.id !in uploadedLayerIds) continue
                 if (!isEffectivelyVisible(info.id)) continue
+                // Правка деформации: слой, чьи пиксели сейчас рисует AWT-оверлей, из композита
+                // убирается. Иначе под превью оставался старый слой, и «перемещённый» кадр
+                // выглядел как две копии — инструменты казались сломанными.
+                if (info.id == excludeLayerId) continue
                 val opacity = effectiveLayerOpacity(info.id) * curveOpacity(info.id, activeFrameIndex)
                 if (opacity <= 0f) continue
                 emitLayer(entry, opacity)
@@ -2260,6 +2268,7 @@ internal class EditableSessionModel(
             if (info.kindCode == GROUP_KIND || info.id in emittedLayers) continue
             if (!entry.previewable || info.id !in uploadedLayerIds) continue
             if (!isEffectivelyVisible(info.id)) continue
+            if (info.id == excludeLayerId) continue
             val opacity = effectiveLayerOpacity(info.id)
             if (opacity <= 0f) continue
             emitLayer(entry, opacity)

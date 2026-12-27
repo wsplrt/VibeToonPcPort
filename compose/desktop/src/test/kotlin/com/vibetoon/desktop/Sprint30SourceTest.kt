@@ -86,7 +86,8 @@ internal class Sprint30SourceTest {
         // Суффикс архива только растёт: sprint29 → sprint30 → sprint31. Проверяем, что он
         // называет спринт не ниже своего; точное значение — в source-тесте текущего спринта.
         assertTrue(
-            "VIBETOON_SPRINT: sprint30" in workflow || "VIBETOON_SPRINT: sprint31" in workflow,
+            "VIBETOON_SPRINT: sprint30" in workflow || "VIBETOON_SPRINT: sprint31" in workflow ||
+                "VIBETOON_SPRINT: sprint32" in workflow,
             "архив называет текущий спринт (sprint30 или новее)",
         )
         assertTrue("VibeToonPreview-portable-windows-x64" in workflow, "имя портативного архива сохранено")

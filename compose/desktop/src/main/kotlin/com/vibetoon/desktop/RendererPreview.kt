@@ -448,7 +448,7 @@ class RendererPreview(
     // самому холсту. Жест ничего не рисует нативно и не читает пиксели обратно: оверлей
     // (рамка, ручки, узлы) живёт в AWT-слое поверх кадра, поэтому в горячем пути нет ни
     // `layer-readback`, ни пересчёта кадра на каждое движение мыши.
-    internal var editTool: EditTool? = null
+    @Volatile internal var editTool: EditTool? = null
         private set
     /** Сцена правки на текущем кадре: выделение, состояние рамки, сетка, ключи. */
     internal var editSceneProvider: (() -> EditScene?)? = null
@@ -476,7 +476,9 @@ class RendererPreview(
 
     // --- Спринт 30: деформация пикселей активного слоя -------------------------------------
     /** Пиксели активного слоя, снятые один раз при входе в инструмент (источник для превью). */
-    private var deformSource: BufferedImage? = null
+    @Volatile private var deformSource: BufferedImage? = null
+    /** Кадр, с которого снят [deformSource]: смена кадра обязана переснять источник. */
+    private var deformSourceFrame = -1
     /** Готовое превью деформации: маленький буфер, рисуется поверх базового кадра. */
     private var deformPreviewImage: BufferedImage? = null
     @Volatile private var deformLayerId = -1
@@ -491,6 +493,26 @@ class RendererPreview(
      */
     private var deformPrevTransform = TransformState.IDENTITY
     private var deformPrevGrid: DeformGrid? = null
+    /** Опорная точка на начало жеста: превью и запекание берут её из одного места. */
+    private var deformPrevPivot: ImagePoint? = null
+    /** Рамка слоя в холсте: деформация считается в координатах холста, а не центра слоя. */
+    @Volatile private var deformLayerOffsetX = 0
+    @Volatile private var deformLayerOffsetY = 0
+    @Volatile private var deformCanvasWidth = 0
+    @Volatile private var deformCanvasHeight = 0
+    /**
+     * Прямой буфер для `replaceLayerChecked`.
+     *
+     * JNI читает адрес через `GetDirectBufferAddress`, а он **есть только у direct-буфера**.
+     * `ByteBuffer.wrap(ByteArray)` — буфер в куче Java: адрес `null`, натив отвечает
+     * «invalid replacement buffer» и `-99`. Именно поэтому `Transform`/`Mesh`/`Warp` не меняли
+     * пиксели вообще: ключ писался, а замена слоя молча отклонялась.
+     */
+    private var deformReplaceBuffer: ByteBuffer? = null
+    /** Слой, скрытый из композита на время правки: его пиксели рисует AWT-оверлей. */
+    @Volatile private var deformHiddenLayerId = -1
+    /** Запеканий/откатов в очереди: `Ctrl+Z` ждёт их, иначе отменит ключ без пикселей. */
+    private val deformPending = java.util.concurrent.atomic.AtomicInteger(0)
 
     /**
      * Спринт 29-fix: в режиме правки полный кадр считается **по требованию**.
@@ -1384,6 +1406,9 @@ class RendererPreview(
         if (!SwingUtilities.isEventDispatchThread()) return false
         // Признак готовности — опубликованный список слоёв, а не «loaded»: в композитной
         // сессии PSD флаг открытия может не выставляться, и отмена оказалась бы заблокирована.
+        // Запекание/откат пикселей в очереди: `Ctrl+Z` сейчас отменил бы ключ, но не картинку
+        // (снимок «до» ещё не приложен к записи). Команда подождёт один такт, а не испортит историю.
+        if (deformPending.get() != 0) return false
         return !closed && !failed && !recovering && latestLayerPanel.layers.isNotEmpty() && !strokePending()
     }
     internal fun releasePointerForSmoke() = detachPointer()
@@ -1574,6 +1599,15 @@ class RendererPreview(
         } else {
             clearDeformPreview()
             deformSource = null
+            deformPrevTransform = TransformState.IDENTITY
+            deformPrevGrid = null
+            deformPrevPivot = null
+            // Слой возвращается в композит: инструмент выключен, править больше нечего.
+            val restoreLayer = deformHiddenLayerId
+            deformHiddenLayerId = -1
+            if (restoreLayer >= 0) {
+                reapplySceneForDeform("выход из инструмента: слой $restoreLayer вернулся в композит")
+            }
             // Немедленное восстановление swapchain: не ждём `presentRetryAt`, а просим привязку
             // прямо в рабочем потоке. Кадр после сброса считается от текущего документа.
             presentRetryAt = 0L
@@ -1613,6 +1647,15 @@ class RendererPreview(
             editLiveTransform = TransformState.IDENTITY
             selectionDraft = null
             clearDeformPreview()
+            // Спринт 32: пиксели и исключение слоя принадлежат прошлому документу — новый
+            // не должен начинаться «внутри» чужой правки.
+            deformSource = null
+            deformPrevTransform = TransformState.IDENTITY
+            deformPrevGrid = null
+            deformPrevPivot = null
+            val stale = deformHiddenLayerId
+            deformHiddenLayerId = -1
+            if (stale >= 0) reapplySceneForDeform("новый документ: слой $stale вернулся в композит")
         }
         if (plan.clearBaseFrame) {
             frame = null
@@ -1738,6 +1781,7 @@ class RendererPreview(
         // База для дельты: то, что уже записано в ключ кадра на начало жеста.
         deformPrevTransform = scene.transform
         deformPrevGrid = scene.grid
+        deformPrevPivot = scene.pivot
         VtLog.i("edit", "жест ${tool.name}: цель ${target.hit} ${target.col}×${target.row}")
         editDragging = true
         editLiveTransform = scene.transform
@@ -1830,11 +1874,20 @@ class RendererPreview(
             )
             return
         }
-        if (layer.id == deformLayerId && deformSource != null) return
+        val frameIndex = latestTimelineSnapshot?.activeIndex ?: 0
+        if (layer.id == deformLayerId && deformSource != null && deformSourceFrame == frameIndex) return
         deformLayerId = layer.id
+        deformSourceFrame = frameIndex
         deformLayerWidth = layer.width
         deformLayerHeight = layer.height
+        // Рамка слоя в холсте: та же геометрия, что у композита (смещение и размер холста).
+        deformLayerOffsetX = if (compositeSession) layer.x else 0
+        deformLayerOffsetY = if (compositeSession) layer.y else 0
+        deformCanvasWidth = if (compositeSession) activeCanvasWidth else layer.width
+        deformCanvasHeight = if (compositeSession) activeCanvasHeight else layer.height
         deformSource = null
+        // Пока новый источник не снят, показывать нечего: слой остаётся в композите.
+        deformPreviewImage = null
         worker.execute {
             val expected = layer.width.toLong() * layer.height * 4L
             val read = runCatching { NativeSmoke.readLayerPixels(host, layer.id) }
@@ -1851,7 +1904,21 @@ class RendererPreview(
             SwingUtilities.invokeLater {
                 if (closed || failed) return@invokeLater
                 deformSource = image
-                VtLog.i("deform", "источник превью: слой ${layer.id} ${layer.width}×${layer.height}")
+                // Пока слой скрыт из композита, показывать надо его самого: до первого
+                // движения оверлей рисует слой без деформации, ровно как в кадре.
+                deformPreviewImage = LayerDeform.canvasOf(image, deformFrame())
+                VtLog.i(
+                    "deform",
+                    "источник превью: слой ${layer.id} ${layer.width}×${layer.height} " +
+                        "в холсте ${deformFrame().width}×${deformFrame().height} " +
+                        "@ (${deformFrame().offsetX},${deformFrame().offsetY})",
+                )
+                // Слой исключается из композита **после** того, как источник снят: до этого
+                // оверлею нечего рисовать вместо него, и слой обязан остаться в кадре.
+                if (editTool != null && deformHiddenLayerId != layer.id) {
+                    deformHiddenLayerId = layer.id
+                    reapplySceneForDeform("правка слоя ${layer.id}: оверлей берёт пиксели на себя")
+                }
             }
         }
     }
@@ -1875,21 +1942,52 @@ class RendererPreview(
         val source = deformSource ?: return
         val deltaGrid = LayerDeform.deltaGrid(deformPrevGrid, grid)
         val identityMatrix = transform == deformPrevTransform
+        val frame = deformFrame()
         if (identityMatrix && deltaGrid == null) {
-            deformPreviewImage = null
+            // Жест вернулся в исходную точку — показываем слой как есть (он скрыт из композита).
+            deformPreviewImage = LayerDeform.canvasOf(source, frame)
             return
         }
         val startedAt = System.nanoTime()
-        val pivot = deformPivot(source.width, source.height)
-        // Превью показывает ровно то, что уйдёт в слой: та же дельта, только на маленьком буфере.
+        val pivot = deformPrevPivot ?: deformPivot(frame.width, frame.height)
+        // Превью и запекание — один и тот же вызов: та же опорная точка, та же рамка холста,
+        // та же дельта. Разойтись они теперь не могут.
         deformPreviewImage = runCatching {
-            val deltaMatrix = LayerDeform.deltaMatrix(
-                deformPrevTransform.matrix(pivot),
-                transform.matrix(pivot),
+            LayerDeform.previewDelta(
+                source = source,
+                previous = deformPrevTransform,
+                next = transform,
+                previousGrid = deformPrevGrid,
+                nextGrid = grid,
+                pivot = pivot,
+                frame = frame,
+                maxWidth = LayerDeform.PREVIEW_MAX_WIDTH,
             )
-            LayerDeform.previewDelta(source, deltaMatrix, deltaGrid, LayerDeform.PREVIEW_MAX_WIDTH)
         }.getOrNull()
         lastDeformMillis = (System.nanoTime() - startedAt) / 1_000_000f
+    }
+
+    /** Рамка слоя в холсте для деформации (смещение и размер холста). */
+    private fun deformFrame(): LayerDeform.CanvasFrame {
+        val canvasW = deformCanvasWidth.takeIf { it > 0 } ?: deformLayerWidth
+        val canvasH = deformCanvasHeight.takeIf { it > 0 } ?: deformLayerHeight
+        return LayerDeform.CanvasFrame(canvasW, canvasH, deformLayerOffsetX, deformLayerOffsetY)
+    }
+
+    /**
+     * Direct-буфер для `replaceLayerChecked` (см. [deformReplaceBuffer]).
+     * Копирование `ByteArray` в прямой буфер стоит одну memcpy и не аллоцирует на каждый жест.
+     */
+    private fun deformPixelsBuffer(bytes: ByteArray): ByteBuffer {
+        var buffer = deformReplaceBuffer
+        if (buffer == null || buffer.capacity() < bytes.size) {
+            buffer = ByteBuffer.allocateDirect(bytes.size)
+            deformReplaceBuffer = buffer
+        }
+        buffer.clear()
+        buffer.put(bytes)
+        buffer.flip()
+        return buffer
     }
 
     /**
@@ -1920,84 +2018,121 @@ class RendererPreview(
             return
         }
         val startedAt = System.nanoTime()
+        // Опорная точка и рамка холста снимаются на EDT в момент коммита: это те же значения,
+        // что видит превью (иначе SCALE/ROTATE вокруг выбранной точки уезжали).
+        val frame = deformFrame()
+        val pivot = deformPrevPivot ?: deformPivot(frame.width, frame.height)
+        deformPending.incrementAndGet()
         worker.execute {
-            val expected = width.toLong() * height * 4L
-            val read = runCatching { NativeSmoke.readLayerPixels(host, layerId) }
-            val before = read.getOrNull()
-            if (before == null || before.size.toLong() != expected) {
-                // Причина из натива больше не теряется: runCatching её глотал, и в журнале было
-                // только «пиксели недоступны».
-                VtLog.w(
+            try {
+                val expected = width.toLong() * height * 4L
+                val read = runCatching { NativeSmoke.readLayerPixels(host, layerId) }
+                val before = read.getOrNull()
+                if (before == null || before.size.toLong() != expected) {
+                    // Причина из натива больше не теряется: runCatching её глотал, и в журнале было
+                    // только «пиксели недоступны».
+                    VtLog.w(
+                        "deform",
+                        "skip: read (слой $layerId, ${before?.size ?: -1} из $expected байт): " +
+                            (read.exceptionOrNull()?.message ?: "размер не совпал с LayerInfo"),
+                    )
+                    return@execute
+                }
+                val sourceImage = LayerDeform.imageOf(before, width, height)
+                val bakedImage = runCatching {
+                    LayerDeform.bakeDelta(
+                        source = sourceImage,
+                        previous = previousTransform,
+                        next = nextTransform,
+                        previousGrid = previousGrid,
+                        nextGrid = nextGrid,
+                        pivot = pivot,
+                        frame = frame,
+                    )
+                }.getOrNull()
+                val after = bakedImage?.let { LayerDeform.rgbaOf(it) }
+                if (after == null) {
+                    VtLog.w("deform", "skip: raster — растеризация дельты не удалась")
+                    return@execute
+                }
+                if (after.contentEquals(before)) {
+                    VtLog.i("deform", "skip: no-visual-change — дельта не изменила ни одного пикселя")
+                }
+                val result = replaceLayerBytes(layerId, width, height, after)
+                // 0 — успех, -3 — идёт штрих, -1 — слой не загружен, -99 — ошибка/исключение.
+                if (result != 0) {
+                    VtLog.w(
+                        "deform",
+                        "skip: replace=$result (0=успех, -3=идёт штрих, -1=слой не загружен, -99=ошибка): " +
+                            "слой $layerId ${width}×$height",
+                    )
+                    return@execute
+                }
+                val millis = (System.nanoTime() - startedAt) / 1_000_000f
+                val moved = deltaGrid?.let { LayerDeform.movedNodes(it) } ?: 0
+                VtLog.i(
                     "deform",
-                    "skip: read (слой $layerId, ${before?.size ?: -1} из $expected байт): " +
-                        (read.exceptionOrNull()?.message ?: "размер не совпал с LayerInfo"),
+                    "запеклось в слой $layerId: ${width}×$height, узлов сдвинуто=$moved, " +
+                        "опора=(${pivot.x.roundToInt()},${pivot.y.roundToInt()}), %.1f мс".format(millis),
                 )
-                return@execute
-            }
-            val sourceImage = LayerDeform.imageOf(before, width, height)
-            val pivot = ImagePoint(width * 0.5f, height * 0.5f)
-            val bakedImage = runCatching {
-                LayerDeform.bakeDelta(
-                    source = sourceImage,
-                    previous = previousTransform,
-                    next = nextTransform,
-                    previousGrid = previousGrid,
-                    nextGrid = nextGrid,
-                    pivot = pivot,
-                )
-            }.getOrNull()
-            val after = bakedImage?.let { LayerDeform.rgbaOf(it) }
-            if (after == null) {
-                VtLog.w("deform", "skip: raster — растеризация дельты не удалась")
-                return@execute
-            }
-            if (after.contentEquals(before)) {
-                VtLog.i("deform", "skip: no-visual-change — дельта не изменила ни одного пикселя")
-            }
-            val upload = runCatching {
-                NativeSmoke.replaceLayerChecked(host, layerId, width, height, ByteBuffer.wrap(after))
-            }
-            val result = upload.getOrDefault(-99)
-            // 0 — успех, -3 — идёт штрих, -1 — слой не загружен, -99 — ошибка/исключение.
-            if (result != 0) {
-                VtLog.w(
-                    "deform",
-                    "skip: replace=$result (0=успех, -3=идёт штрих, -1=слой не загружен, -99=ошибка): " +
-                        (upload.exceptionOrNull()?.message ?: "натив сообщил отказ"),
-                )
-                return@execute
-            }
-            val millis = (System.nanoTime() - startedAt) / 1_000_000f
-            val moved = deltaGrid?.let { LayerDeform.movedNodes(it) } ?: 0
-            VtLog.i(
-                "deform",
-                "запеклось в слой $layerId: ${width}×$height, узлов сдвинуто=$moved, %.1f мс".format(millis),
-            )
-            val snapshotBefore = LayerDeform.LayerPixelSnapshot(layerId, width, height, before)
-            val snapshotAfter = LayerDeform.LayerPixelSnapshot(layerId, width, height, after)
-            SwingUtilities.invokeLater {
-                if (closed || failed) return@invokeLater
-                deformSource = bakedImage
-                clearDeformPreview()
-                refreshComposite("запеклось в слой $layerId")
-                onDone?.invoke(LayerDeform.BakeResult(snapshotBefore, snapshotAfter))
+                val snapshotBefore = LayerDeform.LayerPixelSnapshot(layerId, width, height, before)
+                val snapshotAfter = LayerDeform.LayerPixelSnapshot(layerId, width, height, after)
+                SwingUtilities.invokeLater {
+                    if (closed || failed) return@invokeLater
+                    deformSource = bakedImage
+                    deformPrevTransform = nextTransform
+                    deformPrevGrid = nextGrid
+                    deformPreviewImage = LayerDeform.canvasOf(bakedImage, frame)
+                    refreshComposite("запеклось в слой $layerId")
+                    onDone?.invoke(LayerDeform.BakeResult(snapshotBefore, snapshotAfter))
+                }
+            } finally {
+                deformPending.decrementAndGet()
             }
         }
+    }
+
+    /**
+     * Замена пикселей слоя в нативе: **прямой** буфер и один повтор при `-1`.
+     *
+     * `-1` — `uploadLayer` не смог обновить текстуру (например, слой только что перезагружался
+     * после смены кадра). Повтор безопасен: пиксели те же, размер тот же.
+     * Возврат: `0` — успех, `-3` — идёт штрих, `-1` — слой не загружен, `-99` — ошибка/исключение.
+     */
+    private fun replaceLayerBytes(layerId: Int, width: Int, height: Int, bytes: ByteArray): Int {
+        fun attempt(): Pair<Int, String?> {
+            val call = runCatching {
+                NativeSmoke.replaceLayerChecked(
+                    host,
+                    layerId,
+                    width,
+                    height,
+                    deformPixelsBuffer(bytes),
+                )
+            }
+            return call.getOrDefault(-99) to call.exceptionOrNull()?.message
+        }
+        val first = attempt()
+        if (first.first == -1) {
+            VtLog.w("deform", "replace=-1 (слой $layerId): повтор после перезагрузки текстуры")
+            return attempt().first
+        }
+        if (first.first != 0 && first.second != null) {
+            VtLog.w("deform", "replace=${first.first}: ${first.second}")
+        }
+        return first.first
     }
 
     /** Возврат пикселей слоя для `Ctrl+Z` / `Ctrl+Shift+Z` (рабочий поток). */
     internal fun replaceLayerPixels(snapshot: LayerDeform.LayerPixelSnapshot) {
         check(SwingUtilities.isEventDispatchThread())
+        deformPending.incrementAndGet()
         worker.execute {
-            val applied = runCatching {
-                NativeSmoke.replaceLayerChecked(
-                    host,
-                    snapshot.layerId,
-                    snapshot.width,
-                    snapshot.height,
-                    ByteBuffer.wrap(snapshot.rgba),
-                )
-            }.getOrDefault(-99)
+            val applied = try {
+                replaceLayerBytes(snapshot.layerId, snapshot.width, snapshot.height, snapshot.rgba)
+            } finally {
+                deformPending.decrementAndGet()
+            }
             if (applied != 0) {
                 VtLog.w("deform", "skip: undo-replace=$applied (слой ${snapshot.layerId}) — слой не вернулся")
             } else {
@@ -2811,7 +2946,12 @@ class RendererPreview(
     }
 
     private fun applySceneConfiguration(model: EditableSessionModel) {
-        val spec = model.buildSceneSpec(uploadedLayerGenerations.keys, isolateSelectedLayer)
+        // На время правки активный слой из композита убирается: его пиксели рисует AWT-оверлей
+        // (иначе под превью остаётся старая копия и слой выглядит «раздвоенным»).
+        // Слой убирается из композита только когда оверлею есть что рисовать вместо него:
+        // без снятого источника (readback не удался) слой остаётся в кадре, а не исчезает.
+        val excluded = if (editTool != null && deformSource != null) deformHiddenLayerId else -1
+        val spec = model.buildSceneSpec(uploadedLayerGenerations.keys, isolateSelectedLayer, excluded)
         NativeSmoke.configureScene(
             host,
             spec.canvasWidth, spec.canvasHeight,
@@ -2832,6 +2972,28 @@ class RendererPreview(
         // Активный слой только что выбран: снимаем его CPU-копию здесь, в спокойный момент,
         // а не на первом нажатии пера (иначе чтение слоя попадает в strokeDown).
         prefetchActiveStrokeMirror(spec.activeLayerId)
+    }
+
+    /**
+     * Пересобрать сцену под текущее состояние правки (рабочий поток).
+     *
+     * Нужна в трёх переходах: вход в инструмент, смена правимого слоя и выход из инструмента.
+     * Раньше исключение слоя из композита не применялось вообще — превью рисовалось поверх
+     * старой копии слоя, и «перемещённый» слой выглядел как два слоя.
+     */
+    private fun reapplySceneForDeform(reason: String) {
+        worker.execute {
+            if (closed || failed || host == 0L) return@execute
+            val model = session ?: return@execute
+            runCatching { applySceneConfiguration(model) }
+                .onFailure { VtLog.w("deform", "сцена правки не пересобрана: ${it.message}") }
+            VtLog.i(
+                "deform",
+                "сцена правки: $reason (скрыт из композита=${deformHiddenLayerId}, " +
+                    "правка=${editTool?.name ?: "нет"})",
+            )
+            SwingUtilities.invokeLater { if (!closed && !failed) requestEditCompose() }
+        }
     }
 
     /** Слой, чью CPU-копию нужно снять заранее (просьба с EDT, исполнение — на рендер-потоке). */
@@ -3956,6 +4118,21 @@ class RendererPreview(
     fun invalidateFrame() {
         check(SwingUtilities.isEventDispatchThread())
         if (closed || failed) return
+        // Смена кадра при активном инструменте: источник превью принадлежал прошлому кадру
+        // (другой cel) — переснимаем его, иначе превью показывает чужие пиксели.
+        if (editTool != null) {
+            val frameIndex = latestTimelineSnapshot?.activeIndex ?: 0
+            val layerId = inputPreviewLayer(latestLayerPanel)?.id ?: -1
+            if (deformSourceFrame != frameIndex || (layerId >= 0 && layerId != deformLayerId)) {
+                VtLog.i(
+                    "deform",
+                    "источник превью переснимается: кадр $frameIndex (был $deformSourceFrame), " +
+                        "слой $layerId (был $deformLayerId)",
+                )
+                deformSource = null
+                refreshDeformSource()
+            }
+        }
         // Документ изменился — в режиме правки это единственный повод пересчитать полный кадр.
         editComposeRequested = true
         dirty = true
@@ -4720,7 +4897,9 @@ class RendererPreview(
                 g2.draw(Ellipse2D.Double(cursorX - r, cursorY - r, 2.0 * r, 2.0 * r))
             } finally { g2.dispose() }
         }
-        // Спринт 30: превью деформированного активного слоя поверх базового кадра.
+        // Спринт 32: активный слой исключён из базового кадра на время правки, поэтому превью
+        // деформации — единственный источник его пикселей на экране. Буфер превью всегда
+        // размером холста (слой уже положен по смещению), масштабируется вместе с кадром.
         val deform = deformPreviewImage
         if (deform != null && editTool != null && targetW > 0 && targetH > 0) {
             g.drawImage(deform, 0, 0, targetW, targetH, null)
