@@ -118,5 +118,8 @@ jobs:
               --tests 'com.vibetoon.desktop.EditToolsSprint29Test' `
               --tests 'com.vibetoon.desktop.Sprint29SourceTest' `
               --tests 'com.vibetoon.desktop.EditSessionResetTest' `
-              --tests 'com.vibetoon.desktop.EditMeshWarpCommitTest'
+              --tests 'com.vibetoon.desktop.EditMeshWarpCommitTest' `
+              --tests 'com.vibetoon.desktop.LayerDeformTest' `
+              --tests 'com.vibetoon.desktop.FxSymbolContractsTest' `
+              --tests 'com.vibetoon.desktop.Sprint30SourceTest'
           }

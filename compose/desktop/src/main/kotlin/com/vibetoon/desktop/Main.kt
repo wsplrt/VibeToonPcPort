@@ -211,6 +211,12 @@ fun main(args: Array<String>) {
                 val bytes = (if (undo) editHistory.undo() else editHistory.redo()) ?: return false
                 val restored = editHistory.restore(bytes) ?: return false
                 editPayloads = restored
+                // Спринт 30: откат ключа без пикселей оставлял бы деформированную картинку.
+                val pixels = editHistory.pendingPixels
+                if (pixels != null) {
+                    target.replaceLayerPixels(pixels)
+                    VtLog.i("deform", "откат пикселей слоя ${pixels.layerId} (${if (undo) "Undo" else "Redo"})")
+                }
                 editHistoryVersion += 1
                 return true
             }
@@ -354,6 +360,17 @@ fun main(args: Array<String>) {
                             if (changed) "в историю" else "без изменений",
                     )
                 }
+                // Спринт 30: пиксели слоя запеклись — снимок «до/после» в ту же запись истории,
+                // чтобы Ctrl+Z возвращал ключ и картинку вместе.
+                target.onEditPixels = { baked ->
+                    val attached = editHistory.attachPixels(baked.before, baked.after)
+                    if (attached) editHistoryVersion += 1
+                    VtLog.i(
+                        "deform",
+                        "пиксели слоя ${baked.before.layerId} в истории: " +
+                            "${baked.before.width}×${baked.before.height}, запись=${if (attached) "есть" else "не найдена"}",
+                    )
+                }
                 target.onSelectionChanged = { updated ->
                     selection = updated
                     VtLog.i("edit", "выделение: ${updated.shape.name}, точек ${updated.points.size}")
@@ -373,6 +390,7 @@ fun main(args: Array<String>) {
                 target?.onEditCommit = null
                 target?.onSelectionChanged = null
                 target?.onEditToolReset = null
+                target?.onEditPixels = null
             }
         }
         LaunchedEffect(preview, editTool) {

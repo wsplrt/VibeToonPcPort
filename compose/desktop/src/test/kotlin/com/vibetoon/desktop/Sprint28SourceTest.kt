@@ -141,11 +141,13 @@ internal class Sprint28SourceTest {
             Path.of("compose/../.github/workflows/sprint1-native.yml"),
         ).map { it.normalize() }.firstOrNull { Files.isRegularFile(it) }
         val text = assertNotNull(workflow?.let { Files.readString(it) })
-        // Sprint 29 поднял суффикс архива: проверяем, что он не откатился назад и называет спринт.
+        // Суффикс архива только растёт: sprint28 → sprint29 (+bugfix) → sprint30. Проверяем, что
+        // номер не откатился назад и что он вообще присутствует; точное значение для текущего
+        // спринта проверяет свой source-тест (`Sprint30SourceTest`).
         assertTrue(
-            text.contains("VIBETOON_SPRINT: sprint29") || text.contains("VIBETOON_SPRINT: sprint28"),
-            "суффикс архива должен называть текущий спринт (sprint29)",
+            text.contains("VIBETOON_SPRINT: sprint30") || text.contains("VIBETOON_SPRINT: sprint29") ||
+                text.contains("VIBETOON_SPRINT: sprint28"),
+            "суффикс архива должен называть текущий спринт (не ниже sprint28)",
         )
-        assertTrue(text.contains("VIBETOON_SPRINT: sprint29"), "архив этого спринта — sprint29")
     }
 }

@@ -5,7 +5,7 @@ name: Sprint 1 Windows build
 # Спринт попадает в имя портативного архива и артефакта: в «Загрузках» и в списке
 # артефактов сразу видно, какая сборка новее, без открытия прогона.
 env:
-  VIBETOON_SPRINT: sprint29-bugfix
+  VIBETOON_SPRINT: sprint30
 on:
   workflow_dispatch:
   push:

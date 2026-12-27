@@ -1,0 +1,395 @@
+package com.vibetoon.desktop
+
+import java.awt.image.BufferedImage
+import java.awt.image.DataBufferInt
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+/**
+ * Спринт 30, блок P0: **деформация пикселей активного слоя**.
+ *
+ * До этого спринта ключи `TRANSFORM`/`MESH`/`WARP` писались в `TimelineSettings`/`EditPayloads`
+ * и историю, но путь «ключ деформации → пиксели холста» отсутствовал: инструменты двигали
+ * только рамку и сетку. Здесь появляется единственная реализация этого пути — CPU-растеризация
+ * на **одном слое**, без переписывания композитора и без полного readback документа.
+ *
+ * Математика намеренно не дублирует канон:
+ *
+ *  * трансформация берёт готовую матрицу [TransformState.matrix] (тот же порядок `a b c d e f`,
+ *    что у `AffineTransform`; опорная точка — `TransformPivotPolicy`/центр рамки);
+ *  * сетка — это [DeformGrid] из `Mesh` (3×3) и `Warp` (4×4): узлы хранят смещения в долях
+ *    холста, поэтому и прямой, и обратный проход идут в пикселях холста;
+ *  * отображение сетки — попиксельно точное **обратное** преобразование по треугольникам
+ *    ячейки (билинейная ячейка разбивается на два треугольника). Это даёт полноценную картинку
+ *    без дыр и без «растянутых» краёв, которые появляются при прямом сплаттинге.
+ *
+ * Качество и скорость: сэмплирование билинейное, альфа не премультиплицируется (так же, как в
+ * остальном порте), размер результата равен размеру холста. Для живого превью тот же код
+ * вызывается с уменьшением ([preview]) — маленький буфер считается за единицы миллисекунд,
+ * поэтому движение мыши не упирается в полный кадр.
+ */
+internal object LayerDeform {
+
+    /** Пиксели слоя в формате nativa: RGBA, 4 байта на пиксель, построчно. */
+    internal data class LayerPixelSnapshot(
+        val layerId: Int,
+        val width: Int,
+        val height: Int,
+        val rgba: ByteArray,
+    ) {
+        override fun equals(other: Any?): Boolean =
+            other is LayerPixelSnapshot && other.layerId == layerId && other.width == width &&
+                other.height == height && other.rgba.contentEquals(rgba)
+
+        override fun hashCode(): Int = ((layerId * 31 + width) * 31 + height) * 31 + rgba.contentHashCode()
+    }
+
+    /** Результат запекания: что было до и что стало после — для `Undo`/`Redo`. */
+    internal data class BakeResult(
+        val before: LayerPixelSnapshot,
+        val after: LayerPixelSnapshot,
+    )
+
+    /** Нужно ли вообще что-то печь: тождественная правка пиксели не трогает. */
+    fun isIdentity(transform: TransformState, grid: DeformGrid?): Boolean =
+        transform.isIdentity && (grid == null || grid.isIdentity)
+
+    /**
+     * Запекание в полном размере холста: трансформация, затем сетка.
+     *
+     * Порядок фиксирован (`TRANSFORM` → `MESH`/`WARP`) и совпадает с тем, как ключи читает
+     * композитор: сначала рамка, потом локальная деформация внутри рамки.
+     */
+    fun bake(
+        source: BufferedImage,
+        transform: TransformState,
+        grid: DeformGrid?,
+        pivot: ImagePoint,
+    ): BufferedImage = deform(source, transform, grid, pivot, scale = 1f)
+
+    /**
+     * Живое превью: тот же расчёт, но на уменьшенном буфере (не шире [maxWidth]).
+     *
+     * Результат растягивается при отрисовке — при движении мыши это неотличимо от полного
+     * кадра, зато считается в разы быстрее.
+     */
+    fun preview(
+        source: BufferedImage,
+        transform: TransformState,
+        grid: DeformGrid?,
+        pivot: ImagePoint,
+        maxWidth: Int = PREVIEW_MAX_WIDTH,
+    ): BufferedImage {
+        val scale = if (source.width > maxWidth && maxWidth > 0) maxWidth.toFloat() / source.width else 1f
+        return deform(source, transform, grid, pivot, scale)
+    }
+
+    private fun deform(
+        source: BufferedImage,
+        transform: TransformState,
+        grid: DeformGrid?,
+        pivot: ImagePoint,
+        scale: Float,
+    ): BufferedImage {
+        val canvasW = source.width
+        val canvasH = source.height
+        if (canvasW <= 0 || canvasH <= 0) return BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
+        val destW = (canvasW * scale).roundToInt().coerceAtLeast(1)
+        val destH = (canvasH * scale).roundToInt().coerceAtLeast(1)
+        if (isIdentity(transform, grid)) return copyOf(source, destW, destH)
+        var pixels = argbFrom(source)
+        var bufW = canvasW
+        var bufH = canvasH
+        // Приведение к размеру результата нужно и без трансформа: у превью буфер меньше холста.
+        if (!transform.isIdentity || destW != canvasW || destH != canvasH) {
+            pixels = affine(pixels, bufW, bufH, transform.matrix(pivot), destW, destH)
+            bufW = destW
+            bufH = destH
+        }
+        val gridToApply = grid?.takeIf { !it.isIdentity }
+        if (gridToApply != null) {
+            // Обе прохода живут в координатах холста: буфер может быть уменьшен (превью),
+            // поэтому геометрия сетки масштабируется, а не подменяется размерами буфера.
+            pixels = warp(pixels, bufW, bufH, gridToApply, canvasW, canvasH)
+        }
+        return imageOf(pixels, bufW, bufH)
+    }
+
+    /**
+     * Аффинный проход: для каждого пикселя результата берём пиксель источника по обратной
+     * матрице. Обратный проход, а не прямой сплаттинг — иначе при увеличении появляются дыры.
+     */
+    private fun affine(
+        src: IntArray,
+        srcW: Int,
+        srcH: Int,
+        matrix: FloatArray,
+        destW: Int,
+        destH: Int,
+    ): IntArray {
+        val a = matrix[0]; val b = matrix[1]; val c = matrix[2]
+        val d = matrix[3]; val e = matrix[4]; val f = matrix[5]
+        val det = a * d - b * c
+        if (abs(det) < 1e-6f) return IntArray(destW * destH)
+        val ia = d / det
+        val ib = -b / det
+        val ic = -c / det
+        val id = a / det
+        val ie = -(ia * e + ic * f)
+        val iF = -(ib * e + id * f)
+        val out = IntArray(destW * destH)
+        for (y in 0 until destH) {
+            val cy = (y + 0.5f) * srcH / destH
+            var index = y * destW
+            for (x in 0 until destW) {
+                val cx = (x + 0.5f) * srcW / destW
+                val sx = ia * cx + ic * cy + ie
+                val sy = ib * cx + id * cy + iF
+                out[index++] = sample(src, srcW, srcH, sx - 0.5f, sy - 0.5f)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Проход сетки: билинейная ячейка источника превращается в четырёхугольник результата.
+     *
+     * Для каждого пикселя внутри четырёхугольника берутся барицентрические координаты в одном
+     * из двух треугольников и по ним считается точка источника. Обход ограничен bbox ячейки,
+     * поэтому каждый пиксель проверяется один-два раза, а не «каждый на каждую ячейку».
+     *
+     * Все координаты — пиксели **холста**; буфер результата может быть меньше холста (превью),
+     * поэтому индекс = координата холста × (размер буфера / холст).
+     */
+    private fun warp(
+        src: IntArray,
+        srcW: Int,
+        srcH: Int,
+        grid: DeformGrid,
+        canvasW: Int,
+        canvasH: Int,
+    ): IntArray {
+        val destW = srcW
+        val destH = srcH
+        val out = IntArray(destW * destH)
+        val srcScaleX = srcW.toFloat() / canvasW
+        val srcScaleY = srcH.toFloat() / canvasH
+        val destScaleX = destW.toFloat() / canvasW
+        val destScaleY = destH.toFloat() / canvasH
+        val cols = grid.cols
+        val rows = grid.rows
+        for (row in 0 until rows - 1) {
+            for (col in 0 until cols - 1) {
+                val n00 = grid.node(col, row)
+                val n10 = grid.node(col + 1, row)
+                val n11 = grid.node(col + 1, row + 1)
+                val n01 = grid.node(col, row + 1)
+                val s00 = grid.templatePoint(col, row)
+                val s10 = grid.templatePoint(col + 1, row)
+                val s11 = grid.templatePoint(col + 1, row + 1)
+                val s01 = grid.templatePoint(col, row + 1)
+                // Источник: где узел был (пиксели холста).
+                val srcX00 = s00.x * canvasW; val srcY00 = s00.y * canvasH
+                val srcX10 = s10.x * canvasW; val srcY10 = s10.y * canvasH
+                val srcX11 = s11.x * canvasW; val srcY11 = s11.y * canvasH
+                val srcX01 = s01.x * canvasW; val srcY01 = s01.y * canvasH
+                // Результат: куда он уехал (смещения узлов — в долях холста).
+                val dX00 = (s00.x + n00.dx) * canvasW
+                val dY00 = (s00.y + n00.dy) * canvasH
+                val dX10 = (s10.x + n10.dx) * canvasW
+                val dY10 = (s10.y + n10.dy) * canvasH
+                val dX11 = (s11.x + n11.dx) * canvasW
+                val dY11 = (s11.y + n11.dy) * canvasH
+                val dX01 = (s01.x + n01.dx) * canvasW
+                val dY01 = (s01.y + n01.dy) * canvasH
+                val minX = floor(minOf(dX00, dX10, dX11, dX01) * destScaleX).toInt().coerceAtLeast(0)
+                val maxX = ceil(maxOf(dX00, dX10, dX11, dX01) * destScaleX).toInt().coerceAtMost(destW - 1)
+                val minY = floor(minOf(dY00, dY10, dY11, dY01) * destScaleY).toInt().coerceAtLeast(0)
+                val maxY = ceil(maxOf(dY00, dY10, dY11, dY01) * destScaleY).toInt().coerceAtMost(destH - 1)
+                if (minX > maxX || minY > maxY) continue
+                for (y in minY..maxY) {
+                    val canvasY = (y + 0.5f) / destScaleY
+                    val index = y * destW
+                    for (x in minX..maxX) {
+                        val canvasX = (x + 0.5f) / destScaleX
+                        val source = locateInside(
+                            canvasX, canvasY,
+                            dX00, dY00, dX10, dY10, dX11, dY11,
+                            srcX00, srcY00, srcX10, srcY10, srcX11, srcY11,
+                        ) ?: locateInside(
+                            canvasX, canvasY,
+                            dX00, dY00, dX11, dY11, dX01, dY01,
+                            srcX00, srcY00, srcX11, srcY11, srcX01, srcY01,
+                        )
+                        if (source != null) {
+                            // Координата холста → координата буфера источника.
+                            val sx = source.first * srcScaleX - 0.5f
+                            val sy = source.second * srcScaleY - 0.5f
+                            out[index + x] = sample(src, srcW, srcH, sx, sy)
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Точка результата внутри треугольника → точка источника.
+     *
+     * Возвращает `null`, если точка вне треугольника. Барицентрические координаты — в пикселях
+     * холста, поэтому результат сразу в тех же единицах.
+     */
+    private fun locateInside(
+        px: Float, py: Float,
+        x0: Float, y0: Float,
+        x1: Float, y1: Float,
+        x2: Float, y2: Float,
+        sx0: Float, sy0: Float,
+        sx1: Float, sy1: Float,
+        sx2: Float, sy2: Float,
+    ): Pair<Float, Float>? {
+        val area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        if (abs(area) < 1e-6f) return null
+        val w0 = ((x1 - px) * (y2 - py) - (x2 - px) * (y1 - py)) / area
+        val w1 = ((x2 - px) * (y0 - py) - (x0 - px) * (y2 - py)) / area
+        val w2 = 1f - w0 - w1
+        val eps = -0.0005f
+        if (w0 < eps || w1 < eps || w2 < eps) return null
+        val sx = w0 * sx0 + w1 * sx1 + w2 * sx2
+        val sy = w0 * sy0 + w1 * sy1 + w2 * sy2
+        return sx to sy
+    }
+
+    /** Билинейное сэмплирование; вне источника — прозрачно. */
+    private fun sample(src: IntArray, width: Int, height: Int, x: Float, y: Float): Int {
+        if (width <= 0 || height <= 0) return 0
+        if (x < -1f || y < -1f || x > width.toFloat() || y > height.toFloat()) return 0
+        val x0 = floor(x).toInt()
+        val y0 = floor(y).toInt()
+        val fx = x - x0
+        val fy = y - y0
+        val p00 = pixelAt(src, width, height, x0, y0)
+        val p10 = pixelAt(src, width, height, x0 + 1, y0)
+        val p01 = pixelAt(src, width, height, x0, y0 + 1)
+        val p11 = pixelAt(src, width, height, x0 + 1, y0 + 1)
+        if (p00 == 0 && p10 == 0 && p01 == 0 && p11 == 0) return 0
+        val a00 = (p00 ushr 24) and 0xFF
+        val a10 = (p10 ushr 24) and 0xFF
+        val a01 = (p01 ushr 24) and 0xFF
+        val a11 = (p11 ushr 24) and 0xFF
+        val alpha = bilinear(a00, a10, a01, a11, fx, fy)
+        if (alpha <= 0) return 0
+        // Цвет взвешивается по альфе: иначе полупрозрачные края темнеют (обычный артефакт
+        // наивного билинейного сэмплирования без премультипликации).
+        fun channel(shift: Int): Int {
+            val c00 = (p00 ushr shift) and 0xFF
+            val c10 = (p10 ushr shift) and 0xFF
+            val c01 = (p01 ushr shift) and 0xFF
+            val c11 = (p11 ushr shift) and 0xFF
+            val weighted =
+                c00 * a00 * (1 - fx) * (1 - fy) + c10 * a10 * fx * (1 - fy) +
+                    c01 * a01 * (1 - fx) * fy + c11 * a11 * fx * fy
+            val weight = a00 * (1 - fx) * (1 - fy) + a10 * fx * (1 - fy) + a01 * (1 - fx) * fy + a11 * fx * fy
+            return if (weight <= 0f) 0 else (weighted / weight).roundToInt().coerceIn(0, 255)
+        }
+        val r = channel(16)
+        val g = channel(8)
+        val b = channel(0)
+        return (alpha.roundToInt().coerceIn(0, 255) shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun bilinear(c00: Int, c10: Int, c01: Int, c11: Int, fx: Float, fy: Float): Float =
+        c00 * (1 - fx) * (1 - fy) + c10 * fx * (1 - fy) + c01 * (1 - fx) * fy + c11 * fx * fy
+
+    private fun pixelAt(src: IntArray, width: Int, height: Int, x: Int, y: Int): Int {
+        if (x < 0 || y < 0 || x >= width || y >= height) return 0
+        return src[y * width + x]
+    }
+
+    // --- преобразования форматов -------------------------------------------------------------
+
+    /** RGBA-байты слоя (нативный формат) → ARGB-пиксели для растеризации. */
+    fun argbFromRgba(rgba: ByteArray, width: Int, height: Int): IntArray {
+        val count = (width.toLong() * height).coerceAtMost((rgba.size / 4).toLong()).toInt()
+        val out = IntArray(width * height)
+        for (i in 0 until count) {
+            val o = i * 4
+            val r = rgba[o].toInt() and 0xFF
+            val g = rgba[o + 1].toInt() and 0xFF
+            val b = rgba[o + 2].toInt() and 0xFF
+            val a = rgba[o + 3].toInt() and 0xFF
+            out[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        return out
+    }
+
+    /** ARGB-пиксели → RGBA-байты слоя. */
+    fun rgbaFromArgb(pixels: IntArray, width: Int, height: Int): ByteArray {
+        val out = ByteArray(width * height * 4)
+        val count = minOf(pixels.size, width * height)
+        for (i in 0 until count) {
+            val p = pixels[i]
+            val o = i * 4
+            out[o] = ((p ushr 16) and 0xFF).toByte()
+            out[o + 1] = ((p ushr 8) and 0xFF).toByte()
+            out[o + 2] = (p and 0xFF).toByte()
+            out[o + 3] = ((p ushr 24) and 0xFF).toByte()
+        }
+        return out
+    }
+
+    fun imageOf(rgba: ByteArray, width: Int, height: Int): BufferedImage {
+        val image = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+        val target = (image.raster.dataBuffer as DataBufferInt).data
+        val pixels = argbFromRgba(rgba, width, height)
+        System.arraycopy(pixels, 0, target, 0, minOf(pixels.size, target.size))
+        return image
+    }
+
+    fun rgbaOf(image: BufferedImage): ByteArray =
+        rgbaFromArgb(argbFrom(image), image.width, image.height)
+
+    private fun argbFrom(image: BufferedImage): IntArray {
+        val width = image.width
+        val height = image.height
+        val out = IntArray(width * height)
+        image.getRGB(0, 0, width, height, out, 0, width)
+        return out
+    }
+
+    private fun imageOf(pixels: IntArray, width: Int, height: Int): BufferedImage {
+        val image = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+        val target = (image.raster.dataBuffer as DataBufferInt).data
+        System.arraycopy(pixels, 0, target, 0, minOf(pixels.size, target.size))
+        return image
+    }
+
+    private fun copyOf(source: BufferedImage, destW: Int, destH: Int): BufferedImage {
+        val out = BufferedImage(destW, destH, BufferedImage.TYPE_INT_ARGB)
+        val g = out.createGraphics()
+        try {
+            g.setRenderingHint(
+                java.awt.RenderingHints.KEY_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR,
+            )
+            g.drawImage(source, 0, 0, destW, destH, null)
+        } finally {
+            g.dispose()
+        }
+        return out
+    }
+
+    /** Сколько узлов сетки реально сдвинуто — для журнала и тестов. */
+    fun movedNodes(grid: DeformGrid): Int = grid.nodes.count { it.dx != 0f || it.dy != 0f }
+
+    /** Максимальное смещение узла в пикселях холста — журнал «насколько ушла сетка». */
+    fun maxShiftPx(grid: DeformGrid, canvasWidth: Int, canvasHeight: Int): Float =
+        grid.nodes.maxOfOrNull { hypot(it.dx * canvasWidth, it.dy * canvasHeight) } ?: 0f
+
+    /** Ширина буфера живого превью: маленькая настолько, чтобы не блокировать EDT. */
+    const val PREVIEW_MAX_WIDTH = 320
+}
