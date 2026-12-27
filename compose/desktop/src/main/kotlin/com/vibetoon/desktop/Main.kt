@@ -151,6 +151,26 @@ fun main(args: Array<String>) {
             if (startup?.isSuccess == true) RendererPreview(triangle, initialPsdPath, layerIndex, enableStarterCanvas = enableStarter)
             else null
         }
+        // --- Sprint 27/28: ключи, история правок и маршрутизация Undo/Redo ------------------
+        //
+        // Объявлено до диспетчера истории: `Ctrl+Z` должен решать, какую историю отменять, ещё
+        // до того, как построен UI. Порядок объявлений здесь — часть контракта.
+        // Sprint 27: данные ключей — параметры TRANSFORM и сетки MESH/WARP. Живут вместе с
+        // настройками таймлайна: один sidecar, одна запись, одно восстановление.
+        var editPayloads by remember { mutableStateOf(EditPayloads.EMPTY) }
+        // История правок параметров (Undo/Redo для рамки и сетки, отдельно от нативных штрихов).
+        val editHistory = remember { EditHistory() }
+        var editHistoryVersion by remember { mutableIntStateOf(0) }
+        // Sprint 28: инструмент правки и выделение на холсте.
+        var editTool by remember { mutableStateOf<EditTool?>(null) }
+        var selection by remember { mutableStateOf(Selection.NONE) }
+        // Одна точка правды для Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z и пунктов меню.
+        val undoRouter = remember { UndoRouter() }
+        val undoDecisionLog = remember { UndoDecisionLog() }
+        // Доступность истории штрихов [canUndo, canRedo] в виде, доступном до объявления
+        // Compose-состояния панели: маршрутизатор работает и до первого состава UI.
+        val strokeHistoryFlags = remember { IntArray(2) }
+
         // Единый диспетчер отмены/повтора: «выполнить сейчас или как только будет можно».
         // Команды, нажатые до готовности превью (грузится JNI/окно/документ), не теряются:
         // раньше они оседали в очереди, которую после старта уже никто не разбирал, — и
@@ -175,7 +195,23 @@ fun main(args: Array<String>) {
             val target = previewRef.get() ?: return false
             // Документ ещё грузится/идёт штрих: `undoSmart` на пустой сессии команду теряет.
             if (!target.historyReady()) return false
-            if (action == ActionId.REDO) target.undoSmart(true) else target.undoSmart(false)
+            val undo = action != ActionId.REDO
+            val decision = undoRouter.decide(
+                canUndoStroke = strokeHistoryFlags[if (undo) 0 else 1] != 0,
+                canUndoParams = if (undo) editHistory.canUndo else editHistory.canRedo,
+            )
+            val text = undoRouter.describe(decision, undo)
+            if (undoDecisionLog.shouldLog(text)) VtLog.i("history", text)
+            if (decision == null) return false
+            if (decision.stack == UndoStack.PARAMS) {
+                // Байты, а не объекты: отмена возвращает ровно то состояние, что было.
+                val bytes = (if (undo) editHistory.undo() else editHistory.redo()) ?: return false
+                val restored = editHistory.restore(bytes) ?: return false
+                editPayloads = restored
+                editHistoryVersion += 1
+                return true
+            }
+            target.undoSmart(!undo)
             return true
         }
         LaunchedEffect(preview, deferredCount) {
@@ -229,12 +265,6 @@ fun main(args: Array<String>) {
         // профиль кривой и ключи. Живут рядом с остальным состоянием таймлайна и пишутся
         // sidecar-файлом `<проект>.timeline`, поэтому формат `.vtproj` не меняется.
         var timelineSettings by remember { mutableStateOf(TimelineSettings()) }
-        // Sprint 27: данные ключей — параметры TRANSFORM и сетки MESH/WARP. Хранятся вместе с
-        // настройками таймлайна: один sidecar, одна запись, одно восстановление.
-        var editPayloads by remember { mutableStateOf(EditPayloads.EMPTY) }
-        // История правок параметров (Undo/Redo для рамки и сетки, отдельно от нативных штрихов).
-        val editHistory = remember { EditHistory() }
-        var editHistoryVersion by remember { mutableStateOf(0) }
         // Автосейв: включается только после первого реального сохранения проекта (см. AutosavePolicy).
         var autosaveLastAtMs by remember { mutableStateOf(0L) }
         var autosaveWrites by remember { mutableIntStateOf(0) }
@@ -244,6 +274,72 @@ fun main(args: Array<String>) {
         var loopIn by remember { mutableIntStateOf(0) }
         var loopOut by remember { mutableIntStateOf(EditableSessionModel.MAX_FRAMES - 1) }
         var measuredPlaybackFps by remember { mutableFloatStateOf(0f) }
+
+        // Sprint 28: сцена правки и коммит жеста.
+        //
+        // Провайдер читает текущее состояние через делегаты Compose, поэтому после каждой правки
+        // он видит свежие ключи без пересоздания эффекта; коммит идёт единственным путём —
+        // `EditPipeline` → ключи `TRANSFORM`/`MESH`/`WARP` → `EditHistory` (байты).
+        DisposableEffect(preview) {
+            val target = preview
+            if (target != null) {
+                target.editSceneProvider = {
+                    val frame = target.latestTimelineSnapshot?.activeIndex ?: 0
+                    val size = target.canvasSize()
+                    val kind = if (editTool?.keyKind == KeyKind.WARP) KeyKind.WARP else KeyKind.MESH
+                    EditScene(
+                        selection = selection,
+                        transform = EditPipeline.transformFor(timelineSettings, editPayloads, frame),
+                        grid = EditPipeline.gridFor(timelineSettings, editPayloads, frame, kind),
+                        gridKind = kind,
+                        settings = timelineSettings,
+                        payloads = editPayloads,
+                        frame = frame,
+                        canvasWidth = (size?.first ?: EditableSessionModel.STARTER_WIDTH).toFloat(),
+                        canvasHeight = (size?.second ?: EditableSessionModel.STARTER_HEIGHT).toFloat(),
+                    )
+                }
+                target.onEditCommit = { step ->
+                    val changed = editHistory.push(step.label, editPayloads, step.payloads)
+                    if (changed) {
+                        undoRouter.noteParamCommit()
+                        editHistoryVersion += 1
+                    }
+                    timelineSettings = step.settings
+                    editPayloads = step.payloads
+                    selection = step.selection
+                    VtLog.i(
+                        "edit",
+                        "${step.label}: ключей ${step.settings.sortedKeys.size}, " +
+                            if (changed) "в историю" else "без изменений",
+                    )
+                }
+                target.onSelectionChanged = { updated ->
+                    selection = updated
+                    VtLog.i("edit", "выделение: ${updated.shape.name}, точек ${updated.points.size}")
+                }
+            }
+            onDispose {
+                target?.editSceneProvider = null
+                target?.onEditCommit = null
+                target?.onSelectionChanged = null
+            }
+        }
+        LaunchedEffect(preview, editTool) {
+            preview?.setEditTool(editTool)
+            undoRouter.noteEditMode(editTool != null)
+            if (editTool != null && !selection.isActive) {
+                // Без выделения тянуть нечего: даём рамке стартовую область, ручки видны сразу.
+                val size = preview?.canvasSize()
+                val w = (size?.first ?: EditableSessionModel.STARTER_WIDTH).toFloat()
+                val h = (size?.second ?: EditableSessionModel.STARTER_HEIGHT).toFloat()
+                val inset = 0.1f
+                selection = Selection(
+                    SelectionShape.RECTANGLE,
+                    listOf(ImagePoint(w * inset, h * inset), ImagePoint(w * (1f - inset), h * (1f - inset))),
+                )
+            }
+        }
 
         if (smoke) {
             LaunchedEffect(preview, startup) {
@@ -1783,7 +1879,12 @@ fun main(args: Array<String>) {
                 }
             }
             DisposableEffect(preview) {
-                preview?.onStrokeHistoryChanged = { undo, redo -> strokeUndo = undo; strokeRedo = redo }
+                preview?.onStrokeHistoryChanged = { undo, redo ->
+                    strokeUndo = undo; strokeRedo = redo
+                    // Маршрутизатору Ctrl+Z нужна доступность истории штрихов и до состава UI.
+                    strokeHistoryFlags[0] = if (undo) 1 else 0
+                    strokeHistoryFlags[1] = if (redo) 1 else 0
+                }
                 preview?.onActionRejected = { reason -> metadataMessage = reason }
                 // Клик по холсту = конец ввода: без этого «залипший» флаг текстового поля
                 // глушил Space до конца сессии (sprint 25).
@@ -2100,11 +2201,13 @@ fun main(args: Array<String>) {
                         StudioMenu(
                             "Edit",
                             listOf(
-                                StudioMenuEntry("Undo Edit", "Ctrl+Z", interactiveReady && strokeUndo) {
-                                    preview?.moveStrokeHistory(false)
+                                // Sprint 28: меню идут тем же путём, что и Ctrl+Z, иначе пункт
+                                // «Undo» отменял штрих, даже когда последней была правка рамки.
+                                StudioMenuEntry("Undo", "Ctrl+Z", interactiveReady && (strokeUndo || editHistory.canUndo)) {
+                                    runAction(ActionId.UNDO)
                                 },
-                                StudioMenuEntry("Redo Edit", "Ctrl+Shift+Z", interactiveReady && strokeRedo) {
-                                    preview?.moveStrokeHistory(true)
+                                StudioMenuEntry("Redo", "Ctrl+Shift+Z / Ctrl+Y", interactiveReady && (strokeRedo || editHistory.canRedo)) {
+                                    runAction(ActionId.REDO)
                                 },
                                 null,
                                 StudioMenuEntry("Undo Tool", "", interactiveReady) {
@@ -2114,6 +2217,38 @@ fun main(args: Array<String>) {
                                 StudioMenuEntry("Redo Tool", "", interactiveReady) {
                                     if (currentSessionReady()) toolHistory.redo()?.let { tool = it; preview?.setTool(it) }
                                     historyVersion++
+                                },
+                            ),
+                        ),
+                        StudioMenu(
+                            "Frame",
+                            listOf(
+                                StudioMenuEntry("Selection (rect)", "", interactiveReady) {
+                                    editTool = if (editTool == EditTool.SELECT_RECT) null else EditTool.SELECT_RECT
+                                },
+                                StudioMenuEntry("Selection (lasso)", "", interactiveReady) {
+                                    editTool = if (editTool == EditTool.SELECT_LASSO) null else EditTool.SELECT_LASSO
+                                },
+                                null,
+                                StudioMenuEntry("Move", "", interactiveReady) {
+                                    editTool = if (editTool == EditTool.MOVE) null else EditTool.MOVE
+                                },
+                                StudioMenuEntry("Scale", "", interactiveReady) {
+                                    editTool = if (editTool == EditTool.SCALE) null else EditTool.SCALE
+                                },
+                                StudioMenuEntry("Rotate", "", interactiveReady) {
+                                    editTool = if (editTool == EditTool.ROTATE) null else EditTool.ROTATE
+                                },
+                                null,
+                                StudioMenuEntry("Mesh", "", interactiveReady) {
+                                    editTool = if (editTool == EditTool.MESH) null else EditTool.MESH
+                                },
+                                StudioMenuEntry("Warp", "", interactiveReady) {
+                                    editTool = if (editTool == EditTool.WARP) null else EditTool.WARP
+                                },
+                                null,
+                                StudioMenuEntry("Clear Selection", "", interactiveReady && selection.isActive) {
+                                    selection = Selection.NONE
                                 },
                             ),
                         ),
@@ -2271,12 +2406,19 @@ fun main(args: Array<String>) {
                                 // New/Open/Save живут в меню File, инструменты — в левом доке:
                                 // дублирующих кнопок быть не должно.
                                 // Undo/Redo — заметно крупнее остальных: это самые частые кнопки.
-                                StudioChip("\u21B6 Undo", false, interactiveReady && strokeUndo, emphasis = true) {
-                                    preview?.moveStrokeHistory(false)
-                                }
-                                StudioChip("Redo \u21B7", false, interactiveReady && strokeRedo, emphasis = true) {
-                                    preview?.moveStrokeHistory(true)
-                                }
+                                // Sprint 28: кнопки идут тем же маршрутом, что Ctrl+Z и меню.
+                                StudioChip(
+                                    "\u21B6 Undo",
+                                    false,
+                                    interactiveReady && (strokeUndo || editHistory.canUndo),
+                                    emphasis = true,
+                                ) { runAction(ActionId.UNDO) }
+                                StudioChip(
+                                    "Redo \u21B7",
+                                    false,
+                                    interactiveReady && (strokeRedo || editHistory.canRedo),
+                                    emphasis = true,
+                                ) { runAction(ActionId.REDO) }
                                 StudioChip("Save", false, interactiveReady) { saveProjectQuick() }
                                 Spacer(Modifier.width(10.dp))
                                 // Быстрые пресеты: данные готовятся здесь, меню только рисует.

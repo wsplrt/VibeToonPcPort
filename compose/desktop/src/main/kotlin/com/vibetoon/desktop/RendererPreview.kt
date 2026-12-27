@@ -5,11 +5,13 @@ import com.vibetoon.desktop.export.ExportResult
 import com.vibetoon.desktop.export.FrameExporter
 import com.vibetoon.desktop.theme.KdeColors
 import com.vibetoon.nativebridge.LayerInfo
+import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.Canvas
 import java.awt.Color
 import java.awt.Graphics
 import java.awt.Graphics2D
+import java.awt.RenderingHints
 import java.awt.geom.AffineTransform
 import java.awt.geom.Ellipse2D
 import java.awt.event.ComponentAdapter
@@ -440,6 +442,27 @@ class RendererPreview(
     internal var onCanvasPressed: (() -> Unit)? = null // EDT only
     private var pieTracking = false
 
+    // --- Sprint 28: прямое взаимодействие с рамкой и сеткой на холсте (только EDT) ---
+    //
+    // Раньше рамку и сетку можно было менять только панелью дока. Здесь — hit-test и жест по
+    // самому холсту. Жест ничего не рисует нативно и не читает пиксели обратно: оверлей
+    // (рамка, ручки, узлы) живёт в AWT-слое поверх кадра, поэтому в горячем пути нет ни
+    // `layer-readback`, ни пересчёта кадра на каждое движение мыши.
+    internal var editTool: EditTool? = null
+        private set
+    /** Сцена правки на текущем кадре: выделение, состояние рамки, сетка, ключи. */
+    internal var editSceneProvider: (() -> EditScene?)? = null
+    /** Коммит жеста: единственный путь записи ключей `TRANSFORM`/`MESH`/`WARP`. */
+    internal var onEditCommit: ((EditStep) -> Unit)? = null
+    /** Выделение изменилось (прямоугольник/лассо по холсту). */
+    internal var onSelectionChanged: ((Selection) -> Unit)? = null
+    private val editGesture = EditGesture()
+    private var editDragging = false
+    private var selectionDraft: SelectionDraft? = null
+    private var editLiveTransform = TransformState.IDENTITY
+    private var editLiveGrid: DeformGrid? = null
+    private var editHoverTarget = EditTarget.NONE
+
     val currentDocumentId: String?
         get() = activePsdPath ?: if ((enableStarterCanvas || latestTimelineSnapshot != null) && !triangle) EditableSessionModel.STARTER_DOCUMENT_ID else null
 
@@ -544,6 +567,9 @@ class RendererPreview(
                     return
                 }
                 if (e.button != MouseEvent.BUTTON1) return
+                // Sprint 28: инструмент правки забирает ЛКМ себе — рамка и узлы сетки тянутся
+                // прямо по холсту, а штрих в это время не начинается.
+                if (editTool != null && beginEditGesture(e)) return
                 when (studioTool) {
                     StudioTool.EYEDROPPER -> { pickColorAt(e.x, e.y); return }
                     StudioTool.ZOOM -> {
@@ -567,7 +593,7 @@ class RendererPreview(
             }
             override fun mouseMoved(e: MouseEvent) {
                 cursorX = e.x; cursorY = e.y; cursorVisible = true
-                refreshCursorVisual()
+                if (editTool != null) refreshEditCursor(e.x, e.y) else refreshCursorVisual()
             }
             override fun mouseExited(e: MouseEvent) {
                 cursorVisible = false
@@ -595,6 +621,7 @@ class RendererPreview(
                     setPan(panStartX + dx, panStartY + dy)
                     return
                 }
+                if (continueEditGesture(e)) return
                 if (presentMode) pushCursorRing()
                 if (!mouseDown || activeKind != PointerKind.MOUSE) return
                 if (!readPointForMouse(e)) return cancelMouseStroke()
@@ -636,6 +663,7 @@ class RendererPreview(
                     refreshCanvasCursor()
                     return
                 }
+                if (finishEditGesture(e)) return
                 if (!mouseDown || activeKind != PointerKind.MOUSE || e.button != MouseEvent.BUTTON1) return
                 mouseDown = false; finishingStroke = true
                 if (readPointForMouse(e)) {
@@ -1428,6 +1456,162 @@ class RendererPreview(
      * или перекрестие, а стилус вообще оставлял системную стрелку, потому что не присылал
      * AWT mouseMoved.
      */
+    // --- Sprint 28: инструмент правки, проекция и жест -------------------------------
+
+    /**
+     * Включить/выключить инструмент правки.
+     *
+     * Пока инструмент активен, кадр идёт CPU-путём (`presentSwapsEnabled = false`): оверлей
+     * рамки и сетки рисуется AWT-слоем поверх готового кадра, а в оконном present-режиме пиксели
+     * принадлежат swap chain'у и нарисовать поверх них нечего. Это осознанный компромисс: теряем
+     * прямой Present **только на время правки**, зато ручки видны всегда и без второго
+     * нативного прохода.
+     */
+    internal fun setEditTool(value: EditTool?) {
+        check(SwingUtilities.isEventDispatchThread())
+        if (editTool == value) return
+        if (editGesture.isDragging) {
+            editGesture.cancel()
+            editDragging = false
+        }
+        if (selectionDraft != null) selectionDraft = null
+        editTool = value
+        editHoverTarget = EditTarget.NONE
+        editLiveGrid = null
+        presentSwapsEnabled = value == null && presentAllowed
+        if (value != null) {
+            // present-режим живёт на рабочем потоке: гасим его там, а не из EDT.
+            worker.execute {
+                if (presentMode && host != 0L) {
+                    dropPresentMode(host, "инструмент правки: оверлей рисуется на CPU-кадре", penalize = false)
+                }
+            }
+        }
+        refreshCanvasCursor()
+        canvas.repaint()
+    }
+
+    /** Переход «экран ↔ холст» с учётом зума, панорамы, поворота и масштаба компонента. */
+    private fun editProjection(): CanvasProjection? {
+        val info = inputPreviewLayer(latestLayerPanel) ?: return null
+        val geometry = canvasGeometry(info) ?: return null
+        val imageW = geometry.imageWidth.toFloat().takeIf { it > 0f } ?: return null
+        val imageH = geometry.imageHeight.toFloat().takeIf { it > 0f } ?: return null
+        val sx = geometry.componentWidth.toFloat() / imageW
+        val sy = geometry.componentHeight.toFloat() / imageH
+        fun raw(point: ImagePoint): ImagePoint {
+            val (fx, fy) = canvasToFrame(geometry, point.x, point.y)
+            return ImagePoint(fx * sx, fy * sy)
+        }
+        val origin = raw(ImagePoint(0f, 0f))
+        val ex = raw(ImagePoint(1f, 0f))
+        val ey = raw(ImagePoint(0f, 1f))
+        val a = ex.x - origin.x
+        val b = ey.x - origin.x
+        val c = ex.y - origin.y
+        val d = ey.y - origin.y
+        val det = a * d - b * c
+        val scaleLength = kotlin.math.hypot(a.toDouble(), c.toDouble()).toFloat()
+        return object : CanvasProjection {
+            override fun canvasToScreen(point: ImagePoint): ImagePoint = raw(point)
+
+            override fun screenToCanvas(point: ImagePoint): ImagePoint {
+                if (kotlin.math.abs(det) < 1e-6f) return ImagePoint(0f, 0f)
+                val px = point.x - origin.x
+                val py = point.y - origin.y
+                return ImagePoint((d * px - b * py) / det, (a * py - c * px) / det)
+            }
+
+            override fun canvasPxPerScreenPx(): Float =
+                if (scaleLength > 1e-6f) 1f / scaleLength else 1f
+        }
+    }
+
+    private fun currentEditScene(): EditScene? {
+        val scene = editSceneProvider?.invoke() ?: return null
+        return scene
+    }
+
+    /** Обновить курсор по цели под мышью: одна политика на наведение и на перетаскивание. */
+    private fun refreshEditCursor(screenX: Int, screenY: Int) {
+        val tool = editTool ?: return
+        val scene = currentEditScene()
+        val projection = editProjection()
+        if (scene == null || projection == null) {
+            editHoverTarget = EditTarget.NONE
+        } else {
+            editHoverTarget = if (editGesture.isDragging) {
+                editGesture.currentTarget
+            } else {
+                editGesture.targetAt(scene, tool, projection, ImagePoint(screenX.toFloat(), screenY.toFloat()))
+            }
+        }
+        canvas.cursor = EditCursorPolicy.cursorFor(tool, editHoverTarget, cameraZoom, toolCursorDpiScale)
+    }
+
+    /** Нажатие кнопки по холсту в режиме правки. true — событие обработано. */
+    private fun beginEditGesture(e: MouseEvent): Boolean {
+        val tool = editTool ?: return false
+        val scene = currentEditScene() ?: return false
+        val projection = editProjection() ?: return false
+        val screen = ImagePoint(e.x.toFloat(), e.y.toFloat())
+        if (tool.isSelection) {
+            val canvasPoint = projection.screenToCanvas(screen)
+            val shape = if (tool == EditTool.SELECT_LASSO) SelectionShape.LASSO else SelectionShape.RECTANGLE
+            selectionDraft = SelectionDraft(shape, canvasPoint)
+            canvas.repaint()
+            return true
+        }
+        val target = editGesture.begin(scene, tool, projection, screen)
+        if (!target.active) return true
+        editDragging = true
+        editLiveTransform = scene.transform
+        editLiveGrid = scene.grid
+        canvas.repaint()
+        return true
+    }
+
+    /** Движение мыши с зажатой кнопкой в режиме правки. true — событие обработано. */
+    private fun continueEditGesture(e: MouseEvent): Boolean {
+        val projection = editProjection() ?: return false
+        val screen = ImagePoint(e.x.toFloat(), e.y.toFloat())
+        val draft = selectionDraft
+        if (draft != null) {
+            selectionDraft = draft.extend(projection.screenToCanvas(screen))
+            canvas.repaint()
+            return true
+        }
+        if (!editGesture.isDragging) return false
+        val drag = editGesture.drag(projection, screen, e.isShiftDown)
+        if (drag.active) {
+            editLiveTransform = drag.transform
+            editLiveGrid = drag.grid
+            canvas.repaint()
+        }
+        return true
+    }
+
+    /** Отпускание кнопки: коммит жеста в ключи и историю. true — событие обработано. */
+    private fun finishEditGesture(e: MouseEvent): Boolean {
+        val draft = selectionDraft
+        if (draft != null) {
+            selectionDraft = null
+            val committed = draft.commit()
+            onSelectionChanged?.invoke(committed ?: Selection.NONE)
+            canvas.repaint()
+            return true
+        }
+        if (!editGesture.isDragging) return false
+        val step = editGesture.end()
+        editDragging = false
+        editLiveTransform = TransformState.IDENTITY
+        editLiveGrid = null
+        if (step != null) onEditCommit?.invoke(step)
+        refreshEditCursor(e.x, e.y)
+        canvas.repaint()
+        return true
+    }
+
     /**
      * Курсор холста по политике инструмента (sprint 26).
      *
@@ -1438,6 +1622,11 @@ class RendererPreview(
      * движение пера, а DPI и зум учитываются в размере.
      */
     private fun refreshCanvasCursor() {
+        val activeTool = editTool
+        if (activeTool != null) {
+            canvas.cursor = EditCursorPolicy.cursorFor(activeTool, editHoverTarget, cameraZoom, toolCursorDpiScale)
+            return
+        }
         val spec = ToolCursorPolicy.specFor(
             tool = studioTool,
             brushDiameterPx = brushDiameterForRadius(brushRadius),
@@ -4068,7 +4257,92 @@ class RendererPreview(
                 g2.draw(Ellipse2D.Double(cursorX - r, cursorY - r, 2.0 * r, 2.0 * r))
             } finally { g2.dispose() }
         }
+        paintEditOverlay(g)
         if (message.isNotEmpty()) { g.color = awtColor("ForegroundNormal"); g.drawString(message, 12, 24) }
+    }
+
+    /**
+     * Оверлей правки: выделение, рамка с ручками, сетка деформации.
+     *
+     * Рисуется поверх готового CPU-кадра теми же экранными координатами, что использует
+     * hit-test ([editProjection]), поэтому «ручка нарисована здесь, а берётся там» невозможно.
+     * Никакого чтения пикселей из GPU и никакого пересчёта сцены: на каждое движение мыши —
+     * только `repaint()` этого слоя.
+     */
+    private fun paintEditOverlay(g: Graphics) {
+        val tool = editTool ?: return
+        val scene = currentEditScene() ?: return
+        val projection = editProjection() ?: return
+        val overlay = EditOverlayBuilder.build(
+            scene = scene,
+            tool = tool,
+            projection = projection,
+            // Во время жеста показываем превью, в покое — состояние из ключа кадра.
+            liveTransform = if (editDragging) editLiveTransform else scene.transform,
+            liveGrid = (if (editDragging) editLiveGrid else null) ?: scene.grid,
+        )
+        val g2 = g.create() as Graphics2D
+        try {
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            // Сетка: тонкие линии, узлы точками; сдвинутые узлы — акцентом.
+            if (overlay.gridLines.isNotEmpty()) {
+                g2.color = Color(255, 255, 255, 70)
+                g2.stroke = BasicStroke(1f)
+                for ((a, b) in overlay.gridLines) {
+                    g2.drawLine(a.x.roundToInt(), a.y.roundToInt(), b.x.roundToInt(), b.y.roundToInt())
+                }
+            }
+            for (node in overlay.nodes) {
+                val size = if (node.moved) 4.5f else 3f
+                g2.color = if (node.moved) Color(255, 138, 76) else Color(255, 255, 255, 150)
+                g2.fillOval((node.point.x - size).roundToInt(), (node.point.y - size).roundToInt(), (size * 2f).roundToInt(), (size * 2f).roundToInt())
+            }
+            // Выделение: пунктир по контуру лассо/прямоугольника.
+            if (overlay.selectionOutline.size >= 2) {
+                g2.color = Color(255, 255, 255, 200)
+                g2.stroke = BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 4f, floatArrayOf(4f, 4f), 0f)
+                for (i in 0 until overlay.selectionOutline.size - 1) {
+                    val a = overlay.selectionOutline[i]
+                    val b = overlay.selectionOutline[i + 1]
+                    g2.drawLine(a.x.roundToInt(), a.y.roundToInt(), b.x.roundToInt(), b.y.roundToInt())
+                }
+            } else if (overlay.frame.size == 4) {
+                g2.color = Color(255, 255, 255, 200)
+                g2.stroke = BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 4f, floatArrayOf(4f, 4f), 0f)
+                val f = overlay.frame
+                for (i in 0 until 4) {
+                    val a = f[i]
+                    val b = f[(i + 1) % 4]
+                    g2.drawLine(a.x.roundToInt(), a.y.roundToInt(), b.x.roundToInt(), b.y.roundToInt())
+                }
+            }
+            // Рамка (сплошная) и ручки: их и берут мышью.
+            if (overlay.frame.size == 4) {
+                g2.color = Color(255, 138, 76, 230)
+                g2.stroke = BasicStroke(1.4f)
+                val f = overlay.frame
+                for (i in 0 until 4) {
+                    val a = f[i]
+                    val b = f[(i + 1) % 4]
+                    g2.drawLine(a.x.roundToInt(), a.y.roundToInt(), b.x.roundToInt(), b.y.roundToInt())
+                }
+            }
+            for ((handle, point) in overlay.handles) {
+                val hovered = editHoverTarget.hit == EditHitKind.HANDLE && editHoverTarget.handle == handle
+                g2.color = if (hovered) Color(255, 196, 120) else Color(255, 255, 255, 235)
+                if (handle == TransformHandle.ROTATE) {
+                    val r = if (hovered) 5f else 4f
+                    g2.fillOval((point.x - r).roundToInt(), (point.y - r).roundToInt(), (r * 2f).roundToInt(), (r * 2f).roundToInt())
+                } else {
+                    val half = if (hovered) 5 else 4
+                    g2.fillRect(point.x.roundToInt() - half, point.y.roundToInt() - half, half * 2, half * 2)
+                    g2.color = Color(40, 40, 40, 220)
+                    g2.drawRect(point.x.roundToInt() - half, point.y.roundToInt() - half, half * 2, half * 2)
+                }
+            }
+        } finally {
+            g2.dispose()
+        }
     }
 
     fun close() {

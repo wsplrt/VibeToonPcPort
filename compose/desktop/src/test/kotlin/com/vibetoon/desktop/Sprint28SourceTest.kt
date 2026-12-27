@@ -1,0 +1,129 @@
+package com.vibetoon.desktop
+
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * Контрактные проверки sprint 28 (по исходникам).
+ *
+ * Композицию, AWT-жесты и GPU в unit-тестах не поднять, поэтому проверяется источник — тем же
+ * приёмом, что в sprint 24–27, и обязательно со снятием комментариев (иначе KDoc ловит сам себя).
+ * Здесь ровно те инварианты, которые ломаются незаметно: высота дока (холст не должен снова
+ * схлопнуться в 0×0), единый путь `Ctrl+Z`, отсутствие readback в жесте и телеметрия кальки.
+ */
+internal class Sprint28SourceTest {
+
+    private val desktopSrc: Path? = sequenceOf(
+        Path.of("src/main/kotlin/com/vibetoon/desktop"),
+        Path.of("compose/desktop/src/main/kotlin/com/vibetoon/desktop"),
+    ).firstOrNull { Files.isDirectory(it) }
+
+    private val cppSrc: Path? = sequenceOf(
+        Path.of("../app/src/main/cpp"),
+        Path.of("compose/app/src/main/cpp"),
+    ).firstOrNull { Files.isDirectory(it) }
+
+    private fun code(path: Path?): String? = path?.takeIf { Files.isRegularFile(it) }?.let { Files.readString(it) }
+        ?.replace(Regex("/\\*[\\s\\S]*?\\*/"), "")
+        ?.replace(Regex("//[^\\n]*"), "")
+
+    private fun desktopFile(name: String): String? = code(desktopSrc?.resolve(name))
+
+    private fun cppFile(name: String): String? = code(cppSrc?.resolve(name))
+
+    @Test
+    fun gestureIsWiredIntoCanvasMousePath() {
+        val preview = assertNotNull(desktopFile("RendererPreview.kt"))
+        // Жест начинается/продолжается/завершается в обработчиках холста, а не только в панели.
+        assertTrue(preview.contains("beginEditGesture(e)"), "нет начала жеста в mousePressed")
+        assertTrue(preview.contains("continueEditGesture(e)"), "нет продолжения жеста в mouseDragged")
+        assertTrue(preview.contains("finishEditGesture(e)"), "нет коммита в mouseReleased")
+        // Коммит идёт через EditPipeline (единственный путь записи ключей), а не напрямую.
+        assertTrue(preview.contains("onEditCommit?.invoke(step)"))
+        assertFalse(preview.contains("commitTransform("), "RendererPreview не должен писать ключи сам")
+    }
+
+    @Test
+    fun hotPathHasNoReadbackOrHistoryPolling() {
+        val preview = assertNotNull(desktopFile("RendererPreview.kt"))
+        val gesture = assertNotNull(desktopFile("EditGesture.kt"))
+        // В жесте нет ни нативных вызовов, ни чтения пикселей: только математика.
+        assertFalse(gesture.contains("NativeSmoke"), "жест не должен ходить в JNI")
+        assertFalse(gesture.contains("readLayer"), "жест не должен читать слой")
+        assertTrue(preview.contains("paintEditOverlay"), "оверлей рисуется AWT-слоем")
+    }
+
+    @Test
+    fun editToolKeepsOverlayVisibleByDroppingPresent() {
+        val preview = assertNotNull(desktopFile("RendererPreview.kt"))
+        val setter = preview.substringAfter("internal fun setEditTool", "")
+        assertTrue(setter.contains("presentSwapsEnabled = value == null && presentAllowed"),
+            "пока инструмент правки активен, present отключается — иначе оверлей не виден")
+    }
+
+    @Test
+    fun undoGoesThroughOneRouterForKeysAndMenus() {
+        val main = assertNotNull(desktopFile("Main.kt"))
+        // Горячие клавиши и пункты меню — один путь.
+        assertTrue(main.contains("undoRouter.decide("), "нет маршрутизации в runHistoryCommand")
+        assertTrue(main.contains("runAction(ActionId.UNDO)"), "пункт меню Undo должен идти общим путём")
+        assertTrue(main.contains("runAction(ActionId.REDO)"), "пункт меню Redo должен идти общим путём")
+        // Смоук-пути проверяют нативную историю напрямую — это нормально; запрещён обход
+        // маршрутизатора только в UI (меню и кнопки верхней полосы).
+        val menuStart = main.indexOf("val menus = listOf(")
+        val menuBlock = if (menuStart >= 0) main.substring(menuStart) else ""
+        assertFalse(menuBlock.contains("moveStrokeHistory"), "меню обходит маршрутизатор Undo/Redo")
+        assertTrue(main.contains("undoDecisionLog.shouldLog("), "решение логируется с троттлингом")
+        assertTrue(main.contains("onStrokeHistoryChanged = { undo, redo ->"), "доступность истории штрихов прокидывается")
+    }
+
+    @Test
+    fun dockStaysCompactSoCanvasKeepsHeight() {
+        val main = assertNotNull(desktopFile("Main.kt"))
+        val dock = assertNotNull(desktopFile("StudioTimelineDock.kt"))
+        // Панель правки остаётся одной невысокой строкой: рост дока отбирал высоту у холста
+        // (регрессия sprint 27, кадры не заказывались вовсе).
+        assertTrue(dock.contains("StudioEditKeysPanel("), "панель правки должна быть в доке")
+        assertFalse(dock.contains(".height(84.dp)"), "высокого превью в доке быть не должно")
+        val panel = assertNotNull(desktopFile("StudioEditKeys.kt"))
+        assertFalse(panel.contains(".height(84.dp)"), "высокое превью сетки возвращать нельзя")
+        assertTrue(panel.contains(".height(34.dp)"), "превью сетки компактное")
+        // В окне холста остаётся вес, а док — wrap-content: значит высота дока критична.
+        assertTrue(main.contains("Column(Modifier.weight(1f).fillMaxHeight())"))
+    }
+
+    @Test
+    fun editSceneComesFromCurrentKeysAndSidecar() {
+        assertTrue(assertNotNull(desktopFile("Main.kt")).contains("EditPipeline.gridFor("))
+        assertTrue(assertNotNull(desktopFile("TimelineSettingsStore.kt")).contains("EditPayloadsCodec"))
+        // Обратная совместимость: версия 1 sidecar читается как раньше.
+        assertTrue(assertNotNull(desktopFile("TimelineSettingsStore.kt")).contains("VTT1"))
+    }
+
+    @Test
+    fun onionTelemetryCountersStillExist() {
+        val host = assertNotNull(cppFile("desktop/DesktopRenderHost.cpp"))
+        val renderer = assertNotNull(cppFile("render/d3d11/VibeToonRendererD3D11.cpp"))
+        val all = host + "\n" + renderer
+        assertTrue(all.contains("калька-обновл"), "счётчик обновлений кальки пропал")
+        assertTrue(all.contains("калька-вывод"), "счётчик вывода кальки пропал")
+        assertTrue(all.contains("штрих-readback"))
+        assertTrue(all.contains("layer-readback"))
+    }
+
+    @Test
+    fun sprintNumberInWorkflowIsTwentyEight() {
+        val workflow = sequenceOf(
+            Path.of("../../.github/workflows/sprint1-native.yml"),
+            Path.of("../.github/workflows/sprint1-native.yml"),
+            Path.of(".github/workflows/sprint1-native.yml"),
+            Path.of("compose/../.github/workflows/sprint1-native.yml"),
+        ).map { it.normalize() }.firstOrNull { Files.isRegularFile(it) }
+        val text = assertNotNull(workflow?.let { Files.readString(it) })
+        assertTrue(text.contains("VIBETOON_SPRINT: sprint28"), "суффикс архива должен быть sprint28")
+    }
+}
