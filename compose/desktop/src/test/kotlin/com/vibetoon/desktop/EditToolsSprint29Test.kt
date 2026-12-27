@@ -81,7 +81,12 @@ internal class EditToolsSprint29Test {
         val status = EditToolRack.status(EditTool.WARP, TransformPivot.CENTER, frame = 7)
         assertTrue(status.contains("WARP") && status.contains("7"), "статус говорит, куда уйдёт ключ: $status")
         val transform = EditToolRack.status(EditTool.ROTATE, TransformPivot.TOP_LEFT, frame = 3)
-        assertTrue(transform.contains("Rotate") && transform.contains("верх-лево"), "статус трансформа: $transform")
+        // Подписи инструмента и опоры — из самих перечислений, а не из перевода на английский.
+        assertTrue(
+            transform.contains(EditTool.ROTATE.label) && transform.contains(TransformPivot.TOP_LEFT.label),
+            "статус трансформа: $transform",
+        )
+        assertTrue(transform.contains("TRANSFORM") && transform.contains("3"), "статус трансформа называет ключ и кадр: $transform")
         assertTrue(EditToolRack.status(null, TransformPivot.CENTER, 0).contains("V / G / F"), "выключенные инструменты подсказывают хоткеи")
         // Курсор инструмента — через общую политику (та же, что у кистей).
         assertNotNull(EditToolRack.cursor(EditTool.WARP))
@@ -203,17 +208,29 @@ internal class EditToolsSprint29Test {
         val existing = DeformGrid.template(WARP_LATTICE_STEPS, WARP_LATTICE_STEPS).withNode(1, 1, 0.2f, 0.1f)
         val settings = TimelineSettings(keys = listOf(TimelineKey(0, KeyKind.WARP)))
         val payloads = EditPayloads(warps = mapOf(0 to existing))
-        val result = DeformAutoKeyPolicy.key(settings, payloads, KeyKind.WARP, frame = 5, edited = DeformGrid.template())
+        // Правка приходит сеткой 3×3 (шаблон порта) со своим сдвигом — он должен выжить.
+        val edited = DeformGrid.template().withNode(1, 1, 0.3f, -0.2f)
+        val result = DeformAutoKeyPolicy.key(settings, payloads, KeyKind.WARP, frame = 5, edited = edited)
         assertTrue(result.dimensionsAdjusted, "сетка выровнена под существующий ключ")
         val written = assertNotNull(result.payloads.warps[5])
         assertEquals(WARP_LATTICE_STEPS, written.cols, "новая сетка той же размерности — иначе blend её не смешает")
         assertEquals(WARP_LATTICE_STEPS, written.rows)
-        // Форма сохраняется при пересэмплировании: значение берётся из исходной сетки в узле
-        // шаблона новой (тот же `DeformGrid.warp`, что показывает превью).
-        val base = DeformGrid.template(WARP_LATTICE_STEPS, WARP_LATTICE_STEPS).templatePoint(1, 1)
-        val moved = existing.warp(base.x, base.y)
-        assertTrue(abs(written.node(1, 1).dx - (moved.x - base.x)) < 1e-4f, "сдвиг узла перенесён: ${written.node(1, 1).dx}")
-        assertTrue(written.node(1, 1).dx > 0f, "сдвиг не потерян при выравнивании")
+        // Форма правки сохранена: значения берутся из редактированной сетки в узлах шаблона новой
+        // (тот же `DeformGrid.warp`, что показывает превью), поэтому сдвиг не «испаряется».
+        val target44 = DeformGrid.template(WARP_LATTICE_STEPS, WARP_LATTICE_STEPS)
+        for (node in written.nodes) {
+            val base = target44.templatePoint(node.col, node.row)
+            val moved = edited.warp(base.x, base.y)
+            assertTrue(
+                abs(node.dx - (moved.x - base.x)) < 1e-4f && abs(node.dy - (moved.y - base.y)) < 1e-4f,
+                "узел (${node.col},${node.row}) перенесён из правки: ${node.dx}, ${node.dy}",
+            )
+        }
+        assertTrue(written.nodes.any { abs(it.dx) > 1e-4f }, "сдвиг не потерян при выравнивании")
+        // Существующий ключ кадра 0 не переписывается авто-ключами.
+        assertEquals(existing, result.payloads.warps[0], "прежний ключ остаётся байт-в-байт")
+        // Тождественная сетка выравнивается в тождественную: ключ не появляется «из воздуха».
+        assertTrue(DeformAutoKeyPolicy.alignTo(DeformGrid.template(), WARP_LATTICE_STEPS, WARP_LATTICE_STEPS).isIdentity)
         // Выравнивание идентичной сетки — без копии.
         val same = DeformAutoKeyPolicy.alignTo(existing, WARP_LATTICE_STEPS, WARP_LATTICE_STEPS)
         assertTrue(same === existing, "совпадающая размерность не пересобирает сетку")
