@@ -300,9 +300,15 @@ internal class Sprint32DeformPipelineTest {
             "presentSwapsEnabled = EditModePolicy.usePresentPath(editTool != null, presentAllowed)" in preview,
             "политика режима одна на все переходы",
         )
+        // Выход из инструмента теперь идёт через refreshComposite: сначала кадр со вернувшимся
+        // слоем, и только потом привязка окна (иначе первый Present показывал кадр без слоя).
         assertTrue(
-            "attachPresentNow(\"выход из режима правки\")" in preview,
-            "выход из инструмента сразу возвращает прямой вывод",
+            "refreshComposite(\"выход из режима правки\")" in preview,
+            "выход из инструмента пересобирает кадр со слоем и возвращает прямой вывод",
+        )
+        assertTrue(
+            preview.contains("if (editTool == null) {") && preview.contains("attachPresentNow(reason)"),
+            "привязка окна остаётся в refreshComposite при выключенном инструменте",
         )
     }
 
