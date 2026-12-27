@@ -138,12 +138,15 @@
 
 | Проверка | Прогон | Итог |
 | --- | --- | --- |
-| `Compose Kotlin check` | [52076087559](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52076087559) | ✅ 26 новых тестов (`EditGestureTest` 10, `UndoRoutingTest` 8, `Sprint28SourceTest` 8) со всем набором |
-| `Sprint 1 Windows build` | [52076087563](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52076087563) | ✅ сборка, политики (ctest), JNI/pbuffer, `Compose triangle and renderer smoke`, `flat PSD preview`, экспорт PNG/ZIP/GIF/MOV, упаковка портатива и SHA-256 |
-| `D3D11 Renderer Smoke` | не запускался | в sprint 28 нет правок в `compose/app/src/main/cpp/render/**` и `CMakeLists.txt`, поэтому workflow по путям не триггерится |
-| Артефакт | `sprint1-native.yml` | **`vibetoon-experimental-windows-x64-portable-sprint28`**, 87 243 171 Б (≈ 83,2 MiB), внутри `VibeToonPreview-portable-windows-x64-sprint28.zip` |
-| Красные коммиты по пути | `45b048a`, `03a6f14`, `286d5eb` | падения только в новом `Sprint28SourceTest` (неверный файл для кодека, magic в комментарии) и допуск узла в `EditGestureTest`; продуктовая логика не менялась — последний зелёный `c9bcc9e` |
+| `Compose Kotlin check` (коммит `be10adc`) | [52077006912](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52077006912) | ✅ 26 новых тестов (`EditGestureTest` 10, `UndoRoutingTest` 8, `Sprint28SourceTest` 8) со всем набором |
+| `Sprint 1 Windows build` (коммит `be10adc`) | [52077006981](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52077006981) | ✅ сборка, политики (ctest), JNI/pbuffer, `Compose triangle and renderer smoke`, `flat PSD preview`, экспорт PNG/ZIP/GIF/MOV, упаковка портатива и SHA-256 |
+| `D3D11 Renderer Smoke` | не запускался (ни на push, ни на PR) | в sprint 28 нет правок в `compose/app/src/main/cpp/render/**` и `CMakeLists.txt`, поэтому workflow по путям не триггерится |
+| Артефакт | `sprint1-native.yml` | **`vibetoon-experimental-windows-x64-portable-sprint28`**, 87 243 263 Б (≈ 83,2 MiB), внутри `VibeToonPreview-portable-windows-x64-sprint28.zip` |
+| Красные коммиты по пути | `45b048a`, `03a6f14`, `286d5eb` | падения только в новом `Sprint28SourceTest` (неверный файл для кодека, magic в комментарии) и допуск узла в `EditGestureTest`; продуктовая логика не менялась — первый полностью зелёный — `c9bcc9e`, финальный (с отчётом) — `be10adc` |
 
 Зелёный прогон `Sprint 1` заканчивается строкой
 `RESULT: build, policy, JNI, pbuffer and Compose process smokes passed; visual, actual DPI and physical GPU tests NOT performed.`
 — визуальная часть, реальный DPI и физический GPU проверяются только руками (§5).
+
+Doc-only коммиты после `be10adc` перезапускают те же workflow с тем же кодом: содержимое отчёта
+на результат не влияет.
