@@ -37,6 +37,39 @@ internal class Sprint31SourceTest {
     }
 
     @Test
+    fun presentStaysOffWhileEditToolIsActive() {
+        val preview = code("RendererPreview.kt") ?: return
+        // Найденная причина «инструменты не работают»: dropPresentMode ставил
+        // presentSwapsEnabled = presentAllowed, повтор через 2 с привязывал поверхность окна,
+        // и AWT-оверлей с превью деформации оказывался под ней.
+        assertTrue(
+            "if (editTool != null) {\n            VtLog.i(\"present\", \"skip: retry" in preview,
+            "повторная привязка не срабатывает при активном инструменте",
+        )
+        assertTrue("skip: attach при активном инструменте" in preview, "привязка из кадра тоже пропускается")
+        assertTrue(
+            "presentSwapsEnabled = EditModePolicy.usePresentPath(editTool != null, presentAllowed)" in preview,
+            "dropPresentMode не включает present обратно во время правки",
+        )
+        assertTrue("if (editTool == null && !triangle && presentHwnd != 0L" in preview, "attach под условием режима")
+    }
+
+    @Test
+    fun bakeUsesDeltaNotAbsoluteState() {
+        val preview = code("RendererPreview.kt") ?: return
+        assertTrue("LayerDeform.deltaGrid(previousGrid, nextGrid)" in preview, "печётся разница сеток")
+        assertTrue("LayerDeform.bakeDelta(" in preview, "печётся разница трансформаций")
+        assertTrue("deformPrevTransform = scene.transform" in preview, "база дельты снимается на начало жеста")
+        assertTrue("deformPrevGrid = scene.grid" in preview)
+        assertTrue("skip: replace=" in preview, "отказ натива виден в журнале, а не выдаётся за успех")
+        assertTrue("skip: source-panel" in preview, "молчаливый выход из refreshDeformSource убран")
+        assertTrue("skip: read (" in preview, "причина отказа чтения слоя пишется в журнал")
+        val deform = code("LayerDeform.kt") ?: return
+        assertTrue("fun bakeDelta(" in deform && "fun deltaMatrix(" in deform && "fun deltaGrid(" in deform,
+            "дельта считается в растеризаторе, а не в UI")
+    }
+
+    @Test
     fun sidecarStoresFxAndSymbolsWithBackwardCompatibility() {
         val codec = code("TimelineModes.kt") ?: return
         assertTrue("VERSION_FX" in codec, "у эффектов своя версия формата")

@@ -485,6 +485,12 @@ class RendererPreview(
     /** Последняя длительность отрисовки оверлея/деформации — уходит в строку «кадр/с». */
     @Volatile private var lastOverlayMillis = 0f
     @Volatile private var lastDeformMillis = 0f
+    /**
+     * Состояние ключа на начало жеста: печём **дельту** `next ∘ prev⁻¹`, иначе повторный жест
+     * применялся к уже сдвинутым пикселям и картинка уезжала вдвое (ключ 20 px → слой 30 px).
+     */
+    private var deformPrevTransform = TransformState.IDENTITY
+    private var deformPrevGrid: DeformGrid? = null
 
     /**
      * Спринт 29-fix: в режиме правки полный кадр считается **по требованию**.
@@ -1269,6 +1275,14 @@ class RendererPreview(
      */
     private fun schedulePresentRetry() {
         if (closed || failed || !presentSwapsEnabled || presentHwnd == 0L) return
+        // Sprint 31-fix: при активном инструменте правки прямой вывод НЕ возвращаем.
+        // Иначе `dropPresentMode` (он ставит `presentSwapsEnabled = presentAllowed`) запускал
+        // повтор через 2 с, D3D-поверхность накрывала AWT-холст, и оверлей с превью деформации
+        // становились невидимыми — инструменты выглядели «не работающими».
+        if (editTool != null) {
+            VtLog.i("present", "skip: retry при активном инструменте ${editTool?.name}")
+            return
+        }
         // Окно тянут: пока размер не устоялся, привязка окна обречена, а каждая
         // неудача удваивала паузу — на ресайзе это съедало все попытки за пару
         // секунд, и приложение оставалось на CPU-кадре (0,5 кадра/с) до перезапуска.
@@ -1315,7 +1329,9 @@ class RendererPreview(
         // renderHostDirect отдаёт пиксели, которых никто не заполняет (на экране — мусор).
         val stillPresenting = runCatching { handle != 0L && NativeSmoke.presentsToWindow(handle) }.getOrDefault(false)
         if (stillPresenting) VtLog.w("render", "поверхность окна не отцепилась: кадр может быть устаревшим")
-        presentSwapsEnabled = presentAllowed
+        // Пока инструмент правки активен, present-путь остаётся выключенным: иначе поверхность
+        // окна вернётся и закроет оверлей (см. `schedulePresentRetry`).
+        presentSwapsEnabled = EditModePolicy.usePresentPath(editTool != null, presentAllowed)
         presentRetryAt = System.nanoTime() + presentRetryDelayMs * 1_000_000L
         // Отказ без вины present-пути (например, просто нет CPU-кадра после ресайза)
         // не должен удлинять паузу до повторной привязки.
@@ -1719,6 +1735,9 @@ class RendererPreview(
             VtLog.w("edit", "жест ${tool.name}: промах (нет цели под курсором; рамка=${scene.hasFrame})")
             return true
         }
+        // База для дельты: то, что уже записано в ключ кадра на начало жеста.
+        deformPrevTransform = scene.transform
+        deformPrevGrid = scene.grid
         VtLog.i("edit", "жест ${tool.name}: цель ${target.hit} ${target.col}×${target.row}")
         editDragging = true
         editLiveTransform = scene.transform
@@ -1769,9 +1788,15 @@ class RendererPreview(
         if (step != null) {
             VtLog.i("edit", "жест ${tool?.name}: шаг «${step.label}» → в историю")
             onEditCommit?.invoke(step)
-            // Спринт 30: ключ и пиксели меняются вместе. Пиксельная часть — на рабочем потоке,
-            // снимок слоя (до/после) уходит в историю через `onEditPixels`.
-            bakeDeform(step.transform, gridAfter, onEditPixels)
+            // Спринт 30/31-fix: ключ и пиксели меняются вместе, но печётся **дельта** относительно
+            // состояния на начало жеста — иначе второй жест сдвигал слой повторно.
+            bakeDeform(
+                previousTransform = deformPrevTransform,
+                nextTransform = step.transform,
+                previousGrid = deformPrevGrid,
+                nextGrid = gridAfter,
+                onDone = onEditPixels,
+            )
         } else {
             // Молча «проглоченный» жест — главная причина «Mesh/Warp не работают»: теперь он
             // виден в журнале (и в следующем коммите он либо станет шагом, либо это отмена).
@@ -1793,7 +1818,18 @@ class RendererPreview(
      * против «полный readback на каждое движение мыши».
      */
     private fun refreshDeformSource() {
-        val layer = inputPreviewLayer(latestLayerPanel) ?: return
+        val layer = inputPreviewLayer(latestLayerPanel)
+        if (layer == null) {
+            // Раньше здесь был молчаливый `?: return`: инструмент «работал», а источник не снимался,
+            // и в журнале не было ни одной строки — понять причину было невозможно.
+            VtLog.w(
+                "deform",
+                "skip: source-panel (слоёв=${latestLayerPanel.layers.size}, " +
+                    "selecting=${latestLayerPanel.selecting}, unavailable=${latestLayerPanel.unavailable}, " +
+                    "selected=${latestLayerPanel.selectedIndex})",
+            )
+            return
+        }
         if (layer.id == deformLayerId && deformSource != null) return
         deformLayerId = layer.id
         deformLayerWidth = layer.width
@@ -1801,9 +1837,14 @@ class RendererPreview(
         deformSource = null
         worker.execute {
             val expected = layer.width.toLong() * layer.height * 4L
-            val picked = runCatching { NativeSmoke.readLayerPixels(host, layer.id) }.getOrNull()
+            val read = runCatching { NativeSmoke.readLayerPixels(host, layer.id) }
+            val picked = read.getOrNull()
             if (picked == null || picked.size.toLong() != expected) {
-                VtLog.w("deform", "слой ${layer.id}: пиксели недоступны (${picked?.size ?: -1} из $expected)")
+                VtLog.w(
+                    "deform",
+                    "skip: source-read (слой ${layer.id}, ${picked?.size ?: -1} из $expected байт): " +
+                        (read.exceptionOrNull()?.message ?: "размер не совпал с LayerInfo"),
+                )
                 return@execute
             }
             val image = LayerDeform.imageOf(picked, layer.width, layer.height)
@@ -1832,13 +1873,22 @@ class RendererPreview(
      */
     private fun updateDeformPreview(transform: TransformState, grid: DeformGrid?) {
         val source = deformSource ?: return
-        if (LayerDeform.isIdentity(transform, grid)) {
+        val deltaGrid = LayerDeform.deltaGrid(deformPrevGrid, grid)
+        val identityMatrix = transform == deformPrevTransform
+        if (identityMatrix && deltaGrid == null) {
             deformPreviewImage = null
             return
         }
         val startedAt = System.nanoTime()
         val pivot = deformPivot(source.width, source.height)
-        deformPreviewImage = runCatching { LayerDeform.preview(source, transform, grid, pivot) }.getOrNull()
+        // Превью показывает ровно то, что уйдёт в слой: та же дельта, только на маленьком буфере.
+        deformPreviewImage = runCatching {
+            val deltaMatrix = LayerDeform.deltaMatrix(
+                deformPrevTransform.matrix(pivot),
+                transform.matrix(pivot),
+            )
+            LayerDeform.previewDelta(source, deltaMatrix, deltaGrid, LayerDeform.PREVIEW_MAX_WIDTH)
+        }.getOrNull()
         lastDeformMillis = (System.nanoTime() - startedAt) / 1_000_000f
     }
 
@@ -1850,8 +1900,10 @@ class RendererPreview(
      * в вызывающий код — без них `Ctrl+Z` вернул бы ключ, но не картинку.
      */
     internal fun bakeDeform(
-        transform: TransformState,
-        grid: DeformGrid?,
+        previousTransform: TransformState,
+        nextTransform: TransformState,
+        previousGrid: DeformGrid?,
+        nextGrid: DeformGrid?,
         onDone: ((LayerDeform.BakeResult) -> Unit)? = null,
     ) {
         check(SwingUtilities.isEventDispatchThread())
@@ -1859,44 +1911,74 @@ class RendererPreview(
         val width = deformLayerWidth
         val height = deformLayerHeight
         if (layerId < 0 || width <= 0 || height <= 0) {
-            VtLog.w("deform", "запекание пропущено: активный слой неизвестен")
+            VtLog.w("deform", "skip: layer-unknown (id=$layerId, ${width}×$height) — запекание не начато")
             return
         }
-        if (LayerDeform.isIdentity(transform, grid)) return
+        val deltaGrid = LayerDeform.deltaGrid(previousGrid, nextGrid)
+        if (previousTransform == nextTransform && deltaGrid == null) {
+            VtLog.i("deform", "skip: no-delta — жест не изменил ключ")
+            return
+        }
         val startedAt = System.nanoTime()
         worker.execute {
             val expected = width.toLong() * height * 4L
-            val before = runCatching { NativeSmoke.readLayerPixels(host, layerId) }.getOrNull()
+            val read = runCatching { NativeSmoke.readLayerPixels(host, layerId) }
+            val before = read.getOrNull()
             if (before == null || before.size.toLong() != expected) {
-                VtLog.w("deform", "запекание отменено: пиксели слоя $layerId недоступны (${before?.size ?: -1} из $expected)")
+                // Причина из натива больше не теряется: runCatching её глотал, и в журнале было
+                // только «пиксели недоступны».
+                VtLog.w(
+                    "deform",
+                    "skip: read (слой $layerId, ${before?.size ?: -1} из $expected байт): " +
+                        (read.exceptionOrNull()?.message ?: "размер не совпал с LayerInfo"),
+                )
                 return@execute
             }
             val sourceImage = LayerDeform.imageOf(before, width, height)
             val pivot = ImagePoint(width * 0.5f, height * 0.5f)
-            val bakedImage = runCatching { LayerDeform.bake(sourceImage, transform, grid, pivot) }.getOrNull()
+            val bakedImage = runCatching {
+                LayerDeform.bakeDelta(
+                    source = sourceImage,
+                    previous = previousTransform,
+                    next = nextTransform,
+                    previousGrid = previousGrid,
+                    nextGrid = nextGrid,
+                    pivot = pivot,
+                )
+            }.getOrNull()
             val after = bakedImage?.let { LayerDeform.rgbaOf(it) }
             if (after == null) {
-                VtLog.w("deform", "запекание отменено: растеризация не удалась")
+                VtLog.w("deform", "skip: raster — растеризация дельты не удалась")
                 return@execute
             }
-            val result = runCatching {
+            if (after.contentEquals(before)) {
+                VtLog.i("deform", "skip: no-visual-change — дельта не изменила ни одного пикселя")
+            }
+            val upload = runCatching {
                 NativeSmoke.replaceLayerChecked(host, layerId, width, height, ByteBuffer.wrap(after))
-            }.getOrDefault(-1)
+            }
+            val result = upload.getOrDefault(-99)
+            // 0 — успех, -3 — идёт штрих, -1 — слой не загружен, -99 — ошибка/исключение.
+            if (result != 0) {
+                VtLog.w(
+                    "deform",
+                    "skip: replace=$result (0=успех, -3=идёт штрих, -1=слой не загружен, -99=ошибка): " +
+                        (upload.exceptionOrNull()?.message ?: "натив сообщил отказ"),
+                )
+                return@execute
+            }
             val millis = (System.nanoTime() - startedAt) / 1_000_000f
-            val moved = grid?.let { LayerDeform.movedNodes(it) } ?: 0
+            val moved = deltaGrid?.let { LayerDeform.movedNodes(it) } ?: 0
             VtLog.i(
                 "deform",
-                "запеклось в слой $layerId: ${width}×$height, узлов сдвинуто=$moved, " +
-                    "смена слоя=$result, %.1f мс".format(millis),
+                "запеклось в слой $layerId: ${width}×$height, узлов сдвинуто=$moved, %.1f мс".format(millis),
             )
             val snapshotBefore = LayerDeform.LayerPixelSnapshot(layerId, width, height, before)
             val snapshotAfter = LayerDeform.LayerPixelSnapshot(layerId, width, height, after)
             SwingUtilities.invokeLater {
                 if (closed || failed) return@invokeLater
-                // Источник превью теперь — новый кадр слоя: следующий жест считает от него.
                 deformSource = bakedImage
                 clearDeformPreview()
-                // Все слои и базовый кадр — заново: иначе активный слой «плывёт» поверх старого фона.
                 refreshComposite("запеклось в слой $layerId")
                 onDone?.invoke(LayerDeform.BakeResult(snapshotBefore, snapshotAfter))
             }
@@ -1915,8 +1997,12 @@ class RendererPreview(
                     snapshot.height,
                     ByteBuffer.wrap(snapshot.rgba),
                 )
-            }.getOrDefault(-1)
-            VtLog.i("deform", "откат пикселей слоя ${snapshot.layerId}: смена слоя=$applied")
+            }.getOrDefault(-99)
+            if (applied != 0) {
+                VtLog.w("deform", "skip: undo-replace=$applied (слой ${snapshot.layerId}) — слой не вернулся")
+            } else {
+                VtLog.i("deform", "откат пикселей слоя ${snapshot.layerId}: применено")
+            }
             SwingUtilities.invokeLater {
                 if (closed || failed) return@invokeLater
                 deformSource = null
@@ -4148,7 +4234,12 @@ class RendererPreview(
                     // Привязываем окно только когда кадр уже есть: на самом первом кадре
                     // CPU-буфера ещё нет, и present-путь приходилось отключать сразу же
                     // после привязки — приложение стартовало на медленном AWT-кадре.
-                    if (!triangle && presentHwnd != 0L && presentSwapsEnabled && (frame != null || framesCompleted > 0)) {
+                    // Sprint 31-fix: при активном инструменте правки окно не накрываем — оверлей
+                    // и превью деформации живут на AWT-слое и были бы невидимы под swap chain.
+                    if (editTool != null) {
+                        VtLog.i("present", "skip: attach при активном инструменте ${editTool?.name}")
+                    }
+                    if (editTool == null && !triangle && presentHwnd != 0L && presentSwapsEnabled && (frame != null || framesCompleted > 0)) {
                         // Режим окна: кадр уходит на экран без чтения пикселей в CPU.
                         presentMode = runCatching {
                             // Привязка swapchain к окну — тот же поток, что и Present.

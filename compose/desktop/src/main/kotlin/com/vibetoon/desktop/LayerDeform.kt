@@ -68,7 +68,91 @@ internal object LayerDeform {
         transform: TransformState,
         grid: DeformGrid?,
         pivot: ImagePoint,
-    ): BufferedImage = deform(source, transform, grid, pivot, scale = 1f)
+    ): BufferedImage = deformWith(source, transform.matrix(pivot), grid, scale = 1f)
+
+    /**
+     * Запекание **дельты** между двумя состояниями ключа (спринт 32-фикс).
+     *
+     * Ключи `TRANSFORM`/`MESH`/`WARP` абсолютные: `TransformPolicy.drag` и `DeformGrid.withNode`
+     * пересчитывают значение от состояния на начало жеста. Пиксели же меняются накопительно —
+     * поэтому печь надо не «новое состояние», а разницу `next ∘ prev⁻¹`, иначе второй жест
+     * сдвигал картинку дважды (ключ 20 px, а слой уезжал на 30 px).
+     */
+    fun bakeDelta(
+        source: BufferedImage,
+        previous: TransformState,
+        next: TransformState,
+        previousGrid: DeformGrid?,
+        nextGrid: DeformGrid?,
+        pivot: ImagePoint,
+    ): BufferedImage {
+        val matrixDelta = deltaMatrix(previous.matrix(pivot), next.matrix(pivot))
+        val gridDelta = deltaGrid(previousGrid, nextGrid)
+        return deformWith(
+            source = source,
+            matrix = matrixDelta,
+            grid = gridDelta,
+            scale = 1f,
+        )
+    }
+
+    /** Превью дельты тем же кодом, что и запекание, но на уменьшенном буфере. */
+    fun previewDelta(
+        source: BufferedImage,
+        matrixDelta: FloatArray,
+        gridDelta: DeformGrid?,
+        maxWidth: Int = PREVIEW_MAX_WIDTH,
+    ): BufferedImage {
+        val scale = if (source.width > maxWidth && maxWidth > 0) maxWidth.toFloat() / source.width else 1f
+        return deformWith(source, matrixDelta, gridDelta, scale)
+    }
+
+    /**
+     * Матрица перехода из [previousMatrix] в [nextMatrix]: `next ∘ previous⁻¹`.
+     *
+     * Обе матрицы — `a b c d e f` в порядке `AffineTransform` (точка умножается слева).
+     */
+    fun deltaMatrix(previousMatrix: FloatArray, nextMatrix: FloatArray): FloatArray {
+        val inverse = invert(previousMatrix) ?: return nextMatrix
+        // next ∘ inverse: композиция двух аффинных преобразований 2×3.
+        val a = nextMatrix[0] * inverse[0] + nextMatrix[2] * inverse[1]
+        val b = nextMatrix[1] * inverse[0] + nextMatrix[3] * inverse[1]
+        val c = nextMatrix[0] * inverse[2] + nextMatrix[2] * inverse[3]
+        val d = nextMatrix[1] * inverse[2] + nextMatrix[3] * inverse[3]
+        val e = nextMatrix[0] * inverse[4] + nextMatrix[2] * inverse[5] + nextMatrix[4]
+        val f = nextMatrix[1] * inverse[4] + nextMatrix[3] * inverse[5] + nextMatrix[5]
+        return floatArrayOf(a, b, c, d, e, f)
+    }
+
+    /** Разница сеток: узел сдвигается на `next − previous` (шаблон общий — проверяется). */
+    fun deltaGrid(previous: DeformGrid?, next: DeformGrid?): DeformGrid? {
+        if (next == null || next.isIdentity) return null
+        if (previous == null) return next
+        if (previous.cols != next.cols || previous.rows != next.rows) return next
+        val nodes = next.nodes.map { node ->
+            val before = previous.node(node.col, node.row)
+            DeformNode(
+                node.col,
+                node.row,
+                node.dx - (before?.dx ?: 0f),
+                node.dy - (before?.dy ?: 0f),
+            )
+        }
+        val delta = DeformGrid(next.cols, next.rows, nodes)
+        return if (delta.isIdentity) null else delta
+    }
+
+    private fun invert(m: FloatArray): FloatArray? {
+        val det = m[0] * m[3] - m[1] * m[2]
+        if (abs(det) < 1e-6f) return null
+        val a = m[3] / det
+        val b = -m[1] / det
+        val c = -m[2] / det
+        val d = m[0] / det
+        val e = -(a * m[4] + c * m[5])
+        val f = -(b * m[4] + d * m[5])
+        return floatArrayOf(a, b, c, d, e, f)
+    }
 
     /**
      * Живое превью: тот же расчёт, но на уменьшенном буфере (не шире [maxWidth]).
@@ -84,14 +168,14 @@ internal object LayerDeform {
         maxWidth: Int = PREVIEW_MAX_WIDTH,
     ): BufferedImage {
         val scale = if (source.width > maxWidth && maxWidth > 0) maxWidth.toFloat() / source.width else 1f
-        return deform(source, transform, grid, pivot, scale)
+        return deformWith(source, transform.matrix(pivot), grid, scale)
     }
 
-    private fun deform(
+    /** Растеризация по готовой матрице и (опционально) сетке — общий путь для bake/delta/preview. */
+    private fun deformWith(
         source: BufferedImage,
-        transform: TransformState,
+        matrix: FloatArray,
         grid: DeformGrid?,
-        pivot: ImagePoint,
         scale: Float,
     ): BufferedImage {
         val canvasW = source.width
@@ -99,22 +183,19 @@ internal object LayerDeform {
         if (canvasW <= 0 || canvasH <= 0) return BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
         val destW = (canvasW * scale).roundToInt().coerceAtLeast(1)
         val destH = (canvasH * scale).roundToInt().coerceAtLeast(1)
-        if (isIdentity(transform, grid)) return copyOf(source, destW, destH)
+        val identity = matrix[0] == 1f && matrix[1] == 0f && matrix[2] == 0f && matrix[3] == 1f &&
+            matrix[4] == 0f && matrix[5] == 0f
+        if (identity && (grid == null || grid.isIdentity)) return copyOf(source, destW, destH)
         var pixels = argbFrom(source)
         var bufW = canvasW
         var bufH = canvasH
-        // Приведение к размеру результата нужно и без трансформа: у превью буфер меньше холста.
-        if (!transform.isIdentity || destW != canvasW || destH != canvasH) {
-            pixels = affine(pixels, bufW, bufH, transform.matrix(pivot), destW, destH)
+        if (!identity || destW != canvasW || destH != canvasH) {
+            pixels = affine(pixels, bufW, bufH, matrix, destW, destH)
             bufW = destW
             bufH = destH
         }
         val gridToApply = grid?.takeIf { !it.isIdentity }
-        if (gridToApply != null) {
-            // Обе прохода живут в координатах холста: буфер может быть уменьшен (превью),
-            // поэтому геометрия сетки масштабируется, а не подменяется размерами буфера.
-            pixels = warp(pixels, bufW, bufH, gridToApply, canvasW, canvasH)
-        }
+        if (gridToApply != null) pixels = warp(pixels, bufW, bufH, gridToApply, canvasW, canvasH)
         return imageOf(pixels, bufW, bufH)
     }
 

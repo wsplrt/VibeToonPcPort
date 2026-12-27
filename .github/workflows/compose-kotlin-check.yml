@@ -123,5 +123,6 @@ jobs:
               --tests 'com.vibetoon.desktop.FxSymbolContractsTest' `
               --tests 'com.vibetoon.desktop.Sprint30SourceTest' `
               --tests 'com.vibetoon.desktop.FxSymbolSerializationTest' `
-              --tests 'com.vibetoon.desktop.Sprint31SourceTest'
+              --tests 'com.vibetoon.desktop.Sprint31SourceTest' `
+              --tests 'com.vibetoon.desktop.LayerDeformEndToEndTest'
           }
