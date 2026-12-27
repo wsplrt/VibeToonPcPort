@@ -127,7 +127,10 @@ internal class Sprint27SourceTest {
     @Test
     fun dockExposesTransformMeshWarpKeys() {
         val dock = desktopFile("StudioTimelineDock.kt") ?: return
-        assertTrue("StudioEditKeysPanel(" in dock, "панель правки встроена в док")
+        // Sprint 29: кнопки-заглушки панели заменены настоящими инструментами в основной панели
+        // (`EditToolRack` в `StudioToolBox`); проверяем именно новое место.
+        val toolBox = desktopFile("StudioToolBox.kt") ?: return
+        assertTrue("EditToolRackPanel(" in toolBox, "инструменты правки встроены в основную панель")
         assertTrue("payloads: EditPayloads" in dock, "данные ключей приходят в док")
         assertTrue("onPayloads" in dock, "правка уходит обратно в состояние проекта")
         val main = desktopFile("Main.kt") ?: return

@@ -71,6 +71,13 @@ internal data class EditStep(
     /** Состояние сетки/рамки, которое видит пользователь после шага. */
     val selection: Selection = Selection.NONE,
     val transform: TransformState = TransformState.IDENTITY,
+    /**
+     * Sprint 29: кадр, на котором сделана правка.
+     *
+     * Нужен авто-ключам деформации (`DeformAutoKeyPolicy`): правило «первая правка на кадре > 0
+     * ставит исходную форму на кадр 0» зависит именно от кадра, а не от подписи шага.
+     */
+    val frame: Int = 0,
 )
 
 /**
@@ -99,6 +106,7 @@ internal object EditPipeline {
             payloads = nextPayloads,
             selection = selection,
             transform = state,
+            frame = frame,
         )
     }
 
@@ -125,6 +133,32 @@ internal object EditPipeline {
             settings = nextSettings,
             payloads = nextPayloads,
             selection = selection,
+            frame = frame,
+        )
+    }
+
+    /**
+     * Шаг сетки целиком (Sprint 29, инструмент `Warp`).
+     *
+     * `Warp` двигает все узлы в радиусе влияния, поэтому коммитится сетка, а не один узел.
+     * Ключ `MESH`/`WARP` пишется тем же upsert, что и `commitNode`, — второй путь записи ключей
+     * не появляется, sidecar/`Undo` остаются согласованными.
+     */
+    fun commitGrid(
+        settings: TimelineSettings,
+        payloads: EditPayloads,
+        frame: Int,
+        kind: KeyKind,
+        grid: DeformGrid,
+        selection: Selection = Selection.NONE,
+    ): EditStep {
+        val (nextSettings, nextPayloads) = EditKeyBinding.bindGrid(settings, frame, payloads, kind, grid)
+        return EditStep(
+            label = "${if (kind == KeyKind.MESH) "Mesh" else "Warp"} (локально) @ $frame",
+            settings = nextSettings,
+            payloads = nextPayloads,
+            selection = selection,
+            frame = frame,
         )
     }
 

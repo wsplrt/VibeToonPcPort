@@ -163,6 +163,9 @@ fun main(args: Array<String>) {
         var editHistoryVersion by remember { mutableIntStateOf(0) }
         // Sprint 28: инструмент правки и выделение на холсте.
         var editTool by remember { mutableStateOf<EditTool?>(null) }
+        // Sprint 29: опорная точка трансформации (вокруг неё вращается рамка). Хранится в UI,
+        // а в ключ уходит запечённый сдвиг — файл проекта остаётся прежним формата.
+        var transformPivot by remember { mutableStateOf(TransformPivot.CENTER) }
         var selection by remember { mutableStateOf(Selection.NONE) }
         // Одна точка правды для Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z и пунктов меню.
         val undoRouter = remember { UndoRouter() }
@@ -297,16 +300,53 @@ fun main(args: Array<String>) {
                         frame = frame,
                         canvasWidth = (size?.first ?: EditableSessionModel.STARTER_WIDTH).toFloat(),
                         canvasHeight = (size?.second ?: EditableSessionModel.STARTER_HEIGHT).toFloat(),
+                        // Sprint 29: опорная точка и радиус влияния Warp — часть сцены правки,
+                        // поэтому жест и оверлей читают их из одного места.
+                        pivot = selection.bounds?.let { TransformPivotPolicy.pivotOf(transformPivot, it) },
+                        warpRadiusPx = if (editTool == EditTool.WARP) {
+                            WarpInfluence.defaultRadiusPx(
+                                (size?.first ?: EditableSessionModel.STARTER_WIDTH).toFloat(),
+                                (size?.second ?: EditableSessionModel.STARTER_HEIGHT).toFloat(),
+                            )
+                        } else {
+                            0f
+                        },
                     )
                 }
                 target.onEditCommit = { step ->
-                    val changed = editHistory.push(step.label, editPayloads, step.payloads)
+                    // Sprint 29, блок 1/2: авто-ключи деформации по правилам мобильного VibeToon
+                    // (`DeformAutoKeyPolicy`, порт `domain/anim/DeformAutoKey.kt`). Политика
+                    // применяется после конвейера и перед историей, поэтому в `Undo` уходят
+                    // ровно те ключи, которые видит пользователь (включая ключ кадра 0).
+                    var settingsAfter = step.settings
+                    var payloadsAfter = step.payloads
+                    val kind = editTool?.keyKind
+                    if ((kind == KeyKind.MESH || kind == KeyKind.WARP) && kind != null) {
+                        val grid = payloadsAfter.gridAt(kind, step.frame)
+                        if (grid != null) {
+                            val auto = DeformAutoKeyPolicy.key(settingsAfter, payloadsAfter, kind, step.frame, grid)
+                            if (auto.changed) {
+                                settingsAfter = auto.settings
+                                payloadsAfter = auto.payloads
+                                VtLog.i(
+                                    "edit",
+                                    "авто-ключи $kind @ ${step.frame}: кадры ${auto.addedFrames}, " +
+                                        "кадр 0=${auto.baselineAtZero}, сетка выровнена=${auto.dimensionsAdjusted}",
+                                )
+                            }
+                        }
+                    }
+                    val changed = editHistory.push(
+                        step.label,
+                        editPayloads,
+                        payloadsAfter,
+                    )
                     if (changed) {
                         undoRouter.noteParamCommit()
                         editHistoryVersion += 1
                     }
-                    timelineSettings = step.settings
-                    editPayloads = step.payloads
+                    timelineSettings = settingsAfter
+                    editPayloads = payloadsAfter
                     selection = step.selection
                     VtLog.i(
                         "edit",
@@ -1728,7 +1768,43 @@ fun main(args: Array<String>) {
                     p?.setCameraZoom(1f); true
                 }
                 java.awt.event.KeyEvent.VK_F1 -> { showShortcuts = true; true }
-                java.awt.event.KeyEvent.VK_ESCAPE -> { selectTool(StudioTool.BRUSH); true }
+                java.awt.event.KeyEvent.VK_ESCAPE -> {
+                    // Sprint 29: Esc сначала сбрасывает инструмент правки (жест отменяется
+                    // `RendererPreview`), и только потом возвращает кисть — иначе «нажал Esc,
+                    // а инструмент остался» выглядело бы как зависший курсор.
+                    if (editTool != null) {
+                        editTool = EditToolRack.escape(editTool)
+                        VtLog.i("edit", "Esc: инструмент правки сброшен")
+                    } else {
+                        selectTool(StudioTool.BRUSH)
+                    }
+                    true
+                }
+                // Sprint 29, блок 2: хоткеи инструментов правки — та же таблица, что у
+                // `EditTool.fromLetter`; при вводе текста ветка не достигается (проверка выше).
+                java.awt.event.KeyEvent.VK_V -> {
+                    editTool = EditToolRack.toggle(editTool, EditToolSlot.TRANSFORM)
+                    VtLog.i("edit", "V → ${editTool?.name ?: "выключено"}")
+                    true
+                }
+                java.awt.event.KeyEvent.VK_G -> {
+                    editTool = EditToolRack.toggle(editTool, EditToolSlot.MESH)
+                    VtLog.i("edit", "G → ${editTool?.name ?: "выключено"}")
+                    true
+                }
+                java.awt.event.KeyEvent.VK_F -> {
+                    editTool = EditToolRack.toggle(editTool, EditToolSlot.WARP)
+                    VtLog.i("edit", "F → ${editTool?.name ?: "выключено"}")
+                    true
+                }
+                java.awt.event.KeyEvent.VK_X -> {
+                    editTool = EditToolRack.subMode(editTool, EditTool.SCALE)
+                    true
+                }
+                java.awt.event.KeyEvent.VK_R -> {
+                    editTool = EditToolRack.subMode(editTool, EditTool.ROTATE)
+                    true
+                }
                 java.awt.event.KeyEvent.VK_B -> { selectTool(StudioTool.BRUSH); true }
                 java.awt.event.KeyEvent.VK_M -> { selectTool(StudioTool.MARKER); true }
                 java.awt.event.KeyEvent.VK_E -> { selectTool(StudioTool.ERASER); true }
@@ -2524,6 +2600,15 @@ fun main(args: Array<String>) {
                                     onSmoothing = { smoothingAmount = it },
                                     onTextFocus = { onInputFocus("tools", it) },
                                     onOpenBrushLab = { brushLabOpen = !brushLabOpen },
+                                    // Sprint 29: три инструмента правки в основной панели.
+                                    editTool = editTool,
+                                    pivot = transformPivot,
+                                    editFrame = timelineSnap?.activeIndex ?: 0,
+                                    onEditTool = { next ->
+                                        editTool = next
+                                        VtLog.i("edit", "инструмент правки: ${next?.name ?: "выключен"}")
+                                    },
+                                    onPivot = { transformPivot = it },
                                 )
                                 StudioSplitterVertical { dx -> leftDockWidth = (leftDockWidth + dx.dp).coerceIn(220.dp, 420.dp) }
                                 if (brushLabOpen) {

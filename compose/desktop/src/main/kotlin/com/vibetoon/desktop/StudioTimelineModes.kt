@@ -44,7 +44,9 @@ internal fun StudioTimelineModeBar(
     onCurve: (CurvePreset) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier.fillMaxWidth()) {
+    // fillMaxWidth здесь не используется: панель живёт внутри горизонтально прокручиваемой
+    // строки дока, где ширина не ограничена (иначе измерение получает бесконечность).
+    Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Режим", fontSize = 10.sp, color = StudioPalette.TextDim)
             for (mode in TimelineMode.entries) {
@@ -59,64 +61,30 @@ internal fun StudioTimelineModeBar(
             }
         }
         Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Кривая", fontSize = 10.sp, color = StudioPalette.TextDim)
-            for (preset in CurvePreset.entries) {
-                StudioChip(preset.label, preset == settings.curve, enabled) { onCurve(preset) }
-            }
-            Spacer(Modifier.weight(1f))
-            // Мини-график профиля: видно, что именно означает выбранная кривая, ещё до
-            // проигрывания. По клику — переключение на следующий профиль (быстрый выбор).
-            CurvePreview(
-                preset = settings.curve,
-                modifier = Modifier.width(96.dp).height(26.dp),
-                onClick = { onCurve(nextCurve(settings.curve)) },
+        // Sprint 29, блок 3: один контрол кривой вместо пяти кнопок (`Linear`/`Ease In`/
+        // `Ease Out`/`Ease In-Out`/`Custom`), отдельной миниатюры сбоку и стрелок-переключателей.
+        // Миниатюра графика — кнопка (правая половина — следующий профиль, левая — предыдущий),
+        // метка профиля открывает список всех профилей.
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CurveProfileControl(settings = settings, enabled = enabled, onCurve = onCurve)
+            Text(
+                CurveProfileModel.describe(settings),
+                fontSize = 9.sp,
+                color = StudioPalette.TextDisabled,
+                maxLines = 1,
             )
         }
     }
 }
 
-/** Следующий профиль по кругу — быстрый выбор «прямо на таймлайне». */
-internal fun nextCurve(current: CurvePreset): CurvePreset {
-    val all = CurvePreset.entries
-    return all[(all.indexOf(current) + 1).mod(all.size)]
-}
-
-/** Мини-график кривой: 0..1 по вертикали, слева направо — время. */
-@Composable
-internal fun CurvePreview(preset: CurvePreset, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
-    val accent = StudioPalette.AccentCel
-    val border = StudioPalette.BorderSoft
-    val tap = if (onClick != null) {
-        Modifier.pointerInput(preset) { detectTapGestures { onClick() } }
-    } else {
-        Modifier
-    }
-    Box(
-        modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(StudioPalette.Sunken)
-            .border(1.dp, border, RoundedCornerShape(4.dp))
-            .then(tap),
-    ) {
-        Canvas(Modifier.fillMaxWidth().height(26.dp).padding(2.dp)) {
-            val steps = 24
-            val points = FloatArray(steps + 1) { i ->
-                val t = i.toFloat() / steps
-                CurveMath.bezierEase(t, preset)
-            }
-            // Базовая линия: видно, что график — значение по времени, а не декор.
-            drawLine(border, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = 1f)
-            val path = Path()
-            for (i in 0..steps) {
-                val x = size.width * i.toFloat() / steps
-                val y = size.height * (1f - points[i])
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
-            drawPath(path, accent, style = Stroke(width = 1.6f))
-        }
-    }
-}
+/**
+ * Следующий профиль по кругу.
+ *
+ * Тонкая обёртка над [CurveProfileModel.next]: старые вызовы (меню, тесты sprint 26) работают,
+ * но математика цикла теперь одна — иначе кнопка, меню и миниатюра могли бы дать три разных
+ * «следующих» профиля.
+ */
+internal fun nextCurve(current: CurvePreset): CurvePreset = CurveProfileModel.next(current)
 
 /** Значение easing-профиля по [CurvePreset] (тот же движок кривых, что у анимации). */
 internal fun CurveMath.bezierEase(t: Float, preset: CurvePreset): Float {

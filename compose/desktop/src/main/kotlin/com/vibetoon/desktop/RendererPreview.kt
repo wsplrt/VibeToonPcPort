@@ -4340,6 +4340,18 @@ class RendererPreview(
                     g2.drawRect(point.x.roundToInt() - half, point.y.roundToInt() - half, half * 2, half * 2)
                 }
             }
+            // Sprint 29: опорная точка трансформации — перекрестие с кольцом. Точка приходит
+            // из той же сцены правки (`EditScene.pivot`), вокруг которой считается поворот,
+            // поэтому маркер не может «показывать не туда».
+            overlay.pivot?.let { pivot ->
+                val px = pivot.x.roundToInt()
+                val py = pivot.y.roundToInt()
+                g2.color = Color(255, 138, 76, 240)
+                g2.stroke = BasicStroke(1.5f)
+                g2.drawOval(px - 5, py - 5, 10, 10)
+                g2.drawLine(px - 9, py, px + 9, py)
+                g2.drawLine(px, py - 9, px, py + 9)
+            }
         } finally {
             g2.dispose()
         }

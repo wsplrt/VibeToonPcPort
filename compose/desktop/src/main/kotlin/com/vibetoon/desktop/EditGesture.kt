@@ -65,6 +65,22 @@ internal data class EditScene(
     val frame: Int = 0,
     val canvasWidth: Float = 1f,
     val canvasHeight: Float = 1f,
+    /**
+     * Спринт 29: опорная точка трансформации в пикселях холста.
+     *
+     * `null` — центр рамки (поведение sprint 28 без изменений). Выбранная точка приходит из
+     * `TransformPivotPolicy.pivotOf` и **запекается** в сдвиг при коммите, поэтому ключ остаётся
+     * теми же пятью числами (`translate/scale/rotation`), а файл проекта — совместимым.
+     */
+    val pivot: ImagePoint? = null,
+    /**
+     * Спринт 29: радиус влияния инструмента `Warp` в пикселях холста.
+     *
+     * `0` — узел тянется один (поведение `Mesh` и sprint 28); `> 0` — жест применяет локальную
+     * деформацию с весом `1 − d²/r²` (`WarpInfluence`, канон мобильного `DeformBrush`),
+     * то есть двигаются все узлы в радиусе, а не только взятый.
+     */
+    val warpRadiusPx: Float = 0f,
 ) {
     val bounds: SelectionBounds? get() = selection.bounds
 
@@ -213,6 +229,22 @@ internal class EditGesture {
             val canvasDy = current.y - startCanvas.y
             val width = scene.canvasWidth.takeIf { it > 0f } ?: 1f
             val height = scene.canvasHeight.takeIf { it > 0f } ?: 1f
+            // Sprint 29, блок 2: `Warp` — локальная деформация с радиусом влияния.
+            // Формула веса и ограничение сдвига взяты из канона (`WarpInfluence`), математика
+            // сетки остаётся общей: на выходе обычная `DeformGrid`, которая уходит в ключ WARP.
+            if (scene.warpRadiusPx > 0f) {
+                previewGrid = WarpInfluence.apply(
+                    grid = grid,
+                    canvasWidth = width,
+                    canvasHeight = height,
+                    centerXPx = startCanvas.x,
+                    centerYPx = startCanvas.y,
+                    radiusPx = scene.warpRadiusPx,
+                    dragXPx = canvasDx,
+                    dragYPx = canvasDy,
+                )
+                return EditDrag(true, previewTransform, previewGrid, "локально")
+            }
             val dx = (startNodeDx + canvasDx / width).coerceIn(-1f, 1f)
             val dy = (startNodeDy + canvasDy / height).coerceIn(-1f, 1f)
             previewGrid = grid.withNode(target.col, target.row, dx, dy)
@@ -220,15 +252,34 @@ internal class EditGesture {
         }
         val mode = target.mode ?: TransformMode.MOVE
         val bounds = scene.bounds ?: return EditDrag(false)
-        previewTransform = TransformPolicy.drag(
-            original = startTransform,
-            mode = mode,
-            handle = if (mode == TransformMode.SCALE) target.handle else TransformHandle.MOVE,
-            start = startCanvas,
-            current = current,
-            bounds = bounds,
-            uniformShift = uniformShift,
-        )
+        // Sprint 29: опорная точка. Поворот считается вокруг выбранной точки, а результат
+        // запекается в сдвиг относительно центра рамки — ключ остаётся теми же пятью числами,
+        // и оверлей (он проецирует рамку вокруг центра) показывает ровно то, что уйдёт в ключ.
+        val pivot = scene.pivot
+        val raw = if (mode == TransformMode.ROTATE && pivot != null) {
+            TransformPolicy.rotate(
+                original = startTransform,
+                pivot = pivot,
+                start = startCanvas,
+                current = current,
+                snap = uniformShift,
+            )
+        } else {
+            TransformPolicy.drag(
+                original = startTransform,
+                mode = mode,
+                handle = if (mode == TransformMode.SCALE) target.handle else TransformHandle.MOVE,
+                start = startCanvas,
+                current = current,
+                bounds = bounds,
+                uniformShift = uniformShift,
+            )
+        }
+        previewTransform = if (pivot != null && mode == TransformMode.ROTATE) {
+            TransformPivotPolicy.bake(raw, pivot, bounds.center)
+        } else {
+            raw
+        }
         return EditDrag(true, previewTransform, null, mode.label)
     }
 
@@ -248,6 +299,20 @@ internal class EditGesture {
         return when (finished.hit) {
             EditHitKind.NODE -> {
                 val grid = previewGrid ?: return null
+                // Sprint 29: `Warp` меняет несколько узлов сразу (радиус влияния), поэтому
+                // коммитится **вся** сетка кадра, а не только взятый узел — иначе от жеста
+                // остался бы один узел, а остальные «прыгнули» бы обратно.
+                if (scene.warpRadiusPx > 0f) {
+                    if (grid.nodes == scene.grid.nodes) return null
+                    return EditPipeline.commitGrid(
+                        settings = scene.settings,
+                        payloads = scene.payloads,
+                        frame = scene.frame,
+                        kind = scene.gridKind,
+                        grid = grid,
+                        selection = scene.selection,
+                    )
+                }
                 val node = grid.node(finished.col, finished.row)
                 val before = scene.grid.node(finished.col, finished.row)
                 if (node.dx == before.dx && node.dy == before.dy) return null
@@ -306,6 +371,8 @@ internal data class EditOverlay(
     val handles: Map<TransformHandle, ImagePoint> = emptyMap(),
     val gridLines: List<Pair<ImagePoint, ImagePoint>> = emptyList(),
     val nodes: List<NodeMark> = emptyList(),
+    /** Спринт 29: экранная точка опоры трансформации (маркер «пивот»); `null` — центр рамки. */
+    val pivot: ImagePoint? = null,
 ) {
     internal data class NodeMark(val point: ImagePoint, val moved: Boolean)
 }
@@ -325,11 +392,12 @@ internal object EditOverlayBuilder {
         projection: CanvasProjection,
         liveTransform: TransformState = scene.transform,
         liveGrid: DeformGrid = scene.grid,
+        pivotOverride: ImagePoint? = scene.pivot,
     ): EditOverlay {
         if (tool == null) return EditOverlay(active = false)
         val bounds = scene.bounds ?: return EditOverlay(active = false)
         if (!scene.hasFrame) return EditOverlay(active = false)
-        val pivot = bounds.center
+        val pivot = pivotOverride ?: bounds.center
         val outline = scene.selection.points.map { projection.canvasToScreen(liveTransform.transform(it, pivot)) }
         val corners = listOf(
             ImagePoint(bounds.left, bounds.top),
@@ -369,6 +437,7 @@ internal object EditOverlayBuilder {
         }
         return EditOverlay(
             active = true,
+            pivot = pivotOverride?.let { projection.canvasToScreen(it) },
             selectionOutline = outline,
             frame = corners,
             handles = handles,

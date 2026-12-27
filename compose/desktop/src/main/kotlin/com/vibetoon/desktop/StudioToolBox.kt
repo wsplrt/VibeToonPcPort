@@ -536,6 +536,15 @@ internal fun StudioToolBox(
     onSmoothing: (Float) -> Unit,
     onTextFocus: (Boolean) -> Unit = {},
     onOpenBrushLab: () -> Unit = {},
+    /**
+     * Sprint 29, блок 2: три инструмента правки (`Transform`/`Mesh`/`Warp`) живут в основной
+     * панели инструментов, рядом с кистями, а не кнопками в строке кадра.
+     */
+    editTool: EditTool? = null,
+    pivot: TransformPivot = TransformPivot.CENTER,
+    editFrame: Int = 0,
+    onEditTool: (EditTool?) -> Unit = {},
+    onPivot: (TransformPivot) -> Unit = {},
     modifier: Modifier = Modifier.widthIn(min = 238.dp, max = 280.dp),
 ) {
     // Keep one focus signal for the window's shortcut dispatcher. Initial callbacks from newly
@@ -564,6 +573,22 @@ internal fun StudioToolBox(
                     for (entry in row) ToolButton(entry, entry == tool, enabled) { onTool(entry) }
                 }
             }
+        }
+        StudioHairline()
+        // Sprint 29: инструменты правки — отдельный блок над палитрой, с иконками, хоткеями и
+        // статусом («ключ TRANSFORM @ кадр»). Кнопки панели и хоткеи зовут один и тот же переход
+        // `EditToolRack.toggle`, поэтому состояние не расходится.
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Text("EDIT TOOLS", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(4.dp))
+            EditToolRackPanel(
+                active = editTool,
+                pivot = pivot,
+                frame = editFrame,
+                enabled = enabled,
+                onTool = onEditTool,
+                onPivot = onPivot,
+            )
         }
         StudioHairline()
         Column(

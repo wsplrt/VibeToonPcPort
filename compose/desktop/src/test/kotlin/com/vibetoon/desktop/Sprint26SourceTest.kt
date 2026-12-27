@@ -53,7 +53,10 @@ internal class Sprint26SourceTest {
     fun timelineDockRendersModesKeysAndCurves() {
         val dock = code("StudioTimelineDock.kt") ?: return
         assertTrue("StudioTimelineModeBar(" in dock, "в доке есть переключатель режимов таймлайна")
-        assertTrue("TimelineKeyStrip(" in dock, "в доке есть полоса ключей с фигурами")
+        // Sprint 29: полоса ключей переехала из дока в панель ключей (`StudioTimelineSlot.kt`),
+        // поэтому проверяем её наличие в файле слота: фигуры и оверлей кривой остались те же.
+        val slot = code("StudioTimelineSlot.kt") ?: return
+        assertTrue("TimelineKeyStrip(" in slot || "KeyTrackCanvas(" in slot, "в панели ключей есть дорожка ключей с фигурами")
         assertTrue("settings: TimelineSettings" in dock, "настройки приходят из состояния проекта")
         val strip = code("StudioTimelineModes.kt") ?: return
         for (shape in KeyShape.entries) {

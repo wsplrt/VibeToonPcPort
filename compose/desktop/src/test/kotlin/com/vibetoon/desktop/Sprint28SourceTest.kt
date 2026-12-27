@@ -87,7 +87,10 @@ internal class Sprint28SourceTest {
         val dock = assertNotNull(desktopFile("StudioTimelineDock.kt"))
         // Панель правки остаётся одной невысокой строкой: рост дока отбирал высоту у холста
         // (регрессия sprint 27, кадры не заказывались вовсе).
-        assertTrue(dock.contains("StudioEditKeysPanel("), "панель правки должна быть в доке")
+        // Sprint 29: панель-строка заменена инструментами в основной панели, а состояние инструмента
+        // по-прежнему одно (`editTool`) — проверяем связь панели и превью.
+        val toolBox = assertNotNull(desktopFile("StudioToolBox.kt"))
+        assertTrue("EditToolRackPanel(" in toolBox, "инструменты правки должны быть в основной панели")
         assertFalse(dock.contains(".height(84.dp)"), "высокого превью в доке быть не должно")
         val panel = assertNotNull(desktopFile("StudioEditKeys.kt"))
         assertFalse(panel.contains(".height(84.dp)"), "высокое превью сетки возвращать нельзя")

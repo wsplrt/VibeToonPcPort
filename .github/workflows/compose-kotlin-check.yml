@@ -113,5 +113,8 @@ jobs:
               --tests 'com.vibetoon.desktop.Sprint27SourceTest' `
               --tests 'com.vibetoon.desktop.EditGestureTest' `
               --tests 'com.vibetoon.desktop.UndoRoutingTest' `
-              --tests 'com.vibetoon.desktop.Sprint28SourceTest'
+              --tests 'com.vibetoon.desktop.Sprint28SourceTest' `
+              --tests 'com.vibetoon.desktop.TimelineSlotTest' `
+              --tests 'com.vibetoon.desktop.EditToolsSprint29Test' `
+              --tests 'com.vibetoon.desktop.Sprint29SourceTest'
           }
