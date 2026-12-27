@@ -103,7 +103,9 @@ internal class Sprint28SourceTest {
         // одним файлом, поэтому проверяем именно его, а не обёртку-хранилище.
         val codec = assertNotNull(desktopFile("TimelineModes.kt"))
         assertTrue(codec.contains("EditPayloadsCodec"), "данные правок должны быть в sidecar")
-        assertTrue(codec.contains("VTT1"), "обратная совместимость: старый magic на месте")
+        // Magic VTT1 = 0x56545431: в тексте он только числом, подпись `// VTT1` снимается
+        // вместе с комментариями, поэтому сверяем само значение.
+        assertTrue(codec.contains("0x56545431"), "обратная совместимость: старый magic на месте")
         assertTrue(assertNotNull(desktopFile("TimelineSettingsStore.kt")).contains("TimelineSettingsCodec"))
     }
 
