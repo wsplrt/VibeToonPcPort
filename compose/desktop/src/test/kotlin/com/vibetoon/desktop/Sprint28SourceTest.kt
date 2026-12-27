@@ -5,6 +5,7 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -92,9 +93,9 @@ internal class Sprint28SourceTest {
         val toolBox = assertNotNull(desktopFile("StudioToolBox.kt"))
         assertTrue("EditToolRackPanel(" in toolBox, "инструменты правки должны быть в основной панели")
         assertFalse(dock.contains(".height(84.dp)"), "высокого превью в доке быть не должно")
-        val panel = assertNotNull(desktopFile("StudioEditKeys.kt"))
-        assertFalse(panel.contains(".height(84.dp)"), "высокое превью сетки возвращать нельзя")
-        assertTrue(panel.contains(".height(34.dp)"), "превью сетки компактное")
+        // Sprint 29: файл панели-строки удалён вместе с кнопками-заглушками `Transform`/`+Mesh`/
+        // `+Warp`; высота дока от этого только уменьшилась, а превью сетки рисует холст.
+        assertNull(desktopFile("StudioEditKeys.kt"), "панель-строка с кнопками-заглушками удалена")
         // В окне холста остаётся вес, а док — wrap-content: значит высота дока критична.
         assertTrue(main.contains("Column(Modifier.weight(1f).fillMaxHeight())"))
     }
