@@ -99,9 +99,12 @@ internal class Sprint28SourceTest {
     @Test
     fun editSceneComesFromCurrentKeysAndSidecar() {
         assertTrue(assertNotNull(desktopFile("Main.kt")).contains("EditPipeline.gridFor("))
-        assertTrue(assertNotNull(desktopFile("TimelineSettingsStore.kt")).contains("EditPayloadsCodec"))
-        // Обратная совместимость: версия 1 sidecar читается как раньше.
-        assertTrue(assertNotNull(desktopFile("TimelineSettingsStore.kt")).contains("VTT1"))
+        // Кодек sidecar живёт в TimelineModes.kt: magic VTT1 и блок payloads (VTT2) читаются
+        // одним файлом, поэтому проверяем именно его, а не обёртку-хранилище.
+        val codec = assertNotNull(desktopFile("TimelineModes.kt"))
+        assertTrue(codec.contains("EditPayloadsCodec"), "данные правок должны быть в sidecar")
+        assertTrue(codec.contains("VTT1"), "обратная совместимость: старый magic на месте")
+        assertTrue(assertNotNull(desktopFile("TimelineSettingsStore.kt")).contains("TimelineSettingsCodec"))
     }
 
     @Test
