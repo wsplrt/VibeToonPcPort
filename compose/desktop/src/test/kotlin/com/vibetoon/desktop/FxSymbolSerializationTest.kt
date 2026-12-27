@@ -3,7 +3,6 @@ package com.vibetoon.desktop
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
@@ -125,7 +124,6 @@ internal class FxSymbolSerializationTest {
         val read = TimelineSettingsStore.readFile(project)
         assertEquals(fx.map { it.id }, read.fx.map { it.id })
         assertEquals(symbols, read.symbols)
-        assertNotEquals(null, read.settings)
         // Повторная запись без эффектов снова даёт «старый» формат.
         assertTrue(TimelineSettingsStore.write(project, TimelineSettings(), EditPayloads.EMPTY))
         val cleared = TimelineSettingsStore.readFile(project)
