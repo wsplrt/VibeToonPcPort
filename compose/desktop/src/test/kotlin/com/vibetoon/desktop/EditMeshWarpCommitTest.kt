@@ -99,10 +99,16 @@ internal class EditMeshWarpCommitTest {
         assertEquals(WARP_LATTICE_STEPS, warpGrid.rows)
         assertEquals(3, EditPipeline.templateFor(KeyKind.MESH).cols, "Mesh остаётся 3×3")
 
+        // Радиус влияния задаём явно: у решётки 4×4 на холсте 800×600 соседние узлы далеко
+        // (≈267 px по X), и на «четверти короткой стороны» (150 px) в круг попадает один узел —
+        // это правильно для мыши, но не показывает суть инструмента.
+        val radius = 400f
+        val affected = WarpInfluence.affected(warpGrid, 800f, 600f, 220f, 170f, radius)
+        assertTrue(affected.size > 1, "в радиус влияния попадает несколько узлов, попало: ${affected.size}")
         val warpScene = scene.copy(
             grid = warpGrid,
             gridKind = KeyKind.WARP,
-            warpRadiusPx = WarpInfluence.defaultRadiusPx(800f, 600f),
+            warpRadiusPx = radius,
         )
         val gesture = EditGesture()
         val start = ImagePoint(220f, 170f)
