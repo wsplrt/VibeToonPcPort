@@ -383,6 +383,59 @@ internal object LayerDeform {
         return out
     }
 
+    /**
+     * Композит двух слоёв (нижний + верхний) с честной альфой.
+     *
+     * Спринт 31: нужен, чтобы проверить крайние случаи — полупрозрачные края, полностью
+     * прозрачный верхний слой и обрезку по границе холста — до подключения GPU-композитора.
+     */
+    fun compositeOver(base: BufferedImage, top: BufferedImage): BufferedImage {
+        val width = base.width
+        val height = base.height
+        if (width <= 0 || height <= 0) return base
+        val out = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+        val target = (out.raster.dataBuffer as java.awt.image.DataBufferInt).data
+        val basePixels = IntArray(width * height)
+        base.getRGB(0, 0, width, height, basePixels, 0, width)
+        val topPixels = IntArray(maxOf(0, top.width * top.height))
+        if (top.width > 0 && top.height > 0) {
+            top.getRGB(0, 0, top.width, top.height, topPixels, 0, top.width)
+        }
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val index = y * width + x
+                val s = if (x < top.width && y < top.height) topPixels[y * top.width + x] else 0
+                val sa = (s ushr 24) and 0xFF
+                if (sa == 0) {
+                    target[index] = basePixels[index]
+                    continue
+                }
+                val d = basePixels[index]
+                val da = (d ushr 24) and 0xFF
+                if (sa == 255) {
+                    target[index] = s
+                    continue
+                }
+                val saf = sa / 255f
+                val daf = da / 255f
+                val outA = saf + daf * (1f - saf)
+                if (outA <= 0f) {
+                    target[index] = 0
+                    continue
+                }
+                fun channel(shift: Int): Int {
+                    val sc = (s ushr shift) and 0xFF
+                    val dc = (d ushr shift) and 0xFF
+                    val value = (sc * saf + dc * daf * (1f - saf)) / outA
+                    return value.roundToInt().coerceIn(0, 255)
+                }
+                target[index] = ((outA * 255f).roundToInt().coerceIn(0, 255) shl 24) or
+                    (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+            }
+        }
+        return out
+    }
+
     /** Сколько узлов сетки реально сдвинуто — для журнала и тестов. */
     fun movedNodes(grid: DeformGrid): Int = grid.nodes.count { it.dx != 0f || it.dy != 0f }
 

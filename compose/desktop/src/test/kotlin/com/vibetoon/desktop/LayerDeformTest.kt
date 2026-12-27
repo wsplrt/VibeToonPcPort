@@ -99,6 +99,69 @@ internal class LayerDeformTest {
     }
 
     @Test
+    fun deformedLayerStaysInsideCanvasWithHalfTransparentEdges() {
+        // Полупрозрачный квадрат у самого края: деформация не должна ни заворачивать пиксели,
+        // ни «размазывать» альфу за холст.
+        val source = BufferedImage(40, 40, BufferedImage.TYPE_INT_ARGB)
+        for (y in 0 until 40) {
+            for (x in 0 until 40) {
+                if (x in 30..39 && y in 30..39) source.setRGB(x, y, 0x80FF0000.toInt())
+            }
+        }
+        val moved = LayerDeform.bake(source, TransformState(translateX = 25f, translateY = 25f), null, ImagePoint(20f, 20f))
+        assertEquals(40, moved.width)
+        assertEquals(40, moved.height)
+        // За холст ничего не выехало: крайние пиксели остались прозрачными.
+        assertEquals(0, alphaAt(moved, 39, 39))
+        // Часть квадрата обрезалась, часть осталась полупрозрачной.
+        val alphas = (0 until 40).flatMap { y -> (0 until 40).map { x -> alphaAt(moved, x, y) } }
+        assertTrue(alphas.any { it in 60..200 }, "полупрозрачность сохранена")
+        assertTrue(alphas.count { it > 0 } < 100, "обрезка по границе холста реальна")
+    }
+
+    @Test
+    fun twoLayerCompositeKeepsAlphaAndOrder() {
+        val base = BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB)
+        val g = base.createGraphics()
+        g.color = java.awt.Color(0, 0, 255, 255)
+        g.fillRect(0, 0, 32, 32)
+        g.dispose()
+        val top = BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB)
+        val g2 = top.createGraphics()
+        g2.color = java.awt.Color(255, 0, 0, 128)
+        g2.fillRect(8, 8, 16, 16)
+        g2.dispose()
+        val composed = LayerDeform.compositeOver(base, top)
+        assertEquals(255, alphaAt(composed, 2, 2), "фон остаётся непрозрачным")
+        val center = composed.getRGB(16, 16)
+        val r = (center ushr 16) and 0xFF
+        val b = center and 0xFF
+        assertTrue(r in 120..135, "полупрозрачный верхний слой смешан с фоном, red=$r")
+        assertTrue(b in 120..135, "синий фон виден сквозь верх, blue=$b")
+        assertEquals(255, alphaAt(composed, 16, 16))
+        // Полностью прозрачный верх ничего не меняет.
+        val empty = BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB)
+        val same = LayerDeform.compositeOver(base, empty)
+        assertEquals(base.getRGB(5, 5), same.getRGB(5, 5))
+    }
+
+    @Test
+    fun deformedLayersComposeOverBaseWithoutFloating() {
+        // Сценарий sprint 31: активный слой деформирован, остальные — из базового кадра.
+        val background = BufferedImage(48, 48, BufferedImage.TYPE_INT_ARGB)
+        val gb = background.createGraphics()
+        gb.color = java.awt.Color(30, 30, 30, 255)
+        gb.fillRect(0, 0, 48, 48)
+        gb.dispose()
+        val layer = solidSquare(48, 10, 0xFF00FF00.toInt())
+        val deformed = LayerDeform.bake(layer, TransformState(translateX = 6f), null, ImagePoint(24f, 24f))
+        val composed = LayerDeform.compositeOver(background, deformed)
+        assertEquals(255, alphaAt(composed, 1, 1), "базовый кадр покрывает холст целиком")
+        // Там, где слой ушёл, виден фон, а не старый пиксель слоя.
+        assertTrue(alphaAt(composed, 11, 24) == 255 && composed.getRGB(11, 24) != 0xFF00FF00.toInt())
+    }
+
+    @Test
     fun previewUsesSmallerBufferAndKeepsAspect() {
         val source = solidSquare(256, 40, 0xFF000000.toInt())
         val preview = LayerDeform.preview(

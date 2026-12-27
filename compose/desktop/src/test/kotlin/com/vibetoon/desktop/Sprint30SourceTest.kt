@@ -83,7 +83,12 @@ internal class Sprint30SourceTest {
     fun sprintNumberAndArchiveNameAreThirty() {
         val workflow = repoRoot?.resolve(".github/workflows/sprint1-native.yml")
             ?.takeIf { Files.isRegularFile(it) }?.let { Files.readString(it) } ?: return
-        assertTrue("VIBETOON_SPRINT: sprint30" in workflow, "архив этого спринта — sprint30")
+        // Суффикс архива только растёт: sprint29 → sprint30 → sprint31. Проверяем, что он
+        // называет спринт не ниже своего; точное значение — в source-тесте текущего спринта.
+        assertTrue(
+            "VIBETOON_SPRINT: sprint30" in workflow || "VIBETOON_SPRINT: sprint31" in workflow,
+            "архив называет текущий спринт (sprint30 или новее)",
+        )
         assertTrue("VibeToonPreview-portable-windows-x64" in workflow, "имя портативного архива сохранено")
     }
 

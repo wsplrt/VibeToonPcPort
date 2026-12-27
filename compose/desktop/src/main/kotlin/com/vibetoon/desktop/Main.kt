@@ -274,6 +274,11 @@ fun main(args: Array<String>) {
         // профиль кривой и ключи. Живут рядом с остальным состоянием таймлайна и пишутся
         // sidecar-файлом `<проект>.timeline`, поэтому формат `.vtproj` не меняется.
         var timelineSettings by remember { mutableStateOf(TimelineSettings()) }
+        // Спринт 31: эффекты слоя и символы. Живут рядом с ключами и сохраняются в тот же
+        // sidecar (версия 3); старые файлы читаются с пустыми списками.
+        var fxStack by remember { mutableStateOf(listOf<FxLayerSpec>()) }
+        var symbols by remember { mutableStateOf(listOf<SymbolSpec>()) }
+        var selectedSymbolId by remember { mutableStateOf<Int?>(null) }
         // Автосейв: включается только после первого реального сохранения проекта (см. AutosavePolicy).
         var autosaveLastAtMs by remember { mutableStateOf(0L) }
         var autosaveWrites by remember { mutableIntStateOf(0) }
@@ -1320,7 +1325,7 @@ fun main(args: Array<String>) {
                 autosaveLastAtMs = System.currentTimeMillis()
                 // Sidecar настроек — в IO-пуле: на EDT не должно быть файловых операций,
                 // а сам проект пишет нативный saveProject на своём рабочем потоке.
-                withContext(Dispatchers.IO) { TimelineSettingsStore.write(recovery, timelineSettings, editPayloads) }
+                withContext(Dispatchers.IO) { TimelineSettingsStore.write(recovery, timelineSettings, editPayloads, fxStack, symbols) }
                 p.saveProject(recovery.toAbsolutePath().toString()) { failure ->
                     if (failure == null) {
                         autosaveWrites++
@@ -1427,7 +1432,7 @@ fun main(args: Array<String>) {
                     metadataMessage = "Project saved: ${path.fileName}"
                     // Sprint 26: настройки таймлайна едут рядом с проектом; автосейв включается
                     // именно с этого момента (у документа появился валидный путь и имя).
-                    TimelineSettingsStore.write(path, timelineSettings, editPayloads)
+                    TimelineSettingsStore.write(path, timelineSettings, editPayloads, fxStack, symbols)
                     AutosavePolicy.clearRecovery(path.toAbsolutePath().toString())
                     recoveryCandidate = null
                     autosaveLastAtMs = System.currentTimeMillis()
@@ -2205,6 +2210,10 @@ fun main(args: Array<String>) {
                             editPayloads = EditPayloads.EMPTY
                             editHistory.clear()
                             selection = Selection.NONE
+                            // Спринт 31: эффекты и символы старого проекта тоже не наследуются.
+                            fxStack = emptyList()
+                            symbols = emptyList()
+                            selectedSymbolId = null
                             VtLog.i(
                                 "timeline",
                                 "новый проект: ключи и история правок сброшены (mode=${timelineSettings.mode.name})",
@@ -2218,6 +2227,10 @@ fun main(args: Array<String>) {
                             // Sprint 26: sidecar настроек таймлайна рядом с проектом. Файла может
                             // не быть (старый проект) — тогда остаются значения по умолчанию.
                             val sidecar = TimelineSettingsStore.readFile(java.nio.file.Path.of(projectFile))
+                            fxStack = sidecar.fx
+                            symbols = sidecar.symbols
+                            selectedSymbolId = sidecar.symbols.firstOrNull()?.id
+                            VtLog.i("fx", "из проекта: эффектов ${fxStack.size}, символов ${symbols.size}")
                             timelineSettings = sidecar.settings
                             editPayloads = sidecar.payloads
                             editHistory.clear()
@@ -2660,6 +2673,41 @@ fun main(args: Array<String>) {
                                         VtLog.i("edit", "инструмент правки: ${next?.name ?: "выключен"}")
                                     },
                                     onPivot = { transformPivot = it },
+                                    // Спринт 31: FX и символы — те же списки, что уходят в проект.
+                                    fxStack = fxStack,
+                                    symbols = symbols,
+                                    selectedSymbolId = selectedSymbolId,
+                                    onFxAdd = { kind ->
+                                        val id = (fxStack.maxOfOrNull { it.id } ?: 0) + 1
+                                        fxStack = FxStackPolicy.normalize(
+                                            fxStack + FxLayerSpec(id, "${kind.label} $id", kind),
+                                        )
+                                        VtLog.i("fx", "добавлен эффект ${kind.name}#$id, стек=${fxStack.size}")
+                                    },
+                                    onFxToggle = { id ->
+                                        fxStack = fxStack.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }
+                                        VtLog.i("fx", "переключён эффект #$id")
+                                    },
+                                    onFxRemove = { id ->
+                                        fxStack = fxStack.filterNot { it.id == id }
+                                        VtLog.i("fx", "удалён эффект #$id")
+                                    },
+                                    onSymbolAdd = {
+                                        val id = SymbolLibraryPolicy.nextId(symbols)
+                                        val spec = SymbolSpec(
+                                            id = id,
+                                            name = "Symbol $id",
+                                            startFrame = timelineSnap?.activeIndex ?: 0,
+                                            lengthFrames = 12,
+                                        )
+                                        symbols = symbols + spec
+                                        selectedSymbolId = id
+                                        VtLog.i("fx", "добавлен символ #$id @ кадр ${spec.startFrame}")
+                                    },
+                                    onSymbolLoop = { id ->
+                                        symbols = symbols.map { if (it.id == id) it.copy(loop = !it.loop) else it }
+                                    },
+                                    onSymbolSelect = { id -> selectedSymbolId = id },
                                 )
                                 StudioSplitterVertical { dx -> leftDockWidth = (leftDockWidth + dx.dp).coerceIn(220.dp, 420.dp) }
                                 if (brushLabOpen) {

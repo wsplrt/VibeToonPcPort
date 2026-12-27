@@ -121,5 +121,7 @@ jobs:
               --tests 'com.vibetoon.desktop.EditMeshWarpCommitTest' `
               --tests 'com.vibetoon.desktop.LayerDeformTest' `
               --tests 'com.vibetoon.desktop.FxSymbolContractsTest' `
-              --tests 'com.vibetoon.desktop.Sprint30SourceTest'
+              --tests 'com.vibetoon.desktop.Sprint30SourceTest' `
+              --tests 'com.vibetoon.desktop.FxSymbolSerializationTest' `
+              --tests 'com.vibetoon.desktop.Sprint31SourceTest'
           }

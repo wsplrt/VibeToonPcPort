@@ -48,9 +48,23 @@ internal object TimelineSettingsStore {
     fun write(project: Path, settings: TimelineSettings): Boolean = write(project, settings, EditPayloads.EMPTY)
 
     /** Пишет настройки вместе с данными ключей (`TRANSFORM`/`MESH`/`WARP`). */
-    fun write(project: Path, settings: TimelineSettings, payloads: EditPayloads): Boolean = runCatching {
+    fun write(project: Path, settings: TimelineSettings, payloads: EditPayloads): Boolean =
+        write(project, settings, payloads, emptyList(), emptyList())
+
+    /**
+     * Спринт 31: те же настройки плюс эффекты слоя и символы (версия 3 sidecar).
+     *
+     * Пустые списки пишутся прежней версией файла, поэтому старые сборки продолжают его читать.
+     */
+    fun write(
+        project: Path,
+        settings: TimelineSettings,
+        payloads: EditPayloads,
+        fx: List<FxLayerSpec>,
+        symbols: List<SymbolSpec>,
+    ): Boolean = runCatching {
         val target = sidecarPath(project)
-        val bytes = TimelineSettingsCodec.encode(settings, payloads)
+        val bytes = TimelineSettingsCodec.encode(settings, payloads, fx, symbols)
         val temp = target.resolveSibling(target.fileName.toString() + ".tmp")
         Files.write(temp, bytes)
         Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)

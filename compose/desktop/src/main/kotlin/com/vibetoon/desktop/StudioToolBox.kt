@@ -545,6 +545,20 @@ internal fun StudioToolBox(
     editToolsEnabled: Boolean = true,
     pivot: TransformPivot = TransformPivot.CENTER,
     editFrame: Int = 0,
+    /**
+     * Спринт 31: минимальный UI эффектов и символов поверх контрактов
+     * (`FxStackPolicy`/`SymbolLibraryPolicy`). Тяжёлого рефакторинга нет: секция ниже
+     * инструментов правит те же списки, что сохраняются в sidecar проекта.
+     */
+    fxStack: List<FxLayerSpec> = emptyList(),
+    symbols: List<SymbolSpec> = emptyList(),
+    selectedSymbolId: Int? = null,
+    onFxAdd: (FxKind) -> Unit = {},
+    onFxToggle: (Int) -> Unit = {},
+    onFxRemove: (Int) -> Unit = {},
+    onSymbolAdd: () -> Unit = {},
+    onSymbolLoop: (Int) -> Unit = {},
+    onSymbolSelect: (Int) -> Unit = {},
     onEditTool: (EditTool?) -> Unit = {},
     onPivot: (TransformPivot) -> Unit = {},
     modifier: Modifier = Modifier.widthIn(min = 238.dp, max = 280.dp),
@@ -591,6 +605,84 @@ internal fun StudioToolBox(
                 onTool = onEditTool,
                 onPivot = onPivot,
             )
+        }
+        StudioHairline()
+        // Спринт 31: FX и символы — компактная секция в том же доке. Состояние живёт в `Main`,
+        // здесь только вызовы готовых политик, поэтому панель и сохранение не расходятся.
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+            val activeFx = FxStackPolicy.active(fxStack).size
+            Text(
+                "FX · ${activeFx}/${fxStack.size}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = StudioPalette.TextDim,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                StudioChip("+ Glow", false, enabled) { onFxAdd(FxKind.GLOW) }
+                StudioChip("+ Blur", false, enabled) { onFxAdd(FxKind.BLUR) }
+                StudioChip("+ Tone", false, enabled) { onFxAdd(FxKind.TONE) }
+            }
+            if (fxStack.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                for (spec in fxStack.take(FxStackPolicy.MAX_STACK)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StudioChip(spec.name.take(14), spec.enabled, enabled) { onFxToggle(spec.id) }
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "${spec.kind.label} ${(spec.opacity * 100f).toInt()}%",
+                            fontSize = 10.sp,
+                            color = StudioPalette.TextDim,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "×",
+                            fontSize = 12.sp,
+                            color = StudioPalette.TextDim,
+                            modifier = Modifier.clickable(enabled = enabled) { onFxRemove(spec.id) },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "SYMBOLS · ${symbols.size}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = StudioPalette.TextDim,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                StudioChip("+ Symbol", false, enabled) { onSymbolAdd() }
+            }
+            for (spec in symbols.take(4)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StudioChip(
+                        spec.name.take(12),
+                        spec.id == selectedSymbolId,
+                        enabled,
+                    ) { onSymbolSelect(spec.id) }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "кадры ${spec.startFrame}..${spec.startFrame + spec.lengthFrames - 1}",
+                        fontSize = 10.sp,
+                        color = StudioPalette.TextDim,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (spec.loop) "↻ цикл" else "→ один раз",
+                        fontSize = 10.sp,
+                        color = StudioPalette.TextDim,
+                        modifier = Modifier.clickable(enabled = enabled) { onSymbolLoop(spec.id) },
+                    )
+                }
+            }
         }
         StudioHairline()
         Column(

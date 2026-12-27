@@ -1896,7 +1896,8 @@ class RendererPreview(
                 // Источник превью теперь — новый кадр слоя: следующий жест считает от него.
                 deformSource = bakedImage
                 clearDeformPreview()
-                requestEditCompose()
+                // Все слои и базовый кадр — заново: иначе активный слой «плывёт» поверх старого фона.
+                refreshComposite("запеклось в слой $layerId")
                 onDone?.invoke(LayerDeform.BakeResult(snapshotBefore, snapshotAfter))
             }
         }
@@ -1921,7 +1922,7 @@ class RendererPreview(
                 deformSource = null
                 clearDeformPreview()
                 refreshDeformSource()
-                requestEditCompose()
+                refreshComposite("откат пикселей слоя ${snapshot.layerId}")
             }
         }
     }
@@ -3873,6 +3874,30 @@ class RendererPreview(
         editComposeRequested = true
         dirty = true
         requestFrame()
+    }
+
+    /**
+     * Спринт 31: полная пересборка композита всех слоёв после деформации.
+     *
+     * Запекание меняет пиксели **одного** слоя, а на экране остаётся старый базовый кадр — из-за
+     * этого активный слой «плыл» поверх прежнего фона. Здесь кадр пересобирается целиком (все
+     * слои, альфа и границы холста), а прямой вывод возвращается сразу, если инструмент уже
+     * выключен — без таймера повтора.
+     */
+    internal fun refreshComposite(reason: String) {
+        check(SwingUtilities.isEventDispatchThread())
+        editComposeRequested = true
+        dirty = true
+        requestFrame()
+        if (editTool == null) {
+            presentRetryAt = 0L
+            worker.execute {
+                if (!closed && !failed && host != 0L && !presentMode && presentSwapsEnabled && presentHwnd != 0L) {
+                    attachPresentNow(reason)
+                }
+            }
+        }
+        VtLog.i("deform", "композит пересобран: $reason (present=${presentMode || !presentSwapsEnabled})")
     }
 
     /** Единственный вход «документ/ключи изменились» для режима правки (коммит, undo, смена кадра). */
