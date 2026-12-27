@@ -290,6 +290,12 @@ class RendererPreview(
         const val PATCH_POLL_MILLIS = 16
         /** Сколько раз пытаемся вернуть прямой вывод на окно, прежде чем остаться на CPU-кадре. */
         const val MAX_PRESENT_RETRY_ATTEMPTS = 8
+        /**
+         * Повторы замены пикселей, пока натив отвечает `-3` («идёт штрих»).
+         * Ограничение суммарно ~120 мс работы рендер-потока: EDT при этом свободен.
+         */
+        const val MAX_REPLACE_STROKE_RETRIES = 3
+        const val REPLACE_STROKE_RETRY_MS = 40L
     }
     /** Один владелец D3D-хоста — рендер-поток; счётчик нарушений живёт здесь. */
     private val renderThreadGuard = RenderThreadAccessGuard()
@@ -1558,7 +1564,17 @@ class RendererPreview(
         if (editGesture.isDragging) {
             editGesture.cancel()
             editDragging = false
-            clearDeformPreview()
+            editLiveTransform = TransformState.IDENTITY
+            editLiveGrid = null
+            // Отменённый жест не попал в ключ: превью обязано вернуться к пикселям слоя,
+            // иначе человек видит слой «сдвинутым», а в проекте этого сдвига нет.
+            val source = deformSource
+            deformPreviewImage = source?.let { LayerDeform.canvasOf(it, deformFrame()) }
+            deformPrevTransform = TransformState.IDENTITY
+            deformPrevGrid = null
+            deformPrevPivot = null
+            VtLog.i("deform", "жест отменён сменой инструмента: превью возвращено к пикселям слоя")
+            requestEditCompose()
         }
         if (selectionDraft != null) selectionDraft = null
         editTool = value
@@ -1608,16 +1624,12 @@ class RendererPreview(
             if (restoreLayer >= 0) {
                 reapplySceneForDeform("выход из инструмента: слой $restoreLayer вернулся в композит")
             }
-            // Немедленное восстановление swapchain: не ждём `presentRetryAt`, а просим привязку
-            // прямо в рабочем потоке. Кадр после сброса считается от текущего документа.
+            // Немедленное восстановление swapchain: не ждём `presentRetryAt`.
+            // Порядок важен: сначала кадр **со вернувшимся слоем** (`requestFrame` уходит в очередь
+            // рендера), и только потом привязка окна (`refreshComposite` ставит её в очередь после
+            // рендера). Иначе первый Present показывал кадр, из которого слой был исключён.
             presentRetryAt = 0L
-            worker.execute {
-                if (!closed && !failed && host != 0L && !presentMode && presentSwapsEnabled && presentHwnd != 0L) {
-                    attachPresentNow("выход из режима правки")
-                }
-            }
-            dirty = true
-            requestFrame()
+            refreshComposite("выход из режима правки")
         }
         refreshCanvasCursor()
         canvas.repaint()
@@ -2022,9 +2034,8 @@ class RendererPreview(
         // что видит превью (иначе SCALE/ROTATE вокруг выбранной точки уезжали).
         val frame = deformFrame()
         val pivot = deformPrevPivot ?: deformPivot(frame.width, frame.height)
-        deformPending.incrementAndGet()
-        worker.execute {
-            try {
+        submitDeform("запекание слоя $layerId") {
+            run {
                 val expected = width.toLong() * height * 4L
                 val read = runCatching { NativeSmoke.readLayerPixels(host, layerId) }
                 val before = read.getOrNull()
@@ -2036,7 +2047,7 @@ class RendererPreview(
                         "skip: read (слой $layerId, ${before?.size ?: -1} из $expected байт): " +
                             (read.exceptionOrNull()?.message ?: "размер не совпал с LayerInfo"),
                     )
-                    return@execute
+                    return@run
                 }
                 val sourceImage = LayerDeform.imageOf(before, width, height)
                 val bakedImage = runCatching {
@@ -2053,7 +2064,7 @@ class RendererPreview(
                 val after = bakedImage?.let { LayerDeform.rgbaOf(it) }
                 if (after == null) {
                     VtLog.w("deform", "skip: raster — растеризация дельты не удалась")
-                    return@execute
+                    return@run
                 }
                 if (after.contentEquals(before)) {
                     VtLog.i("deform", "skip: no-visual-change — дельта не изменила ни одного пикселя")
@@ -2066,7 +2077,7 @@ class RendererPreview(
                         "skip: replace=$result (0=успех, -3=идёт штрих, -1=слой не загружен, -99=ошибка): " +
                             "слой $layerId ${width}×$height",
                     )
-                    return@execute
+                    return@run
                 }
                 val millis = (System.nanoTime() - startedAt) / 1_000_000f
                 val moved = deltaGrid?.let { LayerDeform.movedNodes(it) } ?: 0
@@ -2086,8 +2097,6 @@ class RendererPreview(
                     refreshComposite("запеклось в слой $layerId")
                     onDone?.invoke(LayerDeform.BakeResult(snapshotBefore, snapshotAfter))
                 }
-            } finally {
-                deformPending.decrementAndGet()
             }
         }
     }
@@ -2112,27 +2121,59 @@ class RendererPreview(
             }
             return call.getOrDefault(-99) to call.exceptionOrNull()?.message
         }
-        val first = attempt()
-        if (first.first == -1) {
+        var last = attempt()
+        if (last.first == -1) {
             VtLog.w("deform", "replace=-1 (слой $layerId): повтор после перезагрузки текстуры")
-            return attempt().first
+            last = attempt()
         }
-        if (first.first != 0 && first.second != null) {
-            VtLog.w("deform", "replace=${first.first}: ${first.second}")
+        // -3 — штрих ещё закрывается: натив держит блокировку десятки миллисекунд после отпускания
+        // пера. Раньше такой отказ означал «ключ записан, пиксели нет». Три коротких повтора
+        // закрывают окно и ограничены ~120 мс работы рендер-потока (EDT не блокируется).
+        var strokeWaits = 0
+        while (last.first == -3 && strokeWaits < MAX_REPLACE_STROKE_RETRIES) {
+            strokeWaits++
+            VtLog.i("deform", "replace=-3 (слой $layerId): штрих ещё закрывается, повтор $strokeWaits/$MAX_REPLACE_STROKE_RETRIES")
+            try {
+                Thread.sleep(REPLACE_STROKE_RETRY_MS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+            last = attempt()
         }
-        return first.first
+        if (last.first != 0 && last.second != null) {
+            VtLog.w("deform", "replace=${last.first}: ${last.second}")
+        }
+        return last.first
+    }
+
+    /**
+     * Задача, которая держит «пиксели ещё в работе» до самого конца.
+     *
+     * Счётчик `deformPending` блокирует `Ctrl+Z` (см. [historyReady]), поэтому он обязан
+     * уменьшаться в любом исходе: успех, отказ натива и даже отказ очереди после закрытия окна.
+     */
+    private fun submitDeform(what: String, block: () -> Unit) {
+        deformPending.incrementAndGet()
+        try {
+            worker.execute {
+                try {
+                    block()
+                } finally {
+                    deformPending.decrementAndGet()
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            deformPending.decrementAndGet()
+            VtLog.w("deform", "задача «$what» отклонена: рабочий поток остановлен, счётчик ожидания сброшен")
+        }
     }
 
     /** Возврат пикселей слоя для `Ctrl+Z` / `Ctrl+Shift+Z` (рабочий поток). */
     internal fun replaceLayerPixels(snapshot: LayerDeform.LayerPixelSnapshot) {
         check(SwingUtilities.isEventDispatchThread())
-        deformPending.incrementAndGet()
-        worker.execute {
-            val applied = try {
-                replaceLayerBytes(snapshot.layerId, snapshot.width, snapshot.height, snapshot.rgba)
-            } finally {
-                deformPending.decrementAndGet()
-            }
+        submitDeform("откат слоя ${snapshot.layerId}") {
+            val applied = replaceLayerBytes(snapshot.layerId, snapshot.width, snapshot.height, snapshot.rgba)
             if (applied != 0) {
                 VtLog.w("deform", "skip: undo-replace=$applied (слой ${snapshot.layerId}) — слой не вернулся")
             } else {

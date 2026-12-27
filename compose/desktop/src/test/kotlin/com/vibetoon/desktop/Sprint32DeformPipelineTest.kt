@@ -47,6 +47,17 @@ internal class Sprint32DeformPipelineTest {
         return image
     }
 
+    /** Суммарная альфа: устойчивая мера «сколько контента», не зависящая от ореола по 1 px. */
+    private fun alphaMass(rgba: ByteArray): Long {
+        var sum = 0L
+        var i = 3
+        while (i < rgba.size) {
+            sum += (rgba[i].toInt() and 0xFF)
+            i += 4
+        }
+        return sum
+    }
+
     private fun background(width: Int, height: Int): BufferedImage {
         val image = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
         val g = image.createGraphics()
@@ -87,8 +98,18 @@ internal class Sprint32DeformPipelineTest {
         )
         assertTrue("fun replaceLayerBytes(" in preview, "одна точка замены пикселей с кодами возврата")
         assertTrue(
-            "if (first.first == -1)" in preview,
+            "if (last.first == -1)" in preview,
             "код -1 (слой не загружен) повторяется один раз, а не теряется",
+        )
+        // -3 («идёт штрих») раньше означал «ключ записан, пиксели нет»: теперь окно закрывается
+        // короткими повторами, ограниченными константой.
+        assertTrue(
+            "MAX_REPLACE_STROKE_RETRIES" in preview && "replace=-3 (слой" in preview,
+            "отказ -3 повторяется ограниченное число раз вместо потери деформации",
+        )
+        assertTrue(
+            "private fun submitDeform(" in preview && "RejectedExecutionException" in preview,
+            "счётчик ожидания пикселей уменьшается в любом исходе",
         )
     }
 
@@ -188,29 +209,42 @@ internal class Sprint32DeformPipelineTest {
 
     @Test
     fun twoScaleGesturesComposeToTheFinalKeyNotToTheProduct() {
-        // Маленький квадрат 8×8 в центре: при двойном применении он вырос бы вдвое сильнее.
-        var pixels = LayerDeform.rgbaOf(layerImage(64, 64, inset = 28))
+        // Маленький квадрат 8×8 в центре: двойное применение раздуло бы его вдвое сильнее.
+        val original = layerImage(64, 64, inset = 28)
         val pivot = ImagePoint(32f, 32f)
-        fun gesture(previous: TransformState, next: TransformState) {
-            val baked = LayerDeform.bakeDelta(
-                source = LayerDeform.imageOf(pixels, 64, 64),
-                previous = previous,
-                next = next,
-                previousGrid = null,
-                nextGrid = null,
-                pivot = pivot,
+        fun bake(pixels: ByteArray, previous: TransformState, next: TransformState): ByteArray =
+            LayerDeform.rgbaOf(
+                LayerDeform.bakeDelta(
+                    source = LayerDeform.imageOf(pixels, 64, 64),
+                    previous = previous,
+                    next = next,
+                    previousGrid = null,
+                    nextGrid = null,
+                    pivot = pivot,
+                ),
             )
-            pixels = LayerDeform.rgbaOf(baked)
-        }
-        gesture(TransformState.IDENTITY, TransformState(scaleX = 1.5f, scaleY = 1.5f))
-        gesture(TransformState(scaleX = 1.5f, scaleY = 1.5f), TransformState(scaleX = 3f, scaleY = 3f))
-        val box = bounds(LayerDeform.imageOf(pixels, 64, 64))
-        val width = box[2] - box[0] + 1
-        // Ключ 3× вокруг центра: квадрат 8 px становится ~22 px. При двойном применении
-        // (печём абсолютное состояние поверх уже деформированного) вышло бы ~32 px.
-        // 8 px × 3 = 24 px плюс ореол ресемплинга. Двойное применение (1.5, затем 3 по уже
-        // растянутому слою) дало бы ~36-40 px.
-        assertTrue(width in 20..30, "два жеста дают итоговый ключ 3×, а не произведение: ширина $width")
+
+        // Эталон: один жест до того же ключа 3×.
+        val reference = bake(LayerDeform.rgbaOf(original), TransformState.IDENTITY, TransformState(scaleX = 3f, scaleY = 3f))
+        // Те же ключи, но двумя жестами: 1 → 1.5, затем 1.5 → 3.
+        var pixels = LayerDeform.rgbaOf(original)
+        pixels = bake(pixels, TransformState.IDENTITY, TransformState(scaleX = 1.5f, scaleY = 1.5f))
+        pixels = bake(pixels, TransformState(scaleX = 1.5f, scaleY = 1.5f), TransformState(scaleX = 3f, scaleY = 3f))
+
+        val expected = bounds(LayerDeform.imageOf(reference, 64, 64))
+        val actual = bounds(LayerDeform.imageOf(pixels, 64, 64))
+        // Два ресемплинга дают ореол, но контур обязан совпасть с эталоном, а не вырасти
+        // пропорционально произведению масштабов (1.5 × 3 = 4.5 × вместо 3 ×).
+        assertTrue(
+            kotlin.math.abs(actual[0] - expected[0]) <= 3 && kotlin.math.abs(actual[2] - expected[2]) <= 3 &&
+                kotlin.math.abs(actual[1] - expected[1]) <= 3 && kotlin.math.abs(actual[3] - expected[3]) <= 3,
+            "границы после двух жестов совпадают с одним жестом: ${actual.toList()} vs ${expected.toList()}",
+        )
+        // Масса альфы: площадь контента не должна удвоиться (это и было двойное применение).
+        val expectedMass = alphaMass(reference)
+        val actualMass = alphaMass(pixels)
+        val ratio = actualMass.toDouble() / expectedMass.toDouble()
+        assertTrue(ratio in 0.85..1.15, "площадь контента та же, что у одного жеста: отношение $ratio")
     }
 
     // --- 3. сцена: слой исключается из композита на время правки ------------------------------
