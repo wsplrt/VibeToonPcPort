@@ -145,7 +145,7 @@ v2 = v1 + `EditPayloadsCodec`, magic `0x56545431`). Авто-ключи толь
 | Прогон | Коммит | Результат |
 | --- | --- | --- |
 | [Compose Kotlin check](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52086491187) | `8d72772` | ✅ успех (657 JVM-тестов, включая 22 новых) |
-| Sprint 1 Windows build | `8d72772` | проверяется после пуша (см. ссылки CI в PR) |
+| [Sprint 1 Windows build](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52087458058) | `706ef03` | ✅ успех (нативные смоуки, Compose-смоук, JVM-тесты, portable-архив) |
 | D3D11 Renderer Smoke | — | `cpp/render/**` и `CMakeLists.txt` не менялись — не запускается |
 
 Промежуточные прогоны (красные, причины найдены и исправлены): `52082643028`/`52082642969`
@@ -153,8 +153,8 @@ v2 = v1 + `EditPayloadsCodec`, magic `0x56545431`). Авто-ключи толь
 суффикс архива был `sprint28`), `52085304014` (две новые проверки: подписи статуса на русском и
 семантика выравнивания сетки).
 
-Артефакт: имя и размер заполняются после зелёного `Sprint 1 Windows build`
-(`VibeToonPreview-portable-windows-x64-sprint29.zip`).
+Артефакт: `vibetoon-experimental-windows-x64-portable-sprint29`, размер **87 359 177 байт**
+(внутри — `VibeToonPreview-portable-windows-x64-sprint29.zip`; суффикс из `VIBETOON_SPRINT=sprint29`).
 
 ## 9. Ручной чек-лист (Win11, GTX 1650)
 
