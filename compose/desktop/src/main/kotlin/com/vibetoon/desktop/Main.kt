@@ -320,17 +320,17 @@ fun main(args: Array<String>) {
                     // ровно те ключи, которые видит пользователь (включая ключ кадра 0).
                     var settingsAfter = step.settings
                     var payloadsAfter = step.payloads
-                    val kind = editTool?.keyKind
-                    if ((kind == KeyKind.MESH || kind == KeyKind.WARP) && kind != null) {
-                        val grid = payloadsAfter.gridAt(kind, step.frame)
+                    val deformKind = editTool?.keyKind?.takeIf { it == KeyKind.MESH || it == KeyKind.WARP }
+                    if (deformKind != null) {
+                        val grid = payloadsAfter.gridAt(deformKind, step.frame)
                         if (grid != null) {
-                            val auto = DeformAutoKeyPolicy.key(settingsAfter, payloadsAfter, kind, step.frame, grid)
+                            val auto = DeformAutoKeyPolicy.key(settingsAfter, payloadsAfter, deformKind, step.frame, grid)
                             if (auto.changed) {
                                 settingsAfter = auto.settings
                                 payloadsAfter = auto.payloads
                                 VtLog.i(
                                     "edit",
-                                    "авто-ключи $kind @ ${step.frame}: кадры ${auto.addedFrames}, " +
+                                    "авто-ключи $deformKind @ ${step.frame}: кадры ${auto.addedFrames}, " +
                                         "кадр 0=${auto.baselineAtZero}, сетка выровнена=${auto.dimensionsAdjusted}",
                                 )
                             }
