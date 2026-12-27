@@ -48,8 +48,13 @@ internal class Sprint30SourceTest {
         assertTrue("updateDeformPreview(" in preview, "драг показывает живое превью деформации")
         assertTrue("bakeDeform(" in preview, "коммит запекает деформацию в слой")
         assertTrue("replaceLayerPixels(" in preview, "откат возвращает пиксели слоя")
-        assertTrue("readLayerPixels(host" in preview && "replaceLayerChecked(host" in preview,
-            "обмен идёт существующими нативными вызовами, второй путь не появляется")
+        // Вызовы могут быть разложены по строкам (аргументы по одному на строку), поэтому
+        // проверяем имя вызова и хост, а не конкретную вёрстку.
+        assertTrue(
+            "readLayerPixels(host" in preview &&
+                Regex("replaceLayerChecked\\(\\s*host").containsMatchIn(preview),
+            "обмен идёт существующими нативными вызовами, второй путь не появляется",
+        )
         assertTrue("onEditPixels" in preview, "снимок слоя уходит в историю")
         assertTrue("оверлей=%.1f мс" in preview && "деформация=%.1f мс" in preview,
             "в журнале есть время оверлея и превью деформации")

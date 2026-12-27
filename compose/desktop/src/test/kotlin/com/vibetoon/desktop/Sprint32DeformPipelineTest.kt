@@ -60,7 +60,9 @@ internal class Sprint32DeformPipelineTest {
         var left = Int.MAX_VALUE; var top = Int.MAX_VALUE; var right = -1; var bottom = -1
         for (y in 0 until image.height) {
             for (x in 0 until image.width) {
-                if (((image.getRGB(x, y) ushr 24) and 0xFF) == 0) continue
+                // Билинейное сэмплирование оставляет ореол alpha≈1..20 вокруг контента:
+                // границы считаем по заметной альфе, иначе размер «плывёт» на 2-4 px за проход.
+                if (((image.getRGB(x, y) ushr 24) and 0xFF) < 32) continue
                 if (x < left) left = x
                 if (y < top) top = y
                 if (x > right) right = x
@@ -206,7 +208,9 @@ internal class Sprint32DeformPipelineTest {
         val width = box[2] - box[0] + 1
         // Ключ 3× вокруг центра: квадрат 8 px становится ~22 px. При двойном применении
         // (печём абсолютное состояние поверх уже деформированного) вышло бы ~32 px.
-        assertTrue(width in 19..26, "два жеста дают итоговый ключ 3×, а не произведение: ширина $width")
+        // 8 px × 3 = 24 px плюс ореол ресемплинга. Двойное применение (1.5, затем 3 по уже
+        // растянутому слою) дало бы ~36-40 px.
+        assertTrue(width in 20..30, "два жеста дают итоговый ключ 3×, а не произведение: ширина $width")
     }
 
     // --- 3. сцена: слой исключается из композита на время правки ------------------------------
