@@ -68,6 +68,8 @@ jobs:
           # Sprint 26: «Анимация» вместо «Покадровая анимация», курсоры всех инструментов,
           # режимы таймлайна с пятью формами ключей и заполнением промежутков, автосейв
           # строго после первого сохранения и восстановление сессии.
+          # Sprint 27: выделение и рамка Move/Scale/Rotate, сетка Mesh/Warp с ключами
+          # TRANSFORM/MESH/WARP в sidecar, системные диалоги IFileDialog с фолбэком на Swing.
           Run 'stroke hot path tests' {
             .\compose\gradlew.bat -p compose :desktop:test --no-daemon `
               --tests 'com.vibetoon.desktop.StrokeInputPipelineTest' `
@@ -102,5 +104,9 @@ jobs:
               --tests 'com.vibetoon.desktop.TimelineModesTest' `
               --tests 'com.vibetoon.desktop.AutosavePolicyTest' `
               --tests 'com.vibetoon.desktop.ToolCursorsTest' `
-              --tests 'com.vibetoon.desktop.Sprint26SourceTest'
+              --tests 'com.vibetoon.desktop.Sprint26SourceTest' `
+              --tests 'com.vibetoon.desktop.SelectionTransformTest' `
+              --tests 'com.vibetoon.desktop.EditKeysTest' `
+              --tests 'com.vibetoon.desktop.SystemFileDialogsTest' `
+              --tests 'com.vibetoon.desktop.Sprint27SourceTest'
           }

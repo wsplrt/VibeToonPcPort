@@ -2221,6 +2221,9 @@ bool RendererD3D11::rebuildOnionOverlay(std::string& error, bool& rebuilt) {
         }
     }
     if (!onionCanvasDirty_) return true;
+    // Накладку перерисовываем только когда реально есть активные слоты: при выключенной
+    // кальке счётчик `калька-обновл=` не растёт (и текстура кальки не создаётся).
+    if (anyOnionSlot) ++stats_.onionOverlayUpdates;
     {
         stats_.onionLayers = 0;
         if (anyOnionSlot) {

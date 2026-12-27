@@ -24,22 +24,33 @@ internal object TimelineSettingsStore {
         project.resolveSibling(project.fileName.toString() + "." + EXTENSION)
 
     /** Читает настройки; отсутствие/порча файла — значения по умолчанию (и строка в журнал). */
-    fun read(project: Path): TimelineSettings {
+    fun read(project: Path): TimelineSettings = readFile(project).settings
+
+    /**
+     * Читает sidecar целиком: настройки **и** данные правок (sprint 27).
+     *
+     * Файл версии 1 (sprint 26) читается как раньше — просто без данных правок, поэтому старые
+     * проекты открываются без миграций.
+     */
+    fun readFile(project: Path): TimelineSettingsCodec.File {
         val path = sidecarPath(project)
-        if (!Files.isRegularFile(path)) return TimelineSettings()
+        if (!Files.isRegularFile(path)) return TimelineSettingsCodec.File()
         return runCatching {
             val bytes = Files.readAllBytes(path)
-            TimelineSettingsCodec.decode(bytes)
+            TimelineSettingsCodec.decodeFile(bytes)
         }.getOrElse { failure ->
             VtLog.w("timeline", "настройки таймлайна не прочитаны (${path.fileName}): ${failure.message}")
-            TimelineSettings()
+            TimelineSettingsCodec.File()
         }
     }
 
     /** Пишет настройки атомарно. Ошибки логируются и не ломают сохранение проекта. */
-    fun write(project: Path, settings: TimelineSettings): Boolean = runCatching {
+    fun write(project: Path, settings: TimelineSettings): Boolean = write(project, settings, EditPayloads.EMPTY)
+
+    /** Пишет настройки вместе с данными ключей (`TRANSFORM`/`MESH`/`WARP`). */
+    fun write(project: Path, settings: TimelineSettings, payloads: EditPayloads): Boolean = runCatching {
         val target = sidecarPath(project)
-        val bytes = TimelineSettingsCodec.encode(settings)
+        val bytes = TimelineSettingsCodec.encode(settings, payloads)
         val temp = target.resolveSibling(target.fileName.toString() + ".tmp")
         Files.write(temp, bytes)
         Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)

@@ -47,9 +47,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.ZipFile
 import javax.imageio.ImageIO
-import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
-import javax.swing.filechooser.FileNameExtensionFilter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -231,6 +229,12 @@ fun main(args: Array<String>) {
         // профиль кривой и ключи. Живут рядом с остальным состоянием таймлайна и пишутся
         // sidecar-файлом `<проект>.timeline`, поэтому формат `.vtproj` не меняется.
         var timelineSettings by remember { mutableStateOf(TimelineSettings()) }
+        // Sprint 27: данные ключей — параметры TRANSFORM и сетки MESH/WARP. Хранятся вместе с
+        // настройками таймлайна: один sidecar, одна запись, одно восстановление.
+        var editPayloads by remember { mutableStateOf(EditPayloads.EMPTY) }
+        // История правок параметров (Undo/Redo для рамки и сетки, отдельно от нативных штрихов).
+        val editHistory = remember { EditHistory() }
+        var editHistoryVersion by remember { mutableStateOf(0) }
         // Автосейв: включается только после первого реального сохранения проекта (см. AutosavePolicy).
         var autosaveLastAtMs by remember { mutableStateOf(0L) }
         var autosaveWrites by remember { mutableIntStateOf(0) }
@@ -246,12 +250,73 @@ fun main(args: Array<String>) {
                 val startupResult = startup ?: return@LaunchedEffect
                 try {
                     check(preview != null) { "Native startup: ${startupResult.exceptionOrNull()}" }
-                    delay(4000)
-                    check(preview.lastError == null && preview.framesCompleted >= if (triangle) 2 else 1) { "Preview did not start: ${preview.lastError}" }
+                    // Ожидание первых кадров — с запасом по времени, а не фиксированные 4 с.
+                    // Причина (sprint 27): на загруженном раннере с WARP программный рендерер
+                    // и раскладка текста стартового экрана вместе легко уходят за 4 секунды
+                    // («Preview did not start» при полностью рабочем приложении). Утверждение
+                    // прежнее — ждём столько, сколько нужно, но не больше 25 с.
+                    val requiredFrames = if (triangle) 2 else 1
+                    var startupWaited = 0
+                    while (startupWaited < 250 && preview.framesCompleted < requiredFrames && preview.lastError == null) {
+                        delay(100)
+                        startupWaited += 1
+                        if (startupWaited % 50 == 0) {
+                            // Диагностика смоука: видно, живёт ли насос кадров и что мешает.
+                            val edtStack = Thread.getAllStackTraces().entries
+                                .firstOrNull { it.key.name.contains("AWT-EventQueue") }
+                                ?.value?.take(10)?.joinToString(" <- ") { it.toString().substringAfter("(").take(48) }
+                            VtLog.i(
+                                "smoke",
+                                "ждём кадры ${startupWaited / 10} c: frames=${preview.framesCompleted} " +
+                                    "error=${preview.lastError} canvas=${preview.canvasSize()} " +
+                                    "pointer=${preview.pointerInstalled} redraws=${preview.fullRedraws} " +
+                                    "size=${preview.size} showing=${preview.isShowing} " +
+                                    "threads=${Thread.getAllStackTraces().keys.joinToString(",") { it.name }} " +
+                                    "edt=[$edtStack]",
+                            )
+                        }
+                    }
+                    if (!(preview.lastError == null && preview.framesCompleted >= requiredFrames)) {
+                        // Причина «0 кадров» бывает не в рендерере: если холст не получил размер,
+                        // ни один кадр не закажется. Печатаем цепочку компонентов и стеки.
+                        val ancestry = generateSequence(preview as java.awt.Component) { it.parent }
+                            .take(8)
+                            .joinToString(" <- ") {
+                                "${it.javaClass.simpleName}:${it.size.width}x${it.size.height}:vis=${it.isVisible}"
+                            }
+                        VtLog.w("smoke", "холст: instance=${System.identityHashCode(preview)} ancestry=[$ancestry]")
+                        for ((thread, stack) in Thread.getAllStackTraces()) {
+                            if (!thread.name.contains("AWT-EventQueue") && !thread.name.contains("render")) continue
+                            VtLog.w("smoke", "поток ${thread.name}: " + stack.take(18).joinToString(" <- ") { it.toString().substringAfter("com.vibetoon").take(80) })
+                        }
+                    }
+                    check(preview.lastError == null && preview.framesCompleted >= requiredFrames) {
+                        "Preview did not start: ${preview.lastError} (кадров ${preview.framesCompleted} из $requiredFrames за ${startupWaited * 100} мс)"
+                    }
                     if (!triangle) {
-                        val idle = preview.framesCompleted
-                        delay(1000)
-                        check(preview.framesCompleted == idle) { "Idle renderer kept rendering" }
+                        // «Праздный рендерер не рисует» — но проверять это надо после того, как
+                        // насос успокоится: сразу после первого кадра ещё идут отложенные
+                        // пере-презентации (ResizeSmoothing, повторная привязка окна), и старая
+                        // проверка «за эту конкретную секунду кадров не прибавилось» ловила их,
+                        // а не настоящий цикл. Ждём окно тишины 1.2 с, но не дольше 20 с.
+                        var quiet = 0
+                        var lastFrames = preview.framesCompleted
+                        var idleWaited = 0
+                        while (quiet < 12 && idleWaited < 200) {
+                            delay(100)
+                            idleWaited += 1
+                            val nowFrames = preview.framesCompleted
+                            if (nowFrames == lastFrames) {
+                                quiet += 1
+                            } else {
+                                quiet = 0
+                                lastFrames = nowFrames
+                            }
+                        }
+                        check(quiet >= 12) {
+                            "Idle renderer kept rendering (кадров ${preview.framesCompleted}, " +
+                                "тишины ${quiet * 100} мс за ${idleWaited * 100} мс)"
+                        }
                     }
                     if (rendererSmoke) {
                         // Verify starter canvas interactive drawing (no --psd required!) + Brush/Eraser/Marker + per-layer retention + PNG/ZIP/GIF/MOV export
@@ -354,7 +419,9 @@ fun main(args: Array<String>) {
                         }
                         if (preview.onionLayerCount > 0) {
                             println("Calque: калька=${preview.onionLayerCount} слотов, " +
-                                "калька-вывод=${preview.onionOverlayFrames}, калька-полных=${preview.onionFullRepaints}")
+                                "калька-вывод=${preview.onionOverlayFrames}, " +
+                                    "калька-обновл=${preview.onionOverlayUpdates}, " +
+                                    "калька-полных=${preview.onionFullRepaints}")
                         } else {
                             println("Calque: в стартовом документе нет соседних кадров — проверен только путь 'без полных перерисовок'")
                         }
@@ -1079,7 +1146,7 @@ fun main(args: Array<String>) {
                 autosaveLastAtMs = System.currentTimeMillis()
                 // Sidecar настроек — в IO-пуле: на EDT не должно быть файловых операций,
                 // а сам проект пишет нативный saveProject на своём рабочем потоке.
-                withContext(Dispatchers.IO) { TimelineSettingsStore.write(recovery, timelineSettings) }
+                withContext(Dispatchers.IO) { TimelineSettingsStore.write(recovery, timelineSettings, editPayloads) }
                 p.saveProject(recovery.toAbsolutePath().toString()) { failure ->
                     if (failure == null) {
                         autosaveWrites++
@@ -1124,15 +1191,15 @@ fun main(args: Array<String>) {
                 return
             }
             setTimelinePlayback(false)
-            val chooser = JFileChooser().apply {
-                dialogTitle = "Open PSD document"
-                fileFilter = FileNameExtensionFilter("Photoshop PSD (*.psd)", "psd")
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                pendingPsdOpen = chooser.selectedFile.absolutePath
+            val chosen = SystemFileDialogs.open(
+                "Open PSD document",
+                listOf(FileFilterSpec.of("Photoshop PSD (*.psd)", "*.psd")),
+            )
+            if (chosen != null) {
+                pendingPsdOpen = chosen.toAbsolutePath().toString()
                 pendingProjectFile = null
-                pendingRecentPath = chooser.selectedFile.absolutePath
-                pendingRecentTitle = chooser.selectedFile.name
+                pendingRecentPath = chosen.toAbsolutePath().toString()
+                pendingRecentTitle = chosen.fileName.toString()
                 showStart = false
             }
         }
@@ -1159,16 +1226,19 @@ fun main(args: Array<String>) {
 
         /** Диалог «Сохранить проект как…»: файл .vtproj, имя по умолчанию из названия проекта. */
         fun chooseProjectSave(): Path? {
-            val chooser = JFileChooser().apply {
-                dialogTitle = "Save VibeToon project"
-                fileFilter = FileNameExtensionFilter("VibeToon project (*.vtproj)", EditableSessionModel.PROJECT_EXTENSION)
-                val base = projectName.ifBlank { "Untitled" }.replace(Regex("[\\\\/:*?\"<>|]"), "-")
-                selectedFile = java.io.File("$base.${EditableSessionModel.PROJECT_EXTENSION}")
-            }
-            if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return null
-            val chosen = chooser.selectedFile.toPath()
-            return if (chosen.fileName.toString().endsWith(".vtproj", ignoreCase = true)) chosen
-            else chosen.resolveSibling(chosen.fileName.toString() + ".vtproj")
+            val base = projectName.ifBlank { "Untitled" }.replace(Regex("[\\\\/:*?\"<>|]"), "-")
+            val chosen = SystemFileDialogs.save(
+                title = "Save VibeToon project",
+                defaultExtension = EditableSessionModel.PROJECT_EXTENSION,
+                suggestedName = base,
+                filters = listOf(
+                    FileFilterSpec.of(
+                        "VibeToon project (*.${EditableSessionModel.PROJECT_EXTENSION})",
+                        "*.${EditableSessionModel.PROJECT_EXTENSION}",
+                    ),
+                ),
+            ) ?: return null
+            return SystemFileDialogs.withExtension(chosen, EditableSessionModel.PROJECT_EXTENSION)
         }
 
         /** Сохраняет проект; после успеха путь запоминается и попадает в «недавние». */
@@ -1183,7 +1253,7 @@ fun main(args: Array<String>) {
                     metadataMessage = "Project saved: ${path.fileName}"
                     // Sprint 26: настройки таймлайна едут рядом с проектом; автосейв включается
                     // именно с этого момента (у документа появился валидный путь и имя).
-                    TimelineSettingsStore.write(path, timelineSettings)
+                    TimelineSettingsStore.write(path, timelineSettings, editPayloads)
                     AutosavePolicy.clearRecovery(path.toAbsolutePath().toString())
                     recoveryCandidate = null
                     autosaveLastAtMs = System.currentTimeMillis()
@@ -1216,26 +1286,29 @@ fun main(args: Array<String>) {
         }
 
         fun chooseProjectOpen() {
-            val chooser = JFileChooser().apply {
-                dialogTitle = "Open VibeToon project"
-                fileFilter = FileNameExtensionFilter("VibeToon project (*.vtproj)", EditableSessionModel.PROJECT_EXTENSION)
-            }
-            if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
-            val file = chooser.selectedFile
-            pendingProjectFile = file.absolutePath
+            val chosen = SystemFileDialogs.open(
+                "Open VibeToon project",
+                listOf(
+                    FileFilterSpec.of(
+                        "VibeToon project (*.${EditableSessionModel.PROJECT_EXTENSION})",
+                        "*.${EditableSessionModel.PROJECT_EXTENSION}",
+                    ),
+                ),
+            ) ?: return
+            val file = chosen.toAbsolutePath().toString()
+            pendingProjectFile = file
             pendingPsdOpen = null
-            pendingRecentPath = file.absolutePath
-            pendingRecentTitle = file.name.removeSuffix(".vtproj")
+            pendingRecentPath = file
+            pendingRecentTitle = chosen.fileName.toString().removeSuffix(".${EditableSessionModel.PROJECT_EXTENSION}")
             showStart = false
         }
 
         fun chooseMetadata(save: Boolean): Path? {
-            val chooser = JFileChooser().apply {
-                dialogTitle = if (save) "Save metadata to a private trusted folder (new file)"
-                else "Load metadata from a private trusted folder"
+            return if (save) {
+                SystemFileDialogs.save("Save metadata to a private trusted folder (new file)", "json")
+            } else {
+                SystemFileDialogs.open("Load metadata from a private trusted folder")
             }
-            val result = if (save) chooser.showSaveDialog(null) else chooser.showOpenDialog(null)
-            return if (result == JFileChooser.APPROVE_OPTION) chooser.selectedFile.toPath() else null
         }
 
         fun currentSessionReady(): Boolean {
@@ -1322,12 +1395,13 @@ fun main(args: Array<String>) {
             val rangeText = summary.range.summary(summary.timelineFrames)
             VtLog.i("export", "сводка: ${summary.headline()}")
             summary.gifNote?.let { VtLog.i("export", it) }
-            val chooser = JFileChooser().apply {
-                dialogTitle = "Export ${format.name} · $rangeText (new file; includes working strokes & visibility)"
-                fileFilter = FileNameExtensionFilter("${format.name} (*.$ext)", ext)
-            }
-            if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION || p.strokePending()) return
-            var out = chooser.selectedFile.toPath()
+            val chosen = SystemFileDialogs.save(
+                title = "Export ${format.name} · $rangeText (new file; includes working strokes & visibility)",
+                defaultExtension = ext,
+                filters = listOf(FileFilterSpec.of("${format.name} (*.$ext)", "*.$ext")),
+            ) ?: return
+            if (p.strokePending()) return
+            var out = chosen
             if (!out.fileName.toString().lowercase().endsWith(".$ext")) {
                 out = out.resolveSibling("${out.fileName}.$ext")
             }
@@ -1670,7 +1744,7 @@ fun main(args: Array<String>) {
                     if (event.id != java.awt.event.KeyEvent.KEY_PRESSED) return@KeyEventDispatcher false
                     val source = event.component
                     val owner = if (source != null) SwingUtilities.getWindowAncestor(source) else awtWindow
-                    // Диалоги (JFileChooser и т.п.) — чужие окна: их клавиши не трогаем.
+                    // Диалоги (системный IFileDialog или Swing-фолбэк) — чужие окна: их клавиши не трогаем.
                     if (!isOwnWindow(owner)) {
                         if (event.isControlDown && (event.keyCode == java.awt.event.KeyEvent.VK_Z ||
                                 event.keyCode == java.awt.event.KeyEvent.VK_Y)) {
@@ -1916,7 +1990,10 @@ fun main(args: Array<String>) {
                         } else {
                             // Sprint 26: sidecar настроек таймлайна рядом с проектом. Файла может
                             // не быть (старый проект) — тогда остаются значения по умолчанию.
-                            timelineSettings = TimelineSettingsStore.read(java.nio.file.Path.of(projectFile))
+                            val sidecar = TimelineSettingsStore.readFile(java.nio.file.Path.of(projectFile))
+                            timelineSettings = sidecar.settings
+                            editPayloads = sidecar.payloads
+                            editHistory.clear()
                             VtLog.i(
                                 "timeline",
                                 "настройки открыты: режим=${timelineSettings.mode.name}, " +
@@ -2361,13 +2438,14 @@ fun main(args: Array<String>) {
                                         },
                                         onExport = {
                                             val current = brushLab.current
-                                            val chooser = JFileChooser().apply {
-                                                dialogTitle = "Экспорт пресета кисти"
-                                                fileFilter = FileNameExtensionFilter("Пресет кисти (*.vtbrush)", "vtbrush")
-                                                selectedFile = java.io.File(BrushPresetFormat.fileNameFor(current))
-                                            }
-                                            if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                                val target = chooser.selectedFile.toPath()
+                                            val chosen = SystemFileDialogs.save(
+                                                title = "Экспорт пресета кисти",
+                                                defaultExtension = "vtbrush",
+                                                suggestedName = BrushPresetFormat.fileNameFor(current),
+                                                filters = listOf(FileFilterSpec.of("Пресет кисти (*.vtbrush)", "*.vtbrush")),
+                                            )
+                                            if (chosen != null) {
+                                                val target = SystemFileDialogs.withExtension(chosen, "vtbrush")
                                                 labStatus = when (val written = brushStore.export(current, target)) {
                                                     is BrushPresetResult.Ok -> "Экспортировано: ${target.fileName}"
                                                     is BrushPresetResult.Error -> written.message
@@ -2375,12 +2453,12 @@ fun main(args: Array<String>) {
                                             }
                                         },
                                         onImport = {
-                                            val chooser = JFileChooser().apply {
-                                                dialogTitle = "Импорт пресета кисти"
-                                                fileFilter = FileNameExtensionFilter("Пресет кисти (*.vtbrush)", "vtbrush")
-                                            }
-                                            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                                when (val imported = brushStore.import(chooser.selectedFile.toPath())) {
+                                            val chosen = SystemFileDialogs.open(
+                                                "Импорт пресета кисти",
+                                                listOf(FileFilterSpec.of("Пресет кисти (*.vtbrush)", "*.vtbrush")),
+                                            )
+                                            if (chosen != null) {
+                                                when (val imported = brushStore.import(chosen)) {
                                                     is BrushPresetResult.Ok -> {
                                                         labPresets = brushStore.list()
                                                         brushLab.replace(imported.preset)
@@ -2403,24 +2481,25 @@ fun main(args: Array<String>) {
                                             if (labQr != null) labQrText = BrushPresetCodec.encodeCompact(brushLab.current)
                                         },
                                         onSaveQrPng = {
-                                            val chooser = JFileChooser().apply {
-                                                dialogTitle = "Сохранить QR пресета"
-                                                fileFilter = FileNameExtensionFilter("PNG (*.png)", "png")
-                                                selectedFile = java.io.File("brush-qr.png")
-                                            }
-                                            if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                                val target = chooser.selectedFile.toPath()
+                                            val chosen = SystemFileDialogs.save(
+                                                title = "Сохранить QR пресета",
+                                                defaultExtension = "png",
+                                                suggestedName = "brush-qr",
+                                                filters = listOf(FileFilterSpec.of("PNG (*.png)", "*.png")),
+                                            )
+                                            if (chosen != null) {
+                                                val target = SystemFileDialogs.withExtension(chosen, "png")
                                                 labStatus = QrPng.writePresetQr(brushLab.current, target)
                                                     ?: "QR сохранён: ${target.fileName}"
                                             }
                                         },
                                         onImportQr = {
-                                            val chooser = JFileChooser().apply {
-                                                dialogTitle = "Импорт пресета из QR (PNG)"
-                                                fileFilter = FileNameExtensionFilter("PNG (*.png)", "png")
-                                            }
-                                            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                                when (val imported = QrPng.readPreset(chooser.selectedFile.toPath())) {
+                                            val chosen = SystemFileDialogs.open(
+                                                "Импорт пресета из QR (PNG)",
+                                                listOf(FileFilterSpec.of("PNG (*.png)", "*.png")),
+                                            )
+                                            if (chosen != null) {
+                                                when (val imported = QrPng.readPreset(chosen)) {
                                                     is BrushPresetResult.Ok -> {
                                                         brushLab.replace(imported.preset)
                                                         labRevision++
@@ -2575,6 +2654,15 @@ fun main(args: Array<String>) {
                             if (!drawingOnly) StudioTimelineDock(
                                 tracksHeight = timelineTracksHeight,
                                 settings = timelineSettings,
+                                payloads = editPayloads,
+                                onPayloads = { updated ->
+                                    // Правка сетки приходит из панели: пишем в историю байтами,
+                                    // чтобы Ctrl+Z возвращал ровно то состояние, что было.
+                                    if (editHistory.push("сетка", editPayloads, updated)) {
+                                        editHistoryVersion += 1
+                                    }
+                                    editPayloads = updated
+                                },
                                 onSettings = { updated ->
                                     timelineSettings = updated
                                     VtLog.i(

@@ -487,6 +487,9 @@ internal fun StudioTimelineDock(
     onSettings: (TimelineSettings) -> Unit = {},
     /** Клик по кадру в полосе ключей: добавить/убрать ключ трансформа на этом кадре. */
     onToggleKeyAt: (Int) -> Unit = {},
+    /** Sprint 27: данные ключей (параметры трансформа и сетки Mesh/Warp). */
+    payloads: EditPayloads = EditPayloads.EMPTY,
+    onPayloads: (EditPayloads) -> Unit = {},
 ) {
     val frameCount = timeline?.frameCount ?: 0
     val activeIndex = timeline?.activeIndex ?: 0
@@ -732,6 +735,35 @@ internal fun StudioTimelineDock(
                 activeIndex = activeIndex,
                 enabled = canEdit,
                 onClickFrame = onToggleKeyAt,
+            )
+        }
+        // Sprint 27: ключи TRANSFORM/MESH/WARP на активном кадре и превью сетки деформации.
+        // Значения идут через общий upsert, поэтому сразу видны в полосе ключей и в sidecar.
+        Row(
+            Modifier.fillMaxWidth().background(StudioPalette.Panel)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            StudioEditKeysPanel(
+                settings = settings,
+                payloads = payloads,
+                frame = activeIndex,
+                enabled = canEdit,
+                onAddKey = { kind ->
+                    val grid = when (kind) {
+                        KeyKind.MESH, KeyKind.WARP -> DeformGrid.template()
+                        else -> null
+                    }
+                    val nextPayloads = if (grid != null) payloads.withGrid(kind, activeIndex, grid) else payloads
+                    onSettings(settings.withKey(TimelineKey(activeIndex, kind)))
+                    onPayloads(nextPayloads)
+                },
+                onResetGrid = { kind ->
+                    onPayloads(payloads.withGrid(kind, activeIndex, DeformGrid.template()))
+                },
+                onClearKeys = { kind ->
+                    onSettings(settings.withoutKeysAt(activeIndex))
+                    onPayloads(payloads.withoutFrame(activeIndex, kind))
+                },
             )
         }
         // Управление кадрами и cel'ами: две группы, без дублей. Всё, что касается длины
