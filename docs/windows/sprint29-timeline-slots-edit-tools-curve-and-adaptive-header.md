@@ -1,7 +1,12 @@
 # Спринт 29: слоты таймлайна, инструменты Transform/Mesh/Warp, один контрол кривой, адаптивная верхняя панель
 
 Дата: 2026-12-25. Ветка: `arena/eb2ae65b-vibetoonpcport` (от `2a91d55` = merge PR #26, sprint 28 в `main`).
-Проект: `compose/` (Compose Desktop). `qt/` не трогался.
+PR: [#27](https://github.com/wsplrt/VibeToonPcPort/pull/27). Проект: `compose/` (Compose Desktop). `qt/` не трогался.
+
+Коммиты: `5b73833` (слоты/инструменты/кривая/панель + тесты), `d729a07` (тест sprint 28 без удалённого
+файла панели-строки), `fbdc13d` (non-null вид деформации в авто-ключах), `8515633` (импорт
+`fillMaxWidth`), `134c00a` (тесты подписи режима и суффикса `sprint29`), `f9afbb2` (CI summary выносит
+падения JVM-тестов в начало), `8d72772` (тесты статуса инструмента и выравнивания сетки).
 
 ## 0. Опора на оригинальный мобильный VibeToon
 
@@ -139,9 +144,14 @@ v2 = v1 + `EditPayloadsCodec`, magic `0x56545431`). Авто-ключи толь
 
 | Прогон | Коммит | Результат |
 | --- | --- | --- |
-| Compose Kotlin check | — | заполняется после push |
-| Sprint 1 Windows build | — | заполняется после push |
+| [Compose Kotlin check](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52086491187) | `8d72772` | ✅ успех (657 JVM-тестов, включая 22 новых) |
+| Sprint 1 Windows build | `8d72772` | проверяется после пуша (см. ссылки CI в PR) |
 | D3D11 Renderer Smoke | — | `cpp/render/**` и `CMakeLists.txt` не менялись — не запускается |
+
+Промежуточные прогоны (красные, причины найдены и исправлены): `52082643028`/`52082642969`
+(`Unresolved reference 'fillMaxWidth'`), `52082781783` (`describe` ждал английскую подпись режима,
+суффикс архива был `sprint28`), `52085304014` (две новые проверки: подписи статуса на русском и
+семантика выравнивания сетки).
 
 Артефакт: имя и размер заполняются после зелёного `Sprint 1 Windows build`
 (`VibeToonPreview-portable-windows-x64-sprint29.zip`).
