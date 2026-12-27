@@ -164,7 +164,14 @@ internal class EditGesture {
         if (tool.keyKind == KeyKind.MESH || tool.keyKind == KeyKind.WARP) {
             val node = nodeAt(scene, projection, screenPoint)
             if (node != null) return EditTarget(EditHitKind.NODE, TransformHandle.NONE, node.col, node.row)
-            return EditTarget.NONE
+            // Sprint 29-fix: сетка ловится и «рядом». Раньше жест начинался только при попадании
+            // в 8 экранных пикселей от узла — на сетке 3×3 человек почти никогда не попадал, и
+            // `Mesh`/`Warp` молча не работали: клик потреблялся, коммита не было.
+            // Теперь внутри рамки берётся ближайший узел (для `Warp` точка клика — центр
+            // влияния, поэтому узел нужен только как «ручка» коммита).
+            if (!bounds.contains(canvasPoint)) return EditTarget.NONE
+            val nearest = nearestNode(scene, projection, screenPoint) ?: return EditTarget.NONE
+            return EditTarget(EditHitKind.NODE, TransformHandle.NONE, nearest.col, nearest.row)
         }
 
         val handle = TransformHandles.at(bounds, canvasPoint, tolerance)
@@ -175,6 +182,34 @@ internal class EditGesture {
             return if (tool.mode == TransformMode.MOVE || tool.mode == null) EditTarget(EditHitKind.BODY) else EditTarget.NONE
         }
         return EditTarget(EditHitKind.HANDLE, handle)
+    }
+
+    /** Ближайший узел сетки без ограничения допуском: берётся, когда клик внутри рамки. */
+    private fun nearestNode(scene: EditScene, projection: CanvasProjection, screenPoint: ImagePoint): DeformNode? =
+        nearestNodeDistance(scene, projection, screenPoint)?.first
+
+    private fun nearestNodeDistance(
+        scene: EditScene,
+        projection: CanvasProjection,
+        screenPoint: ImagePoint,
+    ): Pair<DeformNode, Float>? {
+        var best: DeformNode? = null
+        var bestDistance = Float.MAX_VALUE
+        for (node in scene.grid.nodes) {
+            val base = scene.grid.templatePoint(node.col, node.row)
+            val screen = projection.canvasToScreen(
+                ImagePoint((base.x + node.dx) * scene.canvasWidth, (base.y + node.dy) * scene.canvasHeight),
+            )
+            val dx = screen.x - screenPoint.x
+            val dy = screen.y - screenPoint.y
+            val distance = kotlin.math.sqrt(dx * dx + dy * dy)
+            if (distance < bestDistance) {
+                best = node
+                bestDistance = distance
+            }
+        }
+        val node = best ?: return null
+        return node to bestDistance
     }
 
     private fun nodeAt(scene: EditScene, projection: CanvasProjection, screenPoint: ImagePoint): DeformNode? {

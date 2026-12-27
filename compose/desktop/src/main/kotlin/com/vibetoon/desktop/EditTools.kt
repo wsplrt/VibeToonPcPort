@@ -168,7 +168,19 @@ internal object EditPipeline {
         payloads: EditPayloads,
         frame: Int,
         kind: KeyKind,
-    ): DeformGrid = EditKeyBinding.gridAt(settings, frame, payloads, kind) ?: DeformGrid.template()
+    ): DeformGrid = EditKeyBinding.gridAt(settings, frame, payloads, kind) ?: templateFor(kind)
+
+    /**
+     * Сетка по умолчанию для инструмента.
+     *
+     * Sprint 29-fix: `Warp` работает на канонной решётке 4×4 (`EditToolRack.WARP_LATTICE_STEPS`),
+     * а не на 3×3 от `Mesh`. Раньше `Warp` показывал 3×3 и «локальная деформация» двигала три
+     * узла вместо шестнадцати — инструмент выглядел неработающим.
+     */
+    fun templateFor(kind: KeyKind): DeformGrid = when (kind) {
+        KeyKind.WARP -> DeformGrid.template(EditToolRack.WARP_LATTICE_STEPS, EditToolRack.WARP_LATTICE_STEPS)
+        else -> DeformGrid.template()
+    }
 
     /** Параметры рамки на кадре — то, что показывает панель и применяет композитор. */
     fun transformFor(settings: TimelineSettings, payloads: EditPayloads, frame: Int): TransformState =

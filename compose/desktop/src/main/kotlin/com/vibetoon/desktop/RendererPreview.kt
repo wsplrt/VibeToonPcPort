@@ -467,6 +467,17 @@ class RendererPreview(
 
     /** Когда последний раз считали базовый кадр — для троттлинга CPU-пути в режиме правки. */
     @Volatile private var lastComposeAtMs = 0L
+
+    /**
+     * Спринт 29-fix: в режиме правки полный кадр считается **по требованию**.
+     *
+     * Раньше кадр пересчитывался на каждом тике таймера и каждом движении мыши: полная
+     * композиция с readback стоит сотни миллисекунд, отсюда 2.6 кадра/с и «фриз» холста при
+     * `Mesh`/`Warp`. Теперь оверлей (рамка, сетка, ручки) живёт на AWT-слое поверх готового
+     * кадра и двигается с частотой отрисовки, а кадр пересчитывается только когда меняется
+     * документ: смена инструмента, коммит жеста, undo, смена кадра/слоя, ресайз.
+     */
+    @Volatile private var editComposeRequested = false
     private val editGesture = EditGesture()
     private var editDragging = false
     private var selectionDraft: SelectionDraft? = null
@@ -1504,9 +1515,14 @@ class RendererPreview(
                 hostHeight,
             )
             if (!baseValid) {
+                editComposeRequested = true
                 dirty = true
                 requestFrame()
             }
+            VtLog.i(
+                "edit",
+                "инструмент=${value.name}: present приостановлен ради оверлея (кадр по требованию, базовый=${if (baseValid) "готов" else "считается"})",
+            )
             // present-режим живёт на рабочем потоке: приостанавливаем его там, а не из EDT.
             worker.execute {
                 if (presentMode && host != 0L) {
@@ -1670,7 +1686,11 @@ class RendererPreview(
             return true
         }
         val target = editGesture.begin(scene, tool, projection, screen)
-        if (!target.active) return true
+        if (!target.active) {
+            VtLog.w("edit", "жест ${tool.name}: промах (нет цели под курсором; рамка=${scene.hasFrame})")
+            return true
+        }
+        VtLog.i("edit", "жест ${tool.name}: цель ${target.hit} ${target.col}×${target.row}")
         editDragging = true
         editLiveTransform = scene.transform
         editLiveGrid = scene.grid
@@ -1709,11 +1729,21 @@ class RendererPreview(
             return true
         }
         if (!editGesture.isDragging) return false
+        val tool = editTool
         val step = editGesture.end()
         editDragging = false
         editLiveTransform = TransformState.IDENTITY
         editLiveGrid = null
-        if (step != null) onEditCommit?.invoke(step)
+        if (step != null) {
+            VtLog.i("edit", "жест ${tool?.name}: шаг «${step.label}» → в историю")
+            onEditCommit?.invoke(step)
+        } else {
+            // Молча «проглоченный» жест — главная причина «Mesh/Warp не работают»: теперь он
+            // виден в журнале (и в следующем коммите он либо станет шагом, либо это отмена).
+            VtLog.w("edit", "жест ${tool?.name}: без изменений (шаг не создан)")
+        }
+        // Ключи изменились — базовый кадр пересчитываем один раз, а не каждый тик.
+        requestEditCompose()
         refreshEditCursor(e.x, e.y)
         canvas.repaint()
         return true
@@ -3662,7 +3692,17 @@ class RendererPreview(
     fun invalidateFrame() {
         check(SwingUtilities.isEventDispatchThread())
         if (closed || failed) return
+        // Документ изменился — в режиме правки это единственный повод пересчитать полный кадр.
+        editComposeRequested = true
         dirty = true
+        requestFrame()
+    }
+
+    /** Единственный вход «документ/ключи изменились» для режима правки (коммит, undo, смена кадра). */
+    internal fun requestEditCompose() {
+        editComposeRequested = true
+        dirty = true
+        canvas.repaint()
         requestFrame()
     }
 
@@ -3768,15 +3808,21 @@ class RendererPreview(
         val compW = canvas.width.takeIf { it > 0 } ?: width
         val compH = canvas.height.takeIf { it > 0 } ?: height
         if (closed || failed || busy || !dirty || compW <= 0 || compH <= 0) return
-        // Sprint 29-fix: в режиме правки базовый кадр не пересчитывается на каждое движение мыши
-        // и каждый тик таймера. Оверлей рамки/сетки живёт на AWT-слое (`canvas.repaint()`),
-        // а полная CPU-композиция с readback — это и было 0.2–1.6 кадра/с.
+        // Sprint 29-fix: в режиме правки базовый кадр считается по требованию, а не на каждый
+        // тик таймера и движение мыши. Оверлей рамки/сетки живёт на AWT-слое
+        // (`canvas.repaint()`), а полная CPU-композиция с readback — это и было 2.6 кадра/с.
         if (editTool != null && frame != null) {
+            if (!editComposeRequested) {
+                // Ни пересчёта, ни лишней перерисовки: оверлей уже перерисован жестом мыши.
+                return
+            }
             val sinceCompose = System.currentTimeMillis() - lastComposeAtMs
             if (!EditModePolicy.shouldCompose(true, true, sinceCompose)) {
+                // Запрос не теряется: он остаётся в флаге и исполнится следующим тиком.
                 canvas.repaint()
                 return
             }
+            editComposeRequested = false
         }
         val nowNanos = System.nanoTime()
         val sizeChanged = compW != lastCompWidth || compH != lastCompHeight
@@ -4382,6 +4428,10 @@ class RendererPreview(
             } finally { g2.dispose() }
         }
         paintEditOverlay(g)
+        // В режиме правки полный кадр считается по требованию, поэтому частота кадров
+        // композиции ничего не говорит о плавности. Здесь окно считает именно отрисовку
+        // оверлея — по журналу видно, что сетка/рамка двигаются, а не «зависли».
+        if (editTool != null) noteFrameForFpsLog()
         if (message.isNotEmpty()) { g.color = awtColor("ForegroundNormal"); g.drawString(message, 12, 24) }
     }
 
