@@ -122,10 +122,13 @@ internal class EditGestureTest {
         val gesture = EditGesture()
         val grid = DeformGrid.template()
         val meshScene = scene.copy(grid = grid, gridKind = KeyKind.MESH, settings = TimelineSettings(), payloads = EditPayloads.EMPTY)
-        // Узел сетки 1×1 — центр холста (400, 300) при 800×600.
-        val target = gesture.begin(meshScene, EditTool.MESH, projection, screenPoint(410f, 300f))
+        // Узел сетки 1×1 — центр холста (400, 300) при 800×600. Берём его с промахом 4 px:
+        // допуск попадания — 8 ЭКРАННЫХ пикселей, дальше уже «мимо узла».
+        val target = gesture.begin(meshScene, EditTool.MESH, projection, screenPoint(404f, 300f))
         assertEquals(EditHitKind.NODE, target.hit)
-        val drag = gesture.drag(projection, screenPoint(490f, 300f), uniformShift = false)
+        assertEquals(1, target.col)
+        assertEquals(1, target.row)
+        val drag = gesture.drag(projection, screenPoint(484f, 300f), uniformShift = false)
         val moved = assertNotNull(drag.grid).node(target.col, target.row)
         // 80 пикселей экрана — это 0.1 ширины холста.
         assertEquals(0.1f, moved.dx, 0.002f)
