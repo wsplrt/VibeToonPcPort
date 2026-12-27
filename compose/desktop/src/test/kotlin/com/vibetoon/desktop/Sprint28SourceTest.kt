@@ -62,8 +62,16 @@ internal class Sprint28SourceTest {
     fun editToolKeepsOverlayVisibleByDroppingPresent() {
         val preview = assertNotNull(desktopFile("RendererPreview.kt"))
         val setter = preview.substringAfter("internal fun setEditTool", "")
-        assertTrue(setter.contains("presentSwapsEnabled = value == null && presentAllowed"),
-            "пока инструмент правки активен, present отключается — иначе оверлей не виден")
+        // Sprint 29-fix: прежняя строка `presentSwapsEnabled = value == null && presentAllowed`
+        // оставляла прямой вывод выключенным и после выхода из инструмента (жёлтый CPU-кадр,
+        // 0.2–1.6 к/с). Теперь политика одна: инструмент приостанавливает present, выход
+        // возвращает swapchain сразу.
+        assertTrue(setter.contains("presentSwapsEnabled = EditModePolicy.usePresentPath("),
+            "режим present управляется единой политикой правки")
+        assertTrue(setter.contains("dropPresentMode("),
+            "пока инструмент правки активен, прямой вывод приостанавливается — иначе оверлей не виден")
+        assertTrue(setter.contains("attachPresentNow("),
+            "выход из инструмента возвращает прямой вывод сразу, а не по таймеру")
     }
 
     @Test
