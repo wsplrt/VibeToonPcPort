@@ -43,7 +43,9 @@ internal class Sprint31SourceTest {
         // presentSwapsEnabled = presentAllowed, повтор через 2 с привязывал поверхность окна,
         // и AWT-оверлей с превью деформации оказывался под ней.
         assertTrue(
-            "if (editTool != null) {\n            VtLog.i(\"present\", \"skip: retry" in preview,
+            // Перенос строки не сравниваем буквально: на windows-раннере файл может прийти
+            // с CRLF, и проверка падала не из-за кода, а из-за конца строки.
+            Regex("if \\(editTool != null\\)\\s*\\{\\s*VtLog\\.i\\(\"present\", \"skip: retry").containsMatchIn(preview),
             "повторная привязка не срабатывает при активном инструменте",
         )
         assertTrue("skip: attach при активном инструменте" in preview, "привязка из кадра тоже пропускается")

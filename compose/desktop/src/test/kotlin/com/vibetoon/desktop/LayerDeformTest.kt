@@ -108,11 +108,15 @@ internal class LayerDeformTest {
                 if (x in 30..39 && y in 30..39) source.setRGB(x, y, 0x80FF0000.toInt())
             }
         }
-        val moved = LayerDeform.bake(source, TransformState(translateX = 25f, translateY = 25f), null, ImagePoint(20f, 20f))
+        // Сдвиг +5: часть квадрата (30..39 → 35..44) выходит за холст 40×40 и обрезается,
+        // оставшаяся часть должна сохранить свою полупрозрачность. При сдвиге +25 квадрат
+        // уходил за холст целиком — проверять «полупрозрачность» было бы не на чем.
+        val moved = LayerDeform.bake(source, TransformState(translateX = 5f, translateY = 5f), null, ImagePoint(20f, 20f))
         assertEquals(40, moved.width)
         assertEquals(40, moved.height)
-        // За холст ничего не выехало: крайние пиксели остались прозрачными.
-        assertEquals(0, alphaAt(moved, 39, 39))
+        // За холст ничего не выехало: левый верхний угол остался прозрачным.
+        assertEquals(0, alphaAt(moved, 0, 0))
+        assertEquals(0x80, alphaAt(moved, 39, 39), "содержимое на краю осталось полупрозрачным")
         // Часть квадрата обрезалась, часть осталась полупрозрачной.
         val alphas = (0 until 40).flatMap { y -> (0 until 40).map { x -> alphaAt(moved, x, y) } }
         assertTrue(alphas.any { it in 60..200 }, "полупрозрачность сохранена")

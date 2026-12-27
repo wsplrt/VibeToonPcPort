@@ -134,7 +134,9 @@ internal class Sprint27SourceTest {
         assertTrue("payloads: EditPayloads" in dock, "данные ключей приходят в док")
         assertTrue("onPayloads" in dock, "правка уходит обратно в состояние проекта")
         val main = desktopFile("Main.kt") ?: return
-        assertTrue("TimelineSettingsStore.write(path, timelineSettings, editPayloads)" in main,
+        // Sprint 31 добавил в тот же вызов FX и символы: проверяем сам факт записи ключей
+        // вместе с проектом, а не точный список аргументов.
+        assertTrue("TimelineSettingsStore.write(path, timelineSettings, editPayloads" in main,
             "sidecar пишется вместе с данными ключей")
         assertTrue("TimelineSettingsStore.readFile(" in main, "при открытии читаются и данные ключей")
         assertTrue("EditHistory(" in main, "история правок живёт в состоянии проекта")
