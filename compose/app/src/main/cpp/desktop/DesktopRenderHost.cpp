@@ -830,15 +830,12 @@ int DesktopRenderHost::replaceLayerChecked(int id, int width, int height, const 
         return -99;
     }
     if (strokeActive_) {
-        // Барьер штриха: замена слоя вне штриха сначала фиксирует активный штрих.
-        // Если барьер не снялся — мягкий отказ -3 (контракт прежнего рендерера), без исключения.
-        std::string barrierError;
-        const bool free = flushStrokeBarrier(barrierError);
-        if (!free || strokeActive_) {
-            error = "Cannot replace layer during stroke";
-            return -3;
-        }
-        std::fprintf(stderr, "[stroke] барьер перед заменой слоя %d снят\n", id);
+        // -3: замена запрещена во время штриха (контракт прежнего рендерера, проверяется
+        // смоуком `PenHostSmoke`). Барьер здесь не ставится намеренно: живой штрих нельзя
+        // фиксировать под работающим пером. Вызывающая сторона (RendererPreview) сначала
+        // закрывает штрих через `flushStrokeBarrier()` и повторяет замену.
+        error = "Cannot replace layer during stroke";
+        return -3;
     }
     const bool ok = renderer_->uploadLayer(id, width, height, rgba, static_cast<size_t>(width) * 4, error);
     if (ok) {

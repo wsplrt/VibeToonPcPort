@@ -181,8 +181,10 @@ internal class Sprint32UndoGenerationTest {
         )
         val replace = host.substringAfter("int DesktopRenderHost::replaceLayerChecked", "")
             .substringBefore("int64_t DesktopRenderHost::layerGeneration")
-        assertTrue("flushStrokeBarrier(barrierError)" in replace, "замена слоя сначала фиксирует штрих")
-        assertTrue("return -3;" in replace, "если барьер не снялся — мягкий отказ -3, без исключения")
+        // Живой штрих нельзя фиксировать под пером: контракт `-3` (смоук `PenHostSmoke`)
+        // остаётся, а барьер ставит вызывающая сторона перед повтором.
+        assertTrue("return -3;" in replace, "замена во время штриха по-прежнему отвечает -3")
+        assertTrue("flushStrokeBarrier(" !in replace, "барьер не трогает живой штрих под пером")
         val restore = host.substringAfter("bool DesktopRenderHost::restoreLayerStrokePatch", "")
             .substringBefore("const unsigned char* DesktopRenderHost::frameData")
         assertTrue("flushStrokeBarrier(barrierError)" in restore, "undo/redo фиксирует незакрытый штрих")
