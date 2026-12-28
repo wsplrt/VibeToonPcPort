@@ -140,7 +140,7 @@ internal class Sprint32NonBlockingEditTest {
             "у колонки палитры больше нет weight внутри scroll (иначе она получала 0 dp)",
         )
         assertTrue(
-            "Column(Modifier.fillMaxWidth().padding(8.dp)" in box,
+            "Modifier.fillMaxWidth().padding(8.dp)," in box,
             "палитра — обычная колонка внутри прокрутки",
         )
     }
