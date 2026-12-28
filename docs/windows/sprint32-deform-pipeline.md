@@ -75,3 +75,54 @@
 
 Осталось (сознательно вне спринта): оверлей и превью в swap chain (вариант B), FX-стек без
 рендера, GPU-растеризация деформации вместо CPU.
+
+## 5. Правка регрессий ручного теста (Win11 / GTX 1650)
+
+### `IllegalStateException: Stale texture generation or active stroke`
+
+Цепочка отказа (журнал → код):
+
+1. `bakeDeform` кладёт пиксели через `replaceLayerBytes` → `NativeSmoke.replaceLayerChecked`.
+   Натив **выдаёт слою новое поколение текстуры**.
+2. `uploadedLayerGenerations[layerId]` в `RendererPreview` оставался со старым поколением, штриховые
+   записи (`EditAction.Stroke`) этого слоя тоже оставались — они описывают изображение «до».
+3. Первый `Ctrl+Z` шёл в `moveStrokeHistory` → `restoreLayerStrokePatch(host, layer, старое поколение, …)`.
+   Натив отклонял вызов (`DesktopRenderHost.cpp:1665`: `strokeActive_` / `genIt->second != generation`)
+   и бросал `IllegalStateException`, текст которого приходит в панель слоёв.
+4. Исключение попадало в общий `catch` `moveStrokeHistory` → `publishRendererFailure` → `failed = true`,
+   превью мёртвое до перезапуска, в доке — «Layer preview unavailable».
+
+Что сделано:
+
+- `RenderPreview.noteLayerPixelsReplaced(layerId)`: после замены пикселей кэш поколений переснимается
+  у натива (`NativeSmoke.layerGeneration`), буфер cel в `uploadedCelBuffers` забывается, модель
+  получает те же байты (`EditableSessionModel.replaceActiveLayerPixels`), а штриховая история слоя
+  снимается с корректировкой `patchBytesUsed` (`dropStrokeHistoryForLayer`). В журнале:
+  `[deform] слой N W×H: поколение=…, штрихов сброшено=…`.
+- `moveStrokeHistory`: восстановление штриха — локальный `runCatching`. Устаревшее поколение больше
+  не уходит в общий `catch`: запись снимается, текстуры перезагружаются из модели
+  (`syncSessionToHost(reloadAllTextures = true)`), пользователю — `Undo: штрих недоступен после
+  деформации`, в журнале — `[history] штрих не восстановлен (…): поколение текстуры слоя N
+  устарело, штрихов сброшено=…`. Превью остаётся живым.
+- Синхронизация модели — это же и главная причина «Transform/Mesh/Warp не работает»: раньше
+  следующий `syncSessionToHost` приносил в натив пиксели «до деформации», и запечённый результат
+  откатывался визуально. Теперь модель и GPU отдают одно и то же изображение, а откат деформации
+  идёт штатной записью истории ключей.
+
+### Лаги окна / инструмента
+
+- `LayerDeform.canvasOf` (полноразмерная копия холста: 4K-слой ≈ 33 МБ) вызывался на EDT в четырёх
+  точках: вход в инструмент, возврат жеста в исходную точку, после запекания, отмена жеста сменой
+  инструмента. Теперь в этих местах `deformPreviewImage = null`, а `paintPreview` рисует активный
+  слой из `deformSource` по его рамке (`paintDeformLayerFallback`) — без копий и аллокаций на EDT.
+- Проверен стартовый контур: `refreshComposite` только ставит флаги (`editComposeRequested`/`dirty`)
+  и заказывает кадр; `celThumbnails` растеризуются на рабочем потоке; кадры превью не заказываются,
+  пока висит стартовый экран (`setStartScreenCovered`).
+
+### Тесты
+
+`Sprint32UndoGenerationTest`: переснятие поколения и синхронизация модели после замены пикселей;
+отказ восстановления штриха не вызывает `publishRendererFailure`; живой сценарий модели
+«штрих → деформация → Ctrl+Z» (пиксели модели обновлены, штриховая отмена недоступна, чужие слои в
+истории остаются); отсутствие `canvasOf` в `RendererPreview`.
+`Sprint32DeformPipelineTest` обновлён под отрисовку без полноразмерных копий.
