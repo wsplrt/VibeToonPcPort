@@ -281,6 +281,12 @@ class RendererPreview(
     private val inputBacklog: Int get() = inputQueue.size + inputPipeline.inFlightDrains
 
     private companion object {
+        /** Предел ширины копии кадра/слоя для AWT-слоя в режиме правки (спринт 32.1). */
+        internal const val EDIT_BASE_MAX_WIDTH = 1600
+
+        /** Предел ширины копии пикселей слоя для оверлея деформации. */
+        internal const val DEFORM_SOURCE_MAX_WIDTH = 1600
+
         // Ёмкость очереди ввода задаётся StrokeSampleQueue: штрих не отменяется на пороге.
         /** Фаза «перо в воздухе»: пришла позиция, штриха нет. */
         const val HOVER_PHASE = 4
@@ -483,6 +489,22 @@ class RendererPreview(
     // --- Спринт 30: деформация пикселей активного слоя -------------------------------------
     /** Пиксели активного слоя, снятые один раз при входе в инструмент (источник для превью). */
     @Volatile private var deformSource: BufferedImage? = null
+    /**
+     * Уменьшенная копия пикселей слоя для AWT-слоя (спринт 32.1).
+     *
+     * `paintDeformLayerFallback` кладёт слой по его рамке на каждую перерисовку; на 4K-слое
+     * масштабирование исходного буфера в Java2D — это десятки миллисекунд на кадр, и мышь
+     * с частотой ~120 Гц держала EDT полностью занятым («полное зависание» при активном
+     * Transform/Mesh/Warp). Копия считается один раз на рабочем потоке.
+     */
+    @Volatile private var deformSourcePreview: BufferedImage? = null
+    /**
+     * Уменьшенная копия базового кадра для режима правки (см. [paintPreview]).
+     *
+     * Пока инструмент активен, present выключен и кадр рисует AWT. Масштабирование
+     * полноразмерного кадра (4K → окно) на каждую перерисовку было тем же узким местом.
+     */
+    @Volatile private var editBaseImage: BufferedImage? = null
     /** Кадр, с которого снят [deformSource]: смена кадра обязана переснять источник. */
     private var deformSourceFrame = -1
     /** Готовое превью деформации: маленький буфер, рисуется поверх базового кадра. */
@@ -1876,6 +1898,7 @@ class RendererPreview(
         deformCanvasWidth = if (compositeSession) activeCanvasWidth else layer.width
         deformCanvasHeight = if (compositeSession) activeCanvasHeight else layer.height
         deformSource = null
+        deformSourcePreview = null
         // Пока новый источник не снят, показывать нечего: слой остаётся в композите.
         deformPreviewImage = null
         worker.execute {
@@ -1891,9 +1914,13 @@ class RendererPreview(
                 return@execute
             }
             val image = LayerDeform.imageOf(picked, layer.width, layer.height)
+            // Уменьшенная копия для AWT-слоя: масштабирование 4K-слоя на каждую перерисовку
+            // было вторым источником «зависания» при активном инструменте.
+            val scaled = overlayScaled(image, DEFORM_SOURCE_MAX_WIDTH)
             SwingUtilities.invokeLater {
                 if (closed || failed) return@invokeLater
                 deformSource = image
+                deformSourcePreview = scaled
                 // Слой скрыт из композита — оверлей рисует его сам, но без копии холста на EDT:
                 // полноразмерный `canvasOf` (33 МБ на 4K-слое) подвешивал окно и на старте, и
                 // на входе в инструмент. `paintPreview` кладёт слой по его рамке сам.
@@ -1925,6 +1952,9 @@ class RendererPreview(
      */
     private fun handDeformLayerBackToComposite(path: String, rebindPresent: Boolean) {
         deformSource = null
+        deformSourcePreview = null
+        // Копия базового кадра принадлежала режиму правки: после выхода кадр рисует present.
+        editBaseImage = null
         clearDeformPreview()
         deformPrevTransform = TransformState.IDENTITY
         deformPrevGrid = null
@@ -1954,6 +1984,17 @@ class RendererPreview(
      * Полный кадр при этом не трогается вовсе — ни композиции, ни readback, ни блокировки EDT
      * дольше нескольких миллисекунд.
      */
+    /**
+     * Запрос живого превью жеста: считается **не на EDT** (спринт 32.1).
+     *
+     * `LayerDeform.previewDelta` кладёт слой в буфер холста (`canvasOf`) и растеризует его —
+     * на 4K-слое это десятки миллисекунд. Движение мыши приходит каждые ~8 мс, поэтому расчёт
+     * на EDT превращал активный Transform/Mesh/Warp в «полное зависание» окна: очередь событий
+     * не успевала разбираться, а изменения применялись рывком после отпускания.
+     *
+     * Теперь EDT только складывает последний запрос (побеждает последний — как коалесинг
+     * превью в Krita/OpenToonz), а рабочий поток считает кадр и просит перерисовку.
+     */
     private fun updateDeformPreview(transform: TransformState, grid: DeformGrid?) {
         val source = deformSource ?: return
         val deltaGrid = LayerDeform.deltaGrid(deformPrevGrid, grid)
@@ -1963,25 +2004,105 @@ class RendererPreview(
             // Жест вернулся в исходную точку: превью сбрасывается, слой рисуется из `deformSource`
             // по своей рамке (см. [paintDeformLayerFallback]) — без копии холста на каждое движение.
             deformPreviewImage = null
+            deformPreviewRequest.set(null)
             return
         }
-        val startedAt = System.nanoTime()
         val pivot = deformPrevPivot ?: deformPivot(frame.width, frame.height)
         // Превью и запекание — один и тот же вызов: та же опорная точка, та же рамка холста,
         // та же дельта. Разойтись они теперь не могут.
-        deformPreviewImage = runCatching {
-            LayerDeform.previewDelta(
+        deformPreviewRequest.set(
+            DeformPreviewRequest(
                 source = source,
                 previous = deformPrevTransform,
-                next = transform,
                 previousGrid = deformPrevGrid,
+                next = transform,
                 nextGrid = grid,
                 pivot = pivot,
                 frame = frame,
-                maxWidth = LayerDeform.PREVIEW_MAX_WIDTH,
+                requestedAt = System.nanoTime(),
+            ),
+        )
+        scheduleDeformPreview()
+    }
+
+    /** Один запрос превью: pending-снимок и признак «расчёт уже идёт» (последний побеждает). */
+    private data class DeformPreviewRequest(
+        val source: BufferedImage,
+        val previous: TransformState,
+        val previousGrid: DeformGrid?,
+        val next: TransformState,
+        val nextGrid: DeformGrid?,
+        val pivot: ImagePoint,
+        val frame: LayerDeform.CanvasFrame,
+        val requestedAt: Long,
+    )
+
+    private val deformPreviewRequest = java.util.concurrent.atomic.AtomicReference<DeformPreviewRequest?>(null)
+    private val deformPreviewBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Рабочий поток: считает самый свежий запрос превью; промежуточные кадры не нужны. */
+    private fun scheduleDeformPreview() {
+        if (!deformPreviewBusy.compareAndSet(false, true)) return
+        try {
+            worker.execute {
+                try {
+                    while (true) {
+                        val request = deformPreviewRequest.getAndSet(null) ?: break
+                        val image = runCatching {
+                            LayerDeform.previewDelta(
+                                source = request.source,
+                                previous = request.previous,
+                                next = request.next,
+                                previousGrid = request.previousGrid,
+                                nextGrid = request.nextGrid,
+                                pivot = request.pivot,
+                                frame = request.frame,
+                                maxWidth = LayerDeform.PREVIEW_MAX_WIDTH,
+                            )
+                        }.getOrNull()
+                        val millis = (System.nanoTime() - request.requestedAt) / 1_000_000f
+                        SwingUtilities.invokeLater {
+                            if (closed || failed) return@invokeLater
+                            // Пока кадр считался, пришёл более свежий жест: его кадр и покажем.
+                            if (deformPreviewRequest.get() == null) deformPreviewImage = image
+                            lastDeformMillis = millis
+                            canvas.repaint()
+                        }
+                    }
+                } finally {
+                    deformPreviewBusy.set(false)
+                    // Запрос мог прийти между `getAndSet(null)` и сбросом флага.
+                    if (deformPreviewRequest.get() != null) scheduleDeformPreview()
+                }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            deformPreviewBusy.set(false)
+        }
+    }
+
+    /**
+     * Рабочий поток: копия изображения, уменьшенная под AWT-слой ([maxWidth], без апскейла).
+     *
+     * Нужна, чтобы `paintPreview`/`paintDeformLayerFallback` на каждую перерисовку делали блит
+     * маленькой картинки, а не масштабировали 4K-буфер в Java2D (это и держало EDT занятым).
+     */
+    private fun overlayScaled(image: BufferedImage?, maxWidth: Int): BufferedImage? {
+        if (image == null) return null
+        val width = image.width.coerceIn(1, maxWidth)
+        if (width >= image.width) return image
+        val height = (image.height.toLong() * width / image.width).toInt().coerceAtLeast(1)
+        val out = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
+        val g = out.createGraphics()
+        try {
+            g.setRenderingHint(
+                java.awt.RenderingHints.KEY_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR,
             )
-        }.getOrNull()
-        lastDeformMillis = (System.nanoTime() - startedAt) / 1_000_000f
+            g.drawImage(image, 0, 0, width, height, null)
+        } finally {
+            g.dispose()
+        }
+        return out
     }
 
     /** Рамка слоя в холсте для деформации (смещение и размер холста). */
@@ -2093,9 +2214,13 @@ class RendererPreview(
                 )
                 val snapshotBefore = LayerDeform.LayerPixelSnapshot(layerId, width, height, before)
                 val snapshotAfter = LayerDeform.LayerPixelSnapshot(layerId, width, height, after)
+                // Копия под AWT-слой считается здесь же, на рабочем потоке: на EDT масштабировать
+                // 4K-слой нельзя — это тот самый кадр «зависания».
+                val bakedScaled = overlayScaled(bakedImage, DEFORM_SOURCE_MAX_WIDTH)
                 SwingUtilities.invokeLater {
                     if (closed || failed) return@invokeLater
                     deformSource = bakedImage
+                    deformSourcePreview = bakedScaled
                     deformPrevTransform = nextTransform
                     deformPrevGrid = nextGrid
                     deformPreviewImage = null
@@ -4624,10 +4749,16 @@ class RendererPreview(
                 if (cacheActive) {
                     val cached = playFrameCache.get(cacheKeyFrame, contentRevision, pixelWidth, pixelHeight)
                     if (cached != null) {
+                        val overlayBase = if (editTool != null && !presentMode) {
+                            overlayScaled(cached, EDIT_BASE_MAX_WIDTH)
+                        } else {
+                            null
+                        }
                         SwingUtilities.invokeLater {
                             if (!closed && !failed) {
                                 busy = false
                                 frame = cached
+                                editBaseImage = overlayBase
                                 frameSignature = NativeSmoke.frameHash(host)
                                 framesCompleted++
                                 noteFrameForFpsLog()
@@ -4774,10 +4905,18 @@ class RendererPreview(
                     }
                 }
                 refreshHostCounters()
+                // Режим правки: AWT рисует уменьшенную копию кадра (см. `paintPreview`),
+                // поэтому масштабирование делается здесь, на рабочем потоке, и один раз.
+                val overlayBase = if (editTool != null && !presentMode) {
+                    overlayScaled(image, EDIT_BASE_MAX_WIDTH)
+                } else {
+                    null
+                }
                 SwingUtilities.invokeLater {
                     if (!closed && !failed) {
                         busy = false
                         frame = image
+                        editBaseImage = overlayBase
                         lastComposeAtMs = System.currentTimeMillis()
                         paintedOnionImages = onionsForFrame
                         frameSignature = signature
@@ -5008,7 +5147,12 @@ class RendererPreview(
             redrawCursorRing()
             return
         }
-        val image = frame
+        val fullImage = frame
+        // Спринт 32.1: пока инструмент правки активен (present выключен), AWT-слою достаётся
+        // уменьшенная копия кадра. Масштабирование полноразмерного 4K-кадра на каждую
+        // перерисовку занимало EDT десятками миллисекунд — окно «зависало» до выхода из
+        // инструмента. Кэш считается на рабочем потоке вместе с кадром.
+        val image = if (editTool != null && !presentMode) (editBaseImage ?: frame) else frame
         val targetW = (canvas.width.takeIf { it > 0 } ?: width).coerceAtLeast(0)
         val targetH = (canvas.height.takeIf { it > 0 } ?: height).coerceAtLeast(0)
         // Подложка темы под кадром: пока первого кадра нет (переход на холст, смена размера),
@@ -5017,9 +5161,9 @@ class RendererPreview(
         g.fillRect(0, 0, targetW, targetH)
         if (image != null) g.drawImage(image, 0, 0, targetW, targetH, null)
         val layer = inputPreviewLayer(latestLayerPanel)
-        if (ringWanted() && layer != null && targetW > 0 && targetH > 0 && image != null) {
+        if (ringWanted() && layer != null && targetW > 0 && targetH > 0 && fullImage != null) {
             val radius = previewScreenBrushRadius(
-                brushRadius, targetW, targetH, image.width, image.height,
+                brushRadius, targetW, targetH, fullImage.width, fullImage.height,
                 if (compositeSession) activeCanvasWidth else layer.width,
                 if (compositeSession) activeCanvasHeight else layer.height,
                 cameraZoom,
@@ -5056,7 +5200,8 @@ class RendererPreview(
      * (только на время repaint), а полный `canvasOf` на 4K-слое — это 33 МБ на каждое действие.
      */
     private fun paintDeformLayerFallback(g: Graphics, targetW: Int, targetH: Int) {
-        val source = deformSource ?: return
+        // Уменьшенная копия (считается на рабочем потоке) приоритетнее полного буфера слоя.
+        val source = deformSourcePreview ?: deformSource ?: return
         val frame = deformFrame()
         if (frame.width <= 0 || frame.height <= 0) return
         val sx = targetW.toFloat() / frame.width

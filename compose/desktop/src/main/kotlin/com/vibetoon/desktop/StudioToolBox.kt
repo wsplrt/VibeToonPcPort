@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -581,7 +582,16 @@ internal fun StudioToolBox(
     val hex = remember(color) { color.toHex() }
     val colorArgb = remember(color) { color.argbInt }
     val focusManager = LocalFocusManager.current
-    Column(modifier.fillMaxSize().background(StudioPalette.Panel)) {
+    BoxWithConstraints(modifier.fillMaxSize().background(StudioPalette.Panel)) {
+        // Спринт 32.1: порог сворачивания. В низком окне (док ниже COMPACT_DOCK_HEIGHT)
+        // блок FX/символов по умолчанию свёрнут в строку-заголовок, но инструменты,
+        // EDIT TOOLS и палитра остаются на месте.
+        val compact = maxHeight < COMPACT_DOCK_HEIGHT
+        var extrasOpen by remember(compact) { mutableStateOf(!compact) }
+        // Док прокручивается целиком. Раньше фиксированные секции (инструменты, EDIT TOOLS,
+        // FX/символы) съедали высоту маленького окна, колонка палитры получала 0 dp —
+        // панель выбора цвета уходила за край экрана и достать её было нельзя.
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         StudioDockHeader("Tools")
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (row in StudioTool.entries.chunked(3)) {
@@ -611,12 +621,29 @@ internal fun StudioToolBox(
         // здесь только вызовы готовых политик, поэтому панель и сохранение не расходятся.
         Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
             val activeFx = FxStackPolicy.active(fxStack).size
-            Text(
-                "FX · ${activeFx}/${fxStack.size}",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = StudioPalette.TextDim,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "FX · ${activeFx}/${fxStack.size}",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = StudioPalette.TextDim,
+                )
+                if (compact) {
+                    Spacer(Modifier.width(6.dp))
+                    StudioChip(if (extrasOpen) "свернуть" else "развернуть", extrasOpen, enabled) {
+                        extrasOpen = !extrasOpen
+                    }
+                }
+            }
+            if (compact && !extrasOpen) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "FX и символы свёрнуты (маленькое окно), символов ${symbols.size}",
+                    fontSize = 10.sp,
+                    color = StudioPalette.TextDim,
+                )
+            }
+            if (!compact || extrasOpen) {
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 StudioChip("+ Glow", false, enabled) { onFxAdd(FxKind.GLOW) }
@@ -683,10 +710,13 @@ internal fun StudioToolBox(
                     )
                 }
             }
+            }
         }
         StudioHairline()
+        // Палитра больше не единственная прокручиваемая часть: док прокручивается целиком,
+        // поэтому здесь обычная колонка без weight (weight внутри scroll не имеет смысла).
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(8.dp),
+            Modifier.fillMaxWidth().padding(8.dp),
         ) {
             Text("PALETTE", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
             Spacer(Modifier.height(6.dp))
@@ -792,5 +822,9 @@ internal fun StudioToolBox(
             Spacer(Modifier.height(8.dp))
             StudioChip("Brush Lab…", false, enabled) { onOpenBrushLab() }
         }
+        }
     }
 }
+
+/** Высота дока, ниже которой FX/символы сворачиваются (маленькое окно). */
+internal val COMPACT_DOCK_HEIGHT = 520.dp
