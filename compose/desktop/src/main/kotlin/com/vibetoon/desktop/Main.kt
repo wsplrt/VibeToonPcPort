@@ -215,7 +215,13 @@ fun main(args: Array<String>) {
                 val pixels = editHistory.pendingPixels
                 if (pixels != null) {
                     target.replaceLayerPixels(pixels)
-                    VtLog.i("deform", "откат пикселей слоя ${pixels.layerId} (${if (undo) "Undo" else "Redo"})")
+                    // Спринт 33: вместе с буфером слоя возвращается то, что ушло за его рамку.
+                    target.setOverscan(editHistory.pendingOverscan)
+                    VtLog.i(
+                        "deform",
+                        "откат пикселей слоя ${pixels.layerId} (${if (undo) "Undo" else "Redo"}), " +
+                            "за рамкой=${editHistory.pendingOverscan?.let { "${it.width}×${it.height}" } ?: "нет"}",
+                    )
                 }
                 editHistoryVersion += 1
                 return true
@@ -368,7 +374,13 @@ fun main(args: Array<String>) {
                 // Спринт 30: пиксели слоя запеклись — снимок «до/после» в ту же запись истории,
                 // чтобы Ctrl+Z возвращал ключ и картинку вместе.
                 target.onEditPixels = { baked ->
-                    val attached = editHistory.attachPixels(baked.before, baked.after)
+                    // Спринт 33: пиксели за рамкой слоя — часть правки, отменяются вместе с ней.
+                    val attached = editHistory.attachPixels(
+                        before = baked.before,
+                        after = baked.after,
+                        overscanBefore = baked.overscanBefore,
+                        overscanAfter = baked.overscanAfter,
+                    )
                     if (attached) editHistoryVersion += 1
                     VtLog.i(
                         "deform",
@@ -1159,6 +1171,22 @@ fun main(args: Array<String>) {
                     // Файл могли удалить или перенести: такая карточка всё равно не откроется.
                     .filter { runCatching { java.nio.file.Files.isRegularFile(Path.of(it.path)) }.getOrDefault(true) }
             )
+        }
+        // Спринт 33: окно двигает система — стартовый экран и холст не обновляются, пока идёт
+        // жест (`WM_ENTERSIZEMOVE`…`WM_EXITSIZEMOVE` либо ручной перенос заголовка).
+        var windowDragging by remember { mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            while (true) {
+                val dragging = WindowGestureState.active
+                if (dragging != windowDragging) {
+                    windowDragging = dragging
+                    if (!dragging && WindowDragPause.deferred > 0) {
+                        VtLog.i("render", "${WindowDragPause.describe()} — обновления возобновлены")
+                        WindowDragPause.resetForTest()
+                    }
+                }
+                delay(80)
+            }
         }
         var pendingProject by remember { mutableStateOf<NewProjectConfig?>(null) }
         var pendingPsdOpen by remember { mutableStateOf<String?>(null) }
@@ -2529,6 +2557,8 @@ fun main(args: Array<String>) {
                             StartScreen(
                                 recent = recentProjects,
                                 enabled = preview != null,
+                                // Пока окно тянут, карточки не декодируют эскизы (см. спринт 33).
+                                dragPaused = windowDragging,
                                 onNewProject = { newProjectOpen = true },
                                 onOpenImage = { choosePsd() },
                                 onOpenProject = { chooseProjectOpen() },

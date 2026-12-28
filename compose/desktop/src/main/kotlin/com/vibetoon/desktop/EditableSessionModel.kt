@@ -315,7 +315,17 @@ internal class EditableSessionModel(
         }
 
     const val PROJECT_MAGIC = "VIBETOON-PROJECT"
-    const val PROJECT_VERSION = 1
+
+    /**
+     * Версия формата проекта.
+     *
+     * 2 — спринт 33: добавлены записи `overscan` (пиксели слоя за его рамкой). Файлы версии 1
+     * читаются как раньше: у них просто нет этих записей.
+     */
+    const val PROJECT_VERSION = 2
+
+    /** Самая старая версия, которую ещё умеем читать. */
+    const val PROJECT_MIN_VERSION = 1
     const val PROJECT_EXTENSION = "vtproj"
 
     /** Читает проект, сохранённый [saveProject]. Бросает исключение с понятной причиной. */
@@ -338,8 +348,9 @@ internal class EditableSessionModel(
         val lines = manifestText.lineSequence().filter { it.isNotBlank() }.toList()
         val header = lines.firstOrNull()?.split(' ') ?: error("Пустой манифест проекта")
         require(header.size == 2 && header[0] == PROJECT_MAGIC) { "Это не файл проекта VibeToon" }
-        require(header[1].toInt() == PROJECT_VERSION) {
-            "Проект сохранён несовместимой версией (${header[1]}), ожидается $PROJECT_VERSION"
+        val version = header[1].toIntOrNull() ?: 0
+        require(version in PROJECT_MIN_VERSION..PROJECT_VERSION) {
+            "Проект сохранён несовместимой версией ($version), поддерживаются $PROJECT_MIN_VERSION…$PROJECT_VERSION"
         }
         var width = 0
         var height = 0
@@ -354,6 +365,7 @@ internal class EditableSessionModel(
         val framePlan = ArrayList<Pair<Int, String>>()
         val celPlan = ArrayList<IntArray>()      // index, layerId, length, art, bytes
         val basePlan = ArrayList<Pair<Int, Int>>() // layerId, bytes
+        val overscanPlan = ArrayList<IntArray>()    // layerId, left, top, width, height, bytes
         for (line in lines.drop(1)) {
             val parts = line.split(' ')
             when (parts[0]) {
@@ -395,6 +407,15 @@ internal class EditableSessionModel(
                     intArrayOf(parts[1].toInt(), parts[2].toInt(), parts[3].toInt(), parts[4].toInt(), parts[5].toInt())
                 )
                 "base" -> basePlan.add(parts[1].toInt() to parts[2].toInt())
+                // Спринт 33: пиксели слоя, ушедшие за его рамку (координаты холста).
+                "overscan" -> if (parts.size >= 7) {
+                    overscanPlan.add(
+                        intArrayOf(
+                            parts[1].toInt(), parts[2].toInt(), parts[3].toInt(),
+                            parts[4].toInt(), parts[5].toInt(), parts[6].toInt(),
+                        ),
+                    )
+                }
             }
         }
         require(width > 0 && height > 0) { "В проекте нет размеров холста" }
@@ -431,6 +452,15 @@ internal class EditableSessionModel(
             require(bytes.size == expected) { "Повреждены данные слоя $layerId" }
             model.baseLayerPixels[layerId] = bytes
         }
+        for (plan in overscanPlan) {
+            val layerId = plan[0]
+            val bytes = blobs["overscan_$layerId"] ?: continue
+            if (bytes.size != plan[5]) continue
+            model.setOverscan(
+                layerId,
+                LayerDeform.Overscan(plan[1], plan[2], plan[3], plan[4], bytes),
+            )
+        }
         model.activeFrameIndex = activeIndex.coerceIn(model.frames.indices)
         model.nextFrameId = maxOf(nextFrame, model.frames.size + 1, model.frames.maxOf { it.id } + 1)
         model.nextLayerId = maxOf(nextLayer, layerInfos.maxOf { it.id } + 1)
@@ -454,6 +484,15 @@ internal class EditableSessionModel(
     private val layerEntries = ArrayList(initialLayers)
     private var selectedLayerId: Int? = initialLayers.firstOrNull { it.previewable }?.info?.id
     private val baseLayerPixels = linkedMapOf<Int, ByteArray>()
+
+    /**
+     * Спринт 33: пиксели слоя за его рамкой.
+     *
+     * Слой в нативе имеет фиксированную рамку, поэтому при деформации/переносе часть картинки
+     * выходит за неё. Такие пиксели хранятся здесь в координатах холста и сохраняются в проект
+     * отдельной записью, чтобы «перенос за холст» переживал сохранение и переоткрытие.
+     */
+    private val overscanPixels = linkedMapOf<Int, LayerDeform.Overscan>()
     private var nextFrameId = 2
     private var nextLayerId = (initialLayers.maxOfOrNull { it.info.id } ?: 0) + 1
     private val frames = mutableListOf(FrameCell(1, "Frame 1"))
@@ -2132,6 +2171,19 @@ internal class EditableSessionModel(
         invalidateAllCelThumbnails()
     }
 
+    /** Спринт 33: буфер пикселей за рамкой слоя (или `null`, если его нет). */
+    internal fun overscanFor(layerId: Int): LayerDeform.Overscan? = overscanPixels[layerId]
+
+    /** Спринт 33: положить/сбросить буфер пикселей за рамкой слоя. */
+    internal fun setOverscan(layerId: Int, overscan: LayerDeform.Overscan?) {
+        if (layerId < 0) return
+        if (overscan == null || overscan.isEmpty) overscanPixels.remove(layerId)
+        else overscanPixels[layerId] = overscan
+    }
+
+    /** Сколько слоёв имеет пиксели за рамкой (диагностика и тесты). */
+    internal fun overscanLayerCount(): Int = overscanPixels.size
+
     // --- Сохранение и загрузка проекта (.vtproj) ---
 
     /**
@@ -2172,6 +2224,17 @@ internal class EditableSessionModel(
         for ((layerId, bytes) in baseLayerPixels) {
             manifest.append("base ").append(layerId).append(' ').append(bytes.size).append('\n')
         }
+        // Спринт 33: пиксели за рамкой слоя — отдельные записи, формат тот же (сырые RGBA).
+        for ((layerId, overscan) in overscanPixels) {
+            if (overscan.isEmpty) continue
+            manifest.append("overscan ")
+                .append(layerId).append(' ')
+                .append(overscan.left).append(' ')
+                .append(overscan.top).append(' ')
+                .append(overscan.width).append(' ')
+                .append(overscan.height).append(' ')
+                .append(overscan.rgba.size).append('\n')
+        }
         for ((index, cell) in frames.withIndex()) {
             manifest.append("frame ").append(index).append(' ').append(cell.id).append(' ')
                 .append(cell.label.replace('\n', ' ')).append('\n')
@@ -2192,6 +2255,12 @@ internal class EditableSessionModel(
             for ((layerId, bytes) in baseLayerPixels) {
                 zip.putNextEntry(java.util.zip.ZipEntry("base_$layerId"))
                 zip.write(bytes)
+                zip.closeEntry()
+            }
+            for ((layerId, overscan) in overscanPixels) {
+                if (overscan.isEmpty) continue
+                zip.putNextEntry(java.util.zip.ZipEntry("overscan_$layerId"))
+                zip.write(overscan.rgba)
                 zip.closeEntry()
             }
             for ((index, cell) in frames.withIndex()) {

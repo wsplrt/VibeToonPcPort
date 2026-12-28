@@ -55,9 +55,11 @@ internal class Sprint31SourceTest {
     fun bakeUsesDeltaNotAbsoluteState() {
         val preview = code("RendererPreview.kt") ?: return
         assertTrue("LayerDeform.deltaGrid(previousGrid, nextGrid)" in preview, "печётся разница сеток")
-        assertTrue("LayerDeform.bakeDelta(" in preview, "печётся разница трансформаций")
-        assertTrue("deformPrevTransform = scene.transform" in preview, "база дельты снимается на начало жеста")
-        assertTrue("deformPrevGrid = scene.grid" in preview)
+        // Спринт 33: дельта печётся вместе с пикселями за рамкой слоя, а базой служит состояние
+        // **пикселей** (source.baseTransform/baseGrid), а не текущий ключ кадра.
+        assertTrue("LayerDeform.bakeDeltaWithOverscan(" in preview, "печётся разница трансформаций")
+        assertTrue("pixelBase?.baseTransform ?: scene.transform" in preview, "база дельты — состояние пикселей")
+        assertTrue("pixelBase?.baseGrid ?: scene.grid" in preview)
         assertTrue("skip: replace=" in preview, "отказ натива виден в журнале, а не выдаётся за успех")
         assertTrue("skip: source-panel" in preview, "молчаливый выход из refreshDeformSource убран")
         assertTrue("skip: source-read (" in preview, "причина отказа чтения слоя пишется в журнал")

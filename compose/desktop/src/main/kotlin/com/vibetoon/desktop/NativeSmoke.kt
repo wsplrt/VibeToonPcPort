@@ -107,6 +107,20 @@ object NativeSmoke {
 
     /** Делает окно «сквозным» для мыши (WS_EX_TRANSPARENT/LAYERED/NOACTIVATE). */
     external fun setWindowClickThrough(hwnd: Long, enabled: Boolean)
+
+    /**
+     * Спринт 33: системное перемещение окна.
+     *
+     * Отдаёт жест Windows: `ReleaseCapture` + `WM_NCLBUTTONDOWN/HTCAPTION` — окно двигает
+     * системный модальный цикл (как за настоящий заголовок), а не Compose, который на каждый
+     * пиксель пересобирал иерархию и Skia-Present на EDT. `true` — сообщение поставлено в
+     * очередь окна; `false` — платформа без Win32 (Linux/CI) или HWND не получен.
+     *
+     * Пока цикл идёт, приходит `WM_ENTERSIZEMOVE` (в журнале «окно: начался жест»), по
+     * завершении — `WM_EXITSIZEMOVE`: фоновые обновления стартового экрана и холста на это
+     * время приостанавливаются, а кадр считается один раз после жеста.
+     */
+    external fun beginWindowMove(hwnd: Long): Boolean
     external fun attachPresentSurface(host: Long, hwnd: Long): Boolean
     external fun detachPresentSurface(host: Long)
     external fun presentsToWindow(host: Long): Boolean

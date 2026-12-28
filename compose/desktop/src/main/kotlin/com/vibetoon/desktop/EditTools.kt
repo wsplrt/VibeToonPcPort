@@ -54,8 +54,16 @@ internal object EditToolCursors {
     fun spec(tool: EditTool, zoom: Float = 1f, dpiScale: Float = 1f): ToolCursorSpec =
         ToolCursorPolicy.specForGlyph(tool.glyph, zoom, dpiScale)
 
-    fun cursor(tool: EditTool, zoom: Float = 1f, dpiScale: Float = 1f): java.awt.Cursor =
-        ToolCursors.cursorFor(spec(tool, zoom, dpiScale))
+    /**
+     * Спринт 33: курсор инструмента правки — стандартная системная стрелка.
+     *
+     * Свои нарисованные курсоры у `Transform`/`Mesh`/`Warp` убраны (см. [EditCursorPolicy]):
+     * форма действия читается по ручке/узлу, а указатель остаётся системным.
+     */
+    fun cursor(@Suppress("UNUSED_PARAMETER") tool: EditTool,
+               @Suppress("UNUSED_PARAMETER") zoom: Float = 1f,
+               @Suppress("UNUSED_PARAMETER") dpiScale: Float = 1f): java.awt.Cursor =
+        EditCursorPolicy.systemCursor()
 }
 
 /**

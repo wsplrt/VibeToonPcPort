@@ -51,6 +51,126 @@ internal object LayerDeform {
     internal data class BakeResult(
         val before: LayerPixelSnapshot,
         val after: LayerPixelSnapshot,
+        /**
+         * Спринт 33: пиксели, оказавшиеся за границей слоя, до и после жеста.
+         *
+         * Живут рядом с обычным снимком слоя: `Ctrl+Z` обязан вернуть не только буфер слоя, но и
+         * то, что ушло за его рамку, иначе «перенос за холст» съедался бы отменой наполовину.
+         */
+        val overscanBefore: Overscan? = null,
+        val overscanAfter: Overscan? = null,
+    )
+
+    /**
+     * Спринт 33: пиксели за границей слоя.
+     *
+     * Слой в нативе имеет фиксированную рамку (`x, y, width, height`). Деформация считается на
+     * холсте, поэтому сдвиг/масштаб выносит часть картинки **за** эту рамку — раньше такие
+     * пиксели обрезались при возврате буфера в слой и терялись навсегда (в том числе после
+     * `Undo`). Теперь они складываются в отдельный буфер в координатах холста и рисуются поверх
+     * кадра, а проект сохраняет его вместе с пикселями слоя.
+     *
+     * Буфер обрезан по плотной рамке непрозрачных пикселей: пустые области не занимают память.
+     */
+    internal data class Overscan(
+        /** Левый край в пикселях холста. */
+        val left: Int,
+        /** Верхний край в пикселях холста. */
+        val top: Int,
+        val width: Int,
+        val height: Int,
+        /** RGBA построчно: 4 байта на пиксель, порядок как у натива. */
+        val rgba: ByteArray,
+    ) {
+        val isEmpty: Boolean get() = width <= 0 || height <= 0 || rgba.size.toLong() < width.toLong() * height * 4L
+
+        /** Размер данных, который занимает буфер (для журнала и бюджета памяти). */
+        val bytes: Int get() = if (isEmpty) 0 else width * height * 4
+
+        override fun equals(other: Any?): Boolean {
+            if (other !is Overscan) return false
+            return left == other.left && top == other.top && width == other.width &&
+                height == other.height && rgba.contentEquals(other.rgba)
+        }
+
+        override fun hashCode(): Int = (((left * 31 + top) * 31 + width) * 31 + height) * 31 + rgba.contentHashCode()
+
+        /** Картинка для AWT-слоя: рисование идёт по координатам холста. */
+        fun image(): BufferedImage {
+            val w = width.coerceAtLeast(1)
+            val h = height.coerceAtLeast(1)
+            val out = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+            if (isEmpty) return out
+            val pixels = IntArray(w * h)
+            for (i in 0 until w * h) {
+                val o = i * 4
+                val r = rgba[o].toInt() and 0xFF
+                val g = rgba[o + 1].toInt() and 0xFF
+                val b = rgba[o + 2].toInt() and 0xFF
+                val a = rgba[o + 3].toInt() and 0xFF
+                pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            out.setRGB(0, 0, w, h, pixels, 0, w)
+            return out
+        }
+
+        companion object {
+            val EMPTY = Overscan(0, 0, 0, 0, ByteArray(0))
+
+            /**
+             * Пиксели [image], которые лежат **вне** прямоугольника слоя [rect].
+             *
+             * Прямоугольник задан в координатах изображения: `image` — буфер холста, `rect` —
+             * рамка слоя внутри него. Возвращается плотная вырезка по непрозрачным пикселям,
+             * пустая — если за рамкой ничего не осталось.
+             */
+            fun of(image: BufferedImage, rect: java.awt.Rectangle): Overscan {
+                val w = image.width
+                val h = image.height
+                if (w <= 0 || h <= 0) return EMPTY
+                val full = rect.width >= w && rect.height >= h && rect.x <= 0 && rect.y <= 0
+                if (full) return EMPTY
+                val pixels = IntArray(w * h)
+                image.getRGB(0, 0, w, h, pixels, 0, w)
+                var minX = Int.MAX_VALUE
+                var minY = Int.MAX_VALUE
+                var maxX = -1
+                var maxY = -1
+                for (y in 0 until h) {
+                    for (x in 0 until w) {
+                        if (rect.contains(x, y)) continue
+                        val argb = pixels[y * w + x]
+                        if ((argb ushr 24) and 0xFF == 0) continue
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                    }
+                }
+                if (maxX < minX || maxY < minY) return EMPTY
+                val outW = maxX - minX + 1
+                val outH = maxY - minY + 1
+                val rgba = ByteArray(outW * outH * 4)
+                var o = 0
+                for (y in minY..maxY) {
+                    for (x in minX..maxX) {
+                        val argb = if (rect.contains(x, y)) 0 else pixels[y * w + x]
+                        rgba[o] = ((argb ushr 16) and 0xFF).toByte()
+                        rgba[o + 1] = ((argb ushr 8) and 0xFF).toByte()
+                        rgba[o + 2] = (argb and 0xFF).toByte()
+                        rgba[o + 3] = ((argb ushr 24) and 0xFF).toByte()
+                        o += 4
+                    }
+                }
+                return Overscan(minX, minY, outW, outH, rgba)
+            }
+        }
+    }
+
+    /** Запекание дельты вместе с пикселями за рамкой слоя. */
+    internal data class DeformResult(
+        val layer: BufferedImage,
+        val overscan: Overscan,
     )
 
     /**
@@ -90,6 +210,23 @@ internal object LayerDeform {
                 height = (bottom - top).coerceAtLeast(1),
                 offsetX = offsetX - left,
                 offsetY = offsetY - top,
+            )
+        }
+
+        /**
+         * Спринт 33: расширить буфер так, чтобы в него попал прямоугольник [left, top, right, bottom]
+         * (координаты текущего буфера). Нужно для возврата ранее ушедших за рамку пикселей.
+         */
+        fun expandedTo(left: Int, top: Int, right: Int, bottom: Int): CanvasFrame {
+            val l = minOf(0, offsetX, left)
+            val t = minOf(0, offsetY, top)
+            val r = maxOf(width, offsetX, right)
+            val b = maxOf(height, offsetY, bottom)
+            return CanvasFrame(
+                width = (r - l).coerceAtLeast(1),
+                height = (b - t).coerceAtLeast(1),
+                offsetX = offsetX - l,
+                offsetY = offsetY - t,
             )
         }
 
@@ -139,7 +276,33 @@ internal object LayerDeform {
             grid = deltaGrid(previousGrid, nextGrid),
             frame = frame,
             scale = 1f,
-        )
+        ).layer
+
+    /**
+     * Спринт 33: запекание дельты с сохранением пикселей за границей слоя.
+     *
+     * Отличие от [bakeDelta] только в судьбе картинки вне рамки слоя: раньше она обрезалась,
+     * теперь возвращается в [DeformResult.overscan]. [previous] возвращается в холст до
+     * деформации — иначе второй жест «отрезал» бы то, что уже ушло за рамку в первом.
+     */
+    fun bakeDeltaWithOverscan(
+        source: BufferedImage,
+        previous: TransformState,
+        next: TransformState,
+        previousGrid: DeformGrid?,
+        nextGrid: DeformGrid?,
+        pivot: ImagePoint,
+        frame: CanvasFrame = CanvasFrame.of(source),
+        previousOverscan: Overscan? = null,
+    ): DeformResult = deformLayerInCanvas(
+        source = source,
+        matrix = deltaMatrix(previous.matrix(pivot), next.matrix(pivot)),
+        grid = deltaGrid(previousGrid, nextGrid),
+        frame = frame,
+        scale = 1f,
+        keepOverscan = true,
+        previousOverscan = previousOverscan,
+    )
 
     /**
      * Превью дельты тем же кодом, что и запекание, но на уменьшенном буфере.
@@ -200,15 +363,46 @@ internal object LayerDeform {
         grid: DeformGrid?,
         frame: CanvasFrame,
         scale: Float,
-    ): BufferedImage {
+        keepOverscan: Boolean = false,
+        previousOverscan: Overscan? = null,
+    ): DeformResult {
         val safeScale = if (scale.isFinite() && scale > 0f) scale else 1f
         // Рабочий буфер покрывает и холст, и слой: иначе слой, выходящий за холст,
         // терял бы содержимое при обрезке обратно в свою рамку.
-        val work = frame.expandedFor(source.width, source.height)
-        if (work.matchesLayer(source.width, source.height) && safeScale == 1f) {
-            return deformWith(source, matrix, grid, 1f)
+        var work = frame.expandedFor(source.width, source.height)
+        // Ранее ушедшие за рамку пиксели тоже входят в рабочую область.
+        if (keepOverscan && previousOverscan != null && !previousOverscan.isEmpty) {
+            work = work.expandedTo(
+                previousOverscan.left,
+                previousOverscan.top,
+                previousOverscan.left + previousOverscan.width,
+                previousOverscan.top + previousOverscan.height,
+            )
         }
-        val deformed = deformWith(canvasOf(source, work), matrix, grid, safeScale)
+        val base = if (work.matchesLayer(source.width, source.height) && safeScale == 1f) {
+            source
+        } else {
+            canvasOf(source, work)
+        }
+        // Положение холста внутри рабочего буфера: оверскан хранится в координатах холста.
+        val canvasDx = frame.offsetX - work.offsetX
+        val canvasDy = frame.offsetY - work.offsetY
+        val withOverscan = if (keepOverscan && previousOverscan != null && !previousOverscan.isEmpty) {
+            val composed = BufferedImage(base.width, base.height, BufferedImage.TYPE_INT_ARGB)
+            val g = composed.createGraphics()
+            try {
+                // Оверскан прошлого жеста возвращается в холст до деформации: иначе второй
+                // жест «отрезал» бы то, что уже ушло за рамку в первом.
+                g.drawImage(previousOverscan.image(), previousOverscan.left + canvasDx, previousOverscan.top + canvasDy, null)
+                g.drawImage(base, 0, 0, null)
+            } finally {
+                g.dispose()
+            }
+            composed
+        } else {
+            base
+        }
+        val deformed = deformWith(withOverscan, matrix, grid, safeScale)
         val outW = (source.width * safeScale).roundToInt().coerceAtLeast(1)
         val outH = (source.height * safeScale).roundToInt().coerceAtLeast(1)
         val out = BufferedImage(outW, outH, BufferedImage.TYPE_INT_ARGB)
@@ -220,7 +414,24 @@ internal object LayerDeform {
         } finally {
             og.dispose()
         }
-        return out
+        if (!keepOverscan) return DeformResult(out, Overscan.EMPTY)
+        // Рамка слоя в координатах деформированного буфера.
+        val rect = java.awt.Rectangle(
+            (work.offsetX * safeScale).roundToInt(),
+            (work.offsetY * safeScale).roundToInt(),
+            outW,
+            outH,
+        )
+        val found = Overscan.of(deformed, rect)
+        if (found.isEmpty) return DeformResult(out, Overscan.EMPTY)
+        // Координаты оверскана — в пространстве холста: из буфера вычитается положение холста,
+        // которое сдвинулось при расширении рабочей области.
+        val canvasLeft = (canvasDx * safeScale).roundToInt()
+        val canvasTop = (canvasDy * safeScale).roundToInt()
+        return DeformResult(
+            out,
+            found.copy(left = found.left - canvasLeft, top = found.top - canvasTop),
+        )
     }
 
     /**

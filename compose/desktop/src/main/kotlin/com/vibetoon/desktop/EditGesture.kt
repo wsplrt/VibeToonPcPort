@@ -159,7 +159,14 @@ internal class EditGesture {
         if (!scene.hasFrame) return EditTarget.NONE
         val canvasPoint = projection.screenToCanvas(screenPoint)
         val bounds = scene.bounds ?: return EditTarget.NONE
-        val tolerance = TransformHandles.HANDLE_PX * projection.canvasPxPerScreenPx()
+        val pivot = scene.pivot ?: bounds.center
+        // Спринт 33: ручки рисуются **после** трансформации (см. [EditOverlayBuilder.build]),
+        // поэтому и попадание считается в той же геометрии: точка экрана переводится обратным
+        // преобразованием в координаты рамки. Раньше hit-test брал исходную рамку — при
+        // сдвинутом/повёрнутом слое ручки были в одном месте, а хватались в другом.
+        val localPoint = scene.transform.inverseTransform(canvasPoint, pivot) ?: canvasPoint
+        val scale = scene.transform.scaleFactor(pivot)
+        val tolerance = TransformHandles.HANDLE_PX * projection.canvasPxPerScreenPx() / scale
 
         if (tool.keyKind == KeyKind.MESH || tool.keyKind == KeyKind.WARP) {
             val node = nodeAt(scene, projection, screenPoint)
@@ -169,12 +176,12 @@ internal class EditGesture {
             // `Mesh`/`Warp` молча не работали: клик потреблялся, коммита не было.
             // Теперь внутри рамки берётся ближайший узел (для `Warp` точка клика — центр
             // влияния, поэтому узел нужен только как «ручка» коммита).
-            if (!bounds.contains(canvasPoint)) return EditTarget.NONE
+            if (!bounds.contains(localPoint)) return EditTarget.NONE
             val nearest = nearestNode(scene, projection, screenPoint) ?: return EditTarget.NONE
             return EditTarget(EditHitKind.NODE, TransformHandle.NONE, nearest.col, nearest.row)
         }
 
-        val handle = TransformHandles.at(bounds, canvasPoint, tolerance)
+        val handle = TransformHandles.at(bounds, localPoint, tolerance)
         if (handle == TransformHandle.NONE) return EditTarget.NONE
         if (handle == TransformHandle.MOVE) {
             // Тело рамки тянется только инструментом перемещения: у Scale/Rotate клик внутри
@@ -482,7 +489,18 @@ internal object EditOverlayBuilder {
     }
 }
 
-/** Курсор под текущей целью: одна политика на наведение и на перетаскивание. */
+/**
+ * Курсор под текущей целью.
+ *
+ * Спринт 33: у `Transform`/`Mesh`/`Warp` остаётся **стандартный системный курсор**. Раньше здесь
+ * рисовались собственные картинки (четырёхсторонняя стрелка, диагональ с квадратом, круговая
+ * стрелка, ромб узла): они закрывали саму ручку/узел под курсором, на HiDPI выглядели
+ * «наклейкой» и мешали понять, что тянется именно элемент рамки. Форму действия теперь читает
+ * оверлей (ручка, кольцо поворота, узел сетки), а указатель — системный.
+ *
+ * [glyphFor] остаётся: по нему журнал и тесты понимают, что под курсором, но в AWT-курсор он
+ * больше не превращается.
+ */
 internal object EditCursorPolicy {
 
     /** Глиф для цели: тело — перемещение, ручки — масштаб/поворот, узлы — узел сетки. */
@@ -494,9 +512,17 @@ internal object EditCursorPolicy {
         else -> tool.glyph
     }
 
-    fun specFor(tool: EditTool, target: EditTarget, zoom: Float, dpiScale: Float): ToolCursorSpec =
-        ToolCursorPolicy.specForGlyph(glyphFor(tool, target), zoom, dpiScale)
+    /** Системный курсор: единая точка правды для всех инструментов правки. */
+    fun systemCursor(): java.awt.Cursor = java.awt.Cursor.getDefaultCursor()
 
-    fun cursorFor(tool: EditTool, target: EditTarget, zoom: Float, dpiScale: Float): java.awt.Cursor =
-        ToolCursors.cursorFor(specFor(tool, target, zoom, dpiScale))
+    /**
+     * Курсор для инструмента правки — всегда системная стрелка.
+     *
+     * Параметры оставлены в сигнатуре: вызывающая сторона (наведение и перетаскивание) передаёт
+     * цель, зум и DPI, а решение «какой курсор» принимается здесь — поэтому возврат к
+     * саморисованным курсорам не потребует правок в рендерере.
+     */
+    fun cursorFor(@Suppress("UNUSED_PARAMETER") tool: EditTool, @Suppress("UNUSED_PARAMETER") target: EditTarget,
+                  @Suppress("UNUSED_PARAMETER") zoom: Float, @Suppress("UNUSED_PARAMETER") dpiScale: Float): java.awt.Cursor =
+        systemCursor()
 }

@@ -893,6 +893,15 @@ class RendererPreview(
     }
 
     /**
+     * Спринт 33: кадр, который просили во время жеста окна.
+     *
+     * Пока идёт `WM_ENTERSIZEMOVE`, `requestFrame` копит только флаг: считать и презентовать
+     * нечего — окно всё равно рисует система. На `WM_EXITSIZEMOVE` флаг сбрасывается и кадр
+     * заказывается ровно один раз.
+     */
+    private var frameDeferredDuringWindowGesture = false
+
+    /**
      * Сессия перемещения/ресайза окна из Win32 (`WM_ENTERSIZEMOVE` = 1, `WM_EXITSIZEMOVE` = 2,
      * `WM_SIZE` = 3). Пока Windows крутит модальный цикл, тяжёлый `ResizeBuffers` и полный кадр
      * откладываются, а готовый кадр пере-презентуется — холст не «замерзает» под рамкой.
@@ -913,6 +922,12 @@ class RendererPreview(
                 }
                 2 -> {
                     WindowGestureState.end()
+                    if (frameDeferredDuringWindowGesture) {
+                        // Жест закончился: отложенный кадр заказывается один раз.
+                        frameDeferredDuringWindowGesture = false
+                        dirty = true
+                        VtLog.i("render", "окно: жест закончился, отложенный кадр заказан")
+                    }
                     if (startScreenCovered) return@invokeLater
                     val resized = resizePulse.isRunning || canvas.width != lastCompWidth || canvas.height != lastCompHeight
                     resizePulse.stop()
@@ -1725,6 +1740,8 @@ class RendererPreview(
      */
     internal fun resetForNewDocument(plan: EditSessionResetPlan = EditSessionResetPlan.FOR_NEW_DOCUMENT) {
         check(SwingUtilities.isEventDispatchThread())
+        // Спринт 33: буфер пикселей за рамкой принадлежит прошлому документу.
+        if (plan.clearOverlay) setOverscan(null)
         if (plan.cancelGesture) {
             editPointerId = null
             if (editGesture.isDragging) editGesture.cancel()
@@ -1882,9 +1899,12 @@ class RendererPreview(
             gestureLayersAtStart = NativeSmoke.layerReadbacks(host)
         }
         gestureComposesAtStart = composeCount
-        // База для дельты: то, что уже записано в ключ кадра на начало жеста.
-        deformPrevTransform = scene.transform
-        deformPrevGrid = scene.grid
+        // База для дельты — состояние **пикселей** источника (спринт 33). Если источник уже снят,
+        // в нём лежит запечённый слой вместе с ключом, которому он соответствует; повторно
+        // применять текущий ключ кадра нельзя — иначе прошлый Transform/масштаб считается дважды.
+        val pixelBase = editSource?.takeIf { it.rgba != null }
+        deformPrevTransform = pixelBase?.baseTransform ?: scene.transform
+        deformPrevGrid = pixelBase?.baseGrid ?: scene.grid
         deformPrevPivot = scene.pivot
         VtLog.i("edit", "жест ${tool.name}: цель ${target.hit} ${target.col}×${target.row}")
         editDragging = true
@@ -1996,8 +2016,33 @@ class RendererPreview(
     private class EditSource {
         var rgba: ByteArray? = null
         var image: BufferedImage? = null
+
+        /**
+         * Спринт 33: состояние ключа, которому соответствуют [rgba]/[image].
+         *
+         * Дельта жеста — это `next ∘ previous⁻¹`, и `previous` обязан описывать **пиксели**, а не
+         * текущий ключ кадра. Раньше базой служил `scene.transform` на начало жеста: если прошлое
+         * запекание ещё не приземлилось (или коммит Transform уже записан, а пиксели — нет),
+         * предыдущий масштаб применялся второй раз, и слой «прыгал» после Mesh/Warp.
+         * Поля пишутся на рабочем потоке вместе с пикселями и читаются на EDT — отсюда `@Volatile`.
+         */
+        @Volatile var baseTransform: TransformState = TransformState.IDENTITY
+        @Volatile var baseGrid: DeformGrid? = null
     }
     private var editSource: EditSource? = null
+
+    /**
+     * Спринт 33: пиксели активного слоя, ушедшие за его рамку (в координатах холста).
+     *
+     * Раньше `bakeDeform` обрезал результат по рамке слоя: всё, что уехало за границу холста
+     * или за пределы слоя, исчезало безвозвратно (и `Undo` вернуть это не мог). Теперь буфер
+     * живёт здесь, рисуется поверх кадра оверлеем и сохраняется вместе с проектом.
+     */
+    private var deformOverscan: LayerDeform.Overscan? = null
+
+    /** Кэш картинки оверскана: RGBA→ARGB не должно считаться на каждую перерисовку. */
+    private var overscanImageSource: LayerDeform.Overscan? = null
+    private var overscanImageCache: BufferedImage? = null
 
     private fun refreshDeformSource() {
         val layer = inputPreviewLayer(latestLayerPanel)
@@ -2014,7 +2059,12 @@ class RendererPreview(
         }
         val frameIndex = latestTimelineSnapshot?.activeIndex ?: 0
         if (layer.id == deformLayerId && editSource != null && deformSourceFrame == frameIndex) return
+        // Другой слой — другой оверскан: чужой буфер на холсте выглядел бы «призраком».
+        // Свой буфер приходит из модели проекта: он переживает переоткрытие документа.
+        if (layer.id != deformLayerId) setOverscan(session?.overscanFor(layer.id))
         val source = EditSource()
+        source.baseTransform = deformPrevTransform
+        source.baseGrid = deformPrevGrid
         editSource = source
         deformLayerId = layer.id
         deformSourceFrame = frameIndex
@@ -2116,6 +2166,22 @@ class RendererPreview(
         presentRetryAt = 0L
         refreshComposite("выход из режима правки")
     }
+
+    /**
+     * Спринт 33: положить буфер пикселей за рамкой слоя.
+     *
+     * Используется тремя путями: запекание жеста, `Undo`/`Redo` (вернуть то, что было до/после)
+     * и открытие проекта (буфер приходит из файла). Рисование подхватывает его в `paintPreview`.
+     */
+    internal fun setOverscan(overscan: LayerDeform.Overscan?) {
+        deformOverscan = overscan?.takeUnless { it.isEmpty }
+        overscanImageSource = null
+        overscanImageCache = null
+        if (editTool != null) requestEditOverlay()
+    }
+
+    /** Текущий буфер пикселей за рамкой слоя (для сохранения проекта и тестов). */
+    internal fun overscan(): LayerDeform.Overscan? = deformOverscan
 
     private var previewEpoch = 0L
 
@@ -2315,6 +2381,8 @@ class RendererPreview(
         val frame = deformFrame()
         val pivot = deformPrevPivot ?: deformPivot(frame.width, frame.height)
         val source = editSource ?: return
+        // Снимок оверскана — на EDT: рабочий поток не читает поле, которое меняет EDT.
+        val overscanBefore = deformOverscan
         submitDeform("запекание слоя $layerId") {
             run {
                 val expected = width.toLong() * height * 4L
@@ -2328,8 +2396,8 @@ class RendererPreview(
                 }
                 val readMs = (System.nanoTime() - readStart) / 1_000_000.0
                 val bakeStart = System.nanoTime()
-                val bakedImage = runCatching {
-                    LayerDeform.bakeDelta(
+                val baked = runCatching {
+                    LayerDeform.bakeDeltaWithOverscan(
                         source = sourceImage,
                         previous = previousTransform,
                         next = nextTransform,
@@ -2337,8 +2405,10 @@ class RendererPreview(
                         nextGrid = nextGrid,
                         pivot = pivot,
                         frame = frame,
+                        previousOverscan = overscanBefore,
                     )
                 }.getOrNull()
+                val bakedImage = baked?.layer
                 val bakeMs = (System.nanoTime() - bakeStart) / 1_000_000.0
                 val after = bakedImage?.let { LayerDeform.rgbaOf(it) }
                 if (after == null) {
@@ -2374,20 +2444,41 @@ class RendererPreview(
                 )
                 val snapshotBefore = LayerDeform.LayerPixelSnapshot(layerId, width, height, before)
                 val snapshotAfter = LayerDeform.LayerPixelSnapshot(layerId, width, height, after)
+                val overscanAfter = baked?.overscan?.takeUnless { it.isEmpty }
                 // Копия под AWT-слой считается здесь же, на рабочем потоке: на EDT масштабировать
                 // 4K-слой нельзя — это тот самый кадр «зависания».
                 source.rgba = after
                 source.image = bakedImage
+                // Пиксели и база дельты меняются в одном месте и в одном потоке: следующий жест
+                // увидит ровно то состояние, которое лежит в слое (без «скачка 1:1»).
+                source.baseTransform = nextTransform
+                source.baseGrid = nextGrid
                 val bakedScaled = overlayScaled(bakedImage, DEFORM_SOURCE_MAX_WIDTH)
                 SwingUtilities.invokeLater {
                     if (closed || failed) return@invokeLater
                     if (editSource === source) {
+                        // Спринт 33: пиксели за рамкой слоя живут вместе с пикселями слоя
+                        // и уходят в проект (см. `EditableSessionModel.saveProject`).
+                        setOverscan(overscanAfter)
+                        session?.setOverscan(layerId, overscanAfter)
                         deformSource = bakedImage
                         deformSourcePreview = bakedScaled
-                        if (!editDragging) clearDeformPreview()
+                        if (!editDragging) {
+                            // Запечённое состояние — новая база и для превью, и для оверлея.
+                            deformPrevTransform = nextTransform
+                            deformPrevGrid = nextGrid
+                            clearDeformPreview()
+                        }
                         requestEditOverlay()
                     }
-                    onDone?.invoke(LayerDeform.BakeResult(snapshotBefore, snapshotAfter))
+                    onDone?.invoke(
+                        LayerDeform.BakeResult(
+                            before = snapshotBefore,
+                            after = snapshotAfter,
+                            overscanBefore = overscanBefore,
+                            overscanAfter = overscanAfter,
+                        ),
+                    )
                 }
             }
         }
@@ -4712,6 +4803,14 @@ class RendererPreview(
         // (в журнале «EDT занят >1.5 c» + «4 c без первого кадра»). Кадр приходит ровно тем
         // же путём, что и в открытом проекте, — когда холст становится видимым.
         if (startScreenCovered) return
+        // Спринт 33: пока Windows двигает окно (WM_ENTERSIZEMOVE…WM_EXITSIZEMOVE), кадры не
+        // считаются вовсе — ни композиция, ни Present. Раньше каждый пиксель жеста заказывал
+        // кадр, и EDT стоял в очереди презентации; после жеста кадр приходит один раз
+        // (`invalidateFrame` на WM_EXITSIZEMOVE).
+        if (WindowGestureState.active) {
+            frameDeferredDuringWindowGesture = true
+            return
+        }
         val compW = canvas.width.takeIf { it > 0 } ?: width
         val compH = canvas.height.takeIf { it > 0 } ?: height
         if (closed || failed || busy || !dirty || compW <= 0 || compH <= 0) return
@@ -5374,6 +5473,8 @@ class RendererPreview(
             val deform = deformPreviewImage
             if (deform != null) g.drawImage(deform, 0, 0, targetW, targetH, null)
             else paintDeformLayerFallback(g, targetW, targetH)
+            // Спринт 33: пиксели, ушедшие за рамку слоя, остаются на холсте.
+            paintOverscan(g, targetW, targetH)
         }
         paintEditOverlay(g)
         if (overlayPaintStart != 0L) noteOverlayPaint(System.nanoTime() - overlayPaintStart)
@@ -5406,6 +5507,38 @@ class RendererPreview(
         val w = (deformLayerWidth * sx).roundToInt().coerceAtLeast(1)
         val h = (deformLayerHeight * sy).roundToInt().coerceAtLeast(1)
         g.drawImage(source, x, y, w, h, null)
+    }
+
+    /**
+     * Спринт 33: пиксели активного слоя за его рамкой — по координатам холста.
+     *
+     * Масштаб считается тем же, что у рамки слоя ([paintDeformLayerFallback]): иначе буфер
+     * «уезжал» бы относительно картинки при зуме и панораме.
+     */
+    private fun paintOverscan(g: Graphics, targetW: Int, targetH: Int) {
+        val over = deformOverscan ?: return
+        if (over.isEmpty || targetW <= 0 || targetH <= 0) return
+        val frame = deformFrame()
+        if (frame.width <= 0 || frame.height <= 0) return
+        val image = overscanImage(over) ?: return
+        val sx = targetW.toFloat() / frame.width
+        val sy = targetH.toFloat() / frame.height
+        g.drawImage(
+            image,
+            (over.left * sx).roundToInt(),
+            (over.top * sy).roundToInt(),
+            (over.width * sx).roundToInt().coerceAtLeast(1),
+            (over.height * sy).roundToInt().coerceAtLeast(1),
+            null,
+        )
+    }
+
+    private fun overscanImage(over: LayerDeform.Overscan): BufferedImage? {
+        if (overscanImageSource === over) return overscanImageCache
+        val image = runCatching { over.image() }.getOrNull()
+        overscanImageSource = over
+        overscanImageCache = image
+        return image
     }
 
     // EDT снимает геометрию, render worker владеет текстурой и Present. В очереди максимум

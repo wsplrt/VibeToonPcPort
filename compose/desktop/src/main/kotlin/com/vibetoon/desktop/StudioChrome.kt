@@ -191,6 +191,32 @@ internal fun draggedWindowLocation(windowStart: Point, pointerStart: Point, poin
         windowStart.y + (pointerNow.y - pointerStart.y),
     )
 
+/**
+ * Спринт 33: системное перемещение окна вместо ручного.
+ *
+ * Отдаём жест Windows (`WM_NCLBUTTONDOWN/HTCAPTION`): окно двигает системный модальный цикл,
+ * Compose не пересобирает иерархию и не делает Skia-Present на каждый пиксель. Пока цикл идёт,
+ * приходят `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` — по ним ставится [WindowGestureState], поэтому
+ * фоновые обновления стартового экрана и холста на это время приостанавливаются.
+ *
+ * @return `true` — жест отдан системе (ручной перенос не нужен); `false` — платформа без Win32
+ *   или HWND не получен, тогда работает прежний путь с [WindowGeometryThrottle].
+ */
+internal fun beginSystemWindowMove(window: AwtWindow): Boolean {
+    val frame = window as? Frame ?: return false
+    if (isFrameMaximized(frame)) return false
+    val hwnd = runCatching { NativeSmoke.hwndOfComponent(frame) }.getOrDefault(0L)
+    if (hwnd == 0L) return false
+    val started = runCatching { NativeSmoke.beginWindowMove(hwnd) }.getOrDefault(false)
+    if (started) {
+        // Немедленный старт: окно обязано остановить фоновые обновления до первого WM_MOVE.
+        WindowGestureState.begin(1)
+    } else {
+        VtLog.w("render", "системное перемещение окна недоступно (hwnd=$hwnd) — ручной перенос")
+    }
+    return started
+}
+
 /** Pure maximised-state test (AWT `Frame.extendedState` bits); no window instance needed. */
 internal fun isMaximizedState(extendedState: Int): Boolean =
     (extendedState and Frame.MAXIMIZED_BOTH) == Frame.MAXIMIZED_BOTH
@@ -235,6 +261,9 @@ internal fun StudioTitleBar(
                         dragAnchor[0] = null
                         val frame = window as? Frame ?: return@detectDragGestures
                         if (isFrameMaximized(frame)) return@detectDragGestures
+                        // Спринт 33: перемещение отдаётся системе — окно двигает Win32, а не
+                        // Compose (иначе каждый пиксель жеста = relayout + Skia-Present на EDT).
+                        if (beginSystemWindowMove(window)) return@detectDragGestures
                         val pointer = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
                         dragAnchor[0] = TitleDragAnchor(window.location, pointer)
                         WindowGestureState.begin(1)

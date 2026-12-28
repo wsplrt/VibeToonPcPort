@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -52,20 +53,25 @@ import com.vibetoon.desktop.theme.StudioPalette
  * карточки и «показывал не то».
  */
 @Composable
-private fun RecentProjectCard(entry: RecentProjectEntry, enabled: Boolean, onOpen: () -> Unit) {
+private fun RecentProjectCard(
+    entry: RecentProjectEntry,
+    enabled: Boolean,
+    onOpen: () -> Unit,
+    paused: Boolean = false,
+) {
     var hovered by remember(entry.path) { mutableStateOf(false) }
-    val bitmap = remember(entry.path, entry.thumbnailPngBase64) {
-        RecentProjectsStore.decodeThumbnailBase64(entry.thumbnailPngBase64)
-            ?.let { image -> runCatching { image.toComposeImageBitmap() }.getOrNull() }
-    }
+    // Спринт 33: пока окно двигают, карточка берёт только уже готовый эскиз: новое
+    // декодирование Base64-PNG на EDT — самая дорогая часть обновления стартового экрана.
+    val bitmap = StartScreenThumbnails.bitmap(entry, paused)
+    val highlighted = hovered && !paused
     val folder = remember(entry.path) {
         runCatching { java.nio.file.Path.of(entry.path).parent?.fileName?.toString() }.getOrNull().orEmpty()
     }
     Column(
         Modifier.width(196.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(if (hovered) StudioPalette.PanelRaised else StudioPalette.Panel)
-            .border(1.dp, if (hovered) StudioPalette.Accent else StudioPalette.Border, RoundedCornerShape(4.dp))
+            .background(if (highlighted) StudioPalette.PanelRaised else StudioPalette.Panel)
+            .border(1.dp, if (highlighted) StudioPalette.Accent else StudioPalette.Border, RoundedCornerShape(4.dp))
             .clickable(enabled = enabled) { onOpen() }
             .padding(6.dp),
     ) {
@@ -115,6 +121,54 @@ private fun RecentProjectCard(entry: RecentProjectEntry, enabled: Boolean, onOpe
 }
 
 /**
+ * Спринт 33: кэш эскизов карточек проектов.
+ *
+ * Декодирование Base64-PNG (`RecentProjectsStore.decodeThumbnailBase64` + `toComposeImageBitmap`)
+ * — самая дорогая операция обновления стартового экрана. Пока окно двигает система
+ * ([WindowDragPause]), новые эскизы не декодируются: карточки показывают уже готовые, а
+ * остальные — заглушку. После жеста следующая рекомпозиция доделывает работу.
+ */
+internal object StartScreenThumbnails {
+
+    private const val LIMIT = 32
+
+    private val cache = object : LinkedHashMap<String, ImageBitmap>(LIMIT, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>): Boolean =
+            size > LIMIT
+    }
+
+    /** Сколько эскизов уже готово (диагностика и тесты). */
+    internal fun cachedCount(): Int = synchronized(cache) { cache.size }
+
+    internal fun clearCache() {
+        synchronized(cache) { cache.clear() }
+    }
+
+    private fun key(entry: RecentProjectEntry): String = entry.path + "#" + entry.thumbnailPngBase64.hashCode()
+
+    /**
+     * Готовый эскиз карточки.
+     *
+     * @param paused идёт жест окна: декодировать новое нельзя, отдаём только кэш
+     */
+    fun bitmap(entry: RecentProjectEntry, paused: Boolean): ImageBitmap? {
+        if (entry.thumbnailPngBase64.isEmpty()) return null
+        val key = key(entry)
+        synchronized(cache) { cache[key] }?.let { return it }
+        if (paused) {
+            // Пауза: работу по декодированию откладываем до конца жеста окна.
+            WindowDragPause.shouldDefer()
+            return null
+        }
+        val decoded = RecentProjectsStore.decodeThumbnailBase64(entry.thumbnailPngBase64)
+            ?.let { image -> runCatching { image.toComposeImageBitmap() }.getOrNull() }
+            ?: return null
+        synchronized(cache) { cache[key] = decoded }
+        return decoded
+    }
+}
+
+/**
  * Start screen shown only for an interactive launch without a PSD argument.
  * Automated smoke modes never reach here, so CI smoke captures keep their canvas.
  */
@@ -127,6 +181,11 @@ internal fun StartScreen(
     onOpenProject: () -> Unit,
     onOpenRecent: (RecentProjectEntry) -> Unit,
     onClearRecent: () -> Unit,
+    /**
+     * Спринт 33: окно прямо сейчас двигает система, фоновые обновления стартового экрана
+     * приостановлены — карточки не декодируют эскизы и не следят за наведением.
+     */
+    dragPaused: Boolean = false,
 ) {
     Row(Modifier.fillMaxSize().background(StudioPalette.Window).padding(28.dp)) {
         Column(Modifier.width(300.dp)) {
@@ -200,7 +259,9 @@ internal fun StartScreen(
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                     for (chunk in recent.chunked(2)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            for (entry in chunk) RecentProjectCard(entry, enabled) { onOpenRecent(entry) }
+                            for (entry in chunk) {
+                                RecentProjectCard(entry, enabled, onOpen = { onOpenRecent(entry) }, paused = dragPaused)
+                            }
                         }
                         Spacer(Modifier.height(10.dp))
                     }

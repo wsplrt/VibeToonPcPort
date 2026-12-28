@@ -76,6 +76,29 @@ internal data class TransformState(
         return ImagePoint(m[0] * point.x + m[2] * point.y + m[4], m[1] * point.x + m[3] * point.y + m[5])
     }
 
+    /**
+     * Спринт 33: обратное преобразование «экранная точка холста → точка рамки».
+     *
+     * Нужно hit-test ручек: оверлей рисует их **после** трансформации (см. `EditOverlayBuilder`),
+     * поэтому попадание считается не по исходной рамке, а по её же преобразованной геометрии.
+     * Вырожденная матрица на слое (масштаб 0) возвращает `null` — вызывающая сторона берёт
+     * точку как есть, чтобы жест не «терялся».
+     */
+    fun inverseTransform(point: ImagePoint, pivot: ImagePoint): ImagePoint? {
+        val m = matrix(pivot)
+        val det = m[0] * m[3] - m[1] * m[2]
+        if (abs(det) < 1e-6f) return null
+        val x = point.x - m[4]
+        val y = point.y - m[5]
+        return ImagePoint((m[3] * x - m[2] * y) / det, (-m[1] * x + m[0] * y) / det)
+    }
+
+    /** Средний масштаб трансформации: во столько раз тянутся ручки на экране. */
+    fun scaleFactor(pivot: ImagePoint = ImagePoint(0f, 0f)): Float {
+        val m = matrix(pivot)
+        return kotlin.math.sqrt(abs(m[0] * m[3] - m[1] * m[2])).coerceAtLeast(1e-3f)
+    }
+
     /** Линейная смесь параметров — для интерполяции между ключами (угол остаётся градусами). */
     fun lerp(other: TransformState, t: Float): TransformState {
         val k = t.coerceIn(0f, 1f)

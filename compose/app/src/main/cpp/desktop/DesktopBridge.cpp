@@ -189,6 +189,28 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_hwndOfC
     return hwnd;
 }
 
+// Спринт 33: системное перемещение окна (WM_NCLBUTTONDOWN/HTCAPTION).
+// Отдаём жест Win32: модальный цикл двигает окно сам, без Compose-реlayout и Skia-Present на
+// каждый пиксель. HWND ищется вверх по иерархии (GA_ROOT): у нас может прийти холст внутри рамки.
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_beginWindowMove(JNIEnv*, jobject,
+                                                                                           jlong hwnd) {
+#if defined(_WIN32)
+    HWND window = reinterpret_cast<HWND>(static_cast<intptr_t>(hwnd));
+    if (!window) return JNI_FALSE;
+    HWND root = GetAncestor(window, GA_ROOT);
+    if (root) window = root;
+    if (!IsWindow(window)) return JNI_FALSE;
+    // Только верхнеуровневое окно с заголовком умеет HTCAPTION-перемещение.
+    if ((GetWindowLongPtrW(window, GWL_STYLE) & static_cast<LONG_PTR>(WS_CHILD)) != 0) return JNI_FALSE;
+    ReleaseCapture();
+    // PostMessage, а не SendMessage: вызывающий поток (EDT) не должен ждать конца жеста.
+    return PostMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, 0) ? JNI_TRUE : JNI_FALSE;
+#else
+    (void)hwnd;
+    return JNI_FALSE;
+#endif
+}
+
 // Подключение swap chain к окну холста: кадр дальше уходит на экран без readback.
 // Пачка MOVE-сэмплов активного штриха: прямой FloatBuffer (x, y, давление, радиус) без копии
 // в промежуточный массив, один нативный батч оттисков на вызов.
