@@ -70,3 +70,24 @@
    кадр заказан»). На стартовом экране карточки не мигают.
 3. Перенести содержимое слоя за границу холста: край не пропадает, `Ctrl+Z`/`Ctrl+Y` возвращают
    картинку вместе с ушедшей частью, `Ctrl+S` → переоткрытие проекта сохраняет её.
+
+## Прогоны CI (коммит `3e2400d`)
+
+| Проверка | Прогон | Итог |
+|---|---|---|
+| Compose Kotlin check | [52349570641](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52349570641) | ✅ success |
+| Sprint 1 Windows build | [52349570657](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52349570657) | ✅ success |
+| D3D11 Renderer Smoke | [52349570633](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52349570633) | ✅ success |
+
+Артефакт сборки: `vibetoon-experimental-windows-x64-portable-sprint32`
+(id `18071439105`, прогон `52349570657`).
+
+Промежуточные прогоны этого же спринта, где падало и почему:
+
+* [52348371085](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52348371085) — `StartScreen.kt:155`:
+  `thumbnailPngBase64` — nullable, нужен `isNullOrEmpty()`.
+* [52348810003](https://github.com/wsplrt/VibeToonPcPort/actions/runs/52348810003) — 1 из 377 тестов:
+  `Sprint32DeformPipelineTest.previewAndBakeUseSameDeltaPivotAndFrame` (превью ↔ запекание байт в байт).
+  Причина: убранный быстрый путь в `deformLayerInCanvas` заставлял копировать слой через `drawImage`,
+  а премультипликация округляет полупрозрачные пиксели. Быстрый путь возвращён: он и раньше
+  означал «слой = холст, масштаб 1, за рамкой ничего нет».
