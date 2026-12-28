@@ -152,7 +152,8 @@ internal object StartScreenThumbnails {
      * @param paused идёт жест окна: декодировать новое нельзя, отдаём только кэш
      */
     fun bitmap(entry: RecentProjectEntry, paused: Boolean): ImageBitmap? {
-        if (entry.thumbnailPngBase64.isEmpty()) return null
+        // У записи без эскиза (`thumbnailPngBase64 == null`) работы нет вовсе.
+        if (entry.thumbnailPngBase64.isNullOrEmpty()) return null
         val key = key(entry)
         synchronized(cache) { cache[key] }?.let { return it }
         if (paused) {
