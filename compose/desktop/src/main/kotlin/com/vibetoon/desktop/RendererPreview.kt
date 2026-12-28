@@ -348,6 +348,7 @@ class RendererPreview(
         if (!startScreenCovered && !closed && !resizePulse.isRunning) resizePulse.start()
     }
     @Volatile private var hostHeight = 0
+    private val awtFrames = AwtFrameBuffer()
     private var frame: BufferedImage? = null
     private var message = "Starting Direct3D 11..."
     private val samples = ArrayDeque<Double>()
@@ -1917,8 +1918,8 @@ class RendererPreview(
                     LayerDeform.deltaGrid(deformPrevGrid, drag.grid) != null)) {
                 refreshDeformSource()
             }
+            // Готовое превью само запрашивает вывод. Не отправляем старые пиксели второй раз.
             updateDeformPreview(drag.transform, drag.grid)
-            requestEditOverlay()
         }
         return true
     }
@@ -2147,7 +2148,7 @@ class RendererPreview(
      * превью в Krita/OpenToonz), а рабочий поток считает кадр и просит перерисовку.
      */
     private fun updateDeformPreview(transform: TransformState, grid: DeformGrid?) {
-        val source = deformSource ?: return
+        val source = deformSource ?: return requestEditOverlay()
         val deltaGrid = LayerDeform.deltaGrid(deformPrevGrid, grid)
         val identityMatrix = transform == deformPrevTransform
         val frame = deformFrame()
@@ -2155,6 +2156,7 @@ class RendererPreview(
             // Жест вернулся в исходную точку: превью сбрасывается, слой рисуется из `deformSource`
             // по своей рамке (см. [paintDeformLayerFallback]) — без копии холста на каждое движение.
             clearDeformPreview()
+            requestEditOverlay()
             return
         }
         val pivot = deformPrevPivot ?: deformPivot(frame.width, frame.height)
@@ -4932,12 +4934,13 @@ class RendererPreview(
                         } else {
                             null
                         }
+                        val cachedSignature = NativeSmoke.frameHash(host)
                         SwingUtilities.invokeLater {
                             if (!closed && !failed) {
                                 busy = false
                                 frame = cached
                                 editBaseImage = overlayBase
-                                frameSignature = NativeSmoke.frameHash(host)
+                                frameSignature = cachedSignature
                                 framesCompleted++
                                 noteFrameForFpsLog()
                                 canvas.repaint()
@@ -5048,7 +5051,7 @@ class RendererPreview(
                     }.getOrNull()
                 } else {
                     frameStep = "кадр через CPU"
-                    frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
+                    awtFrames.update(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight, retained = cacheActive)
                 }
                 val signature = if (presentMode) 0L else NativeSmoke.frameHash(host)
                 // Раз в секунду забираем статистику кадра: она объясняет просадки FPS.

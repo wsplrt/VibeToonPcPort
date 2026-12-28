@@ -136,6 +136,26 @@ internal class Sprint32NonBlockingEditTest {
     }
 
     @Test
+    fun awtFrameKeepsPremultipliedBytesAndNeverReusesPlaybackSnapshots() {
+        val rgba = java.nio.ByteBuffer.allocateDirect(4)
+        rgba.putInt(0, 0x40102080)
+        val view = directFrameImage(rgba, 1, 1)
+        assertTrue(view.isAlphaPremultiplied)
+        assertTrue(view.colorModel.componentSize.contentEquals(intArrayOf(8, 8, 8, 8)))
+        assertEquals(0x40102080, rgba.duplicate().order(java.nio.ByteOrder.BIG_ENDIAN).getInt(0))
+        val frames = AwtFrameBuffer()
+        val first = frames.update(rgba, 1, 1, false)
+        val retained = frames.update(rgba, 1, 1, true)
+        val second = frames.update(rgba, 1, 1, false)
+        assertTrue(first !== second)
+        assertEquals(0x80401020.toInt(), (first.raster.dataBuffer as java.awt.image.DataBufferInt).data[0])
+        rgba.putInt(0, 0)
+        assertTrue(first === frames.update(rgba, 1, 1, false))
+        assertEquals(0, first.getRGB(0, 0))
+        assertEquals(0x80401020.toInt(), (retained.raster.dataBuffer as java.awt.image.DataBufferInt).data[0])
+    }
+
+    @Test
     fun overlayBufferIsBoundedPremultipliedAndClearedBetweenFrames() {
         val buffer = EditOverlayBuffer()
         val first = buffer.render(4096, 3072) { g ->
