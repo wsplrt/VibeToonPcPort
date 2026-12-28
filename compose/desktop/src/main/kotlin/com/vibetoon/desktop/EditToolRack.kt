@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibetoon.desktop.theme.StudioPalette
@@ -225,32 +227,90 @@ internal fun EditToolRackPanel(
 ) {
     val slot = EditToolSlot.of(active)
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Кнопки делят ширину дока поровну (`weight`), а не фиксированные 62 dp: на узком доке
+        // фиксированная ширина выталкивала третий столбец за край, и подписи обрезались.
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             for (entry in EditToolSlot.entries) {
                 EditToolSlotButton(
                     slot = entry,
                     selected = slot == entry,
                     enabled = enabled,
+                    modifier = Modifier.weight(1f),
                     onClick = { if (enabled) onTool(EditToolRack.toggle(active, entry)) },
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Подрежимы Transform — своя строка: раньше они делили её с «pivot» и «Off», поэтому
+        // «Поворот» уезжал за край дока и обрезался до «Пово».
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             for (tool in EditToolSlot.TRANSFORM.tools) {
-                StudioChip(tool.label, slot == EditToolSlot.TRANSFORM && active == tool, enabled) {
-                    onTool(EditToolRack.subMode(active, tool))
-                }
+                EditModeChip(
+                    label = tool.label,
+                    selected = slot == EditToolSlot.TRANSFORM && active == tool,
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f),
+                ) { onTool(EditToolRack.subMode(active, tool)) }
             }
-            Spacer(Modifier.width(2.dp))
-            StudioChip("pivot: ${pivot.label}", pivot != TransformPivot.CENTER, enabled) { onPivot(pivot.next()) }
-            Spacer(Modifier.weight(1f))
-            StudioChip("Off", false, enabled && active != null) { onTool(null) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            EditModeChip(
+                label = "pivot: ${pivot.label}",
+                selected = pivot != TransformPivot.CENTER,
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+            ) { onPivot(pivot.next()) }
+            EditModeChip(
+                label = "Off",
+                selected = false,
+                enabled = enabled && active != null,
+                modifier = Modifier.width(52.dp),
+            ) { onTool(null) }
         }
         Text(
             EditToolRack.status(active, pivot, frame),
             fontSize = 9.sp,
             color = if (active != null) StudioPalette.Accent else StudioPalette.TextDisabled,
+            // Длинный статус («Transform · Move · pivot: верх-право · ключ TRANSFORM @ 12»)
+            // на узком доке обрезался по границе — теперь многоточие вместо обрыва.
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Компактный чип-переключатель внутри EDIT TOOLS.
+ *
+ * В отличие от общего [StudioChip] он принимает `Modifier`: строки подрежимов делят ширину
+ * дока через `weight`, поэтому «Перемещение/Масштаб/Поворот» и «pivot»/«Off» не выезжают
+ * за границу панели в маленьком окне.
+ */
+@Composable
+private fun EditModeChip(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val accent = if (selected) StudioPalette.Accent else StudioPalette.TextDim
+    Box(
+        modifier
+            .heightIn(min = 22.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (selected) StudioPalette.PanelRaised else StudioPalette.Sunken)
+            .border(1.dp, if (selected) StudioPalette.Accent else StudioPalette.BorderSoft, RoundedCornerShape(4.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = 9.sp,
+            color = accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         )
     }
 }
@@ -261,12 +321,15 @@ private fun EditToolSlotButton(
     slot: EditToolSlot,
     selected: Boolean,
     enabled: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val accent = if (selected) StudioPalette.Accent else StudioPalette.TextDim
     Box(
-        Modifier
-            .size(width = 62.dp, height = 40.dp)
+        modifier
+            // 40 dp не хватало на глиф + подпись + хоткей: нижние края подписей
+            // Transform/Mesh/Warp подрезались (видно на скриншоте ручного теста).
+            .height(52.dp)
             .clip(RoundedCornerShape(5.dp))
             .background(if (selected) StudioPalette.PanelRaised else StudioPalette.Sunken)
             .border(1.dp, if (selected) StudioPalette.Accent else StudioPalette.BorderSoft, RoundedCornerShape(5.dp))
@@ -277,13 +340,20 @@ private fun EditToolSlotButton(
             },
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(vertical = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             ToolGlyph(slot.glyph, accent)
-            Text(slot.label, fontSize = 9.sp, color = accent, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-            Text(slot.hotkey.uppercaseChar().toString(), fontSize = 8.sp, color = StudioPalette.TextDisabled)
+            Text(
+                slot.label,
+                fontSize = 9.sp,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
+            Text(slot.hotkey.uppercaseChar().toString(), fontSize = 8.sp, color = StudioPalette.TextDisabled, maxLines = 1)
         }
     }
 }

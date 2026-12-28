@@ -287,6 +287,15 @@ class RendererPreview(
         /** Предел ширины копии пикселей слоя для оверлея деформации. */
         internal const val DEFORM_SOURCE_MAX_WIDTH = 1600
 
+        /**
+         * Спринт 32.2: порог обновления курсора при наведении в режиме правки (~40 Гц).
+         *
+         * Наведение идёт с частотой опроса мыши (до 240 Гц), а на каждый вызов строится сцена
+         * правки и делается hit-test цели. Курсор не виден чаще 40 Гц, поэтому остальные события
+         * только обновляют позицию пера.
+         */
+        internal const val HOVER_CURSOR_MIN_NANOS = 24_000_000L
+
         // Ёмкость очереди ввода задаётся StrokeSampleQueue: штрих не отменяется на пороге.
         /** Фаза «перо в воздухе»: пришла позиция, штриха нет. */
         const val HOVER_PHASE = 4
@@ -505,6 +514,24 @@ class RendererPreview(
      * полноразмерного кадра (4K → окно) на каждую перерисовку было тем же узким местом.
      */
     @Volatile private var editBaseImage: BufferedImage? = null
+    /**
+     * Спринт 32.2: счётчики «что держит EDT» для инструментов правки.
+     *
+     * EDT-рисование оверлея (базовый кадр + рамка/сетка) и стоимость переключения инструмента
+     * пишутся в журнал раз в ~5 c: по ним видно, цена кадра — блит или масштабирование,
+     * а не гадать по «лагает».
+     */
+    private var overlayPaintNanos = 0L
+    private var overlayPaintCount = 0L
+    private var overlayPaintMaxNanos = 0L
+    /** Снимок счётчиков на начало жеста: дельта readback/композитов на один жест. */
+    private var gestureStartedAtNanos = 0L
+    private var gestureReadbacksAtStart = 0L
+    private var gestureComposesAtStart = 0L
+    /** Сколько раз пересобирался композит (диагностика двойного пересчёта на выходе). */
+    private var composeCount = 0L
+    /** Время последнего обновления курсора при наведении в режиме правки (см. порог выше). */
+    private var lastHoverCursorNanos = 0L
     /** Кадр, с которого снят [deformSource]: смена кадра обязана переснять источник. */
     private var deformSourceFrame = -1
     /** Готовое превью деформации: маленький буфер, рисуется поверх базового кадра. */
@@ -689,7 +716,16 @@ class RendererPreview(
             }
             override fun mouseMoved(e: MouseEvent) {
                 cursorX = e.x; cursorY = e.y; cursorVisible = true
-                if (editTool != null) refreshEditCursor(e.x, e.y) else refreshCursorVisual()
+                if (editTool != null) {
+                    // Наведение: сцена + hit-test строятся не чаще порога (см. HOVER_CURSOR_MIN_NANOS).
+                    val now = System.nanoTime()
+                    if (now - lastHoverCursorNanos >= HOVER_CURSOR_MIN_NANOS) {
+                        lastHoverCursorNanos = now
+                        refreshEditCursor(e.x, e.y)
+                    }
+                } else {
+                    refreshCursorVisual()
+                }
             }
             override fun mouseExited(e: MouseEvent) {
                 cursorVisible = false
@@ -1208,6 +1244,13 @@ class RendererPreview(
      * повторяется с нарастающей паузой.
      */
     /** Раз в ~5 c пишет фактическую частоту кадров: по ней видно и лаги, и смену present-пути. */
+    /** EDT: стоимость одного кадра оверлея (базовый кадр + рамка/сетка). */
+    private fun noteOverlayPaint(nanos: Long) {
+        overlayPaintNanos += nanos
+        overlayPaintCount++
+        if (nanos > overlayPaintMaxNanos) overlayPaintMaxNanos = nanos
+    }
+
     private fun noteFrameForFpsLog() {
         val now = System.nanoTime()
         if (fpsWindowStartNanos == 0L) {
@@ -1235,6 +1278,21 @@ class RendererPreview(
             lastDeformMillis,
             lastFrameStats.ifEmpty { "нативный кадр ещё не отчитался" },
         ))
+        // Спринт 32.2: одна строка на окно про EDT-рисование оверлея. Если average/max растут,
+        // значит окно упирается в отрисовку, а не в рендер (копии кадра/слоя уже уменьшены).
+        if (editTool != null && overlayPaintCount > 0L) {
+            VtLog.i(
+                "edit",
+                "EDT-рисование оверлея: ${overlayPaintCount} кадров, avg " +
+                    "%.1f мс, max %.1f мс".format(
+                        overlayPaintNanos / 1_000_000.0 / overlayPaintCount,
+                        overlayPaintMaxNanos / 1_000_000.0,
+                    ),
+            )
+            overlayPaintNanos = 0L
+            overlayPaintCount = 0L
+            overlayPaintMaxNanos = 0L
+        }
         // Отдельная строка про штрих: длительность самого штриха и стоимость его завершения.
         // Без неё «кисть отстаёт» не отличить от «Undo-снимок тормозит».
         if (lastStrokeMillis > 0L) {
@@ -1583,6 +1641,7 @@ class RendererPreview(
     internal fun setEditTool(value: EditTool?) {
         check(SwingUtilities.isEventDispatchThread())
         if (editTool == value) return
+        val switchStartedAt = System.nanoTime()
         if (editGesture.isDragging) {
             editGesture.cancel()
             editDragging = false
@@ -1639,6 +1698,10 @@ class RendererPreview(
         }
         refreshCanvasCursor()
         canvas.repaint()
+        // Спринт 32.2: переключение инструмента — работа EDT; в журнале видно, уложилось ли оно
+        // в порог отклика (при активном источнике деформации readback слоя идёт на воркере).
+        val switchMs = (System.nanoTime() - switchStartedAt) / 1_000_000
+        VtLog.i("edit", "переключение инструмента ${value?.name ?: "выключен"}: EDT $switchMs мс")
     }
 
     /**
@@ -1790,6 +1853,10 @@ class RendererPreview(
             VtLog.w("edit", "жест ${tool.name}: промах (нет цели под курсором; рамка=${scene.hasFrame})")
             return true
         }
+        // Спринт 32.2: снимок счётчиков — в конце жеста в журнал уйдёт дельта readback/композитов.
+        gestureStartedAtNanos = System.nanoTime()
+        gestureReadbacksAtStart = runCatching { NativeSmoke.layerReadbacks(host) }.getOrDefault(0L)
+        gestureComposesAtStart = composeCount
         // База для дельты: то, что уже записано в ключ кадра на начало жеста.
         deformPrevTransform = scene.transform
         deformPrevGrid = scene.grid
@@ -1857,6 +1924,18 @@ class RendererPreview(
             // Молча «проглоченный» жест — главная причина «Mesh/Warp не работают»: теперь он
             // виден в журнале (и в следующем коммите он либо станет шагом, либо это отмена).
             VtLog.w("edit", "жест ${tool?.name}: без изменений (шаг не создан)")
+        }
+        // Спринт 32.2: одна строка на жест — сколько стоило EDT, сколько слоёв читалось и сколько
+        // раз пересобирался композит. По ней сразу видно, что именно тормозит инструмент.
+        if (gestureStartedAtNanos != 0L) {
+            val elapsedMs = (System.nanoTime() - gestureStartedAtNanos) / 1_000_000
+            val readbacks = runCatching { NativeSmoke.layerReadbacks(host) }.getOrDefault(gestureReadbacksAtStart)
+            VtLog.i(
+                "edit",
+                "жест ${tool?.name ?: "?"}: EDT ${elapsedMs} мс, readback-слоёв=+${readbacks - gestureReadbacksAtStart}, " +
+                    "композитов=+${composeCount - gestureComposesAtStart} (запекание идёт на рабочем потоке)",
+            )
+            gestureStartedAtNanos = 0L
         }
         // Ключи изменились — базовый кадр пересчитываем один раз, а не каждый тик.
         requestEditCompose()
@@ -2163,7 +2242,10 @@ class RendererPreview(
         submitDeform("запекание слоя $layerId") {
             run {
                 val expected = width.toLong() * height * 4L
+                val readbacksBefore = runCatching { NativeSmoke.layerReadbacks(host) }.getOrDefault(0L)
+                val readStart = System.nanoTime()
                 val read = runCatching { NativeSmoke.readLayerPixels(host, layerId) }
+                val readMs = (System.nanoTime() - readStart) / 1_000_000.0
                 val before = read.getOrNull()
                 if (before == null || before.size.toLong() != expected) {
                     // Причина из натива больше не теряется: runCatching её глотал, и в журнале было
@@ -2176,6 +2258,7 @@ class RendererPreview(
                     return@run
                 }
                 val sourceImage = LayerDeform.imageOf(before, width, height)
+                val bakeStart = System.nanoTime()
                 val bakedImage = runCatching {
                     LayerDeform.bakeDelta(
                         source = sourceImage,
@@ -2187,6 +2270,7 @@ class RendererPreview(
                         frame = frame,
                     )
                 }.getOrNull()
+                val bakeMs = (System.nanoTime() - bakeStart) / 1_000_000.0
                 val after = bakedImage?.let { LayerDeform.rgbaOf(it) }
                 if (after == null) {
                     VtLog.w("deform", "skip: raster — растеризация дельты не удалась")
@@ -2210,7 +2294,14 @@ class RendererPreview(
                 VtLog.i(
                     "deform",
                     "запеклось в слой $layerId: ${width}×$height, узлов сдвинуто=$moved, " +
-                        "опора=(${pivot.x.roundToInt()},${pivot.y.roundToInt()}), %.1f мс".format(millis),
+                        "опора=(${pivot.x.roundToInt()},${pivot.y.roundToInt()}), %.1f мс".format(millis) +
+                        // Спринт 32.2: из чего складывается жест — чтение слоя, растеризация, upload.
+                        ", чтение=%.1f мс, растеризация=%.1f мс, readback-слоёв=+%d".format(
+                            readMs,
+                            bakeMs,
+                            runCatching { NativeSmoke.layerReadbacks(host) }.getOrDefault(readbacksBefore) -
+                                readbacksBefore,
+                        ),
                 )
                 val snapshotBefore = LayerDeform.LayerPixelSnapshot(layerId, width, height, before)
                 val snapshotAfter = LayerDeform.LayerPixelSnapshot(layerId, width, height, after)
@@ -4410,6 +4501,7 @@ class RendererPreview(
      */
     internal fun refreshComposite(reason: String) {
         check(SwingUtilities.isEventDispatchThread())
+        composeCount++
         editComposeRequested = true
         dirty = true
         requestFrame()
@@ -5177,6 +5269,7 @@ class RendererPreview(
                 g2.draw(Ellipse2D.Double(cursorX - r, cursorY - r, 2.0 * r, 2.0 * r))
             } finally { g2.dispose() }
         }
+        val overlayPaintStart = if (editTool != null) System.nanoTime() else 0L
         // Спринт 32: активный слой исключён из базового кадра на время правки, поэтому его пиксели
         // рисует оверлей. Есть посчитанное превью — рисуем его (размер холста); нет — кладём
         // исходный буфер слоя по его рамке. Второй путь не аллоцирует память на EDT.
@@ -5186,6 +5279,7 @@ class RendererPreview(
             else paintDeformLayerFallback(g, targetW, targetH)
         }
         paintEditOverlay(g)
+        if (overlayPaintStart != 0L) noteOverlayPaint(System.nanoTime() - overlayPaintStart)
         // В режиме правки полный кадр считается по требованию, поэтому частота кадров
         // композиции ничего не говорит о плавности. Здесь окно считает именно отрисовку
         // оверлея — по журналу видно, что сетка/рамка двигаются, а не «зависли».

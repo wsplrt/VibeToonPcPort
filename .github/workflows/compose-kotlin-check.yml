@@ -127,5 +127,6 @@ jobs:
               --tests 'com.vibetoon.desktop.LayerDeformEndToEndTest' `
               --tests 'com.vibetoon.desktop.Sprint32DeformPipelineTest' `
               --tests 'com.vibetoon.desktop.Sprint32UndoGenerationTest' `
-              --tests 'com.vibetoon.desktop.Sprint32NonBlockingEditTest'
+              --tests 'com.vibetoon.desktop.Sprint32NonBlockingEditTest' `
+              --tests 'com.vibetoon.desktop.Sprint32EditToolsLayoutTest'
           }
