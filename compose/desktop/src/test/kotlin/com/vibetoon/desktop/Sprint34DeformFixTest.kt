@@ -303,7 +303,7 @@ internal class Sprint34DeformFixTest {
             canvasWidth = 1024f,
             canvasHeight = 768f,
         )
-        val projection = LinearCanvasProjection()
+        val projection = LinearCanvasProjection(scale = 1f, offsetX = 0f, offsetY = 0f)
         val start = ImagePoint(bounds.right, bounds.bottom)
         val current = ImagePoint(bounds.right + 40f, bounds.bottom + 30f)
         val gesture = EditGesture()
