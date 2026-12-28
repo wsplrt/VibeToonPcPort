@@ -117,6 +117,7 @@ object NativeSmoke {
     external fun setPressureResponse(host: Long, gamma: Float, sizeInfluence: Float, alphaInfluence: Float)
 
     /** Пере-презентовать последний кадр с новым кольцом курсора (без пересчёта сцены). */
+    external fun setEditOverlay(host: Long, bgra: java.nio.ByteBuffer?, width: Int, height: Int, present: Boolean)
     external fun redrawCursorRing(host: Long): Boolean
 
     /**

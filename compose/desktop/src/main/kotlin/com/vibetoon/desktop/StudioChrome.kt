@@ -209,6 +209,7 @@ internal fun StudioTitleBar(
     window: AwtWindow,
     documentLabel: String,
     subtitle: String,
+    startScreen: Boolean,
     onClose: () -> Unit,
 ) {
     var maximized by remember(window) { mutableStateOf(isFrameMaximized(window as? Frame)) }
@@ -221,14 +222,14 @@ internal fun StudioTitleBar(
     val dragAnchor = remember { arrayOfNulls<TitleDragAnchor>(1) }
     // Геометрия окна пишется не чаще кадра: каждое `window.location = …` — это relayout
     // Compose и Skia-Present на EDT, а событий за жест приходит десятки.
-    val dragThrottle = remember(window) {
+    val dragThrottle = remember(window, startScreen) {
         WindowGeometryThrottle(apply = { location, _ ->
-            if (location != null && window.isDisplayable) window.location = location
-        })
+            if (location != null && window.isDisplayable && location != window.location) window.location = location
+        }, minIntervalNanos = if (startScreen) START_GEOMETRY_INTERVAL_NANOS else WINDOW_GEOMETRY_MIN_INTERVAL_NANOS)
     }
     Row(
         Modifier.fillMaxWidth().height(StudioTitleHeight).background(StudioPalette.Surface)
-            .pointerInput(window) {
+            .pointerInput(window, dragThrottle) {
                 detectDragGestures(
                     onDragStart = {
                         dragAnchor[0] = null

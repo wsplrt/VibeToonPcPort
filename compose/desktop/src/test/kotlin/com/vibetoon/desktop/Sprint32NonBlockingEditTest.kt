@@ -72,17 +72,17 @@ internal class Sprint32NonBlockingEditTest {
             assertFalse("readLayerPixels(" in body)
             assertFalse("refreshComposite(" in body)
             assertFalse("requestEditCompose(" in body)
-            assertTrue("canvas.repaint()" in body)
+            assertTrue("requestEditOverlay()" in body)
         }
         assertTrue("source.rgba = after" in bake && "val before = source.rgba" in bake)
         val frame = preview.substringAfter("private fun requestFrame()").substringBefore("busySinceNanos =")
         assertTrue("editComposeRetry.start()" in frame)
         assertTrue(frame.indexOf("editComposeRequested = false") > frame.indexOf("ResizeSmoothing.Action.DEFER"))
         val hover = preview.substringAfter("override fun mouseMoved(").substringBefore("override fun mouseExited(")
-        assertTrue("canvas.repaint()" in hover)
+        assertTrue("requestEditOverlay()" in hover)
         val publish = preview.substringAfter("private fun scheduleDeformPreview()").substringBefore("private fun overlayScaled(")
         assertTrue("request.epoch != previewEpoch" in publish)
-        assertTrue("canvas.repaint()" in publish.substringAfter("deformPreviewImage = image", ""))
+        assertTrue("requestEditOverlay()" in publish.substringAfter("deformPreviewImage = image", ""))
         val fallback = preview.substringAfter("private fun paintDeformLayerFallback(")
         assertTrue("deformLayerWidth * sx" in fallback && "deformLayerHeight * sy" in fallback)
     }
@@ -120,6 +120,39 @@ internal class Sprint32NonBlockingEditTest {
         val bake = preview.substringAfter("internal fun bakeDeform(")
             .substringBefore("private fun strokeBarrier(")
         assertTrue("overlayScaled(bakedImage, DEFORM_SOURCE_MAX_WIDTH)" in bake, "после запекания копия тоже на воркере")
+    }
+
+    @Test
+    fun noOpExitOnlyRemovesOverlay() {
+        assertFalse(EditModePolicy.needsCompositeOnExit(-1, true))
+        assertFalse(EditModePolicy.needsCompositeOnExit(0, false))
+        assertTrue(EditModePolicy.needsCompositeOnExit(0, true))
+        val preview = checkNotNull(code("RendererPreview.kt"))
+        val exit = preview.substringAfter("private fun handDeformLayerBackToComposite(")
+            .substringBefore("private fun clearDeformPreview()")
+        assertTrue("EditModePolicy.needsCompositeOnExit(restoreLayer, rebindPresent)" in exit)
+        assertTrue(exit.indexOf("if (!rebuild)") in 0 until exit.indexOf("refreshComposite("))
+        assertFalse("readLayerPixels(" in exit)
+    }
+
+    @Test
+    fun overlayBufferIsBoundedPremultipliedAndClearedBetweenFrames() {
+        val buffer = EditOverlayBuffer()
+        val first = buffer.render(4096, 3072) { g ->
+            g.color = java.awt.Color(255, 0, 0, 128)
+            g.fillRect(0, 0, 32, 32)
+        }
+        assertEquals(1024, buffer.width)
+        assertEquals(768, buffer.height)
+        assertTrue(first.isDirect)
+        assertEquals(0x80800000.toInt(), first.getInt(0))
+        val second = buffer.render(4096, 3072) {}
+        assertTrue(first === second)
+        assertEquals(0, second.getInt(0))
+        val portrait = buffer.render(600, 2400) {}
+        assertTrue(first === portrait)
+        assertEquals(256, buffer.width)
+        assertEquals(1024, buffer.height)
     }
 
     @Test

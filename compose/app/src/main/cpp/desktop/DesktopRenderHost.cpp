@@ -425,6 +425,7 @@ bool DesktopRenderHost::dropLayers(const int* ids, int count, std::string& error
     }
     for (int i = 0; i < count; ++i) {
         renderer_->dropLayer(ids[i]);
+        discardMirror(ids[i]);
         layerGenerations_.erase(ids[i]);
         layerDimensions_.erase(ids[i]);
         if (hasPreviewLayer_ && previewLayer_ == ids[i]) {
@@ -454,6 +455,8 @@ bool DesktopRenderHost::clearAllLayers(std::string& error) {
         return false;
     }
     renderer_->clearLayers();
+    mirrors_.clear();
+    mirrorBytes_ = 0;
     renderer_->clearOnion();
     renderer_->setScene({});
     layerGenerations_.clear();
@@ -479,6 +482,16 @@ bool DesktopRenderHost::readLayerPixels(int layerId, std::vector<uint8_t>& out, 
     if (strokeActive_) {
         error = "Cannot read layer pixels during stroke";
         return false;
+    }
+    // После upload/replace и готового патча зеркало совпадает с текстурой.
+    // Пока after ещё в staging, зеркало содержит before и не годится для правки.
+    if (!patchPending_ || patchLayer_ != layerId) {
+        if (auto* mirror = mirrorFor(layerId)) {
+            w = mirror->width;
+            h = mirror->height;
+            out = mirror->pixels;
+            return true;
+        }
     }
     if (!renderer_->readLayer(layerId, out, w, h, error)) return false;
     return true;
@@ -743,6 +756,17 @@ bool DesktopRenderHost::presentsToWindow() const {
     return renderer_ && renderer_->presentsToWindow();
 }
 
+bool DesktopRenderHost::setEditOverlay(const uint8_t* bgra, int width, int height, bool present,
+                                       std::string& error) {
+    if (!onOwnerThread() || !initialized_ || !renderer_ || contextLost_) {
+        error = "Edit overlay: render host unavailable or wrong thread";
+        return false;
+    }
+    if (!renderer_->setEditOverlay(bgra, width, height, error)) return false;
+    // Повторяем только готовый кадр. При возврате скрытого слоя кадр закажет refreshComposite.
+    return !present || !frameValid_ || !renderer_->presentsToWindow() || renderer_->presentFrame(error);
+}
+
 void DesktopRenderHost::setCursorRing(bool visible, float x, float y, float radius, float width) {
     if (renderer_) renderer_->setCursorRing(visible, x, y, radius, width);
 }
@@ -920,17 +944,20 @@ void DesktopRenderHost::evictMirrors(size_t incomingBytes) {
     }
 }
 
+void DesktopRenderHost::discardMirror(int layerId) {
+    auto it = mirrors_.find(layerId);
+    if (it == mirrors_.end()) return;
+    mirrorBytes_ -= it->second.pixels.size();
+    mirrors_.erase(it);
+}
+
 void DesktopRenderHost::storeMirror(int layerId, int width, int height, const unsigned char* rgba,
                                     size_t stride) {
     if (layerId < 0 || width <= 0 || height <= 0 || !rgba) return;
     const size_t rowBytes = static_cast<size_t>(width) * 4;
     if (stride < rowBytes) return;
     const size_t bytes = rowBytes * static_cast<size_t>(height);
-    auto it = mirrors_.find(layerId);
-    if (it != mirrors_.end()) {
-        mirrorBytes_ -= it->second.pixels.size();
-        mirrors_.erase(it);
-    }
+    discardMirror(layerId);
     evictMirrors(bytes);
     LayerMirror mirror;
     mirror.width = width;
@@ -1103,6 +1130,7 @@ bool DesktopRenderHost::penEvent(int phase, int pointerId, int pointerType, int 
             pollStrokePatch(pollError);
             if (patchPending_) {
                 std::fprintf(stderr, "[history] патч предыдущего штриха не готов — шаг Undo пропущен\n");
+                discardMirror(patchLayer_);
                 patchPending_ = false;
                 patchBefore_.clear();
                 patchRect_ = vt::core::Rect{};
@@ -1464,11 +1492,7 @@ bool DesktopRenderHost::commitStrokePatch(int phase, std::string& error) {
         // и следующий штрих возьмёт точные «before»-пиксели одноразовым чтением
         // (mirrorFallbacks_, не входит в статистику штриха).
         if (plan.exceedsBudget) {
-            const auto it = mirrors_.find(strokeLayer_);
-            if (it != mirrors_.end()) {
-                mirrorBytes_ -= it->second.pixels.size();
-                mirrors_.erase(it);
-            }
+            discardMirror(strokeLayer_);
             ++historySkipped_;
             // Копия слоя сброшена (она больше не совпадает с видеопамятью) — снимем её
             // заново в конце ближайшей задачи рендера, чтобы следующий штрих не платил за
@@ -1513,6 +1537,7 @@ bool DesktopRenderHost::commitStrokePatch(int phase, std::string& error) {
     // на следующем такте воркера (Map с DO_NOT_WAIT).
     if (!renderer_->beginLayerSnapshot(strokeLayer_, patchRect.x0, patchRect.y0, patchRect.width(),
                                        patchRect.height(), error)) {
+        discardMirror(strokeLayer_);
         pendingPatch_.clear();
         patchPending_ = false;
         return false;
@@ -1571,6 +1596,7 @@ bool DesktopRenderHost::pollStrokePatch(std::string&) {
             // Ждать дольше нельзя: ожидание истории не должно останавливать рисование.
             std::fprintf(stderr, "[history] снимок штриха не готов после %d опросов — патч отброшен\n",
                          patchPolls_);
+            discardMirror(patchLayer_);
             patchPending_ = false;
             patchBefore_.clear();
             patchRect_ = vt::core::Rect{};
@@ -1580,6 +1606,7 @@ bool DesktopRenderHost::pollStrokePatch(std::string&) {
     }
     patchPending_ = false;
     if (state != vt::d3d11::RendererD3D11::SnapshotState::Ready) {
+        discardMirror(patchLayer_);
         patchBefore_.clear();
         patchRect_ = vt::core::Rect{};
         patchLayer_ = -1;

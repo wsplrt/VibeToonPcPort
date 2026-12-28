@@ -163,7 +163,7 @@ internal class Sprint32UndoGenerationTest {
         assertTrue(barrier >= 0, "undo штриха ставит барьер активного штриха")
         assertTrue(barrier < restore, "барьер идёт до восстановления патча, а не после отказа натива")
         assertTrue(
-            "if (strokeWaits == 1) strokeBarrier(\"замена пикселей слоя" in preview,
+            "if (last.first == -3 && strokeBarrier(\"замена пикселей слоя" in preview,
             "повтор после -3 сначала фиксирует залипший штрих",
         )
         assertTrue(

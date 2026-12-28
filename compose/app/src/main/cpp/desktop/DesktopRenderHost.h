@@ -44,6 +44,7 @@ public:
     bool attachPresentSurface(void* hwnd, std::string& error);
     void detachPresentSurface();
     bool presentsToWindow() const;
+    bool setEditOverlay(const uint8_t* bgra, int width, int height, bool present, std::string& error);
     void setCursorRing(bool visible, float x, float y, float radius, float width);
     /**
      * Пере-презентует последний готовый кадр с новым положением кольца курсора, не
@@ -209,6 +210,7 @@ private:
         std::vector<uint8_t> pixels;
         uint64_t stamp = 0;
     };
+    void discardMirror(int layerId);
     void storeMirror(int layerId, int width, int height, const unsigned char* rgba, size_t stride);
     bool ensureMirror(int layerId, std::string& error);
     void updateMirrorRect(int layerId, int x, int y, int w, int h, const unsigned char* rgba);

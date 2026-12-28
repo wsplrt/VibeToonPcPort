@@ -32,30 +32,23 @@ internal class Sprint31SourceTest {
         assertTrue("internal fun refreshComposite(" in preview, "есть единая пересборка композита")
         val bake = preview.substringAfter("internal fun bakeDeform(").substringBefore("private fun strokeBarrier(")
         assertFalse("refreshComposite(" in bake)
-        assertTrue("canvas.repaint()" in bake)
+        assertTrue("requestEditOverlay()" in bake)
         assertTrue("refreshComposite(\"откат пикселей слоя" in preview, "Ctrl+Z пересобирает все слои")
         assertTrue("attachPresentNow(reason)" in preview, "прямой вывод возвращается сразу")
         assertFalse("requestEditCompose()\n                onDone" in preview, "старый путь без пересборки не остался")
     }
 
     @Test
-    fun presentStaysOffWhileEditToolIsActive() {
-        val preview = code("RendererPreview.kt") ?: return
-        // Найденная причина «инструменты не работают»: dropPresentMode ставил
-        // presentSwapsEnabled = presentAllowed, повтор через 2 с привязывал поверхность окна,
-        // и AWT-оверлей с превью деформации оказывался под ней.
-        assertTrue(
-            // Перенос строки не сравниваем буквально: на windows-раннере файл может прийти
-            // с CRLF, и проверка падала не из-за кода, а из-за конца строки.
-            Regex("if \\(editTool != null\\)\\s*\\{\\s*VtLog\\.i\\(\"present\", \"skip: retry").containsMatchIn(preview),
-            "повторная привязка не срабатывает при активном инструменте",
-        )
-        assertTrue("skip: attach при активном инструменте" in preview, "привязка из кадра тоже пропускается")
-        assertTrue(
-            "presentSwapsEnabled = EditModePolicy.usePresentPath(editTool != null, presentAllowed)" in preview,
-            "dropPresentMode не включает present обратно во время правки",
-        )
-        assertTrue("if (editTool == null && !triangle && presentHwnd != 0L" in preview, "attach под условием режима")
+    fun overlayUsesRenderWorkerAndKeepsAwtFallback() {
+        val preview = checkNotNull(code("RendererPreview.kt"))
+        val submit = preview.substringAfter("private fun submitEditOverlay()").substringBefore("private fun currentOverlay()")
+        assertTrue("worker.execute" in submit)
+        assertTrue(submit.indexOf("NativeSmoke.setEditOverlay(") > submit.indexOf("worker.execute"))
+        assertTrue("epoch != overlayEpoch" in submit)
+        assertTrue("gpuOverlayAvailable = false" in submit)
+        assertFalse("readLayerPixels(" in submit)
+        assertFalse("renderHostDirect(" in submit)
+        assertTrue("if (overlayInFlight) return" in preview)
     }
 
     @Test

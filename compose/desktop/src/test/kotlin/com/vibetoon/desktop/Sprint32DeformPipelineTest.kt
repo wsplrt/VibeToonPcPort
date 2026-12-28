@@ -101,12 +101,9 @@ internal class Sprint32DeformPipelineTest {
             "if (last.first == -1)" in preview,
             "код -1 (слой не загружен) повторяется один раз, а не теряется",
         )
-        // -3 («идёт штрих») раньше означал «ключ записан, пиксели нет»: теперь окно закрывается
-        // короткими повторами, ограниченными константой.
-        assertTrue(
-            "MAX_REPLACE_STROKE_RETRIES" in preview && "replace=-3 (слой" in preview,
-            "отказ -3 повторяется ограниченное число раз вместо потери деформации",
-        )
+        val replace = preview.substringAfter("private fun replaceLayerBytes(").substringBefore("private fun noteLayerPixelsReplaced(")
+        assertTrue("last.first == -3 && strokeBarrier(" in replace)
+        assertFalse("Thread.sleep(" in replace)
         assertTrue(
             "private fun submitDeform(" in preview && "RejectedExecutionException" in preview,
             "счётчик ожидания пикселей уменьшается в любом исходе",
@@ -321,11 +318,8 @@ internal class Sprint32DeformPipelineTest {
     @Test
     fun presentContourKeepsOverlayVisibleAndRestoresDirectOutput() {
         val preview = code("RendererPreview.kt") ?: return
-        assertTrue("skip: retry при активном инструменте" in preview, "present не возвращается под оверлей")
-        assertTrue(
-            "presentSwapsEnabled = EditModePolicy.usePresentPath(editTool != null, presentAllowed)" in preview,
-            "политика режима одна на все переходы",
-        )
+        assertTrue("NativeSmoke.setEditOverlay(host, null" in preview)
+        assertTrue("EditModePolicy.usePresentPath(editTool != null, presentAllowed, gpuOverlayAvailable)" in preview)
         // Выход из инструмента теперь идёт через refreshComposite: сначала кадр со вернувшимся
         // слоем, и только потом привязка окна (иначе первый Present показывал кадр без слоя).
         assertTrue(

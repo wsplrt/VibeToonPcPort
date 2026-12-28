@@ -286,6 +286,24 @@ extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setWindo
     if (next != ex) SetWindowLongPtrW(h, GWL_EXSTYLE, next);
 }
 
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setEditOverlay(
+    JNIEnv* env, jobject, jlong handle, jobject buffer, jint width, jint height, jboolean present) {
+    auto* host = from(handle);
+    if (!host) { fail(env, "null host"); return; }
+    const auto* pixels = buffer ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer)) : nullptr;
+    if (buffer && (!pixels || width <= 0 || height <= 0 || width > 2048 || height > 2048 ||
+                   env->GetDirectBufferCapacity(buffer) < static_cast<jlong>(width) * height * 4)) {
+        fail(env, "Invalid edit overlay buffer");
+        return;
+    }
+    try {
+        std::string error;
+        if (!host->setEditOverlay(pixels, width, height, present == JNI_TRUE, error)) fail(env, error);
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+    }
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_redrawCursorRing(
     JNIEnv* env, jobject, jlong handle) {
     auto* host = from(handle);

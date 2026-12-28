@@ -145,6 +145,7 @@ class RendererPreview(
     /** Пользовательский запрет present-пути (`-Dvibetoon.present=false`) — только он постоянный. */
     private val presentAllowed = System.getProperty("vibetoon.present", "true") != "false"
 
+    @Volatile private var gpuOverlayAvailable = true
     @Volatile private var presentSwapsEnabled = presentAllowed
 
     /** Когда снова пробовать привязать окно после сбоя present-пути (nanoTime). */
@@ -249,6 +250,10 @@ class RendererPreview(
     private var strokeSampleCount = 0
     private var strokeBatchCount = 0
     private var strokeStartNanos = 0L
+    private var strokeQueueNanos = 0L
+    private var strokeQueueMaxNanos = 0L
+    private var strokeRasterNanos = 0L
+    private val patchPollQueued = AtomicBoolean()
     /** Самый долгий штрих с прошлого кадра (мс) — виден в статистике кадра. */
     @Volatile private var lastStrokeMillis = 0L
     @Volatile private var lastStrokePatchMillis = 0L
@@ -305,12 +310,6 @@ class RendererPreview(
         const val PATCH_POLL_MILLIS = 16
         /** Сколько раз пытаемся вернуть прямой вывод на окно, прежде чем остаться на CPU-кадре. */
         const val MAX_PRESENT_RETRY_ATTEMPTS = 8
-        /**
-         * Повторы замены пикселей, пока натив отвечает `-3` («идёт штрих»).
-         * Ограничение суммарно ~120 мс работы рендер-потока: EDT при этом свободен.
-         */
-        const val MAX_REPLACE_STROKE_RETRIES = 3
-        const val REPLACE_STROKE_RETRY_MS = 40L
     }
     /** Один владелец D3D-хоста — рендер-поток; счётчик нарушений живёт здесь. */
     private val renderThreadGuard = RenderThreadAccessGuard()
@@ -335,6 +334,19 @@ class RendererPreview(
     private var lastCompHeight = 0
     private var lastSizeChangeNanos = 0L
     private var resizeRetry: javax.swing.Timer? = null
+    private val nativeSizePosted = AtomicBoolean()
+    private val resizePulse = Timer(16) {
+        if (!closed && !failed && !startScreenCovered) {
+            cancelMouseStroke()
+            noteWindowInteraction(180)
+            // ResizeSmoothing сам выбирает один Present или полноценный кадр.
+            invalidateFrame()
+        }
+    }.apply { isRepeats = false }
+
+    private fun queueViewportResize() {
+        if (!startScreenCovered && !closed && !resizePulse.isRunning) resizePulse.start()
+    }
     @Volatile private var hostHeight = 0
     private var frame: BufferedImage? = null
     private var message = "Starting Direct3D 11..."
@@ -469,9 +481,8 @@ class RendererPreview(
     // --- Sprint 28: прямое взаимодействие с рамкой и сеткой на холсте (только EDT) ---
     //
     // Раньше рамку и сетку можно было менять только панелью дока. Здесь — hit-test и жест по
-    // самому холсту. Жест ничего не рисует нативно и не читает пиксели обратно: оверлей
-    // (рамка, ручки, узлы) живёт в AWT-слое поверх кадра, поэтому в горячем пути нет ни
-    // `layer-readback`, ни пересчёта кадра на каждое движение мыши.
+    // самому холсту. Прокси и рамка выводятся поверх кэшированного кадра без
+    // чтения слоя и пересчёта сцены на каждое движение мыши.
     @Volatile internal var editTool: EditTool? = null
         private set
     /** Сцена правки на текущем кадре: выделение, состояние рамки, сетка, ключи. */
@@ -531,6 +542,9 @@ class RendererPreview(
     private var gestureStartedAtNanos = 0L
     private var gesturePaints = 0
     private var gesturePaintNanos = 0L
+    private var gestureQueueNanos = 0L
+    private var gesturePresentNanos = 0L
+    private var gestureRasterNanos = 0L
     // Снимки статистики снимает тот же worker, который выполняет запекание.
     private var gestureReadbacksAtStart = 0L
     private var gestureLayersAtStart = 0L
@@ -592,6 +606,7 @@ class RendererPreview(
     @Volatile private var editComposeRequested = false
     private val editGesture = EditGesture()
     private var editDragging = false
+    private var editPointerId: Int? = null
     private var selectionDraft: SelectionDraft? = null
     private var editLiveTransform = TransformState.IDENTITY
     private var editLiveGrid: DeformGrid? = null
@@ -630,25 +645,14 @@ class RendererPreview(
         layout = BorderLayout()
         canvas.background = background
         add(canvas, BorderLayout.CENTER)
-        val resizeAdapter = object : ComponentAdapter() {
-            override fun componentResized(e: ComponentEvent) {
-                cancelMouseStroke()
-                noteWindowInteraction()
-                invalidateFrame()
-                // Пока тянут рамку, полный кадр не считается: уже показанный кадр просто
-                // пере-презентуется (DXGI растягивает его на новую клиентскую область).
-                presentCachedForInteraction()
+        // Только размер самого Canvas влияет на буферы. Перенос окна не меняет сцену.
+        canvas.addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(e: ComponentEvent) = queueViewportResize()
+            override fun componentShown(e: ComponentEvent) {
+                if (!startScreenCovered) invalidateFrame()
             }
-            override fun componentMoved(e: ComponentEvent) {
-                noteWindowInteraction()
-                invalidateFrame()
-                presentCachedForInteraction()
-            }
-            override fun componentShown(e: ComponentEvent) = invalidateFrame()
-        }
-        addComponentListener(resizeAdapter)
-        canvas.addComponentListener(resizeAdapter)
-        addPropertyChangeListener("graphicsConfiguration") { cancelMouseStroke(); invalidateFrame() }
+        })
+        addPropertyChangeListener("graphicsConfiguration") { queueViewportResize() }
         canvas.isFocusable = true
         // Курсор скрыт с первого кадра: виден только контурный прицел.
         refreshCanvasCursor()
@@ -732,8 +736,9 @@ class RendererPreview(
                     val now = System.nanoTime()
                     if (now - lastHoverCursorNanos >= HOVER_CURSOR_MIN_NANOS) {
                         lastHoverCursorNanos = now
+                        val previous = editHoverTarget
                         refreshEditCursor(e.x, e.y)
-                        canvas.repaint()
+                        if (editHoverTarget != previous) requestEditOverlay()
                     }
                 } else {
                     refreshCursorVisual()
@@ -741,7 +746,10 @@ class RendererPreview(
             }
             override fun mouseExited(e: MouseEvent) {
                 cursorVisible = false
-                if (presentMode) {
+                if (editTool != null) {
+                    editHoverTarget = EditTarget.NONE
+                    requestEditOverlay()
+                } else if (presentMode) {
                     pushCursorRing()
                     redrawCursorRing()
                 } else {
@@ -889,11 +897,14 @@ class RendererPreview(
      * откладываются, а готовый кадр пере-презентуется — холст не «замерзает» под рамкой.
      */
     fun onNativeWindowSession(kind: Int, width: Int, height: Int) {
+        if (kind == 3 && (startScreenCovered || width <= 0 || height <= 0 ||
+                !nativeSizePosted.compareAndSet(false, true))) return
         SwingUtilities.invokeLater {
+            if (kind == 3) nativeSizePosted.set(false)
             if (closed || failed) return@invokeLater
             when (kind) {
                 1 -> {
-                    noteWindowInteraction(400)
+                    if (!startScreenCovered) noteWindowInteraction(400)
                     // Тот же признак нужен интерфейсу: пока жест идёт, окно не перерисовывается
                     // без нужды (на стартовом экране это Skia-Present на EDT).
                     WindowGestureState.begin(1)
@@ -901,26 +912,24 @@ class RendererPreview(
                 }
                 2 -> {
                     WindowGestureState.end()
+                    if (startScreenCovered) return@invokeLater
+                    val resized = resizePulse.isRunning || canvas.width != lastCompWidth || canvas.height != lastCompHeight
+                    resizePulse.stop()
+                    resizeRetry?.stop()
                     // Жест закончился: размер фиксируем сразу, полный кадр — следующим шагом.
                     lastSizeChangeNanos = System.nanoTime() - (ResizeSmoothing.SETTLE_MILLIS + 1) * 1_000_000L
                     interactionUntilNanos = 0L
                     interactivePresentBroken = false
-                    dirty = true
-                    requestFrame()
-                    VtLog.i("render", "окно: жест закончился, кадр пересчитывается")
+                    if (resized || dirty) invalidateFrame()
                 }
                 4 -> {
                     val transform = (canvas.graphicsConfiguration ?: graphicsConfiguration)?.defaultTransform
                     val sx = transform?.scaleX ?: 1.0
                     val sy = transform?.scaleY ?: 1.0
                     VtLog.i("render", "WM_DPICHANGED: scale=%.3fx%.3f; viewport будет пересчитан по AWT configuration".format(sx, sy))
-                    cancelMouseStroke()
-                    invalidateFrame()
+                    queueViewportResize()
                 }
-                else -> {
-                    if (width > 0 && height > 0) noteWindowInteraction(180)
-                    presentCachedForInteraction()
-                }
+                3 -> queueViewportResize()
             }
         }
     }
@@ -974,6 +983,42 @@ class RendererPreview(
     private fun handleNativePointer(phase: Int, id: Int, kind: Int, eraser: Int, x: Float, y: Float, pressure: Float, tiltX: Float, tiltY: Float) {
         if (closed || failed || !isInteractiveSession) return
         val k = when (kind) { 0 -> PointerKind.PEN; 2 -> PointerKind.TOUCH; else -> return }
+        // WinPointer подавляет синтетическую мышь. Перо в режиме правки не должно
+        // оставлять мазок под прокси или менять зеркало во время запекания.
+        if (editTool != null && !mouseDown) {
+            if (recovering || operationLocked || finishingStroke || historyBusy || timelinePlaybackActive) return
+            if (phase == 3 && editPointerId == id) {
+                editPointerId = null
+                editGesture.cancel()
+                selectionDraft = null
+                editDragging = false
+                gestureStartedAtNanos = 0L
+                clearDeformPreview()
+                requestEditOverlay()
+                return
+            }
+            if (!x.isFinite() || !y.isFinite() || (editPointerId != null && editPointerId != id)) return
+            moveCursorFromNormalized(x, y)
+            when {
+                phase == HOVER_PHASE -> {
+                    val now = System.nanoTime()
+                    if (now - lastHoverCursorNanos >= HOVER_CURSOR_MIN_NANOS) {
+                        lastHoverCursorNanos = now
+                        refreshEditCursor(cursorX, cursorY)
+                        requestEditOverlay()
+                    }
+                }
+                phase == 0 && !editDragging && selectionDraft == null -> {
+                    if (beginEditGesture(cursorX, cursorY)) editPointerId = id
+                }
+                phase == 1 && editPointerId == id -> continueEditGesture(cursorX, cursorY, false)
+                phase == 2 && editPointerId == id -> {
+                    editPointerId = null
+                    finishEditGesture(cursorX, cursorY)
+                }
+            }
+            return
+        }
         // Кольцо-прицел обязано ходить за пером ВСЕГДА: и в воздухе (фаза HOVER), и во время
         // штриха. AWT-событий мыши для пера нет (promoted mouse подавлён), поэтому раньше
         // кольцо «замирало» на точке последнего касания мышью.
@@ -1038,7 +1083,7 @@ class RendererPreview(
 
     /** Кольцо нужно, когда курсор на холсте или сразу после смены размера кисти. */
     private fun ringWanted(): Boolean =
-        (cursorVisible || sizePreviewActive()) && !timelinePlaybackActive && studioTool.strokeTool != null
+        editTool == null && (cursorVisible || sizePreviewActive()) && !timelinePlaybackActive && studioTool.strokeTool != null
 
     /** Гасит прицел через полторы секунды после последнего изменения размера. */
     private val sizePreviewTimer = Timer(120) { sizePreviewTick() }
@@ -1395,14 +1440,6 @@ class RendererPreview(
      */
     private fun schedulePresentRetry() {
         if (closed || failed || !presentSwapsEnabled || presentHwnd == 0L) return
-        // Sprint 31-fix: при активном инструменте правки прямой вывод НЕ возвращаем.
-        // Иначе `dropPresentMode` (он ставит `presentSwapsEnabled = presentAllowed`) запускал
-        // повтор через 2 с, D3D-поверхность накрывала AWT-холст, и оверлей с превью деформации
-        // становились невидимыми — инструменты выглядели «не работающими».
-        if (editTool != null) {
-            VtLog.i("present", "skip: retry при активном инструменте ${editTool?.name}")
-            return
-        }
         // Окно тянут: пока размер не устоялся, привязка окна обречена, а каждая
         // неудача удваивала паузу — на ресайзе это съедало все попытки за пару
         // секунд, и приложение оставалось на CPU-кадре (0,5 кадра/с) до перезапуска.
@@ -1449,9 +1486,7 @@ class RendererPreview(
         // renderHostDirect отдаёт пиксели, которых никто не заполняет (на экране — мусор).
         val stillPresenting = runCatching { handle != 0L && NativeSmoke.presentsToWindow(handle) }.getOrDefault(false)
         if (stillPresenting) VtLog.w("render", "поверхность окна не отцепилась: кадр может быть устаревшим")
-        // Пока инструмент правки активен, present-путь остаётся выключенным: иначе поверхность
-        // окна вернётся и закроет оверлей (см. `schedulePresentRetry`).
-        presentSwapsEnabled = EditModePolicy.usePresentPath(editTool != null, presentAllowed)
+        presentSwapsEnabled = EditModePolicy.usePresentPath(editTool != null, presentAllowed, gpuOverlayAvailable)
         presentRetryAt = System.nanoTime() + presentRetryDelayMs * 1_000_000L
         // Отказ без вины present-пути (например, просто нет CPU-кадра после ресайза)
         // не должен удлинять паузу до повторной привязки.
@@ -1641,21 +1676,15 @@ class RendererPreview(
      */
     // --- Sprint 28: инструмент правки, проекция и жест -------------------------------
 
-    /**
-     * Включить/выключить инструмент правки.
-     *
-     * Пока инструмент активен, кадр идёт CPU-путём (`presentSwapsEnabled = false`): оверлей
-     * рамки и сетки рисуется AWT-слоем поверх готового кадра, а в оконном present-режиме пиксели
-     * принадлежат swap chain'у и нарисовать поверх них нечего. Это осознанный компромисс: теряем
-     * прямой Present **только на время правки**, зато ручки видны всегда и без второго
-     * нативного прохода.
-     */
+    /** Рамка выводится в back buffer. Документ не меняется до первого движения. */
     internal fun setEditTool(value: EditTool?) {
         check(SwingUtilities.isEventDispatchThread())
         if (editTool == value) return
+        editPointerId = null
         val switchStartedAt = System.nanoTime()
         if (editGesture.isDragging) {
             editGesture.cancel()
+            gestureStartedAtNanos = 0L
             editDragging = false
             editLiveTransform = TransformState.IDENTITY
             editLiveGrid = null
@@ -1671,45 +1700,15 @@ class RendererPreview(
         editTool = value
         editHoverTarget = EditTarget.NONE
         editLiveGrid = null
-        // Sprint 29-fix: политика режима — одна функция на оба перехода (см. `EditModePolicy`).
-        // Включение инструмента только приостанавливает present-путь, выключение возвращает его
-        // сразу: раньше `presentSwapsEnabled` оставался выключенным до таймера повтора, и человек
-        // секундами смотрел на CPU-кадр (а на старте — на неинициализированный жёлтый буфер).
-        presentSwapsEnabled = EditModePolicy.usePresentPath(value != null, presentAllowed)
+        presentSwapsEnabled = EditModePolicy.usePresentPath(value != null, presentAllowed, gpuOverlayAvailable)
         if (value != null) {
-            // Базовый кадр для оверлея: если он есть и совпадает с холстом — оставляем его,
-            // иначе заказываем ровно один кадр и перерисовываем (без пустого/жёлтого буфера).
-            val baseValid = EditModePolicy.overlayBaseValid(
-                frame?.width ?: 0,
-                frame?.height ?: 0,
-                hostWidth,
-                hostHeight,
-            )
-            if (!baseValid) {
-                editComposeRequested = true
-                dirty = true
-                requestFrame()
-            }
-            VtLog.i(
-                "edit",
-                "инструмент=${value.name}: present приостановлен ради оверлея (кадр по требованию, базовый=${if (baseValid) "готов" else "считается"})",
-            )
-            // Спринт 30: пиксели активного слоя снимаются один раз на входе в инструмент —
-            // превью деформации считается по этому буферу, без readback документа.
-            refreshDeformSource()
-            // present-режим живёт на рабочем потоке: приостанавливаем его там, а не из EDT.
-            worker.execute {
-                if (editTool != null && presentMode && host != 0L) {
-                    dropPresentMode(host, "инструмент правки: оверлей на CPU-кадре (привязка вернётся сразу после выхода)", penalize = false)
-                    canvas.repaint()
-                }
-            }
+            VtLog.i("edit", "инструмент=${value.name}, present=$presentMode, слой по требованию")
+            requestEditOverlay()
         } else {
-            // Одна транзакция выхода на все пути: слой -> композит -> кадр -> прямой present.
             handDeformLayerBackToComposite("выход из инструмента", rebindPresent = true)
+            if (!presentMode) canvas.repaint()
         }
         refreshCanvasCursor()
-        canvas.repaint()
         // Спринт 32.2: переключение инструмента — работа EDT; в журнале видно, уложилось ли оно
         // в порог отклика (при активном источнике деформации readback слоя идёт на воркере).
         val switchMs = (System.nanoTime() - switchStartedAt) / 1_000_000
@@ -1726,6 +1725,7 @@ class RendererPreview(
     internal fun resetForNewDocument(plan: EditSessionResetPlan = EditSessionResetPlan.FOR_NEW_DOCUMENT) {
         check(SwingUtilities.isEventDispatchThread())
         if (plan.cancelGesture) {
+            editPointerId = null
             if (editGesture.isDragging) editGesture.cancel()
             editDragging = false
         }
@@ -1848,16 +1848,18 @@ class RendererPreview(
     }
 
     /** Нажатие кнопки по холсту в режиме правки. true — событие обработано. */
-    private fun beginEditGesture(e: MouseEvent): Boolean {
+    private fun beginEditGesture(e: MouseEvent): Boolean = editPointerId != null || beginEditGesture(e.x, e.y)
+
+    private fun beginEditGesture(x: Int, y: Int): Boolean {
         val tool = editTool ?: return false
         val scene = currentEditScene() ?: return false
         val projection = editProjection() ?: return false
-        val screen = ImagePoint(e.x.toFloat(), e.y.toFloat())
+        val screen = ImagePoint(x.toFloat(), y.toFloat())
         if (tool.isSelection) {
             val canvasPoint = projection.screenToCanvas(screen)
             val shape = if (tool == EditTool.SELECT_LASSO) SelectionShape.LASSO else SelectionShape.RECTANGLE
             selectionDraft = SelectionDraft(shape, canvasPoint)
-            canvas.repaint()
+            requestEditOverlay()
             return true
         }
         val target = editGesture.begin(scene, tool, projection, screen)
@@ -1870,6 +1872,9 @@ class RendererPreview(
         gestureStartedAtNanos = System.nanoTime()
         gesturePaints = 0
         gesturePaintNanos = 0L
+        gestureQueueNanos = 0L
+        gesturePresentNanos = 0L
+        gestureRasterNanos = 0L
         worker.execute {
             if (closed || failed || host == 0L) return@execute
             gestureReadbacksAtStart = frameReadbacks()
@@ -1884,40 +1889,50 @@ class RendererPreview(
         editDragging = true
         editLiveTransform = scene.transform
         editLiveGrid = scene.grid
-        canvas.repaint()
+        requestEditOverlay()
         return true
     }
 
     /** Движение мыши с зажатой кнопкой в режиме правки. true — событие обработано. */
-    private fun continueEditGesture(e: MouseEvent): Boolean {
+    private fun continueEditGesture(e: MouseEvent): Boolean =
+        editPointerId != null || continueEditGesture(e.x, e.y, e.isShiftDown)
+
+    private fun continueEditGesture(x: Int, y: Int, shift: Boolean): Boolean {
+        if (editTool == null) return false
         val projection = editProjection() ?: return false
-        val screen = ImagePoint(e.x.toFloat(), e.y.toFloat())
+        val screen = ImagePoint(x.toFloat(), y.toFloat())
         val draft = selectionDraft
         if (draft != null) {
             selectionDraft = draft.extend(projection.screenToCanvas(screen))
-            canvas.repaint()
+            requestEditOverlay()
             return true
         }
         if (!editGesture.isDragging) return false
-        val drag = editGesture.drag(projection, screen, e.isShiftDown)
+        val drag = editGesture.drag(projection, screen, shift)
         if (drag.active) {
             editLiveTransform = drag.transform
             editLiveGrid = drag.grid
-            // Спринт 30: живой превью-композит активного слоя по маленькому буферу.
+            // Источник нужен только если жест действительно сдвинул слой или сетку.
+            if (editSource == null && (drag.transform != deformPrevTransform ||
+                    LayerDeform.deltaGrid(deformPrevGrid, drag.grid) != null)) {
+                refreshDeformSource()
+            }
             updateDeformPreview(drag.transform, drag.grid)
-            canvas.repaint()
+            requestEditOverlay()
         }
         return true
     }
 
     /** Отпускание кнопки: коммит жеста в ключи и историю. true — событие обработано. */
-    private fun finishEditGesture(e: MouseEvent): Boolean {
+    private fun finishEditGesture(e: MouseEvent): Boolean = editPointerId != null || finishEditGesture(e.x, e.y)
+
+    private fun finishEditGesture(x: Int, y: Int): Boolean {
         val draft = selectionDraft
         if (draft != null) {
             selectionDraft = null
             val committed = draft.commit()
             onSelectionChanged?.invoke(committed ?: Selection.NONE)
-            canvas.repaint()
+            requestEditOverlay()
             return true
         }
         if (!editGesture.isDragging) return false
@@ -1948,6 +1963,10 @@ class RendererPreview(
         val duration = (System.nanoTime() - gestureStartedAtNanos) / 1_000_000.0
         val frames = gesturePaints
         val average = gesturePaintNanos / 1_000_000.0 / frames.coerceAtLeast(1)
+        val cost = 1_000_000.0 * frames.coerceAtLeast(1)
+        val timings = if (presentMode) "D3D11 очередь=%.2f мс, прокси=%.2f мс, upload+Present=%.2f мс".format(
+            gestureQueueNanos / cost, gestureRasterNanos / cost, gesturePresentNanos / cost,
+        ) else "AWT ожидание paint=%.2f мс".format(gestureQueueNanos / cost)
         val previewMs = lastDeformMillis
         val composites = composeCount - gestureComposesAtStart
         gestureStartedAtNanos = 0L
@@ -1956,18 +1975,18 @@ class RendererPreview(
             VtLog.i("edit", "жест ${tool?.name}: " +
                 "%.1f мс, кадров=%d, fps=%.1f, кадр=%.2f мс, превью=%.2f мс".format(
                     duration, frames, frames * 1000 / duration.coerceAtLeast(1.0), average, previewMs,
-                ) + ", readback=+${frameReadbacks() - gestureReadbacksAtStart}" +
+                ) + ", $timings, readback=+${frameReadbacks() - gestureReadbacksAtStart}" +
                 ", layer-readback=+${NativeSmoke.layerReadbacks(host) - gestureLayersAtStart}, композитов=+$composites")
         }
-        refreshEditCursor(e.x, e.y)
-        canvas.repaint()
+        refreshEditCursor(x, y)
+        requestEditOverlay()
         return true
     }
 
     // --- Спринт 30: деформация пикселей активного слоя ---------------------------------------
 
     /**
-     * Снять пиксели активного слоя (один раз на входе в инструмент).
+     * Снять пиксели активного слоя при первом изменении.
      *
      * Читается ровно один слой, а не документ: это и есть разделение «оверлей + базовый кадр»
      * против «полный readback на каждое движение мыши».
@@ -2037,7 +2056,8 @@ class RendererPreview(
                 // полноразмерный `canvasOf` (33 МБ на 4K-слое) подвешивал окно и на старте, и
                 // на входе в инструмент. `paintPreview` кладёт слой по его рамке сам.
                 deformPreviewImage = null
-                canvas.repaint()
+                if (editDragging) updateDeformPreview(editLiveTransform, editLiveGrid)
+                requestEditOverlay()
                 VtLog.i(
                     "deform",
                     "источник превью: слой ${layer.id} ${layer.width}×${layer.height} " +
@@ -2065,6 +2085,7 @@ class RendererPreview(
      */
     private fun handDeformLayerBackToComposite(path: String, rebindPresent: Boolean) {
         editComposeRetry.stop()
+        gestureStartedAtNanos = 0L
         editSource = null
         deformSource = null
         deformSourcePreview = null
@@ -2076,10 +2097,21 @@ class RendererPreview(
         deformPrevPivot = null
         val restoreLayer = deformHiddenLayerId
         deformHiddenLayerId = -1
+        overlayEpoch++
+        overlayRequestedAt = 0L
+        val rebuild = EditModePolicy.needsCompositeOnExit(restoreLayer, rebindPresent)
+        if (gpuOverlayAvailable && presentAllowed && !closed) worker.execute {
+            if (closed || failed || host == 0L) return@execute
+            runCatching { NativeSmoke.setEditOverlay(host, null, 0, 0, rebindPresent && !rebuild && presentMode) }
+                .onFailure { VtLog.w("edit", "сброс оверлея: ${it.message}") }
+        }
         if (restoreLayer >= 0) {
             reapplySceneForDeform("$path: слой $restoreLayer вернулся в композит")
         }
-        if (!rebindPresent) return
+        if (!rebuild) {
+            VtLog.i("edit", "$path: слой не исключался или документ закрыт, композит не запрошен")
+            return
+        }
         presentRetryAt = 0L
         refreshComposite("выход из режима правки")
     }
@@ -2166,8 +2198,8 @@ class RendererPreview(
         try {
             worker.execute {
                 try {
-                    while (true) {
-                        val request = deformPreviewRequest.getAndSet(null) ?: break
+                    // Один расчёт за задачу, чтобы не вытеснять Present и commit из очереди.
+                    deformPreviewRequest.getAndSet(null)?.let { request ->
                         val image = runCatching {
                             LayerDeform.previewDelta(
                                 source = request.source,
@@ -2186,7 +2218,7 @@ class RendererPreview(
                             if (request.epoch != previewEpoch || request.source !== deformSource) return@invokeLater
                             deformPreviewImage = image
                             lastDeformMillis = millis
-                            canvas.repaint()
+                            requestEditOverlay()
                         }
                     }
                 } finally {
@@ -2351,7 +2383,7 @@ class RendererPreview(
                         deformSource = bakedImage
                         deformSourcePreview = bakedScaled
                         if (!editDragging) clearDeformPreview()
-                        canvas.repaint()
+                        requestEditOverlay()
                     }
                     onDone?.invoke(LayerDeform.BakeResult(snapshotBefore, snapshotAfter))
                 }
@@ -2403,22 +2435,9 @@ class RendererPreview(
             VtLog.w("deform", "replace=-1 (слой $layerId): повтор после перезагрузки текстуры")
             last = attempt()
         }
-        // -3 — штрих ещё закрывается: натив держит блокировку десятки миллисекунд после отпускания
-        // пера. Раньше такой отказ означал «ключ записан, пиксели нет». Три коротких повтора
-        // закрывают окно и ограничены ~120 мс работы рендер-потока (EDT не блокируется).
-        var strokeWaits = 0
-        while (last.first == -3 && strokeWaits < MAX_REPLACE_STROKE_RETRIES) {
-            strokeWaits++
-            VtLog.i("deform", "replace=-3 (слой $layerId): штрих ещё закрывается, повтор $strokeWaits/$MAX_REPLACE_STROKE_RETRIES")
-            // Первый повтор ставит барьер: если штрих «залип» (потерялось отпускание пера),
-            // ожидание таймера не поможет — фиксация штриха освобождает слой сразу.
-            if (strokeWaits == 1) strokeBarrier("замена пикселей слоя $layerId")
-            try {
-                Thread.sleep(REPLACE_STROKE_RETRY_MS)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                break
-            }
+        // Оба вызова на одном render worker. Сон здесь блокировал и ввод, и вывод.
+        if (last.first == -3 && strokeBarrier("замена пикселей слоя $layerId")) {
+            VtLog.i("deform", "replace=-3 (слой $layerId): повтор после барьера")
             last = attempt()
         }
         if (last.first == 0) {
@@ -2495,7 +2514,7 @@ class RendererPreview(
                 editSource = null
                 deformSource = null
                 clearDeformPreview()
-                if (editTool != null) refreshDeformSource()
+                if (editTool != null && deformHiddenLayerId >= 0) refreshDeformSource()
                 refreshComposite("откат пикселей слоя ${snapshot.layerId}")
             }
         }
@@ -3021,9 +3040,8 @@ class RendererPreview(
     }
 
     private fun scheduleDrain() {
-        // В полёте не больше MAX_IN_FLIGHT_DRAINS задач: запаздывание очереди ограничено
-        // 1–2 «кадрами», роста памяти нет.
-        if (!inputPipeline.tryAcquireDrain()) return
+        // Один потребитель, независимо от частоты пера. Новая задача ставится в finally.
+        if (!inputPipeline.tryAcquireDrain(limit = 1)) return
         worker.execute { drainInput() }
     }
 
@@ -3036,7 +3054,7 @@ class RendererPreview(
     }
 
     /**
-     * Воркер: вычерпывает очередь ([processInputSamples] забирает её до конца) и
+     * Воркер: разбирает ограниченную порцию очереди и
      * освобождает слот дренажа.
      *
      * Слот ровно один на задачу: раньше здесь на каждом витке занимался ещё один, и после
@@ -3061,7 +3079,9 @@ class RendererPreview(
         if (handle != 0L) {
             moveFloats.clear()
             moveFloats.put(moveBatch.data, 0, moveBatch.count * StrokeBatchBuffer.STRIDE)
+            val start = System.nanoTime()
             NativeSmoke.penMoveBatch(handle, moveBuffer, moveBatch.count)
+            strokeRasterNanos += System.nanoTime() - start
         }
         moveBatch.reset()
     }
@@ -3089,7 +3109,9 @@ class RendererPreview(
         var failure: String? = null
         var ended = false
         try {
-            while (true) {
+            // Не удерживаем render worker бесконечно, если перо пишет быстрее дренажа.
+            var remaining = 256
+            while (remaining-- > 0) {
                 val wire = inputQueue.poll(inputSample)
                 if (wire < 0) break
                 val phase = penPhaseOf(wire) ?: continue
@@ -3106,6 +3128,14 @@ class RendererPreview(
                     if (phase == PenPhase.UP || phase == PenPhase.CANCEL) ended = true
                     continue
                 }
+                val queued = (System.nanoTime() - inputQueue.lastPolledAtNanos).coerceAtLeast(0L)
+                if (phase == PenPhase.DOWN) {
+                    strokeQueueNanos = 0L
+                    strokeQueueMaxNanos = 0L
+                    strokeRasterNanos = 0L
+                }
+                strokeQueueNanos += queued
+                strokeQueueMaxNanos = maxOf(strokeQueueMaxNanos, queued)
                 strokeSampleCount++
                 if (phase == PenPhase.MOVE) {
                     // Все MOVE подряд уходят одной пачкой: JNI-переход не на каждый сэмпл.
@@ -3132,10 +3162,12 @@ class RendererPreview(
                                     smudge.pressureInfluence,
                                 )
                             }
+                            val start = System.nanoTime()
                             NativeSmoke.penEvent(
                                 handle, PenPhase.DOWN.wire, activeId, activeKind.wire, strokeTool.wire,
                                 x, y, pressure, tiltX, tiltY, sampleRadius,
                             )
+                            strokeRasterNanos += System.nanoTime() - start
                         }
                     }
                     PenPhase.MOVE -> NativeSmoke.penEvent(
@@ -3143,6 +3175,7 @@ class RendererPreview(
                         x, y, pressure, tiltX, tiltY, sampleRadius,
                     )
                     PenPhase.UP -> {
+                        val start = System.nanoTime()
                         NativeSmoke.penEvent(
                             handle, PenPhase.UP.wire, activeId, activeKind.wire, strokeTool.wire,
                             x, y, pressure, tiltX, tiltY, brushRadius,
@@ -3150,6 +3183,7 @@ class RendererPreview(
                         // Патч Undo: если снимок прямоугольника ещё едет с GPU, штрих
                         // остаётся «незавершённым» до следующего кадра — Undo не теряется.
                         val patchStart = System.nanoTime()
+                        strokeRasterNanos += patchStart - start
                         pendingPatchStartedNanos = patchStart
                         pendingPatchWaiting = !recordStrokePatch()
                         publishStrokeAvailability()
@@ -3160,11 +3194,12 @@ class RendererPreview(
                             (patchStart - strokeStartNanos) / 1_000_000L else 0L
                         lastStrokeMillis = strokeMs
                         lastStrokePatchMillis = patchMs
-                        if (strokeMs >= 250L || patchMs >= 60L || strokeSampleCount >= 4_000) {
-                            VtLog.i("stroke", "штрих: сэмплов=$strokeSampleCount пачек=$strokeBatchCount " +
-                                "длительность=$strokeMs мс завершение=$patchMs мс " +
-                                "отложенный патч=$pendingPatchWaiting")
-                        }
+                        VtLog.i("stroke", "штрих: сэмплов=$strokeSampleCount пачек=$strokeBatchCount " +
+                            "длительность=$strokeMs мс завершение=$patchMs мс отложенный патч=$pendingPatchWaiting " +
+                            "очередь avg/max=%.2f/%.2f мс, растеризация JNI=%.2f мс".format(
+                                strokeQueueNanos / 1e6 / strokeSampleCount.coerceAtLeast(1),
+                                strokeQueueMaxNanos / 1e6, strokeRasterNanos / 1e6,
+                            ))
                         if (pendingPatchWaiting) {
                             // Кадр может больше не заказываться (сцена не менялась) — опрос
                             // ведёт таймер, иначе штрих остался бы «в полёте» навсегда.
@@ -3304,7 +3339,7 @@ class RendererPreview(
     }
 
     private fun applySceneConfiguration(model: EditableSessionModel) {
-        // На время правки активный слой из композита убирается: его пиксели рисует AWT-оверлей
+        // После первого изменения слой выводится в отдельном оверлее
         // (иначе под превью остаётся старая копия и слой выглядит «раздвоенным»).
         // Слой убирается из композита только когда оверлею есть что рисовать вместо него:
         // без снятого источника (readback не удался) слой остаётся в кадре, а не исчезает.
@@ -3340,7 +3375,10 @@ class RendererPreview(
      * старой копии слоя, и «перемещённый» слой выглядел как два слоя.
      */
     private fun reapplySceneForDeform(reason: String) {
+        val epoch = overlayEpoch
+        val hiding = deformHiddenLayerId >= 0
         worker.execute {
+            if (hiding && epoch != overlayEpoch) return@execute
             if (closed || failed || host == 0L) return@execute
             val model = session ?: return@execute
             runCatching { applySceneConfiguration(model) }
@@ -3350,7 +3388,9 @@ class RendererPreview(
                 "сцена правки: $reason (скрыт из композита=${deformHiddenLayerId}, " +
                     "правка=${editTool?.name ?: "нет"})",
             )
-            SwingUtilities.invokeLater { if (!closed && !failed && editTool != null) requestEditCompose() }
+            if (hiding) SwingUtilities.invokeLater {
+                if (!closed && !failed && epoch == overlayEpoch && editTool != null) requestEditCompose()
+            }
         }
     }
 
@@ -3421,6 +3461,8 @@ class RendererPreview(
         if (!pendingPatchWaiting || workerTerminalFailure) return
         val ready = runCatching { completePendingStrokePatch() }.getOrDefault(true)
         if (ready) {
+            val elapsed = System.nanoTime() - pendingPatchStartedNanos
+            VtLog.i("stroke", "отложенный патч до готовности=%.2f мс".format(elapsed / 1e6))
             pendingPatchWaiting = false
             SwingUtilities.invokeLater {
                 patchPollTimer?.stop()
@@ -3461,8 +3503,10 @@ class RendererPreview(
                 // Снимок доехал (или превью закрылось): опрос больше не нужен.
                 (event.source as? javax.swing.Timer)?.stop()
                 patchPollTimer = null
-            } else {
-                worker.execute { pollPatchOnce() }
+            } else if (patchPollQueued.compareAndSet(false, true)) {
+                worker.execute {
+                    try { pollPatchOnce() } finally { patchPollQueued.set(false) }
+                }
             }
         }
         timer.isCoalesce = true
@@ -4511,7 +4555,7 @@ class RendererPreview(
         if (closed || failed) return
         // Смена кадра при активном инструменте: источник превью принадлежал прошлому кадру
         // (другой cel) — переснимаем его, иначе превью показывает чужие пиксели.
-        if (editTool != null) {
+        if (editTool != null && editSource != null) {
             val frameIndex = latestTimelineSnapshot?.activeIndex ?: 0
             val layerId = inputPreviewLayer(latestLayerPanel)?.id ?: -1
             if (deformSourceFrame != frameIndex || (layerId >= 0 && layerId != deformLayerId)) {
@@ -4584,7 +4628,11 @@ class RendererPreview(
         } else {
             "стартовый экран закрыт: заказываю первый кадр превью"
         })
-        if (!covered) {
+        if (covered) {
+            resizePulse.stop()
+            resizeRetry?.stop()
+            timer.stop()
+        } else {
             dirty = true
             invalidateFrame()
         }
@@ -4603,7 +4651,7 @@ class RendererPreview(
         if (!interactivePresentPending.compareAndSet(false, true)) return
         worker.execute {
             try {
-                if (!closed && !failed && presentMode && host != 0L) {
+                if (!closed && !failed && !startScreenCovered && presentMode && host != 0L) {
                     noteD3DAccess("present-stretched")
                     val ok = runCatching { NativeSmoke.presentInteractiveFrame(host) }.getOrDefault(false)
                     if (!ok) {
@@ -4668,7 +4716,7 @@ class RendererPreview(
         // Sprint 29-fix: в режиме правки базовый кадр считается по требованию, а не на каждый
         // тик таймера и движение мыши. Оверлей рамки/сетки живёт на AWT-слое
         // (`canvas.repaint()`), а полная CPU-композиция с readback — это и было 2.6 кадра/с.
-        if (editTool != null && frame != null) {
+        if (!presentMode && editTool != null && frame != null) {
             if (!editComposeRequested) {
                 // Ни пересчёта, ни лишней перерисовки: оверлей уже перерисован жестом мыши.
                 return
@@ -4807,12 +4855,7 @@ class RendererPreview(
                     // Привязываем окно только когда кадр уже есть: на самом первом кадре
                     // CPU-буфера ещё нет, и present-путь приходилось отключать сразу же
                     // после привязки — приложение стартовало на медленном AWT-кадре.
-                    // Sprint 31-fix: при активном инструменте правки окно не накрываем — оверлей
-                    // и превью деформации живут на AWT-слое и были бы невидимы под swap chain.
-                    if (editTool != null) {
-                        VtLog.i("present", "skip: attach при активном инструменте ${editTool?.name}")
-                    }
-                    if (editTool == null && !triangle && presentHwnd != 0L && presentSwapsEnabled && (frame != null || framesCompleted > 0)) {
+                    if (!triangle && presentHwnd != 0L && presentSwapsEnabled && (frame != null || framesCompleted > 0)) {
                         // Режим окна: кадр уходит на экран без чтения пикселей в CPU.
                         presentMode = runCatching {
                             // Привязка swapchain к окну — тот же поток, что и Present.
@@ -5081,7 +5124,7 @@ class RendererPreview(
                             val p95 = sorted[((sorted.size * 95 + 99) / 100 - 1).coerceAtLeast(0)]
                             "CPU frame/readback p95: ${"%.1f".format(p95)} ms (${samples.size} samples)"
                         } else ""
-                        canvas.repaint()
+                        if (editTool != null && presentMode) requestEditOverlay() else canvas.repaint()
                         if (dirty) requestFrame()
                         else if (needsMore || (triangle && playing)) timer.restart()
                     }
@@ -5272,6 +5315,11 @@ class RendererPreview(
     }
 
     private fun paintPreview(g: Graphics) {
+        if (startScreenCovered) return
+        if (presentMode && editTool != null) {
+            requestEditOverlay()
+            return
+        }
         if (presentMode) {
             // Пиксели холста принадлежат swap chain'у; AWT только передаёт позицию кольца.
             // Перерисовка прицела идёт тем же путём, что и у движения мыши: копится и
@@ -5283,6 +5331,8 @@ class RendererPreview(
             return
         }
         val paintStart = if (editDragging) System.nanoTime() else 0L
+        if (paintStart != 0L && awtRequestedAt != 0L) gestureQueueNanos += paintStart - awtRequestedAt
+        awtRequestedAt = 0L
         val fullImage = frame
         // Спринт 32.1: пока инструмент правки активен (present выключен), AWT-слою достаётся
         // уменьшенная копия кадра. Масштабирование полноразмерного 4K-кадра на каждую
@@ -5355,20 +5405,95 @@ class RendererPreview(
         g.drawImage(source, x, y, w, h, null)
     }
 
-    /**
-     * Оверлей правки: выделение, рамка с ручками, сетка деформации.
-     *
-     * Рисуется поверх готового CPU-кадра теми же экранными координатами, что использует
-     * hit-test ([editProjection]), поэтому «ручка нарисована здесь, а берётся там» невозможно.
-     * Никакого чтения пикселей из GPU и никакого пересчёта сцены: на каждое движение мыши —
-     * только `repaint()` этого слоя.
-     */
-    private fun paintEditOverlay(g: Graphics) {
-        val tool = editTool ?: return
-        val startedAt = System.nanoTime()
-        val scene = currentEditScene() ?: return
-        val projection = editProjection() ?: return
-        val overlay = EditOverlayBuilder.build(
+    // EDT снимает геометрию, render worker владеет текстурой и Present. В очереди максимум
+    // один кадр. Пока он выводится, следующее движение меняет только состояние жеста.
+    private val editBuffer = EditOverlayBuffer()
+    private var overlayInFlight = false
+    private var overlayRequestedAt = 0L
+    private var awtRequestedAt = 0L
+    @Volatile private var overlayEpoch = 0L
+
+    internal fun requestEditOverlay() {
+        if (closed || failed || startScreenCovered || editTool == null) return
+        if (!presentMode) {
+            if (awtRequestedAt == 0L) awtRequestedAt = System.nanoTime()
+            canvas.repaint()
+            return
+        }
+        if (overlayRequestedAt == 0L) overlayRequestedAt = System.nanoTime()
+        if (overlayInFlight) return
+        overlayInFlight = true
+        SwingUtilities.invokeLater { submitEditOverlay() }
+    }
+
+    private fun submitEditOverlay() {
+        val requested = overlayRequestedAt
+        overlayRequestedAt = 0L
+        overlayInFlight = false
+        if (requested == 0L || closed || failed || !presentMode || startScreenCovered) return
+        val w = canvas.width
+        val h = canvas.height
+        if (w <= 0 || h <= 0) return
+        val overlay = currentOverlay() ?: return
+        val hover = editHoverTarget
+        val epoch = overlayEpoch
+        val gesture = gestureStartedAtNanos
+        val preview = deformPreviewImage
+        val pixels = if (deformHiddenLayerId >= 0) preview ?: deformSourcePreview ?: deformSource else null
+        val placement = frame?.let { projectToComponentTransform(it, w, h) }
+        val bounds = deformFrame()
+        val x = if (preview == null) bounds.offsetX else 0
+        val y = if (preview == null) bounds.offsetY else 0
+        val layerW = if (preview == null) deformLayerWidth else bounds.width
+        val layerH = if (preview == null) deformLayerHeight else bounds.height
+        overlayInFlight = true
+        worker.execute {
+            val started = System.nanoTime()
+            var uploadedAt = 0L
+            var finished = 0L
+            try {
+                if (closed || failed || !presentMode || host == 0L || epoch != overlayEpoch || startScreenCovered) return@execute
+                val buffer = editBuffer.render(w, h) { g ->
+                    if (pixels != null && placement != null) {
+                        val original = g.transform
+                        g.transform(placement)
+                        g.drawImage(pixels, x, y, layerW, layerH, null)
+                        g.transform = original
+                    }
+                    drawEditOverlay(g, overlay, hover)
+                }
+                if (epoch != overlayEpoch) return@execute
+                uploadedAt = System.nanoTime()
+                NativeSmoke.setEditOverlay(host, buffer, editBuffer.width, editBuffer.height, true)
+                finished = System.nanoTime()
+            } catch (e: Throwable) {
+                gpuOverlayAvailable = false
+                dropPresentMode(host, "оверлей D3D11: ${e.message}")
+                SwingUtilities.invokeLater { if (!closed) invalidateFrame() }
+            } finally {
+                SwingUtilities.invokeLater {
+                    overlayInFlight = false
+                    if (!closed && finished != 0L && epoch == overlayEpoch) {
+                        if (gesture != 0L && gesture == gestureStartedAtNanos) {
+                            gesturePaints++
+                            gesturePaintNanos += finished - requested
+                            gestureQueueNanos += started - requested
+                            gestureRasterNanos += uploadedAt - started
+                            gesturePresentNanos += finished - uploadedAt
+                        }
+                        noteFrameForFpsLog()
+                    }
+                    if (overlayRequestedAt != 0L) requestEditOverlay()
+                }
+            }
+        }
+    }
+
+    private fun currentOverlay(): EditOverlay? {
+        val tool = editTool ?: return null
+        val scene = currentEditScene() ?: return null
+        val projection = editProjection() ?: return null
+        return EditOverlayBuilder.build(
             scene = scene,
             tool = tool,
             projection = projection,
@@ -5376,6 +5501,14 @@ class RendererPreview(
             liveTransform = if (editDragging) editLiveTransform else scene.transform,
             liveGrid = (if (editDragging) editLiveGrid else null) ?: scene.grid,
         )
+    }
+
+    private fun paintEditOverlay(g: Graphics) {
+        drawEditOverlay(g, currentOverlay() ?: return, editHoverTarget)
+    }
+
+    private fun drawEditOverlay(g: Graphics, overlay: EditOverlay, hover: EditTarget) {
+        val startedAt = System.nanoTime()
         val g2 = g.create() as Graphics2D
         try {
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
@@ -5423,7 +5556,7 @@ class RendererPreview(
                 }
             }
             for ((handle, point) in overlay.handles) {
-                val hovered = editHoverTarget.hit == EditHitKind.HANDLE && editHoverTarget.handle == handle
+                val hovered = hover.hit == EditHitKind.HANDLE && hover.handle == handle
                 g2.color = if (hovered) Color(255, 196, 120) else Color(255, 255, 255, 235)
                 if (handle == TransformHandle.ROTATE) {
                     val r = if (hovered) 5f else 4f
@@ -5462,6 +5595,9 @@ class RendererPreview(
         onStrokeHistoryChanged = null
         onTimelineChanged = null
         timer.stop()
+        resizePulse.stop()
+        resizeRetry?.stop()
+        editComposeRetry.stop()
         frameWatchdog.stop()
         strokeWatchdog.stop()
         ringRetryTimer?.stop()

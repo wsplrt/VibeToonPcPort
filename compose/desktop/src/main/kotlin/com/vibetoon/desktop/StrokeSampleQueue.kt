@@ -19,6 +19,10 @@ internal class StrokeSampleQueue(private val capacity: Int = DEFAULT_CAPACITY) {
     /** Поля одного сэмпла: x, y, давление, наклон по X, наклон по Y, радиус оттиска. */
     private val fields = FloatArray(capacity * WIDTH)
     private val phases = ByteArray(capacity)
+    private val enqueuedNanos = LongArray(capacity)
+    /** Только для единственного потребителя, сразу после успешного poll. */
+    var lastPolledAtNanos = 0L
+        private set
     /** Метка «оставить сэмпл» для коалесинга: выделяется один раз, в горячем пути не растёт. */
     private val keep = ByteArray(capacity)
     private var head = 0
@@ -95,6 +99,7 @@ internal class StrokeSampleQueue(private val capacity: Int = DEFAULT_CAPACITY) {
                 val to = (head + write) % capacity
                 System.arraycopy(fields, from * WIDTH, fields, to * WIDTH, WIDTH)
                 phases[to] = phases[from]
+                enqueuedNanos[to] = enqueuedNanos[from]
             }
             write++
         }
@@ -130,6 +135,7 @@ internal class StrokeSampleQueue(private val capacity: Int = DEFAULT_CAPACITY) {
         head = (head + 1) % capacity
         count--
         if (count == 0) head = 0
+        lastPolledAtNanos = enqueuedNanos[index]
         return phases[index].toInt()
     }
 
@@ -163,6 +169,7 @@ internal class StrokeSampleQueue(private val capacity: Int = DEFAULT_CAPACITY) {
         fields[base + 4] = tiltY
         fields[base + 5] = radius
         phases[index] = phase.wire.toByte()
+        enqueuedNanos[index] = System.nanoTime()
         count++
     }
 

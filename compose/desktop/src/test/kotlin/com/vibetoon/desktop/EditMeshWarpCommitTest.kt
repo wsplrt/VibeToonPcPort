@@ -140,11 +140,11 @@ internal class EditMeshWarpCommitTest {
 
     @Test
     fun toolSwitchDoesNotLeavePreviewStuckInCpuPathOrDropPresentForever() {
-        // Активация любого инструмента приостанавливает прямой вывод — это нужно оверлею.
+        // Все инструменты используют ту же поверхность окна.
         for (tool in EditTool.entries) {
             assertTrue(EditModePolicy.usePresentPath(editToolActive = false, presentAllowed = true))
             val during = EditModePolicy.usePresentPath(editToolActive = true, presentAllowed = true)
-            assertTrue(!during, "во время ${tool.name} оверлей рисуется на CPU-кадре")
+            assertTrue(during, "во время ${tool.name} сохраняется прямой вывод")
             // Возврат инструмента — прямой вывод снова включён (без ожидания таймера повтора).
             assertTrue(
                 EditModePolicy.usePresentPath(editToolActive = false, presentAllowed = true),

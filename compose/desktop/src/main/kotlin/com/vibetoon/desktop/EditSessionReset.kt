@@ -13,9 +13,7 @@ package com.vibetoon.desktop
  *     ни размеры хоста — новый документ наследовал старый кадр и «схлопывался» (`0×0`/рассинхрон).
  *
  * Здесь зафиксированы два правила, которые проверяются тестом `EditSessionResetTest`:
- *  * **present-путь не гасится на время правки без нужды**: если инструмент выключен и present
- *    разрешён, кадр идёт прямым путём; включение инструмента только *приостанавливает* привязку,
- *    а снятие инструмента восстанавливает её сразу, без ожидания таймера повтора;
+ *  * оверлей правки выводится прямо в back buffer и не требует смены пути вывода;
  *  * **смена документа — полный сброс**: инструмент, жест, оверлей, базовый кадр, размеры хоста,
  *    ключи и выделение старого проекта не переезжают в новый.
  */
@@ -24,14 +22,18 @@ internal object EditModePolicy {
     /**
      * Минимальный интервал пересчёта базового кадра при активном инструменте правки.
      *
-     * Оверлей рамки/сетки живёт на AWT-слое и перерисовывается `canvas.repaint()` — базовый кадр
+     * Оверлей рамки/сетки рисуется отдельно поверх готового кадра — базовый кадр
      * при этом трогать не нужно. Без ограничения каждое движение мыши и каждый тик таймера
      * заказывали полную CPU-композицию с readback (это и давало 0.2–1.6 кадра/с).
      */
     const val EDIT_COMPOSE_MIN_INTERVAL_MS = 120L
 
     /** Идёт ли кадр прямым (present) путём. */
-    fun usePresentPath(editToolActive: Boolean, presentAllowed: Boolean): Boolean = !editToolActive && presentAllowed
+    fun usePresentPath(editToolActive: Boolean, presentAllowed: Boolean, overlayAvailable: Boolean = true): Boolean =
+        presentAllowed && (!editToolActive || overlayAvailable)
+
+    fun needsCompositeOnExit(hiddenLayerId: Int, returningToDocument: Boolean): Boolean =
+        returningToDocument && hiddenLayerId >= 0
 
     /**
      * Нужно ли считать новый базовый кадр.
@@ -57,8 +59,7 @@ internal object EditModePolicy {
         attached: Boolean,
         msSinceRetryAt: Long,
     ): Boolean {
-        if (!presentAllowed || attached) return false
-        if (editToolActive) return false
+        if (!usePresentPath(editToolActive, presentAllowed) || attached) return false
         return msSinceRetryAt >= 0L
     }
 

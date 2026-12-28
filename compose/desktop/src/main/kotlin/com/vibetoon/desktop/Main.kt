@@ -398,6 +398,9 @@ fun main(args: Array<String>) {
                 target?.onEditPixels = null
             }
         }
+        LaunchedEffect(preview, selection, transformPivot, editHistoryVersion) {
+            preview?.requestEditOverlay()
+        }
         LaunchedEffect(preview, editTool) {
             preview?.setEditTool(editTool)
             undoRouter.noteEditMode(editTool != null)
@@ -2497,6 +2500,7 @@ fun main(args: Array<String>) {
                             window = awtWindow,
                             documentLabel = documentLabel,
                             subtitle = if (showStart) "" else geometryText,
+                            startScreen = showStart,
                             onClose = { closeImmediately() },
                         )
                         StudioMenuBar(menus)

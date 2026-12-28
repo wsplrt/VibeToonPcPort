@@ -102,6 +102,30 @@ int main() {
     check(!renderer->render(false, error), "clean frame is not redrawn");
     check(renderer->stats().redraws == redrawsBefore, "no extra redraw when nothing changed");
 
+    // A real flip-chain on a hidden test window. Overlay upload, repeat and no-op exit
+    // must all preserve the base composite, even when the window is occluded.
+    {
+        HWND window = CreateWindowExW(0, L"STATIC", L"Edit overlay smoke", WS_POPUP,
+                                      0, 0, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        check(window != nullptr, "overlay: test HWND");
+        if (window) {
+            check(renderer->attachSwapChain(window, error), "overlay: attach");
+            const auto before = renderer->stats();
+            for (int i = 0; i < 8; ++i) {
+                check(renderer->setEditOverlay(red.data(), w, h, error), "overlay: upload");
+                check(renderer->presentFrame(error), "overlay: present");
+            }
+            check(renderer->setEditOverlay(nullptr, 0, 0, error), "overlay: clear");
+            check(renderer->presentFrame(error), "overlay: cached frame after exit");
+            check(renderer->stats().readbacks == before.readbacks &&
+                  renderer->stats().layerReadbacks == before.layerReadbacks &&
+                  renderer->stats().redraws == before.redraws, "overlay: no readback or recomposition");
+            renderer->detachSwapChain();
+            DestroyWindow(window);
+            renderer->render(true, error);
+        }
+    }
+
     // ---- Камера и фон не пересобирают композит холста (плавность на большом холсте) ----
     // Панорамирование, зум, поворот и смена фона меняют только финальный проход: слои,
     // группы и калька остаются в готовом композите. На холсте 4800x7000 с 79 слоями это
@@ -843,6 +867,14 @@ int main() {
         }
         check(host.showLayer(9, lw, lh, layer.data(), static_cast<size_t>(lw) * 4, error),
               std::string("smudge: showLayer: " + error).c_str());
+        {
+            const auto reads = host.layerReadbacks();
+            std::vector<uint8_t> source;
+            int sw = 0, sh = 0;
+            check(host.readLayerPixels(9, source, sw, sh, error) && sw == lw && sh == lh && source == layer,
+                  "edit: uploaded mirror matches input");
+            check(host.layerReadbacks() == reads, "edit: warm source needs no GPU readback");
+        }
         check(host.setSmudgeParams(0.9f, 1024.0f, 0.0f, 0.6f, error),
               std::string("smudge: params: " + error).c_str());
         bool more = false;

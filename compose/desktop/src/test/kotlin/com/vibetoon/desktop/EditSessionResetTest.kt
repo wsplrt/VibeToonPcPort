@@ -18,13 +18,11 @@ import kotlin.test.assertTrue
 internal class EditSessionResetTest {
 
     @Test
-    fun toolActivationOnlyPausesPresentAndExitRestoresItImmediately() {
-        // Пока инструмент выключен и present разрешён — кадр идёт прямым путём.
-        assertTrue(EditModePolicy.usePresentPath(editToolActive = false, presentAllowed = true))
-        // Включили Transform/Mesh/Warp — present приостановлен (оверлей на CPU-кадре).
-        assertFalse(EditModePolicy.usePresentPath(editToolActive = true, presentAllowed = true))
-        // Выключили — present возвращается сразу, без ожидания таймера повтора.
-        assertTrue(EditModePolicy.usePresentPath(editToolActive = false, presentAllowed = true))
+    fun toolActivationKeepsPresentUnlessOverlayUnavailable() {
+        assertTrue(EditModePolicy.usePresentPath(false, true))
+        assertTrue(EditModePolicy.usePresentPath(true, true))
+        assertFalse(EditModePolicy.usePresentPath(true, true, overlayAvailable = false))
+        assertFalse(EditModePolicy.usePresentPath(true, false))
         assertTrue(
             EditModePolicy.shouldRetryPresent(
                 editToolActive = false,
@@ -34,9 +32,9 @@ internal class EditSessionResetTest {
             ),
             "после выхода из режима привязка повторяется немедленно",
         )
-        assertFalse(
+        assertTrue(
             EditModePolicy.shouldRetryPresent(true, true, attached = false, msSinceRetryAt = 5_000L),
-            "во время правки swapchain не перепривязывается",
+            "после сбоя swapchain можно восстановить и в режиме правки",
         )
         assertFalse(EditModePolicy.shouldRetryPresent(false, true, attached = true, msSinceRetryAt = 5_000L))
         assertFalse(EditModePolicy.shouldRetryPresent(false, presentAllowed = false, attached = false, msSinceRetryAt = 5_000L))

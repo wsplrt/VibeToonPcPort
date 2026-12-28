@@ -242,8 +242,8 @@ internal object LayerDeform {
 
     /** Разница сеток: узел сдвигается на `next − previous` (шаблон общий — проверяется). */
     fun deltaGrid(previous: DeformGrid?, next: DeformGrid?): DeformGrid? {
-        if (next == null || next.isIdentity) return null
-        if (previous == null) return next
+        if (next == null) return null
+        if (previous == null) return next.takeUnless { it.isIdentity }
         if (previous.cols != next.cols || previous.rows != next.rows) return next
         val nodes = next.nodes.map { node ->
             val before = previous.node(node.col, node.row)
