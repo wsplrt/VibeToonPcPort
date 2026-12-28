@@ -92,7 +92,8 @@ internal class Sprint30SourceTest {
         // называет спринт не ниже своего; точное значение — в source-тесте текущего спринта.
         assertTrue(
             "VIBETOON_SPRINT: sprint30" in workflow || "VIBETOON_SPRINT: sprint31" in workflow ||
-                "VIBETOON_SPRINT: sprint32" in workflow,
+                "VIBETOON_SPRINT: sprint32" in workflow || "VIBETOON_SPRINT: sprint33" in workflow ||
+                "VIBETOON_SPRINT: sprint34" in workflow,
             "архив называет текущий спринт (sprint30 или новее)",
         )
         assertTrue("VibeToonPreview-portable-windows-x64" in workflow, "имя портативного архива сохранено")

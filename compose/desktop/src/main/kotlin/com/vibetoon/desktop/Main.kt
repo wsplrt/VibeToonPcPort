@@ -307,10 +307,12 @@ fun main(args: Array<String>) {
                     val frame = target.latestTimelineSnapshot?.activeIndex ?: 0
                     val size = target.canvasSize()
                     val kind = if (editTool?.keyKind == KeyKind.WARP) KeyKind.WARP else KeyKind.MESH
-                    // Спринт 34: у кадра без своего ключа `MESH`/`WARP` показывается авто-сетка
-                    // по альфе слоя (порт мобильного VibeToon, см. [DeformAutoGrid]).
+                    // Спринт 34: пока деформер не анимирован (ключей `MESH`/`WARP` нет вовсе),
+                    // показывается авто-сетка по альфе слоя — порт мобильного VibeToon
+                    // ([DeformAutoGrid]). Как только ключи есть, работает прежняя интерполяция
+                    // `EditPipeline.gridFor`: выдумывать сетку на промежуточном кадре нельзя.
                     val keyedGrid = EditPipeline.gridFor(timelineSettings, editPayloads, frame, kind)
-                    val gridForScene = if (editPayloads.gridAt(kind, frame) != null) {
+                    val gridForScene = if (DeformAutoKeyPolicy.animated(timelineSettings, editPayloads, kind)) {
                         keyedGrid
                     } else {
                         target.autoGridFor(kind) ?: keyedGrid

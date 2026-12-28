@@ -427,18 +427,24 @@ internal object LayerDeform {
      * (так запекание обычного слоя остаётся байт-в-байт без премультипликации `drawImage`).
      */
     private fun bufferOf(source: BufferedImage, frame: CanvasFrame, work: CanvasFrame, previous: Overscan?): BufferedImage {
-        val canvasW = frame.width.coerceAtLeast(1)
-        val canvasH = frame.height.coerceAtLeast(1)
-        val plainCanvas = work.offsetX == 0 && work.offsetY == 0 && work.width == canvasW && work.height == canvasH
-        if (plainCanvas && previous == null && frame.matchesLayer(source.width, source.height)) return source
+        // Рамка слоя внутри рабочего буфера: слой стоит на своём смещении в холсте, а буфер
+        // может начинаться левее/выше нуля холста.
+        val layerFrame = CanvasFrame(
+            width = work.width,
+            height = work.height,
+            offsetX = frame.offsetX - work.offsetX,
+            offsetY = frame.offsetY - work.offsetY,
+        )
+        // Возвращать за рамку нечего — это ровно [canvasOf], включая быстрый путь без копии.
+        if (previous == null) return canvasOf(source, layerFrame)
         val buffer = BufferedImage(work.width, work.height, BufferedImage.TYPE_INT_ARGB)
         val g = buffer.createGraphics()
         try {
-            if (previous != null) {
-                g.drawImage(previous.image(), previous.left - work.offsetX, previous.top - work.offsetY, null)
-            }
+            // Пиксели, ушедшие за рамку в прошлых жестах, лежат под слоем: в самой рамке они
+            // обнулены (`Overscan.of`), поэтому порядок на результат не влияет.
+            g.drawImage(previous.image(), previous.left - work.offsetX, previous.top - work.offsetY, null)
             if (source.width > 0 && source.height > 0) {
-                g.drawImage(source, frame.offsetX - work.offsetX, frame.offsetY - work.offsetY, null)
+                g.drawImage(source, layerFrame.offsetX, layerFrame.offsetY, null)
             }
         } finally {
             g.dispose()

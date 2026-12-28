@@ -67,15 +67,16 @@
 | `MAX_VERTS = 1024` | `DeformAutoGrid.MAX_VERTS` |
 | `ALPHA_CELL_MIN = 2` | `DeformAutoGrid.ALPHA_CELL_MIN` (пиксель содержимого) |
 | `fromAlpha(w,h,alpha,...)` | `DeformAutoGrid.fromAlpha(w,h,rgba,kind)` |
-| `Warp` = 4×4 узлов | `DeformGrid(4, 4)` для `KeyKind.WARP` |
+| `Warp` = 4×4 узлов | `DeformGrid.template(WARP_LATTICE_STEPS, WARP_LATTICE_STEPS)` — та же константа, что у инструмента (`EditToolRack.kt`) |
 | пресет `Standard` | `MESH_DENSITY = 4` ячейки по длинной стороне |
 
 Ограничение переноса: `DeformGrid` — регулярная сетка узлов без треугольников/Cut, поэтому из
 `fromAlpha` берётся плотность и привязка к содержимому (доля непрозрачной рамки в холсте), а не
 выбор отдельных ячеек. Полностью прозрачный слой даёт `null` — остаётся шаблон. Сетка
-подставляется только когда у кадра **нет** своего ключа `MESH`/`WARP`
-(`RendererPreview.autoGridFor` → `Main.editSceneProvider`), поэтому `Undo`/`Redo` и старые
-проекты не меняются.
+подставляется только пока деформер **не анимирован** (`DeformAutoKeyPolicy.animated`: ключей
+`MESH`/`WARP` нет вовсе; `RendererPreview.autoGridFor` → `Main.editSceneProvider`). Как только
+ключи есть, работает прежняя интерполяция `EditPipeline.gridFor` — выдумывать сетку на
+промежуточном кадре анимации нельзя. Поэтому `Undo`/`Redo`, ключи и старые проекты не меняются.
 
 ## 4. Ручки `Transform`: работали не все 8
 
@@ -105,6 +106,23 @@
   → `null`, нулевые размеры не ломают;
 * натив: `ReleaseCapture` + синхронный `SendMessageW`, `PostMessageW` больше не используется,
   есть фолбэк `SC_MOVE`, `IsZoomed` отсекается, в журнале старт/конец перемещения.
+
+## Пост-CI сверка (обязательный второй проход)
+
+Первый зелёный прогон нашёл четыре нестыковки — все исправлены до финального прогона:
+
+| Что нашла сверка | Исправление |
+|---|---|
+| `workFrame` не расширялся под **результат** жеста: пиксели, уехавшие за рамку в этом жесте, обрезались и терялись вместе с `Undo` | рамка буфера расширяется образом холста под матрицей дельты (запас — один холст в сторону); превью и запекание считают одну и ту же рамку |
+| `DeformGrid(cols, rows)` оставлял `nodes` шаблона 3×3 и падал на валидации | авто-сетка строится через `DeformGrid.template(cols, rows)` |
+| `DeformAutoGrid.WARP_NODES = 4` дублировал канонную `WARP_LATTICE_STEPS`, а `uniform()` был мёртвым кодом | используется `WARP_LATTICE_STEPS`, `uniform()` удалён |
+| `Main` решал про авто-сетку по точному кадру (`payloads.gridAt`): на промежуточном кадре анимации авто-сетка подменяла интерполяцию ключей | условие — `DeformAutoKeyPolicy.animated(...)`, иначе прежняя интерполяция |
+| `bufferOf` дублировал «слой в буфере холста», `canvasOf` оставался без вызовов | `bufferOf` для случая без overscan делегирует в `canvasOf` (одна реализация, быстрый путь без копии сохранён) |
+| суффикс артефакта отставал (`sprint32`) | `VIBETOON_SPRINT: sprint34` (+ source-тесты принимают `sprint33`/`sprint34`) |
+
+Проверено, что правки не откатывают `464ab6b`/`902a09c`/`471a78d`: `EditOverlayBuffer.kt`,
+`DirectFrame.kt`, `EditHistory.kt`, `EditableSessionModel.kt` (формат проекта v1/v2) и `qt/` в
+диффе отсутствуют.
 
 ## Ручная проверка на GTX 1650 (Windows 11)
 

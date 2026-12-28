@@ -139,7 +139,8 @@ internal class Sprint28SourceTest {
         // номер не откатился назад и что он вообще присутствует; точное значение для текущего
         // спринта проверяет свой source-тест (`Sprint30SourceTest`).
         assertTrue(
-            text.contains("VIBETOON_SPRINT: sprint32") || text.contains("VIBETOON_SPRINT: sprint31") ||
+            text.contains("VIBETOON_SPRINT: sprint34") || text.contains("VIBETOON_SPRINT: sprint33") ||
+                text.contains("VIBETOON_SPRINT: sprint32") || text.contains("VIBETOON_SPRINT: sprint31") ||
                 text.contains("VIBETOON_SPRINT: sprint30") ||
                 text.contains("VIBETOON_SPRINT: sprint29") || text.contains("VIBETOON_SPRINT: sprint28"),
             "суффикс архива должен называть текущий спринт (не ниже sprint28)",

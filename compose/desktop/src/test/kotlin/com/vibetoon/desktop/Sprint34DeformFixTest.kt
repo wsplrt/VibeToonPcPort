@@ -326,14 +326,13 @@ internal class Sprint34DeformFixTest {
         assertEquals(DeformAutoGrid.MESH_DENSITY + 1, full.rows)
         // Warp — всегда 4×4 контрольных точки, как в мобильном каноне.
         val warp = assertNotNull(DeformAutoGrid.fromAlpha(200, 200, rgba, KeyKind.WARP))
-        assertEquals(DeformAutoGrid.WARP_NODES, warp.cols)
-        assertEquals(DeformAutoGrid.WARP_NODES, warp.rows)
+        assertEquals(WARP_LATTICE_STEPS, warp.cols)
+        assertEquals(WARP_LATTICE_STEPS, warp.rows)
         // «Почти прозрачный» шум (альфа ≤ ALPHA_CELL_MIN) содержимым не считается.
         val noise = ByteArray(64 * 64 * 4) { 1 }
         assertEquals(null, DeformAutoGrid.fromAlpha(64, 64, noise, KeyKind.MESH))
         // Нестандартный слой: нулевые размеры не ломают сетку.
         assertEquals(null, DeformAutoGrid.fromAlpha(0, 0, ByteArray(0), KeyKind.MESH))
-        assertTrue(DeformAutoGrid.uniform(KeyKind.MESH).cols >= 2)
     }
 
     // --- 1. Окно: системное перемещение -------------------------------------------------

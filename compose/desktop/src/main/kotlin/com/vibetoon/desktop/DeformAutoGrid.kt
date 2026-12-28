@@ -13,7 +13,8 @@ package com.vibetoon.desktop
  * ячеек, а плотность и привязка к содержимому:
  *
  *  * число ячеек по длинной стороне считается каноническим [gridSize] (шаг + предел вершин);
- *  * `Warp` получает ровно 4×4 узла — как 16 контрольных точек мобильного `Warp`;
+ *  * `Warp` получает ровно канонную решётку [WARP_LATTICE_STEPS]×[WARP_LATTICE_STEPS] — 16
+ *    контрольных точек мобильного `Warp` (та же константа, что у инструмента в [EditToolRack]);
  *  * `Mesh` получает плотность `Standard` (4 ячейки по длинной стороне), уменьшенную
  *    пропорционально доле непрозрачного содержимого: мелкая деталь на большом холсте не
  *    требует густой сетки, полноэкранная картинка — требует;
@@ -30,9 +31,6 @@ internal object DeformAutoGrid {
 
     /** Канон `MeshMath.ALPHA_CELL_MIN`: пиксель считается содержимым, если альфа больше. */
     const val ALPHA_CELL_MIN = 2
-
-    /** Канон: `Warp` — 4×4 контрольных точки (3×3 ячейки). */
-    const val WARP_NODES = 4
 
     /** Пресет `Standard` мобильного авто-генератора: 4 ячейки по длинной стороне. */
     const val MESH_DENSITY = 4
@@ -97,7 +95,7 @@ internal object DeformAutoGrid {
         val content = alphaBounds(width, height, rgba) ?: return null
         if (kind == KeyKind.WARP) {
             // Канон: у Warp всегда 4×4 контрольных точки — они и есть узлы нашей сетки.
-            return DeformGrid.template(WARP_NODES, WARP_NODES)
+            return DeformGrid.template(WARP_LATTICE_STEPS, WARP_LATTICE_STEPS)
         }
         val share = maxOf(
             content.width.toFloat() / width.coerceAtLeast(1),
@@ -110,14 +108,6 @@ internal object DeformAutoGrid {
         val rows = (cellsY + 1).coerceIn(2, DeformGrid.MAX_STEPS)
         return DeformGrid.template(cols, rows)
     }
-
-    /** Равномерная сетка без анализа содержимого: пустой или нестандартный слой. */
-    fun uniform(kind: KeyKind): DeformGrid =
-        if (kind == KeyKind.WARP) {
-            DeformGrid.template(WARP_NODES, WARP_NODES)
-        } else {
-            DeformGrid.template(MESH_DENSITY + 1, MESH_DENSITY + 1)
-        }
 
     /** Подпись для журнала: размер сетки и причина выбора. */
     fun describe(grid: DeformGrid): String = "${grid.cols}×${grid.rows} узлов"
