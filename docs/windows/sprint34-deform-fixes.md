@@ -131,18 +131,22 @@
 
 ## Прогоны CI (финальные, зелёные)
 
-Ветка `arena/eb2ae65b-vibetoonpcport`, код коммита `1108331`:
+Ветка `arena/eb2ae65b-vibetoonpcport`, финальный коммит `47aac08` (код = `1108331`, дальше
+только этот документ):
 
 | Проверка | Прогон | Итог |
 |---|---|---|
-| Compose Kotlin check | `52381276660` | success — компиляция + полный набор `:desktop:test` |
-| Sprint 1 Windows build | `52381276577` | success — нативная сборка, весь `:desktop:test`, portable-архив |
-| D3D11 Renderer Smoke | `52381276761` | success |
+| Compose Kotlin check | `52382510473` | success — компиляция + полный набор `:desktop:test` |
+| Sprint 1 Windows build | `52382510515` | success — нативная сборка, весь `:desktop:test`, portable-архив |
+| D3D11 Renderer Smoke | `52382510499` | success |
 
 Артефакты Sprint 1 Windows build:
 
-* `vibetoon-experimental-windows-x64-portable-sprint34` = `18084279674` (87.5 МБ);
-* `sprint1-diagnostics` = `18086491416`.
+* `vibetoon-experimental-windows-x64-portable-sprint34` = `18085923356` (87.5 МБ);
+* `sprint1-diagnostics` = `18086452460`.
+
+Предыдущее зелёное множество на том же коде (`1108331`): Compose `52381276660`,
+Windows `52381276577` (portable `18084279674`), D3D `52381276761`.
 
 Проходы до финального: `8aefaf7` (3 падения — путь к нативу в тесте, рамка буфера под
 результат жеста, `DeformGrid.template`), `a0c905a` (всё зелёное, но сверка нашла дубль
