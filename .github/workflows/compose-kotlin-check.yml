@@ -129,5 +129,6 @@ jobs:
               --tests 'com.vibetoon.desktop.Sprint32UndoGenerationTest' `
               --tests 'com.vibetoon.desktop.Sprint32NonBlockingEditTest' `
               --tests 'com.vibetoon.desktop.Sprint32EditToolsLayoutTest' `
-              --tests 'com.vibetoon.desktop.Sprint33EditPolishTest'
+              --tests 'com.vibetoon.desktop.Sprint33EditPolishTest' `
+              --tests 'com.vibetoon.desktop.Sprint34DeformFixTest'
           }

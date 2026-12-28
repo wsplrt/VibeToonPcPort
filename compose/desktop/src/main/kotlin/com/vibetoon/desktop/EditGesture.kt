@@ -315,6 +315,8 @@ internal class EditGesture {
                 current = current,
                 bounds = bounds,
                 uniformShift = uniformShift,
+                // Та же опора, вокруг которой рисуется оверлей и считается запекание.
+                pivot = pivot ?: bounds.center,
             )
         }
         previewTransform = if (pivot != null && mode == TransformMode.ROTATE) {

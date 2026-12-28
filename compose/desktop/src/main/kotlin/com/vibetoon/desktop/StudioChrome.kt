@@ -206,15 +206,36 @@ internal fun beginSystemWindowMove(window: AwtWindow): Boolean {
     val frame = window as? Frame ?: return false
     if (isFrameMaximized(frame)) return false
     val hwnd = runCatching { NativeSmoke.hwndOfComponent(frame) }.getOrDefault(0L)
-    if (hwnd == 0L) return false
-    val started = runCatching { NativeSmoke.beginWindowMove(hwnd) }.getOrDefault(false)
-    if (started) {
-        // Немедленный старт: окно обязано остановить фоновые обновления до первого WM_MOVE.
-        WindowGestureState.begin(1)
-    } else {
-        VtLog.w("render", "системное перемещение окна недоступно (hwnd=$hwnd) — ручной перенос")
+    if (hwnd == 0L) {
+        VtLog.w("render", "системное перемещение окна: HWND не получен — ручной перенос")
+        return false
     }
-    return started
+    val before = frame.location
+    // Пауза фоновых обновлений включается до вызова: окно не должно пересобирать кадры,
+    // пока система крутит свой цикл перемещения.
+    WindowGestureState.begin(1)
+    val startedAtNanos = System.nanoTime()
+    VtLog.i("render", "окно: системное перемещение началось (hwnd=$hwnd, ${before.x},${before.y})")
+    // Спринт 34: вызов синхронный — на Windows он крутит модальный цикл перемещения и
+    // возвращается после отпускания кнопки. `PostMessage` (спринт 33) возвращал управление
+    // сразу, жест «терялся», и окно не двигалось ни на стартовом экране, ни в проекте.
+    val accepted = runCatching { NativeSmoke.beginWindowMove(hwnd) }.getOrDefault(false)
+    WindowGestureState.end()
+    val after = frame.location
+    val millis = (System.nanoTime() - startedAtNanos) / 1_000_000.0
+    VtLog.i(
+        "render",
+        "окно: системное перемещение завершено (%.0f мс, %d,%d → %d,%d)".format(
+            millis, before.x, before.y, after.x, after.y,
+        ),
+    )
+    if (!accepted) {
+        VtLog.w("render", "системное перемещение окна недоступно (hwnd=$hwnd) — ручной перенос")
+        return false
+    }
+    // Жест прошёл мимо Compose: кадр заказывается один раз после него (во время — отложен).
+    frame.invalidate()
+    return true
 }
 
 /** Pure maximised-state test (AWT `Frame.extendedState` bits); no window instance needed. */

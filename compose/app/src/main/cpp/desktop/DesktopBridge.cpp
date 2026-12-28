@@ -202,9 +202,27 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_begi
     if (!IsWindow(window)) return JNI_FALSE;
     // Только верхнеуровневое окно с заголовком умеет HTCAPTION-перемещение.
     if ((GetWindowLongPtrW(window, GWL_STYLE) & static_cast<LONG_PTR>(WS_CHILD)) != 0) return JNI_FALSE;
+    if (IsZoomed(window)) return JNI_FALSE;
+    RECT before{};
+    GetWindowRect(window, &before);
+    // Захват мыши держит дочернее окно Compose: без ReleaseCapture системный цикл перемещения
+    // не стартует и окно «не таскается вообще». ReleaseCapture обязан идти с того же потока,
+    // который ставил захват (EDT), поэтому вызов идёт прямо из обработчика указателя.
     ReleaseCapture();
-    // PostMessage, а не SendMessage: вызывающий поток (EDT) не должен ждать конца жеста.
-    return PostMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, 0) ? JNI_TRUE : JNI_FALSE;
+    // SendMessage, а не PostMessage (спринт 34): WM_NCLBUTTONDOWN обязан попасть в DefWindowProc
+    // синхронно, пока кнопка мыши нажата и окно не перехватило состояние назад. Синхронный вызов
+    // сам крутит модальный цикл перемещения до отпускания кнопки — так же делают Chromium и Qt.
+    SendMessageW(window, WM_NCLBUTTONDOWN, static_cast<WPARAM>(HTCAPTION), 0);
+    RECT after{};
+    GetWindowRect(window, &after);
+    const bool moved = before.left != after.left || before.top != after.top;
+    // Фолбэк: синхронный жест не сдвинул окно (некоторые оболочки/WM-хуки глотают NCLBUTTONDOWN).
+    // SC_MOVE отправляем только пока кнопка нажата, иначе система ждала бы клика — «зависание».
+    if (!moved && (GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
+        ReleaseCapture();
+        SendMessageW(window, WM_SYSCOMMAND, static_cast<WPARAM>(SC_MOVE | HTCAPTION), 0);
+    }
+    return IsWindow(window) ? JNI_TRUE : JNI_FALSE;
 #else
     (void)hwnd;
     return JNI_FALSE;

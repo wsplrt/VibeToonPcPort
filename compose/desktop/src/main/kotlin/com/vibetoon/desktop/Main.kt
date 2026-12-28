@@ -307,10 +307,18 @@ fun main(args: Array<String>) {
                     val frame = target.latestTimelineSnapshot?.activeIndex ?: 0
                     val size = target.canvasSize()
                     val kind = if (editTool?.keyKind == KeyKind.WARP) KeyKind.WARP else KeyKind.MESH
+                    // Спринт 34: у кадра без своего ключа `MESH`/`WARP` показывается авто-сетка
+                    // по альфе слоя (порт мобильного VibeToon, см. [DeformAutoGrid]).
+                    val keyedGrid = EditPipeline.gridFor(timelineSettings, editPayloads, frame, kind)
+                    val gridForScene = if (editPayloads.gridAt(kind, frame) != null) {
+                        keyedGrid
+                    } else {
+                        target.autoGridFor(kind) ?: keyedGrid
+                    }
                     EditScene(
                         selection = selection,
                         transform = EditPipeline.transformFor(timelineSettings, editPayloads, frame),
-                        grid = EditPipeline.gridFor(timelineSettings, editPayloads, frame, kind),
+                        grid = gridForScene,
                         gridKind = kind,
                         settings = timelineSettings,
                         payloads = editPayloads,

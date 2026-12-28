@@ -255,7 +255,8 @@ internal class Sprint33EditPolishTest {
         )
         assertTrue("WM_NCLBUTTONDOWN" in native && "HTCAPTION" in native, "жест отдан Windows")
         assertTrue("GetAncestor(window, GA_ROOT)" in native, "ищется верхнеуровневое окно, а не холст")
-        assertTrue("PostMessageW(" in native, "EDT не ждёт конца жеста")
+        // Спринт 34: жест отправляется синхронно — с `PostMessageW` он терялся и окно не двигалось.
+        assertTrue("SendMessageW(window, WM_NCLBUTTONDOWN" in native, "жест уходит в систему синхронно")
         val smoke = code("NativeSmoke.kt") ?: return
         assertTrue("external fun beginWindowMove(hwnd: Long): Boolean" in smoke, "JNI-объявление на месте")
         val chrome = code("StudioChrome.kt") ?: return

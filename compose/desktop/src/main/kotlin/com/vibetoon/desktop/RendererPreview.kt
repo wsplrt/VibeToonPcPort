@@ -1905,7 +1905,10 @@ class RendererPreview(
         val pixelBase = editSource?.takeIf { it.rgba != null }
         deformPrevTransform = pixelBase?.baseTransform ?: scene.transform
         deformPrevGrid = pixelBase?.baseGrid ?: scene.grid
-        deformPrevPivot = scene.pivot
+        // Опора дельты — та же точка, вокруг которой нарисованы ручки (центр рамки, если
+        // пользователь не выбрал свою). Раньше превью и запекание считались вокруг центра
+        // холста, а оверлей — вокруг центра рамки: слой «прыгал» после отпускания.
+        deformPrevPivot = scene.pivot ?: scene.bounds?.center
         VtLog.i("edit", "жест ${tool.name}: цель ${target.hit} ${target.col}×${target.row}")
         editDragging = true
         editLiveTransform = scene.transform
@@ -2044,6 +2047,20 @@ class RendererPreview(
     private var overscanImageSource: LayerDeform.Overscan? = null
     private var overscanImageCache: BufferedImage? = null
 
+    /**
+     * Спринт 34: авто-сетка активного слоя по его альфе (порт мобильного VibeToon).
+     *
+     * Считается один раз на снятие пикселей (в рабочем потоке) и отдаётся сцене правки, пока
+     * у кадра нет своего ключа `MESH`/`WARP`: пользователь сразу видит сетку по содержимому,
+     * а не шаблон 3×3 на весь холст.
+     */
+    @Volatile private var autoGridMesh: DeformGrid? = null
+    @Volatile private var autoGridWarp: DeformGrid? = null
+
+    /** Авто-сетка для [kind] (EDT): `null` — слой пуст, берётся шаблон. */
+    internal fun autoGridFor(kind: KeyKind): DeformGrid? =
+        if (kind == KeyKind.WARP) autoGridWarp else autoGridMesh
+
     private fun refreshDeformSource() {
         val layer = inputPreviewLayer(latestLayerPanel)
         if (layer == null) {
@@ -2063,8 +2080,8 @@ class RendererPreview(
         // Свой буфер приходит из модели проекта: он переживает переоткрытие документа.
         if (layer.id != deformLayerId) setOverscan(session?.overscanFor(layer.id))
         val source = EditSource()
-        source.baseTransform = deformPrevTransform
-        source.baseGrid = deformPrevGrid
+        // База дельты ставится в момент, когда пиксели **пришли** (см. ниже): только тогда
+        // `baseTransform`/`baseGrid` описывают ровно то, что лежит в слое.
         editSource = source
         deformLayerId = layer.id
         deformSourceFrame = frameIndex
@@ -2093,6 +2110,9 @@ class RendererPreview(
                 return@execute
             }
             val image = LayerDeform.imageOf(picked, layer.width, layer.height)
+            // Спринт 34: авто-сетка Mesh/Warp по альфе слоя (порт мобильного VibeToon).
+            val autoMesh = runCatching { DeformAutoGrid.fromAlpha(layer.width, layer.height, picked, KeyKind.MESH) }.getOrNull()
+            val autoWarp = runCatching { DeformAutoGrid.fromAlpha(layer.width, layer.height, picked, KeyKind.WARP) }.getOrNull()
             // Уменьшенная копия для AWT-слоя: масштабирование 4K-слоя на каждую перерисовку
             // было вторым источником «зависания» при активном инструменте.
             source.rgba = picked
@@ -2103,6 +2123,20 @@ class RendererPreview(
                 if (editSource !== source) return@invokeLater
                 deformSource = image
                 deformSourcePreview = scaled
+                // Пиксели пришли: именно это состояние ключа они и содержат.
+                currentEditScene()?.let { scene ->
+                    source.baseTransform = scene.transform
+                    source.baseGrid = scene.grid
+                }
+                autoGridMesh = autoMesh
+                autoGridWarp = autoWarp
+                if (autoMesh != null || autoWarp != null) {
+                    VtLog.i(
+                        "deform",
+                        "авто-сетка слоя ${layer.id}: mesh=${autoMesh?.let { DeformAutoGrid.describe(it) } ?: "пусто"}, " +
+                            "warp=${autoWarp?.let { DeformAutoGrid.describe(it) } ?: "пусто"}",
+                    )
+                }
                 // Слой скрыт из композита — оверлей рисует его сам, но без копии холста на EDT:
                 // полноразмерный `canvasOf` (33 МБ на 4K-слое) подвешивал окно и на старте, и
                 // на входе в инструмент. `paintPreview` кладёт слой по его рамке сам.
@@ -2146,6 +2180,8 @@ class RendererPreview(
         deformPrevTransform = TransformState.IDENTITY
         deformPrevGrid = null
         deformPrevPivot = null
+        autoGridMesh = null
+        autoGridWarp = null
         val restoreLayer = deformHiddenLayerId
         deformHiddenLayerId = -1
         overlayEpoch++
