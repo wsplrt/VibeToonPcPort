@@ -129,6 +129,26 @@
 `DirectFrame.kt`, `EditHistory.kt`, `EditableSessionModel.kt` (формат проекта v1/v2) и `qt/` в
 диффе отсутствуют.
 
+## Прогоны CI (финальные, зелёные)
+
+Ветка `arena/eb2ae65b-vibetoonpcport`, код коммита `1108331`:
+
+| Проверка | Прогон | Итог |
+|---|---|---|
+| Compose Kotlin check | `52381276660` | success — компиляция + полный набор `:desktop:test` |
+| Sprint 1 Windows build | `52381276577` | success — нативная сборка, весь `:desktop:test`, portable-архив |
+| D3D11 Renderer Smoke | `52381276761` | success |
+
+Артефакты Sprint 1 Windows build:
+
+* `vibetoon-experimental-windows-x64-portable-sprint34` = `18084279674` (87.5 МБ);
+* `sprint1-diagnostics` = `18086491416`.
+
+Проходы до финального: `8aefaf7` (3 падения — путь к нативу в тесте, рамка буфера под
+результат жеста, `DeformGrid.template`), `a0c905a` (всё зелёное, но сверка нашла дубль
+`WARP_NODES`, мёртвый `uniform()` и проверку «есть ли ключ» по точному кадру), `f924ccd`
+(зелёное; сверка нашла незапечённую опору масштаба) → `1108331` (финальное зелёное).
+
 ## Ручная проверка на GTX 1650 (Windows 11)
 
 1. Тянуть окно за заголовок на стартовом экране и внутри проекта: окно идёт за курсором, в
