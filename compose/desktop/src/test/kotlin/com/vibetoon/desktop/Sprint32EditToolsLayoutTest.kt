@@ -92,12 +92,13 @@ internal class Sprint32EditToolsLayoutTest {
             "VtLog.i(\"edit\", \"переключение инструмента " in preview,
             "переключение инструмента пишет время EDT",
         )
+        // Шаблоны в исходнике экранируются: это строка-образец, а не шаблон теста.
         assertTrue(
-            "жест ${tool?.name ?: \"?\"}: EDT ${elapsedMs} мс, readback-слоёв=+" in preview,
+            "жест \${tool?.name ?: \"?\"}: EDT \${elapsedMs} мс, readback-слоёв=+" in preview,
             "жест пишет время EDT и дельту readback слоёв",
         )
         assertTrue(
-            "композитов=+${composeCount - gestureComposesAtStart}" in preview,
+            "композитов=+\${composeCount - gestureComposesAtStart}" in preview,
             "жест пишет, сколько раз пересобирался композит (ловит двойной пересчёт)",
         )
         assertTrue(
