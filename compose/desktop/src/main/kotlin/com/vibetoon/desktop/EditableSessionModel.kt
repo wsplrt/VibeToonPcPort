@@ -1153,6 +1153,74 @@ internal class EditableSessionModel(
         return true
     }
 
+    /**
+     * Пиксели слоя заменены целиком (деформация `TRANSFORM`/`MESH`/`WARP` и её откат).
+     *
+     * Модель — источник правды при повторной загрузке текстур (`syncSessionToHost`). Если её не
+     * обновить, ближайший сик (смена кадра, видимость слоя, восстановление после потери контекста)
+     * вернёт на GPU пиксели «до деформации», и правка визуально исчезнет — именно это выглядело
+     * как «Transform/Mesh/Warp не работают».
+     *
+     * Массив забирается во владение (как в [putInitialLayerPixels]): вызывающий больше его не меняет.
+     */
+    fun replaceActiveLayerPixels(layerId: Int, rgba: ByteArray): Boolean {
+        val entry = layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
+        val expected = entry.info.width.toLong() * entry.info.height * 4L
+        if (rgba.size.toLong() != expected) return false
+        if (activeFrameIndex !in frames.indices) return false
+        baseLayerPixels[layerId] = rgba
+        val celIndex = celStartIndex(layerId, activeFrameIndex) ?: activeFrameIndex
+        val buffer = frames[celIndex].layerBuffers[layerId]
+        // Общий с базой буфер заменяем тем же массивом (лишней копии не появляется), отдельный —
+        // тоже: размер тот же, поэтому бюджет пикселей не растёт.
+        if (buffer != null) frames[celIndex].layerBuffers[layerId] = rgba
+        invalidateCelThumbnail(frames[celIndex].id, layerId)
+        return true
+    }
+
+    /**
+     * Сбрасывает штриховые записи слоя, чьи пиксели заменены целиком.
+     *
+     * Патч описывает **старое** изображение и старое поколение текстуры: восстановление такого
+     * патча натив отвергает («Stale texture generation or active stroke»), а `Ctrl+Z` вместо
+     * отмены деформации получал мёртвое превью. После сброса `Ctrl+Z` идёт в историю ключей,
+     * где у записи деформации лежит полный снимок «до/после».
+     *
+     * @return сколько записей снято (для журнала).
+     */
+    fun dropStrokeHistoryForLayer(layerId: Int): Int {
+        var removed = 0
+        fun retain(
+            stack: ArrayDeque<EditAction>,
+            stamps: ArrayDeque<Long>,
+        ): Pair<MutableList<EditAction>, MutableList<Long>> {
+            val keptActions = ArrayList<EditAction>(stack.size)
+            val keptStamps = ArrayList<Long>(stamps.size)
+            stack.forEachIndexed { index, action ->
+                if (action is EditAction.Stroke && action.layerId == layerId) {
+                    patchBytesUsed -= actionBytes(action)
+                    removed++
+                } else {
+                    keptActions.add(action)
+                    keptStamps.add(stamps.elementAtOrNull(index) ?: 0L)
+                }
+            }
+            return keptActions to keptStamps
+        }
+        val undo = retain(undoStack, undoStamps)
+        undoStack.clear()
+        undoStack.addAll(undo.first)
+        undoStamps.clear()
+        undoStamps.addAll(undo.second)
+        val redo = retain(redoStack, redoStamps)
+        redoStack.clear()
+        redoStack.addAll(redo.first)
+        redoStamps.clear()
+        redoStamps.addAll(redo.second)
+        patchBytesUsed = patchBytesUsed.coerceAtLeast(0)
+        return removed
+    }
+
     /** Buffer of the cel covering [frameIndex]; a fresh empty cel is started when the layer is empty there. */
     private fun ensureMutableFrameLayerBuffer(frameIndex: Int, info: LayerInfo): ByteArray? {
         if (frameIndex !in frames.indices) return null

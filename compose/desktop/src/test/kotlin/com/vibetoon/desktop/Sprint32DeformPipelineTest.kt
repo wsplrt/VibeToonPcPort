@@ -315,13 +315,18 @@ internal class Sprint32DeformPipelineTest {
     @Test
     fun deformPreviewIsCanvasSizedAndDrawnWhileToolActive() {
         val preview = code("RendererPreview.kt") ?: return
-        assertTrue(
-            "deformPreviewImage = LayerDeform.canvasOf(image, deformFrame())" in preview,
-            "до первого движения оверлей показывает слой без деформации",
+        // Полноразмерные копии холста на EDT убраны: слой кладётся по своей рамке самим AWT.
+        assertFalse(
+            "canvasOf(" in preview,
+            "на EDT нет полноразмерных копий холста (4K-слой — 33 МБ на каждое действие)",
         )
         assertTrue(
-            "deformPreviewImage = LayerDeform.canvasOf(source, frame)" in preview,
-            "жест, вернувшийся в исходную точку, не гасит слой на экране",
+            "private fun paintDeformLayerFallback(" in preview,
+            "до первого движения и после отмены слой рисуется из deformSource по своей рамке",
+        )
+        assertTrue(
+            "else paintDeformLayerFallback(g, targetW, targetH)" in preview,
+            "оверлей показывает пиксели слоя и без посчитанного превью",
         )
         val layerDeform = code("LayerDeform.kt") ?: return
         assertTrue("fun deformLayerInCanvas(" in layerDeform, "деформация считается в координатах холста")

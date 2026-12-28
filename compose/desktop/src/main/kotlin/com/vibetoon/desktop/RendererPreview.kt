@@ -1568,8 +1568,7 @@ class RendererPreview(
             editLiveGrid = null
             // Отменённый жест не попал в ключ: превью обязано вернуться к пикселям слоя,
             // иначе человек видит слой «сдвинутым», а в проекте этого сдвига нет.
-            val source = deformSource
-            deformPreviewImage = source?.let { LayerDeform.canvasOf(it, deformFrame()) }
+            deformPreviewImage = null
             deformPrevTransform = TransformState.IDENTITY
             deformPrevGrid = null
             deformPrevPivot = null
@@ -1916,9 +1915,10 @@ class RendererPreview(
             SwingUtilities.invokeLater {
                 if (closed || failed) return@invokeLater
                 deformSource = image
-                // Пока слой скрыт из композита, показывать надо его самого: до первого
-                // движения оверлей рисует слой без деформации, ровно как в кадре.
-                deformPreviewImage = LayerDeform.canvasOf(image, deformFrame())
+                // Слой скрыт из композита — оверлей рисует его сам, но без копии холста на EDT:
+                // полноразмерный `canvasOf` (33 МБ на 4K-слое) подвешивал окно и на старте, и
+                // на входе в инструмент. `paintPreview` кладёт слой по его рамке сам.
+                deformPreviewImage = null
                 VtLog.i(
                     "deform",
                     "источник превью: слой ${layer.id} ${layer.width}×${layer.height} " +
@@ -1956,8 +1956,9 @@ class RendererPreview(
         val identityMatrix = transform == deformPrevTransform
         val frame = deformFrame()
         if (identityMatrix && deltaGrid == null) {
-            // Жест вернулся в исходную точку — показываем слой как есть (он скрыт из композита).
-            deformPreviewImage = LayerDeform.canvasOf(source, frame)
+            // Жест вернулся в исходную точку: превью сбрасывается, слой рисуется из `deformSource`
+            // по своей рамке (см. [paintDeformLayerFallback]) — без копии холста на каждое движение.
+            deformPreviewImage = null
             return
         }
         val startedAt = System.nanoTime()
@@ -2093,7 +2094,7 @@ class RendererPreview(
                     deformSource = bakedImage
                     deformPrevTransform = nextTransform
                     deformPrevGrid = nextGrid
-                    deformPreviewImage = LayerDeform.canvasOf(bakedImage, frame)
+                    deformPreviewImage = null
                     refreshComposite("запеклось в слой $layerId")
                     onDone?.invoke(LayerDeform.BakeResult(snapshotBefore, snapshotAfter))
                 }
@@ -2141,10 +2142,40 @@ class RendererPreview(
             }
             last = attempt()
         }
-        if (last.first != 0 && last.second != null) {
+        if (last.first == 0) {
+            noteLayerPixelsReplaced(layerId, width, height, bytes)
+        } else if (last.second != null) {
             VtLog.w("deform", "replace=${last.first}: ${last.second}")
         }
         return last.first
+    }
+
+    /**
+     * Worker: после полной замены пикселей слоя натив, кэш превью и модель обязаны знать одно и то же.
+     *
+     * Здесь закрыта причина падения `Ctrl+Z` в sprint32: `replaceLayerChecked` выдаёт слою **новое
+     * поколение текстуры**, а `uploadedLayerGenerations` оставался со старым. Штриховая отмена
+     * присылала старое поколение, натив отвечал «Stale texture generation or active stroke»,
+     * исключение превращалось в `Stroke history failed` и мёртвое превью («Layer preview
+     * unavailable»). Заодно модель получает те же пиксели — иначе ближайший `syncSessionToHost`
+     * вернул бы на GPU изображение «до деформации».
+     */
+    private fun noteLayerPixelsReplaced(layerId: Int, width: Int, height: Int, bytes: ByteArray) {
+        val generation = runCatching { NativeSmoke.layerGeneration(host, layerId) }.getOrDefault(0L)
+        if (generation > 0L) uploadedLayerGenerations[layerId] = generation
+        else uploadedLayerGenerations.remove(layerId)
+        uploadedCelBuffers.remove(layerId)
+        val model = session
+        val synced = model?.replaceActiveLayerPixels(layerId, bytes.copyOf()) ?: false
+        // Патчи штрихов этого слоя описывают уже не то изображение (и старое поколение текстуры):
+        // оставлять их — значит гарантированно получить «Stale texture generation» на первом Ctrl+Z.
+        val dropped = model?.dropStrokeHistoryForLayer(layerId) ?: 0
+        VtLog.i(
+            "deform",
+            "слой $layerId ${width}×$height: поколение=$generation, " +
+                "модель=${if (synced) "обновлена" else "не обновлена"}, штрихов сброшено=$dropped",
+        )
+        publishStrokeAvailability()
     }
 
     /**
@@ -3297,11 +3328,40 @@ class RendererPreview(
                                 if (applied.switchedFrame || !uploadedLayerGenerations.containsKey(act.layerId)) {
                                     syncSessionToHost(model, reloadAllTextures = true)
                                 } else {
-                                    val gen = checkNotNull(uploadedLayerGenerations[act.layerId])
+                                    val gen = uploadedLayerGenerations[act.layerId]
                                     val patch = if (applied.redo) act.after else act.before
-                                    NativeSmoke.restoreLayerStrokePatch(host, act.layerId, gen, patch.x, patch.y, patch.width, patch.height, patch.rgba)
-                                    uploadedCelBuffers.remove(act.layerId)
-                                    applySceneConfiguration(model)
+                                    // Поколение текстуры могло смениться (деформация заменила слой
+                                    // целиком). Раньше JNI-исключение уходило в общий catch и
+                                    // убивало превью («Stroke history failed» → «Layer preview
+                                    // unavailable»). Теперь это локальный отказ: штрихи слоя
+                                    // сбрасываются, отмена идёт дальше по истории ключей.
+                                    val restored = if (gen == null) {
+                                        Result.failure(IllegalStateException("слой ${act.layerId} не загружен"))
+                                    } else {
+                                        runCatching {
+                                            NativeSmoke.restoreLayerStrokePatch(
+                                                host, act.layerId, gen, patch.x, patch.y, patch.width, patch.height, patch.rgba,
+                                            )
+                                        }
+                                    }
+                                    if (restored.isFailure) {
+                                        val dropped = model.dropStrokeHistoryForLayer(act.layerId)
+                                        VtLog.w(
+                                            "history",
+                                            "штрих не восстановлен (${restored.exceptionOrNull()?.message}): " +
+                                                "поколение текстуры слоя ${act.layerId} устарело, штрихов сброшено=$dropped",
+                                        )
+                                        // Модель уже вернула пиксели «до», GPU — нет: перезагружаем
+                                        // текстуры из модели, иначе штрих останется на экране.
+                                        syncSessionToHost(model, reloadAllTextures = true)
+                                        publishStrokeAvailability()
+                                        SwingUtilities.invokeLater {
+                                            onActionRejected?.invoke("Undo: штрих недоступен после деформации")
+                                        }
+                                    } else {
+                                        uploadedCelBuffers.remove(act.layerId)
+                                        applySceneConfiguration(model)
+                                    }
                                 }
                             }
                             is EditableSessionModel.EditAction.ToggleVisibility,
@@ -4938,12 +4998,13 @@ class RendererPreview(
                 g2.draw(Ellipse2D.Double(cursorX - r, cursorY - r, 2.0 * r, 2.0 * r))
             } finally { g2.dispose() }
         }
-        // Спринт 32: активный слой исключён из базового кадра на время правки, поэтому превью
-        // деформации — единственный источник его пикселей на экране. Буфер превью всегда
-        // размером холста (слой уже положен по смещению), масштабируется вместе с кадром.
-        val deform = deformPreviewImage
-        if (deform != null && editTool != null && targetW > 0 && targetH > 0) {
-            g.drawImage(deform, 0, 0, targetW, targetH, null)
+        // Спринт 32: активный слой исключён из базового кадра на время правки, поэтому его пиксели
+        // рисует оверлей. Есть посчитанное превью — рисуем его (размер холста); нет — кладём
+        // исходный буфер слоя по его рамке. Второй путь не аллоцирует память на EDT.
+        if (editTool != null && targetW > 0 && targetH > 0) {
+            val deform = deformPreviewImage
+            if (deform != null) g.drawImage(deform, 0, 0, targetW, targetH, null)
+            else paintDeformLayerFallback(g, targetW, targetH)
         }
         paintEditOverlay(g)
         // В режиме правки полный кадр считается по требованию, поэтому частота кадров
@@ -4951,6 +5012,25 @@ class RendererPreview(
         // оверлея — по журналу видно, что сетка/рамка двигаются, а не «зависли».
         if (editTool != null) noteFrameForFpsLog()
         if (message.isNotEmpty()) { g.color = awtColor("ForegroundNormal"); g.drawString(message, 12, 24) }
+    }
+
+    /**
+     * Пиксели правимого слоя без готового превью: буфер слоя кладётся по его рамке в холсте.
+     *
+     * Никаких копий и масштабирований на EDT: `drawImage` с масштабом делает рендерер AWT
+     * (только на время repaint), а полный `canvasOf` на 4K-слое — это 33 МБ на каждое действие.
+     */
+    private fun paintDeformLayerFallback(g: Graphics, targetW: Int, targetH: Int) {
+        val source = deformSource ?: return
+        val frame = deformFrame()
+        if (frame.width <= 0 || frame.height <= 0) return
+        val sx = targetW.toFloat() / frame.width
+        val sy = targetH.toFloat() / frame.height
+        val x = (frame.offsetX * sx).roundToInt()
+        val y = (frame.offsetY * sy).roundToInt()
+        val w = (source.width * sx).roundToInt().coerceAtLeast(1)
+        val h = (source.height * sy).roundToInt().coerceAtLeast(1)
+        g.drawImage(source, x, y, w, h, null)
     }
 
     /**
