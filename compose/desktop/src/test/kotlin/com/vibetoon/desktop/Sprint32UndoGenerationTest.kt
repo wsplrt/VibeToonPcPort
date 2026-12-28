@@ -143,7 +143,7 @@ internal class Sprint32UndoGenerationTest {
         // Пока стартовый экран висит, кадры не заказываются: иначе окно конкурирует за GPU.
         assertTrue("if (startScreenCovered) return" in preview, "стартовый экран приостанавливает кадры")
         assertTrue(
-            "internal fun setStartScreenCovered(" in preview && "startScreenCovered = covered" in preview,
+            "fun setStartScreenCovered(" in preview && "startScreenCovered = covered" in preview,
             "состояние стартового экрана переключается одним входом",
         )
     }
