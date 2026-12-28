@@ -96,6 +96,11 @@ object NativeSmoke {
     external fun restoreLayerStrokePatch(host: Long, layerId: Int, generation: Long, x: Int, y: Int, width: Int, height: Int, pixels: ByteArray)
     external fun copyShaderVerified(host: Long): Boolean
     external fun replaceLayerChecked(host: Long, id: Int, width: Int, height: Int, pixels: java.nio.ByteBuffer): Int
+    /**
+     * Барьер штриха (Krita: `KisImageBarrierLock`): фиксирует активный штрих перед изменением
+     * слоя вне штриха (замена пикселей, undo/redo патча). `true` — барьера больше нет.
+     */
+    external fun flushStrokeBarrier(host: Long): Boolean
     // ---- презентация в окно (DXGI flip model) ----------------------------
     // Кадр уходит прямо в swap chain окна: на двиге мыши нет Map(READ) и копии вьюпорта.
     external fun hwndOfComponent(component: java.awt.Component): Long

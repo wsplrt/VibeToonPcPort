@@ -126,3 +126,53 @@
 «штрих → деформация → Ctrl+Z» (пиксели модели обновлены, штриховая отмена недоступна, чужие слои в
 истории остаются); отсутствие `canvasOf` в `RendererPreview`.
 `Sprint32DeformPipelineTest` обновлён под отрисовку без полноразмерных копий.
+
+## 6. Барьер штриха, разгрузка EDT и транзакция выхода
+
+### Барьер `activeStroke` / `layerTextureGeneration`
+
+`DesktopRenderHost` получил `flushStrokeBarrier()` — прямой аналог `KisImageBarrierLock` в Krita:
+штрих, который не закрылся (потерянное отпускание пера, штрих без `phase == 2`), фиксируется
+обычной фазой 2 — пиксели остаются на слое, патч уходит в отложенный снимок истории,
+`strokeActive_` снимается.
+
+- `replaceLayerChecked`: при активном штрихе сначала барьер; если он не снялся — мягкий отказ
+  `-3` (контракт прежнего рендерера), без исключения и без перевода превью в `failed`.
+- `restoreLayerStrokePatch` / `restoreStrokePatch`: при активном штрихе сначала барьер, затем
+  обычная проверка поколения (`strokeActive_ || generation == 0 || genIt->second != generation`).
+  Так `Ctrl+Z` во время незакрытого штриха возвращает пиксели, а не получает
+  `IllegalStateException`.
+- JNI: `Java_com_vibetoon_desktop_NativeSmoke_flushStrokeBarrier`, в Kotlin —
+  `NativeSmoke.flushStrokeBarrier(host)`.
+- `RendererPreview.strokeBarrier(reason)` (рабочий поток) вызывается в двух точках:
+  перед восстановлением штрих-патча в `moveStrokeHistory` и на первом повторе `-3`
+  в `replaceLayerBytes`. Оба места пишут в журнал `[history] барьер штриха (…)`.
+- Штрихи, чьё поколение текстуры уже не совпадает, по-прежнему снимаются
+  (`dropStrokeHistoryForLayer`), но это локальный отказ: `publishRendererFailure` в этой ветке
+  не вызывается, превью остаётся живым.
+
+### Разгрузка EDT
+
+- `syncSessionToHost` теперь сторожит поток: `check(!SwingUtilities.isEventDispatchThread())`.
+  Все вызовы (открытие PSD, смена кадра, undo, mutateSession, пересоздание хоста) уже шли с
+  рабочего потока — сторож фиксирует инвариант OpenToonz «текстуры и миниатюры не на UI-потоке».
+- `paintDeformLayerFallback` рисует строго по рамке слоя (`deformFrame()` + масштаб кадра):
+  никаких копий холста, `Graphics2D.create()` и промежуточных буферов на кадр.
+
+### Транзакция выхода из Transform / Mesh / Warp
+
+Выход собран в одну функцию `handDeformLayerBackToComposite(path, rebindPresent)`, и её вызывают
+все пути: кнопка/смена инструмента (`setEditTool(null)`), открытие файла и новый документ
+(`resetForNewDocument`). Порядок внутри зафиксирован и проверяется тестом:
+`deformHiddenLayerId = -1` → `reapplySceneForDeform` → `refreshComposite` (кадр со вернувшимся
+слоем, и только после кадра — прямой `present`). `Ctrl+Z` и смена кадра возвращают слой через
+`refreshDeformSource`/`reapplySceneForDeform` с тем же порядком.
+
+### Тесты
+
+- `Sprint32UndoGenerationTest`: барьер вызывается до `restoreLayerStrokePatch` и на повторе `-3`;
+  нативный `flushStrokeBarrier` в `replaceLayerChecked`/`restoreLayerStrokePatch` + JNI-вход;
+  полный цикл «штрих → Transform/Mesh/Warp → Ctrl+Z → Ctrl+Shift+Z → повторный штрих» на живой
+  модели (пиксели «до»/«после», снятие устаревшего патча, рабочая штриховая отмена после
+  деформации); сторож `syncSessionToHost`; единая транзакция выхода.
+- `Sprint32DeformPipelineTest`: порядок внутри транзакции выхода (`слой → композит → кадр`).

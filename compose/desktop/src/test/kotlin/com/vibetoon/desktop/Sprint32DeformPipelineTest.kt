@@ -287,9 +287,18 @@ internal class Sprint32DeformPipelineTest {
     fun newDocumentDropsDeformSourceAndReturnsLayerToComposite() {
         val preview = code("RendererPreview.kt") ?: return
         val reset = preview.substringAfter("internal fun resetForNewDocument", "")
-        assertTrue("deformSource = null" in reset, "пиксели прошлого документа не наследуются")
-        assertTrue("deformHiddenLayerId = -1" in reset, "слой возвращается в композит нового документа")
-        assertTrue("reapplySceneForDeform(\"новый документ" in reset, "сцена пересобирается под новый документ")
+        assertTrue(
+            "handDeformLayerBackToComposite(\"новый документ\", rebindPresent = false)" in reset,
+            "новый документ идёт через ту же транзакцию выхода, что и кнопка инструмента",
+        )
+        val exit = preview.substringAfter("private fun handDeformLayerBackToComposite", "")
+            .substringBefore("private fun clearDeformPreview()")
+        assertTrue("deformSource = null" in exit, "пиксели прошлого документа не наследуются")
+        val hidden = exit.indexOf("deformHiddenLayerId = -1")
+        val reapply = exit.indexOf("reapplySceneForDeform(")
+        val composite = exit.indexOf("refreshComposite(\"выход из режима правки\")")
+        assertTrue(hidden >= 0 && hidden < reapply, "сначала слой возвращается в композит")
+        assertTrue(reapply < composite, "кадр заказывается только после возврата слоя")
     }
 
     @Test

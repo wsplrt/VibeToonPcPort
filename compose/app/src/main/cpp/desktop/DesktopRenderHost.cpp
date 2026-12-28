@@ -830,9 +830,15 @@ int DesktopRenderHost::replaceLayerChecked(int id, int width, int height, const 
         return -99;
     }
     if (strokeActive_) {
-        // -3: замена запрещена во время штриха (контракт прежнего рендерера).
-        error = "Cannot replace layer during stroke";
-        return -3;
+        // Барьер штриха: замена слоя вне штриха сначала фиксирует активный штрих.
+        // Если барьер не снялся — мягкий отказ -3 (контракт прежнего рендерера), без исключения.
+        std::string barrierError;
+        const bool free = flushStrokeBarrier(barrierError);
+        if (!free || strokeActive_) {
+            error = "Cannot replace layer during stroke";
+            return -3;
+        }
+        std::fprintf(stderr, "[stroke] барьер перед заменой слоя %d снят\n", id);
     }
     const bool ok = renderer_->uploadLayer(id, width, height, rgba, static_cast<size_t>(width) * 4, error);
     if (ok) {
@@ -1597,6 +1603,35 @@ uint64_t DesktopRenderHost::layerReadbacks() const {
     return renderer_ ? renderer_->stats().layerReadbacks : 0;
 }
 
+bool DesktopRenderHost::flushStrokeBarrier(std::string& error) {
+    if (!onOwnerThread()) {
+        ++wrongThreadCalls_;
+        error = "render host called from wrong thread";
+        return false;
+    }
+    if (!initialized_ || !renderer_) {
+        error = "renderer is not initialized";
+        return false;
+    }
+    if (contextLost_) return lostFailure(error);
+    if (!strokeActive_) return true;   // барьера нет: путь свободен, лог не нужен
+    // Фаза 2 — обычная фиксация штриха: пиксели остаются на слое, патч уходит в историю
+    // (или, если он больше бюджета, шаг Undo пропускается — пиксели всё равно сохранены).
+    renderer_->setStrokeActiveForStats(false);
+    std::string patchError;
+    const bool committed = commitStrokePatch(2, patchError);
+    const int barrierLayer = strokeLayer_;
+    strokeActive_ = false;
+    strokePointer_ = strokeType_ = strokeTool_ = -1;
+    strokeLayer_ = -1;
+    smudgeStarted_ = false;
+    std::fprintf(stderr, "[stroke] барьер: активный штрих слоя %d зафиксирован (патч=%s%s%s)\n",
+                 barrierLayer, committed ? "да" : "нет", patchError.empty() ? "" : ", ",
+                 patchError.empty() ? "" : patchError.c_str());
+    error.clear();
+    return !strokeActive_;
+}
+
 bool DesktopRenderHost::prefetchStrokeMirror(int layerId, std::string& error) {
     if (!onOwnerThread() || !renderer_ || contextLost_) return false;
     if (layerId < 0 || strokeActive_) return false;
@@ -1660,6 +1695,13 @@ bool DesktopRenderHost::restoreLayerStrokePatch(int layerId, int64_t generation,
         return false;
     }
     if (contextLost_) return lostFailure(error);
+    if (strokeActive_) {
+        // Undo/Redo во время незакрытого штриха — не повод бросать исключение в JVM:
+        // барьер фиксирует штрих (пиксели и патч остаются в истории), дальше идёт
+        // обычная проверка поколения текстуры.
+        std::string barrierError;
+        flushStrokeBarrier(barrierError);
+    }
     const auto genIt = layerGenerations_.find(layerId);
     if (strokeActive_ || generation == 0 || genIt == layerGenerations_.end() || genIt->second != generation) {
         error = "Stale texture generation or active stroke";

@@ -1612,23 +1612,8 @@ class RendererPreview(
                 }
             }
         } else {
-            clearDeformPreview()
-            deformSource = null
-            deformPrevTransform = TransformState.IDENTITY
-            deformPrevGrid = null
-            deformPrevPivot = null
-            // Слой возвращается в композит: инструмент выключен, править больше нечего.
-            val restoreLayer = deformHiddenLayerId
-            deformHiddenLayerId = -1
-            if (restoreLayer >= 0) {
-                reapplySceneForDeform("выход из инструмента: слой $restoreLayer вернулся в композит")
-            }
-            // Немедленное восстановление swapchain: не ждём `presentRetryAt`.
-            // Порядок важен: сначала кадр **со вернувшимся слоем** (`requestFrame` уходит в очередь
-            // рендера), и только потом привязка окна (`refreshComposite` ставит её в очередь после
-            // рендера). Иначе первый Present показывал кадр, из которого слой был исключён.
-            presentRetryAt = 0L
-            refreshComposite("выход из режима правки")
+            // Одна транзакция выхода на все пути: слой -> композит -> кадр -> прямой present.
+            handDeformLayerBackToComposite("выход из инструмента", rebindPresent = true)
         }
         refreshCanvasCursor()
         canvas.repaint()
@@ -1657,16 +1642,10 @@ class RendererPreview(
             editLiveGrid = null
             editLiveTransform = TransformState.IDENTITY
             selectionDraft = null
-            clearDeformPreview()
             // Спринт 32: пиксели и исключение слоя принадлежат прошлому документу — новый
-            // не должен начинаться «внутри» чужой правки.
-            deformSource = null
-            deformPrevTransform = TransformState.IDENTITY
-            deformPrevGrid = null
-            deformPrevPivot = null
-            val stale = deformHiddenLayerId
-            deformHiddenLayerId = -1
-            if (stale >= 0) reapplySceneForDeform("новый документ: слой $stale вернулся в композит")
+            // не должен начинаться «внутри» чужой правки. Та же транзакция выхода, что и у кнопки
+            // инструмента, но без привязки present: кадр нового документа закажет open-путь.
+            handDeformLayerBackToComposite("новый документ", rebindPresent = false)
         }
         if (plan.clearBaseFrame) {
             frame = null
@@ -1935,6 +1914,31 @@ class RendererPreview(
         }
     }
 
+    /**
+     * Единая транзакция выхода из Transform / Mesh / Warp (Blender: viewport override teardown).
+     *
+     * Порядок зафиксирован и одинаков для всех точек выхода (кнопка инструмента, смена кадра,
+     * Ctrl+Z, новый документ): `deformHiddenLayerId = -1` -> `reapplySceneForDeform` ->
+     * `refreshComposite`. Композит заказывает кадр **со вернувшимся слоем**, и только после кадра
+     * возвращается прямой present; обратный порядок даёт первый Present из кадра, в котором слой
+     * ещё исключён, — «слой пропадает на кадр».
+     */
+    private fun handDeformLayerBackToComposite(path: String, rebindPresent: Boolean) {
+        deformSource = null
+        clearDeformPreview()
+        deformPrevTransform = TransformState.IDENTITY
+        deformPrevGrid = null
+        deformPrevPivot = null
+        val restoreLayer = deformHiddenLayerId
+        deformHiddenLayerId = -1
+        if (restoreLayer >= 0) {
+            reapplySceneForDeform("$path: слой $restoreLayer вернулся в композит")
+        }
+        if (!rebindPresent) return
+        presentRetryAt = 0L
+        refreshComposite("выход из режима правки")
+    }
+
     private fun clearDeformPreview() {
         deformPreviewImage = null
         lastDeformMillis = 0f
@@ -2103,6 +2107,25 @@ class RendererPreview(
     }
 
     /**
+     * Рабочий поток: барьер активного штриха перед изменением слоя вне штриха.
+     *
+     * Натив отвечает `-3` («идёт штрих») на замену пикселей и `false` с текстом «Stale texture
+     * generation or active stroke» на `restoreLayerStrokePatch`. Оба отказа приходят, когда штрих
+     * ещё не закрыт: перо отпущено, но кадр/патч не завершены, или событие отпускания потерялось.
+     * Барьер (Krita `KisImageBarrierLock`) фиксирует такой штрих — его пиксели и патч остаются в
+     * истории, а `strokeActive_` снимается, поэтому undo и деформация не ждут таймер повтора.
+     */
+    private fun strokeBarrier(reason: String): Boolean {
+        if (host == 0L) return false
+        val free = runCatching { NativeSmoke.flushStrokeBarrier(host) }.getOrElse {
+            VtLog.w("history", "барьер штриха ($reason): вызов не удался — ${diagnosticText(it.message)}")
+            false
+        }
+        if (!free) VtLog.w("history", "барьер штриха ($reason): штрих всё ещё активен")
+        return free
+    }
+
+    /**
      * Замена пикселей слоя в нативе: **прямой** буфер и один повтор при `-1`.
      *
      * `-1` — `uploadLayer` не смог обновить текстуру (например, слой только что перезагружался
@@ -2134,6 +2157,9 @@ class RendererPreview(
         while (last.first == -3 && strokeWaits < MAX_REPLACE_STROKE_RETRIES) {
             strokeWaits++
             VtLog.i("deform", "replace=-3 (слой $layerId): штрих ещё закрывается, повтор $strokeWaits/$MAX_REPLACE_STROKE_RETRIES")
+            // Первый повтор ставит барьер: если штрих «залип» (потерялось отпускание пера),
+            // ожидание таймера не поможет — фиксация штриха освобождает слой сразу.
+            if (strokeWaits == 1) strokeBarrier("замена пикселей слоя $layerId")
             try {
                 Thread.sleep(REPLACE_STROKE_RETRY_MS)
             } catch (e: InterruptedException) {
@@ -2969,6 +2995,11 @@ class RendererPreview(
 
     /** Worker only. Pure navigation keeps textures for cels shared by the old and new frames. */
     private fun syncSessionToHost(model: EditableSessionModel, reloadAllTextures: Boolean, navigation: Boolean = false) {
+        // OpenToonz-правило: загрузка текстур/миниатюр — только рабочий поток. На EDT остаётся
+        // постановка флагов и `invalidateFrame`. Проверка ловит регрессию сразу, а не «лагами окна».
+        check(!SwingUtilities.isEventDispatchThread()) {
+            "syncSessionToHost: текстуры и миниатюры грузятся только на рабочем потоке"
+        }
         if (reloadAllTextures) {
             onionRevision.incrementAndGet()
             NativeSmoke.clearLayers(host)
@@ -3328,6 +3359,10 @@ class RendererPreview(
                                 if (applied.switchedFrame || !uploadedLayerGenerations.containsKey(act.layerId)) {
                                     syncSessionToHost(model, reloadAllTextures = true)
                                 } else {
+                                    // Барьер: незакрытый штрих сначала фиксируется, иначе натив
+                                    // отвечает «Stale texture generation or active stroke», и отмена
+                                    // уходит в отказной путь вместо возврата пикселей.
+                                    strokeBarrier("undo/redo слоя ${act.layerId}")
                                     val gen = uploadedLayerGenerations[act.layerId]
                                     val patch = if (applied.redo) act.after else act.before
                                     // Поколение текстуры могло смениться (деформация заменила слой

@@ -140,6 +140,18 @@ public:
      * @return true, если копия готова (или уже была)
      */
     bool prefetchStrokeMirror(int layerId, std::string& error);
+    /**
+     * Барьер штриха (Krita: `KisImageBarrierLock` / `KisStrokeStrategy::cancelStroke`).
+     *
+     * Любое изменение слоя вне штриха — замена буфера (деформация), undo/redo патча —
+     * сначала фиксирует активный штрих: его пиксели остаются на слое, патч уходит в историю,
+     * `strokeActive_` снимается. Без барьера незакрытый штрих (потерянное событие отпускания
+     * пера, штрих, не доехавший до `phase == 2`) держит блокировку и любой Ctrl+Z получает
+     * «Stale texture generation or active stroke».
+     *
+     * @return true, если барьера больше нет (штриха не было или он зафиксирован)
+     */
+    bool flushStrokeBarrier(std::string& error);
     /** Вызовы нативного хоста не с рабочего потока (их не должно быть вовсе). */
     uint64_t wrongThreadCalls() const { return wrongThreadCalls_; }
     /** Смоук: сила, длина переноса, spacing и влияние давления. */
