@@ -240,8 +240,9 @@ internal class Sprint33EditPolishTest {
         ?.replace(Regex("//[^\\n]*"), "")
 
     private fun nativeCode(name: String): String? = sequenceOf(
+        java.nio.file.Path.of("../app/src/main/cpp/desktop"),
         java.nio.file.Path.of("compose/app/src/main/cpp/desktop"),
-        java.nio.file.Path.of("../../app/src/main/cpp/desktop"),
+        java.nio.file.Path.of("app/src/main/cpp/desktop"),
         java.nio.file.Path.of("src/main/cpp/desktop"),
     ).map { it.resolve(name) }.firstOrNull { java.nio.file.Files.isRegularFile(it) }
         ?.let { java.nio.file.Files.readString(it) }

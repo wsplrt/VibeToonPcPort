@@ -329,12 +329,13 @@ internal object LayerDeform {
     ): BufferedImage {
         val canvasW = frame.width.coerceAtLeast(1)
         val canvasH = frame.height.coerceAtLeast(1)
-        val work = workFrame(source, frame, null)
+        val delta = deltaMatrix(previous.matrix(pivot), next.matrix(pivot))
+        val work = workFrame(source, frame, null, delta)
         val buffer = bufferOf(source, frame, work, null)
         val scale = scaleFor(CanvasFrame(work.width, work.height, 0, 0), maxWidth)
         val deformed = deformInSpace(
             base = buffer,
-            matrix = deltaMatrix(previous.matrix(pivot), next.matrix(pivot)),
+            matrix = delta,
             grid = deltaGrid(previousGrid, nextGrid),
             work = work,
             canvasWidth = canvasW,
@@ -362,16 +363,61 @@ internal object LayerDeform {
      * геометрию сетки и матрицы — они всегда в координатах холста. Раньше размер буфера
      * подменял размер холста, и сетка «растягивалась» вместе с расширением.
      */
-    private fun workFrame(source: BufferedImage, frame: CanvasFrame, previous: Overscan?): CanvasFrame {
+    private fun workFrame(
+        source: BufferedImage,
+        frame: CanvasFrame,
+        previous: Overscan?,
+        matrix: FloatArray? = null,
+    ): CanvasFrame {
         val canvasW = frame.width.coerceAtLeast(1)
         val canvasH = frame.height.coerceAtLeast(1)
         val layerRight = frame.offsetX + source.width
         val layerBottom = frame.offsetY + source.height
-        val left = minOf(0, frame.offsetX, previous?.left ?: 0)
-        val top = minOf(0, frame.offsetY, previous?.top ?: 0)
-        val right = maxOf(canvasW, layerRight, previous?.let { it.left + it.width } ?: 0)
-        val bottom = maxOf(canvasH, layerBottom, previous?.let { it.top + it.height } ?: 0)
+        var left = minOf(0, frame.offsetX, previous?.left ?: 0)
+        var top = minOf(0, frame.offsetY, previous?.top ?: 0)
+        var right = maxOf(canvasW, layerRight, previous?.let { it.left + it.width } ?: 0)
+        var bottom = maxOf(canvasH, layerBottom, previous?.let { it.top + it.height } ?: 0)
+        if (matrix != null) {
+            // Спринт 34: содержимое этого жеста может уехать за холст и за рамку слоя. Без
+            // расширения буфера оно обрезалось прямо в момент запекания (и терялось вместе с
+            // `Undo`). Расширяемся по трансформированному **холсту**: его образ содержит образ
+            // слоя, поэтому рамка не зависит от того, меньше слой холста или равен ему —
+            // иначе превью «слой на холсте» и «слой = холст» считались бы в разных буферах.
+            // Запас ограничен одним холстом в каждую сторону, чтобы масштаб ×100 не съел память.
+            val limit = maxOf(canvasW, canvasH)
+            val box = transformedBounds(matrix, 0, 0, canvasW, canvasH)
+            left = minOf(left, box.x.coerceAtLeast(-limit))
+            top = minOf(top, box.y.coerceAtLeast(-limit))
+            right = maxOf(right, (box.x + box.width).coerceAtMost(canvasW + limit))
+            bottom = maxOf(bottom, (box.y + box.height).coerceAtMost(canvasH + limit))
+        }
         return CanvasFrame((right - left).coerceAtLeast(1), (bottom - top).coerceAtLeast(1), left, top)
+    }
+
+    /** Рамка образа прямоугольника [x], [y], [width], [height] под матрицей (координаты холста). */
+    private fun transformedBounds(matrix: FloatArray, x: Int, y: Int, width: Int, height: Int): java.awt.Rectangle {
+        val right = x + width.toFloat()
+        val bottom = y + height.toFloat()
+        val xs = floatArrayOf(x.toFloat(), right, right, x.toFloat())
+        val ys = floatArrayOf(y.toFloat(), y.toFloat(), bottom, bottom)
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (i in 0 until 4) {
+            val px = matrix[0] * xs[i] + matrix[2] * ys[i] + matrix[4]
+            val py = matrix[1] * xs[i] + matrix[3] * ys[i] + matrix[5]
+            if (!px.isFinite() || !py.isFinite()) return java.awt.Rectangle(x, y, width, height)
+            if (px < minX) minX = px
+            if (px > maxX) maxX = px
+            if (py < minY) minY = py
+            if (py > maxY) maxY = py
+        }
+        val l = floor(minX).toInt()
+        val t = floor(minY).toInt()
+        val r = ceil(maxX).toInt().coerceAtLeast(l + 1)
+        val b = ceil(maxY).toInt().coerceAtLeast(t + 1)
+        return java.awt.Rectangle(l, t, r - l, b - t)
     }
 
     /**
@@ -441,7 +487,7 @@ internal object LayerDeform {
         val previous = if (keepOverscan && safeScale == 1f) previousOverscan?.takeUnless { it.isEmpty } else null
         val canvasW = frame.width.coerceAtLeast(1)
         val canvasH = frame.height.coerceAtLeast(1)
-        val work = workFrame(source, frame, previous)
+        val work = workFrame(source, frame, previous, matrix)
         val base = bufferOf(source, frame, work, previous)
         val deformed = deformInSpace(base, matrix, grid, work, canvasW, canvasH, safeScale)
         // Обратно в слой отдаётся ровно его прямоугольник: `replaceLayerChecked` ждёт размер слоя.

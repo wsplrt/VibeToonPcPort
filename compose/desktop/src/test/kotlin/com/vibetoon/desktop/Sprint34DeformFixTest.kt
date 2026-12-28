@@ -351,10 +351,11 @@ internal class Sprint34DeformFixTest {
 
     @Test
     fun windowMoveIsSynchronousAndNotDropped() {
+        // Тесты Gradle запускает из `compose/desktop`, поэтому натив ищется шагом вверх.
         val native = sequenceOf(
+            java.nio.file.Path.of("../app/src/main/cpp/desktop/DesktopBridge.cpp"),
             java.nio.file.Path.of("compose/app/src/main/cpp/desktop/DesktopBridge.cpp"),
-            java.nio.file.Path.of("../../app/src/main/cpp/desktop/DesktopBridge.cpp"),
-            java.nio.file.Path.of("src/main/cpp/desktop/DesktopBridge.cpp"),
+            java.nio.file.Path.of("app/src/main/cpp/desktop/DesktopBridge.cpp"),
         ).firstOrNull { java.nio.file.Files.isRegularFile(it) }
             ?.let { java.nio.file.Files.readString(it) }
         assertNotNull(native, "DesktopBridge.cpp не найден")

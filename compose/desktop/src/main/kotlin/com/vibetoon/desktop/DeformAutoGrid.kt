@@ -97,7 +97,7 @@ internal object DeformAutoGrid {
         val content = alphaBounds(width, height, rgba) ?: return null
         if (kind == KeyKind.WARP) {
             // Канон: у Warp всегда 4×4 контрольных точки — они и есть узлы нашей сетки.
-            return DeformGrid(WARP_NODES, WARP_NODES)
+            return DeformGrid.template(WARP_NODES, WARP_NODES)
         }
         val share = maxOf(
             content.width.toFloat() / width.coerceAtLeast(1),
@@ -108,12 +108,16 @@ internal object DeformAutoGrid {
         val (cellsX, cellsY) = gridSize(content.width, content.height, density)
         val cols = (cellsX + 1).coerceIn(2, DeformGrid.MAX_STEPS)
         val rows = (cellsY + 1).coerceIn(2, DeformGrid.MAX_STEPS)
-        return DeformGrid(cols, rows)
+        return DeformGrid.template(cols, rows)
     }
 
     /** Равномерная сетка без анализа содержимого: пустой или нестандартный слой. */
     fun uniform(kind: KeyKind): DeformGrid =
-        if (kind == KeyKind.WARP) DeformGrid(WARP_NODES, WARP_NODES) else DeformGrid(MESH_DENSITY + 1, MESH_DENSITY + 1)
+        if (kind == KeyKind.WARP) {
+            DeformGrid.template(WARP_NODES, WARP_NODES)
+        } else {
+            DeformGrid.template(MESH_DENSITY + 1, MESH_DENSITY + 1)
+        }
 
     /** Подпись для журнала: размер сетки и причина выбора. */
     fun describe(grid: DeformGrid): String = "${grid.cols}×${grid.rows} узлов"

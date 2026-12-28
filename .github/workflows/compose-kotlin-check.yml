@@ -132,3 +132,10 @@ jobs:
               --tests 'com.vibetoon.desktop.Sprint33EditPolishTest' `
               --tests 'com.vibetoon.desktop.Sprint34DeformFixTest'
           }
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kotlin-test-results
+          path: compose/desktop/build/test-results/test/*.xml
+          retention-days: 5
