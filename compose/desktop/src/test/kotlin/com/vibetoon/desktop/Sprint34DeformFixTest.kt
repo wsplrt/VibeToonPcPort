@@ -99,20 +99,26 @@ internal class Sprint34DeformFixTest {
         )
     }
 
-    /** Пять жестов `Mesh` подряд: накопленная деформация не должна «раздувать» слой. */
-    @Test
-    fun fiveMeshGesturesDoNotGrowTheLayer() {
+    /**
+     * [gestures] жестов подряд на одной сетке: накопленная деформация не должна «раздувать»
+     * слой. Каждый жест двигает центральный узел на 0.02 — как настоящее перетаскивание.
+     */
+    private fun assertNoGrowth(kind: KeyKind, gestures: Int) {
         val layerWidth = 120
         val layerHeight = 90
         var layer = canvas(layerWidth, layerHeight, 8, 6, 60, 50)
         val frame = LayerDeform.CanvasFrame(width = 200, height = 150, offsetX = 130, offsetY = 90)
         val pivot = ImagePoint(60f, 45f)
         var baseGrid: DeformGrid? = null
-        var grid = DeformGrid.template()
+        var grid = if (kind == KeyKind.WARP) {
+            DeformGrid.template(WARP_LATTICE_STEPS, WARP_LATTICE_STEPS)
+        } else {
+            DeformGrid.template()
+        }
         var overscan: LayerDeform.Overscan? = null
         val start = assertNotNull(opaqueBox(layer), "стартовый слой пуст")
 
-        repeat(5) { step ->
+        repeat(gestures) { step ->
             // Каждый жест двигает центральный узел на 0.02 — как настоящее перетаскивание.
             grid = grid.withNode(1, 1, 0.02f * (step + 1), 0.01f * (step + 1))
             val baked = LayerDeform.bakeDeltaWithOverscan(
@@ -131,7 +137,7 @@ internal class Sprint34DeformFixTest {
             assertEquals(layerWidth, layer.width, "размер буфера слоя не меняется")
             assertEquals(layerHeight, layer.height, "размер буфера слоя не меняется")
         }
-        val end = assertNotNull(opaqueBox(layer), "рисунок пропал после пяти жестов")
+        val end = assertNotNull(opaqueBox(layer), "рисунок пропал после $gestures жестов")
         // Суммарный сдвиг узла 0.10 по холсту 200 px — это ~20 px растяжения, не 3×.
         assertTrue(
             end.width <= start.width + 36,
@@ -142,6 +148,14 @@ internal class Sprint34DeformFixTest {
             "рисунок раздулся по высоте: было ${start.height} px, стало ${end.height} px",
         )
     }
+
+    /** Пять жестов `Mesh` подряд: рисунок остаётся того же размера. */
+    @Test
+    fun fiveMeshGesturesDoNotGrowTheLayer() = assertNoGrowth(KeyKind.MESH, gestures = 5)
+
+    /** Четыре жеста `Warp` подряд (решётка 4×4): рисунок остаётся того же размера. */
+    @Test
+    fun fourWarpGesturesDoNotGrowTheLayer() = assertNoGrowth(KeyKind.WARP, gestures = 4)
 
     /** Запекание не теряет пиксели, ушедшие за рамку слоя, и не рисует их дважды. */
     @Test
@@ -270,6 +284,51 @@ internal class Sprint34DeformFixTest {
             assertEquals(anchor.x, fixed.x, 0.5f, "$handle: закреплённая сторона съехала по X")
             assertEquals(anchor.y, fixed.y, 0.5f, "$handle: закреплённая сторона съехала по Y")
         }
+    }
+
+    /**
+     * Масштаб вокруг выбранной пользователем опоры запекается в центр рамки: ключ остаётся
+     * в прежней системе координат, а картинка на экране не сдвигается после коммита.
+     */
+    @Test
+    fun scaleGestureWithCustomPivotIsBakedIntoCenterSpace() {
+        val custom = ImagePoint(bounds.left, bounds.top)
+        val scene = EditScene(
+            selection = Selection(
+                SelectionShape.RECTANGLE,
+                listOf(ImagePoint(bounds.left, bounds.top), ImagePoint(bounds.right, bounds.bottom)),
+            ),
+            transform = TransformState.IDENTITY,
+            pivot = custom,
+            canvasWidth = 1024f,
+            canvasHeight = 768f,
+        )
+        val projection = LinearCanvasProjection()
+        val start = ImagePoint(bounds.right, bounds.bottom)
+        val current = ImagePoint(bounds.right + 40f, bounds.bottom + 30f)
+        val gesture = EditGesture()
+        val grabbed = gesture.begin(scene, EditTool.SCALE, projection, projection.canvasToScreen(start))
+        assertEquals(TransformHandle.SE, grabbed.handle, "взяли правый нижний угол")
+        val live = gesture.drag(projection, projection.canvasToScreen(current), uniformShift = false)
+        val expected = TransformPolicy.drag(
+            original = TransformState.IDENTITY,
+            mode = TransformMode.SCALE,
+            handle = TransformHandle.SE,
+            start = start,
+            current = current,
+            bounds = bounds,
+            uniformShift = false,
+            pivot = custom,
+        )
+        val shown = live.transform.matrix(bounds.center)
+        val wanted = expected.matrix(custom)
+        for (i in 0 until 6) {
+            assertEquals(wanted[i], shown[i], 1e-3f, "матрица жеста на экране, элемент $i")
+        }
+        // Закреплённый угол не двигается: масштаб идёт от противоположного.
+        val fixed = live.transform.transform(ImagePoint(bounds.left, bounds.top), bounds.center)
+        assertEquals(bounds.left, fixed.x, 0.5f, "левый верхний угол закреплён по X")
+        assertEquals(bounds.top, fixed.y, 0.5f, "левый верхний угол закреплён по Y")
     }
 
     @Test

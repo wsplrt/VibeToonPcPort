@@ -319,8 +319,13 @@ internal class EditGesture {
                 pivot = pivot ?: bounds.center,
             )
         }
-        previewTransform = if (pivot != null && mode == TransformMode.ROTATE) {
-            TransformPivotPolicy.bake(raw, pivot, bounds.center)
+        // Ключ хранится вокруг центра рамки (`TransformState.matrix(bounds.center)`): жест,
+        // посчитанный вокруг выбранной пользователем опоры, запекается в сдвиг. Спринт 34:
+        // это касается не только поворота — масштаб за ручку тоже считается в опорных
+        // координатах (закреплённый угол), иначе после коммита слой «прыгал» бы на разнице опор.
+        val customPivot = pivot != null && (mode == TransformMode.ROTATE || mode == TransformMode.SCALE)
+        previewTransform = if (customPivot) {
+            TransformPivotPolicy.bake(raw, pivot!!, bounds.center)
         } else {
             raw
         }
