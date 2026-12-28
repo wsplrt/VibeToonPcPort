@@ -367,16 +367,25 @@ internal object LayerDeform {
         previousOverscan: Overscan? = null,
     ): DeformResult {
         val safeScale = if (scale.isFinite() && scale > 0f) scale else 1f
+        // Возвращаемый буфер: только он участвует в композиции холста.
+        val previous = if (keepOverscan) previousOverscan?.takeUnless { it.isEmpty } else null
         // Рабочий буфер покрывает и холст, и слой: иначе слой, выходящий за холст,
         // терял бы содержимое при обрезке обратно в свою рамку.
         var work = frame.expandedFor(source.width, source.height)
+        // Быстрый путь без копирования: слой занимает весь холст, масштаб 1, за рамкой ничего
+        // нет — за границей слоя по определению ничего не окажется. Копия через `drawImage`
+        // здесь недопустима: премультипликация и обратное деление округляют полупрозрачные
+        // пиксели, и превью перестаёт совпадать с запеканием байт в байт.
+        if (previous == null && safeScale == 1f && work.matchesLayer(source.width, source.height)) {
+            return DeformResult(deformWith(source, matrix, grid, 1f), Overscan.EMPTY)
+        }
         // Ранее ушедшие за рамку пиксели тоже входят в рабочую область.
-        if (keepOverscan && previousOverscan != null && !previousOverscan.isEmpty) {
+        if (previous != null) {
             work = work.expandedTo(
-                previousOverscan.left,
-                previousOverscan.top,
-                previousOverscan.left + previousOverscan.width,
-                previousOverscan.top + previousOverscan.height,
+                previous.left,
+                previous.top,
+                previous.left + previous.width,
+                previous.top + previous.height,
             )
         }
         val base = if (work.matchesLayer(source.width, source.height) && safeScale == 1f) {
@@ -387,13 +396,13 @@ internal object LayerDeform {
         // Положение холста внутри рабочего буфера: оверскан хранится в координатах холста.
         val canvasDx = frame.offsetX - work.offsetX
         val canvasDy = frame.offsetY - work.offsetY
-        val withOverscan = if (keepOverscan && previousOverscan != null && !previousOverscan.isEmpty) {
+        val withOverscan = if (previous != null) {
             val composed = BufferedImage(base.width, base.height, BufferedImage.TYPE_INT_ARGB)
             val g = composed.createGraphics()
             try {
                 // Оверскан прошлого жеста возвращается в холст до деформации: иначе второй
                 // жест «отрезал» бы то, что уже ушло за рамку в первом.
-                g.drawImage(previousOverscan.image(), previousOverscan.left + canvasDx, previousOverscan.top + canvasDy, null)
+                g.drawImage(previous.image(), previous.left + canvasDx, previous.top + canvasDy, null)
                 g.drawImage(base, 0, 0, null)
             } finally {
                 g.dispose()
