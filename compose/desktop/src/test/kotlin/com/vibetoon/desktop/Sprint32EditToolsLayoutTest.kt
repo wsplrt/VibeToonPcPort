@@ -44,7 +44,7 @@ internal class Sprint32EditToolsLayoutTest {
         val button = rack.substringAfter("private fun EditToolSlotButton(")
             .substringBefore("private fun ToolGlyph(")
         assertTrue("modifier: Modifier = Modifier" in button, "кнопка принимает Modifier от строки")
-        assertTrue("height(52.dp)" in button, "52 dp хватает на глиф + подпись + хоткей (было 40 dp)")
+        assertTrue("heightIn(min = 52.dp)" in button, "52 dp хватает на глиф + подпись + хоткей (было 40 dp)")
         assertFalse("size(width = 62.dp" in button, "фиксированной ширины больше нет")
         assertTrue(
             "maxLines = 1" in button && "overflow = TextOverflow.Ellipsis" in button,
@@ -66,7 +66,8 @@ internal class Sprint32EditToolsLayoutTest {
             "подрежимы рисуются чипом, который принимает Modifier (общий StudioChip — нет)",
         )
         assertTrue(
-            "label = tool.label" in panel && "modifier = Modifier.weight(1f)," in panel,
+            "maxWidth < 252.dp" in panel && "Сдвиг" in panel &&
+                "Modifier.weight(1f).semantics { contentDescription = tool.label }" in panel,
             "Перемещение/Масштаб/Поворот делят ширину поровну",
         )
         assertFalse(
@@ -92,15 +93,8 @@ internal class Sprint32EditToolsLayoutTest {
             "VtLog.i(\"edit\", \"переключение инструмента " in preview,
             "переключение инструмента пишет время EDT",
         )
-        // Шаблоны в исходнике экранируются: это строка-образец, а не шаблон теста.
-        assertTrue(
-            "жест \${tool?.name ?: \"?\"}: EDT \${elapsedMs} мс, readback-слоёв=+" in preview,
-            "жест пишет время EDT и дельту readback слоёв",
-        )
-        assertTrue(
-            "композитов=+\${composeCount - gestureComposesAtStart}" in preview,
-            "жест пишет, сколько раз пересобирался композит (ловит двойной пересчёт)",
-        )
+        assertTrue("кадр=%.2f мс, превью=%.2f мс" in preview)
+        assertTrue("readback=+" in preview && "layer-readback=+" in preview && "композитов=+" in preview)
         assertTrue(
             "EDT-рисование оверлея: " in preview && "avg " in preview && "max " in preview,
             "раз в окно пишется стоимость EDT-рисования оверлея",
@@ -110,7 +104,8 @@ internal class Sprint32EditToolsLayoutTest {
             "запекание пишет чтение/растеризацию/readback на жест",
         )
         assertTrue(
-            "gestureReadbacksAtStart = runCatching { NativeSmoke.layerReadbacks(host) }" in preview,
+            "gestureReadbacksAtStart = frameReadbacks()" in preview &&
+                "gestureLayersAtStart = NativeSmoke.layerReadbacks(host)" in preview,
             "снимок счётчика readback берётся на начало жеста",
         )
     }

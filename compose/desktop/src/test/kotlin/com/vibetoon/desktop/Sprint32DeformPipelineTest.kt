@@ -149,6 +149,23 @@ internal class Sprint32DeformPipelineTest {
     }
 
     @Test
+    fun offsetPreviewMatchesCanvasReferenceWithoutCopyingOrMutatingSource() {
+        val source = layerImage(80, 60)
+        val original = LayerDeform.rgbaOf(source)
+        val frame = LayerDeform.CanvasFrame(240, 160, 68, 32)
+        val canvas = LayerDeform.canvasOf(source, frame)
+        for (next in listOf(TransformState(translateX = 12f), TransformState(rotationDeg = 15f), TransformState(scaleX = 1.3f))) {
+            fun render(image: BufferedImage, bounds: LayerDeform.CanvasFrame) = LayerDeform.previewDelta(
+                image, TransformState.IDENTITY, next, null, null, ImagePoint(120f, 80f), bounds, 120,
+            )
+            val actual = render(source, frame)
+            val reference = render(canvas, LayerDeform.CanvasFrame.of(canvas))
+            assertTrue(LayerDeform.rgbaOf(reference).contentEquals(LayerDeform.rgbaOf(actual)))
+        }
+        assertTrue(original.contentEquals(LayerDeform.rgbaOf(source)))
+    }
+
+    @Test
     fun rotateAroundChosenPivotMovesContentWhereTheOverlayShowsIt() {
         // Небольшой прямоугольник в левом верхнем углу: по нему видно, куда именно ушёл контент.
         val source = BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB)

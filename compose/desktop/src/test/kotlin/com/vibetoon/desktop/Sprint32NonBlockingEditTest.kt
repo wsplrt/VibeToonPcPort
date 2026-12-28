@@ -64,6 +64,30 @@ internal class Sprint32NonBlockingEditTest {
     }
 
     @Test
+    fun dragReleaseAndBakeOnlyRepaintTheOverlay() {
+        val preview = checkNotNull(code("RendererPreview.kt"))
+        val gesture = preview.substringAfter("private fun continueEditGesture(").substringBefore("private class EditSource")
+        val bake = preview.substringAfter("internal fun bakeDeform(").substringBefore("private fun strokeBarrier(")
+        for (body in listOf(gesture, bake)) {
+            assertFalse("readLayerPixels(" in body)
+            assertFalse("refreshComposite(" in body)
+            assertFalse("requestEditCompose(" in body)
+            assertTrue("canvas.repaint()" in body)
+        }
+        assertTrue("source.rgba = after" in bake && "val before = source.rgba" in bake)
+        val frame = preview.substringAfter("private fun requestFrame()").substringBefore("busySinceNanos =")
+        assertTrue("editComposeRetry.start()" in frame)
+        assertTrue(frame.indexOf("editComposeRequested = false") > frame.indexOf("ResizeSmoothing.Action.DEFER"))
+        val hover = preview.substringAfter("override fun mouseMoved(").substringBefore("override fun mouseExited(")
+        assertTrue("canvas.repaint()" in hover)
+        val publish = preview.substringAfter("private fun scheduleDeformPreview()").substringBefore("private fun overlayScaled(")
+        assertTrue("request.epoch != previewEpoch" in publish)
+        assertTrue("canvas.repaint()" in publish.substringAfter("deformPreviewImage = image", ""))
+        val fallback = preview.substringAfter("private fun paintDeformLayerFallback(")
+        assertTrue("deformLayerWidth * sx" in fallback && "deformLayerHeight * sy" in fallback)
+    }
+
+    @Test
     fun editModeDrawsScaledCachesBuiltOffEdt() {
         val preview = code("RendererPreview.kt") ?: return
         assertTrue("private fun overlayScaled(" in preview, "копия под AWT-слой считается на воркере")

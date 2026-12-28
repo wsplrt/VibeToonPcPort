@@ -159,7 +159,8 @@ internal object LayerDeform {
         maxWidth: Int = PREVIEW_MAX_WIDTH,
     ): BufferedImage =
         deformWith(
-            source = canvasOf(source, frame),
+            source = source,
+            frame = frame,
             matrix = deltaMatrix(previous.matrix(pivot), next.matrix(pivot)),
             grid = deltaGrid(previousGrid, nextGrid),
             scale = scaleFor(frame, maxWidth),
@@ -292,22 +293,22 @@ internal object LayerDeform {
         matrix: FloatArray,
         grid: DeformGrid?,
         scale: Float,
+        frame: CanvasFrame = CanvasFrame.of(source),
     ): BufferedImage {
-        val canvasW = source.width
-        val canvasH = source.height
+        val canvasW = frame.width
+        val canvasH = frame.height
         if (canvasW <= 0 || canvasH <= 0) return BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
         val destW = (canvasW * scale).roundToInt().coerceAtLeast(1)
         val destH = (canvasH * scale).roundToInt().coerceAtLeast(1)
         val identity = matrix[0] == 1f && matrix[1] == 0f && matrix[2] == 0f && matrix[3] == 1f &&
             matrix[4] == 0f && matrix[5] == 0f
-        if (identity && (grid == null || grid.isIdentity)) return copyOf(source, destW, destH)
+        if (frame.matchesLayer(source.width, source.height) && identity && (grid == null || grid.isIdentity)) return copyOf(source, destW, destH)
+        // Обратная выборка сразу из слоя: для превью не нужен полноразмерный буфер холста.
         var pixels = argbFrom(source)
-        var bufW = canvasW
-        var bufH = canvasH
-        if (!identity || destW != canvasW || destH != canvasH) {
-            pixels = affine(pixels, bufW, bufH, matrix, destW, destH)
-            bufW = destW
-            bufH = destH
+        val bufW = destW
+        val bufH = destH
+        if (!identity || destW != canvasW || destH != canvasH || !frame.matchesLayer(source.width, source.height)) {
+            pixels = affine(pixels, source.width, source.height, matrix, destW, destH, frame)
         }
         val gridToApply = grid?.takeIf { !it.isIdentity }
         if (gridToApply != null) pixels = warp(pixels, bufW, bufH, gridToApply, canvasW, canvasH)
@@ -325,6 +326,7 @@ internal object LayerDeform {
         matrix: FloatArray,
         destW: Int,
         destH: Int,
+        frame: CanvasFrame,
     ): IntArray {
         val a = matrix[0]; val b = matrix[1]; val c = matrix[2]
         val d = matrix[3]; val e = matrix[4]; val f = matrix[5]
@@ -338,13 +340,13 @@ internal object LayerDeform {
         val iF = -(ib * e + id * f)
         val out = IntArray(destW * destH)
         for (y in 0 until destH) {
-            val cy = (y + 0.5f) * srcH / destH
+            val cy = (y + 0.5f) * frame.height / destH
             var index = y * destW
             for (x in 0 until destW) {
-                val cx = (x + 0.5f) * srcW / destW
+                val cx = (x + 0.5f) * frame.width / destW
                 val sx = ia * cx + ic * cy + ie
                 val sy = ib * cx + id * cy + iF
-                out[index++] = sample(src, srcW, srcH, sx - 0.5f, sy - 0.5f)
+                out[index++] = sample(src, srcW, srcH, sx - frame.offsetX - 0.5f, sy - frame.offsetY - 0.5f)
             }
         }
         return out
@@ -552,6 +554,12 @@ internal object LayerDeform {
     private fun argbFrom(image: BufferedImage): IntArray {
         val width = image.width
         val height = image.height
+        // Все проходы только читают исходник. Для подизображений сохраняем учёт stride и offset.
+        val raster = image.raster
+        if (image.type == BufferedImage.TYPE_INT_ARGB && raster.parent == null &&
+            raster.dataBuffer.offset == 0 && raster.dataBuffer.size == width * height &&
+            (raster.sampleModel as? java.awt.image.SinglePixelPackedSampleModel)?.scanlineStride == width
+        ) return (raster.dataBuffer as DataBufferInt).data
         val out = IntArray(width * height)
         image.getRGB(0, 0, width, height, out, 0, width)
         return out

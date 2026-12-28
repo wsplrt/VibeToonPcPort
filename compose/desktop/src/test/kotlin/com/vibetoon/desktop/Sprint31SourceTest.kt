@@ -27,10 +27,12 @@ internal class Sprint31SourceTest {
             ?.replace(Regex("//[^\\n]*"), "")
 
     @Test
-    fun deformAndUndoRebuildWholeComposite() {
+    fun editBakeRepaintsOverlayAndUndoRebuildsComposite() {
         val preview = code("RendererPreview.kt") ?: return
         assertTrue("internal fun refreshComposite(" in preview, "есть единая пересборка композита")
-        assertTrue("refreshComposite(\"запеклось в слой" in preview, "запекание пересобирает все слои")
+        val bake = preview.substringAfter("internal fun bakeDeform(").substringBefore("private fun strokeBarrier(")
+        assertFalse("refreshComposite(" in bake)
+        assertTrue("canvas.repaint()" in bake)
         assertTrue("refreshComposite(\"откат пикселей слоя" in preview, "Ctrl+Z пересобирает все слои")
         assertTrue("attachPresentNow(reason)" in preview, "прямой вывод возвращается сразу")
         assertFalse("requestEditCompose()\n                onDone" in preview, "старый путь без пересборки не остался")
@@ -65,7 +67,7 @@ internal class Sprint31SourceTest {
         assertTrue("deformPrevGrid = scene.grid" in preview)
         assertTrue("skip: replace=" in preview, "отказ натива виден в журнале, а не выдаётся за успех")
         assertTrue("skip: source-panel" in preview, "молчаливый выход из refreshDeformSource убран")
-        assertTrue("skip: read (" in preview, "причина отказа чтения слоя пишется в журнал")
+        assertTrue("skip: source-read (" in preview, "причина отказа чтения слоя пишется в журнал")
         val deform = code("LayerDeform.kt") ?: return
         assertTrue("fun bakeDelta(" in deform && "fun deltaMatrix(" in deform && "fun deltaGrid(" in deform,
             "дельта считается в растеризаторе, а не в UI")

@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -242,14 +242,17 @@ internal fun EditToolRackPanel(
         }
         // Подрежимы Transform — своя строка: раньше они делили её с «pivot» и «Off», поэтому
         // «Поворот» уезжал за край дока и обрезался до «Пово».
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            for (tool in EditToolSlot.TRANSFORM.tools) {
-                EditModeChip(
-                    label = tool.label,
-                    selected = slot == EditToolSlot.TRANSFORM && active == tool,
-                    enabled = enabled,
-                    modifier = Modifier.weight(1f),
-                ) { onTool(EditToolRack.subMode(active, tool)) }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 252.dp
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                for (tool in EditToolSlot.TRANSFORM.tools) {
+                    EditModeChip(
+                        label = if (compact && tool == EditTool.MOVE) "Сдвиг" else tool.label,
+                        selected = slot == EditToolSlot.TRANSFORM && active == tool,
+                        enabled = enabled,
+                        modifier = Modifier.weight(1f).semantics { contentDescription = tool.label },
+                    ) { onTool(EditToolRack.subMode(active, tool)) }
+                }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -329,7 +332,7 @@ private fun EditToolSlotButton(
         modifier
             // 40 dp не хватало на глиф + подпись + хоткей: нижние края подписей
             // Transform/Mesh/Warp подрезались (видно на скриншоте ручного теста).
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(5.dp))
             .background(if (selected) StudioPalette.PanelRaised else StudioPalette.Sunken)
             .border(1.dp, if (selected) StudioPalette.Accent else StudioPalette.BorderSoft, RoundedCornerShape(5.dp))
