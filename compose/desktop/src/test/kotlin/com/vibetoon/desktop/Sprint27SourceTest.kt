@@ -139,6 +139,6 @@ internal class Sprint27SourceTest {
         assertTrue("TimelineSettingsStore.write(path, timelineSettings, editPayloads" in main,
             "sidecar пишется вместе с данными ключей")
         assertTrue("TimelineSettingsStore.readFile(" in main, "при открытии читаются и данные ключей")
-        assertTrue("EditHistory(" in main, "история правок живёт в состоянии проекта")
+        assertTrue("EditableSessionModel.KeyChange(" in main, "история правок живёт в состоянии проекта")
     }
 }

@@ -72,7 +72,7 @@ internal class Sprint28SourceTest {
     fun undoGoesThroughOneRouterForKeysAndMenus() {
         val main = assertNotNull(desktopFile("Main.kt"))
         // Горячие клавиши и пункты меню — один путь.
-        assertTrue(main.contains("undoRouter.decide("), "нет маршрутизации в runHistoryCommand")
+        assertTrue(main.contains("target.undoSmart(!undo)"), "нет маршрутизации в runHistoryCommand")
         assertTrue(main.contains("runAction(ActionId.UNDO)"), "пункт меню Undo должен идти общим путём")
         assertTrue(main.contains("runAction(ActionId.REDO)"), "пункт меню Redo должен идти общим путём")
         // Смоук-пути проверяют нативную историю напрямую — это нормально; запрещён обход

@@ -132,7 +132,8 @@ internal class EditGesture {
 
     private var scene: EditScene? = null
     val activeScene: EditScene? get() = scene.takeIf { active }
-    private var startProjection: CanvasProjection? = null
+    var startProjection: CanvasProjection? = null
+        private set
     private var target: EditTarget = EditTarget.NONE
     private var startCanvas = ImagePoint(0f, 0f)
     private var startTransform = TransformState.IDENTITY
@@ -537,4 +538,31 @@ internal object EditCursorPolicy {
     fun cursorFor(@Suppress("UNUSED_PARAMETER") tool: EditTool, @Suppress("UNUSED_PARAMETER") target: EditTarget,
                   @Suppress("UNUSED_PARAMETER") zoom: Float, @Suppress("UNUSED_PARAMETER") dpiScale: Float): java.awt.Cursor =
         systemCursor()
+}
+
+
+/** EDT only. Keep the latest pointer sample until the display tick or release. */
+internal class DeformDragSamples {
+    private var x = 0
+    private var y = 0
+    private var pending = false
+
+    fun reset(x: Int, y: Int) {
+        this.x = x
+        this.y = y
+        pending = false
+    }
+
+    fun offer(x: Int, y: Int) {
+        if (this.x == x && this.y == y) return
+        this.x = x
+        this.y = y
+        pending = true
+    }
+
+    inline fun drain(render: (Int, Int) -> Unit) {
+        if (!pending) return
+        pending = false
+        render(x, y)
+    }
 }

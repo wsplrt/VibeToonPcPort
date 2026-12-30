@@ -71,10 +71,7 @@ internal class Sprint32UndoGenerationTest {
             "model?.replaceActiveLayerPixels(layerId, bytes.copyOf())" in preview,
             "модель получает те же пиксели: иначе следующий sync вернёт картинку «до деформации»",
         )
-        assertTrue(
-            "model?.dropStrokeHistoryForLayer(layerId)" in preview,
-            "патчи старого изображения снимаются вместе со старым поколением",
-        )
+        assertFalse("dropStrokeHistoryForLayer(" in preview)
     }
 
     @Test

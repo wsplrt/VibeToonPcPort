@@ -104,7 +104,17 @@ internal class EditableSessionModel(
             }
     }
 
+    data class EditKeys(val payloads: EditPayloads, val settings: TimelineSettings)
+    data class KeyChange(val before: EditKeys, val after: EditKeys)
+
     sealed interface EditAction {
+        data class Deformation(val frameId: Int, val keys: KeyChange, val pixels: LayerDeform.BakeResult?) : EditAction {
+            val bytes: Long get() = pixels?.let {
+                it.before.rgba.size.toLong() + it.after.rgba.size +
+                    (it.overscanBefore?.bytes ?: 0) + (it.overscanAfter?.bytes ?: 0)
+            } ?: 0L
+        }
+
         data class Stroke(
             val frameId: Int,
             val layerId: Int,
@@ -531,6 +541,14 @@ internal class EditableSessionModel(
     private val undoStack = ArrayDeque<EditAction>()
     private val redoStack = ArrayDeque<EditAction>()
     private var patchBytesUsed = 0
+    private var deformBytes = 0L
+
+    // Called on the same worker as the upload, before any subsequent stroke.
+    fun recordDeformation(keys: KeyChange, pixels: LayerDeform.BakeResult? = null) {
+        if (pixels == null && keys.before == keys.after) return
+        if (pixels != null) setOverscan(pixels.after.layerId, pixels.overscanAfter)
+        pushEdit(EditAction.Deformation(frames[activeFrameIndex].id, keys, pixels))
+    }
 
     /**
      * Монотонная метка «когда запись истории появилась». Одна на обе истории — штриховую и
@@ -716,9 +734,10 @@ internal class EditableSessionModel(
 
     fun nextRedoTarget(): HistoryTarget? = pickNewer(
         strokesEmpty = redoStack.isEmpty(),
-        strokeStamp = redoStamps.lastOrNull() ?: Long.MIN_VALUE,
+        // Redo replays the oldest undone command first.
+        strokeStamp = -(redoStamps.lastOrNull() ?: 0L),
         timelineEmpty = timelineRedo.isEmpty(),
-        timelineStamp = timelineRedoStamps.lastOrNull() ?: Long.MIN_VALUE,
+        timelineStamp = -(timelineRedoStamps.lastOrNull() ?: 0L),
     )
 
     /**
@@ -1307,6 +1326,7 @@ internal class EditableSessionModel(
     /** Releases any pixel data and patch budget an evicted history entry still held. */
     private fun releaseAction(action: EditAction) {
         patchBytesUsed -= actionBytes(action)
+        if (action is EditAction.Deformation) deformBytes -= action.bytes
         if (action is EditAction.LayerStructure) {
             for (layer in action.detached.values) detachedBytesUsed -= layer.bytes
             action.detached.clear()
@@ -1326,14 +1346,17 @@ internal class EditableSessionModel(
         // уничтожив только что нарисованное. Раньше он оставался живым — отсюда «Ctrl+Y съел штрих».
         clearTimelineRedo()
         val cost = actionBytes(action)
+        val snapshotBytes = (action as? EditAction.Deformation)?.bytes ?: 0L
         while (undoStack.isNotEmpty() &&
-            (undoStack.size >= MAX_HISTORY_ENTRIES || patchBytesUsed + cost > MAX_PATCH_HISTORY_BYTES)) {
+            (undoStack.size >= MAX_HISTORY_ENTRIES || patchBytesUsed + cost > MAX_PATCH_HISTORY_BYTES ||
+                (snapshotBytes > 0 && deformBytes + snapshotBytes > 256L * 1024 * 1024))) {
             releaseAction(undoStack.removeFirst())
             undoStamps.removeFirstOrNull()
         }
         undoStack.addLast(action)
         undoStamps.addLast(nextHistoryStamp())
         patchBytesUsed += cost
+        deformBytes += snapshotBytes
     }
 
     data class AppliedEdit(
@@ -1377,6 +1400,26 @@ internal class EditableSessionModel(
     private data class EditOutcome(val applied: Boolean, val switchedFrame: Boolean)
 
     private fun applyEdit(action: EditAction, redo: Boolean): EditOutcome = when (action) {
+        is EditAction.Deformation -> {
+            val bake = action.pixels
+            val index = frames.indexOfFirst { it.id == action.frameId }
+            if (bake == null) EditOutcome(true, false)
+            else if (index < 0) EditOutcome(false, false)
+            else {
+                val snapshot = if (redo) bake.after else bake.before
+                val switched = activeFrameIndex != index
+                val oldIndex = activeFrameIndex
+                activeFrameIndex = index
+                if (replaceActiveLayerPixels(snapshot.layerId, snapshot.rgba.copyOf())) {
+                    selectedLayerId = snapshot.layerId
+                    setOverscan(snapshot.layerId, if (redo) bake.overscanAfter else bake.overscanBefore)
+                    EditOutcome(true, switched)
+                } else {
+                    activeFrameIndex = oldIndex
+                    EditOutcome(false, false)
+                }
+            }
+        }
         is EditAction.ToggleVisibility -> {
             val idx = layerEntries.indexOfFirst { it.info.id == action.layerId }
             if (idx >= 0) {

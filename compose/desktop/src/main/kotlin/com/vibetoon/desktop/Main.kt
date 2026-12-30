@@ -158,8 +158,6 @@ fun main(args: Array<String>) {
         // Sprint 27: данные ключей — параметры TRANSFORM и сетки MESH/WARP. Живут вместе с
         // настройками таймлайна: один sidecar, одна запись, одно восстановление.
         var editPayloads by remember { mutableStateOf(EditPayloads.EMPTY) }
-        // История правок параметров (Undo/Redo для рамки и сетки, отдельно от нативных штрихов).
-        val editHistory = remember { EditHistory() }
         var editHistoryVersion by remember { mutableIntStateOf(0) }
         // Sprint 28: инструмент правки и выделение на холсте.
         var editTool by remember { mutableStateOf<EditTool?>(null) }
@@ -168,11 +166,7 @@ fun main(args: Array<String>) {
         var transformPivot by remember { mutableStateOf(TransformPivot.CENTER) }
         var selection by remember { mutableStateOf(Selection.NONE) }
         // Одна точка правды для Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z и пунктов меню.
-        val undoRouter = remember { UndoRouter() }
         val undoDecisionLog = remember { UndoDecisionLog() }
-        // Доступность истории штрихов [canUndo, canRedo] в виде, доступном до объявления
-        // Compose-состояния панели: маршрутизатор работает и до первого состава UI.
-        val strokeHistoryFlags = remember { IntArray(2) }
 
         // Единый диспетчер отмены/повтора: «выполнить сейчас или как только будет можно».
         // Команды, нажатые до готовности превью (грузится JNI/окно/документ), не теряются:
@@ -199,33 +193,8 @@ fun main(args: Array<String>) {
             // Документ ещё грузится/идёт штрих: `undoSmart` на пустой сессии команду теряет.
             if (!target.historyReady()) return false
             val undo = action != ActionId.REDO
-            val decision = undoRouter.decide(
-                canUndoStroke = strokeHistoryFlags[if (undo) 0 else 1] != 0,
-                canUndoParams = if (undo) editHistory.canUndo else editHistory.canRedo,
-            )
-            val text = undoRouter.describe(decision, undo)
+            val text = if (undo) "undo" else "redo"
             if (undoDecisionLog.shouldLog(text)) VtLog.i("history", text)
-            if (decision == null) return false
-            if (decision.stack == UndoStack.PARAMS) {
-                // Байты, а не объекты: отмена возвращает ровно то состояние, что было.
-                val bytes = (if (undo) editHistory.undo() else editHistory.redo()) ?: return false
-                val restored = editHistory.restore(bytes) ?: return false
-                editPayloads = restored
-                // Спринт 30: откат ключа без пикселей оставлял бы деформированную картинку.
-                val pixels = editHistory.pendingPixels
-                if (pixels != null) {
-                    target.replaceLayerPixels(pixels)
-                    // Спринт 33: вместе с буфером слоя возвращается то, что ушло за его рамку.
-                    target.setOverscan(editHistory.pendingOverscan)
-                    VtLog.i(
-                        "deform",
-                        "откат пикселей слоя ${pixels.layerId} (${if (undo) "Undo" else "Redo"}), " +
-                            "за рамкой=${editHistory.pendingOverscan?.let { "${it.width}×${it.height}" } ?: "нет"}",
-                    )
-                }
-                editHistoryVersion += 1
-                return true
-            }
             target.undoSmart(!undo)
             return true
         }
@@ -365,40 +334,20 @@ fun main(args: Array<String>) {
                             }
                         }
                     }
-                    val changed = editHistory.push(
-                        step.label,
-                        editPayloads,
-                        payloadsAfter,
+                    val change = EditableSessionModel.KeyChange(
+                        EditableSessionModel.EditKeys(editPayloads, timelineSettings),
+                        EditableSessionModel.EditKeys(payloadsAfter, settingsAfter),
                     )
-                    if (changed) {
-                        undoRouter.noteParamCommit()
-                        editHistoryVersion += 1
-                    }
                     timelineSettings = settingsAfter
                     editPayloads = payloadsAfter
                     selection = step.selection
-                    VtLog.i(
-                        "edit",
-                        "${step.label}: ключей ${step.settings.sortedKeys.size}, " +
-                            if (changed) "в историю" else "без изменений",
-                    )
+                    editHistoryVersion += 1
+                    change
                 }
-                // Спринт 30: пиксели слоя запеклись — снимок «до/после» в ту же запись истории,
-                // чтобы Ctrl+Z возвращал ключ и картинку вместе.
-                target.onEditPixels = { baked ->
-                    // Спринт 33: пиксели за рамкой слоя — часть правки, отменяются вместе с ней.
-                    val attached = editHistory.attachPixels(
-                        before = baked.before,
-                        after = baked.after,
-                        overscanBefore = baked.overscanBefore,
-                        overscanAfter = baked.overscanAfter,
-                    )
-                    if (attached) editHistoryVersion += 1
-                    VtLog.i(
-                        "deform",
-                        "пиксели слоя ${baked.before.layerId} в истории: " +
-                            "${baked.before.width}×${baked.before.height}, запись=${if (attached) "есть" else "не найдена"}",
-                    )
+                target.onEditRestored = { state ->
+                    editPayloads = state.payloads
+                    timelineSettings = state.settings
+                    editHistoryVersion += 1
                 }
                 target.onSelectionChanged = { updated ->
                     selection = updated
@@ -410,7 +359,6 @@ fun main(args: Array<String>) {
                 target.onEditToolReset = {
                     editTool = null
                     selection = Selection.NONE
-                    undoRouter.noteEditMode(false)
                     VtLog.i("edit", "инструмент правки сброшен сменой документа")
                 }
             }
@@ -419,7 +367,7 @@ fun main(args: Array<String>) {
                 target?.onEditCommit = null
                 target?.onSelectionChanged = null
                 target?.onEditToolReset = null
-                target?.onEditPixels = null
+                target?.onEditRestored = null
             }
         }
         LaunchedEffect(preview, selection, transformPivot, editHistoryVersion) {
@@ -427,7 +375,6 @@ fun main(args: Array<String>) {
         }
         LaunchedEffect(preview, editTool) {
             preview?.setEditTool(editTool)
-            undoRouter.noteEditMode(editTool != null)
             if (editTool != null && !selection.isActive) {
                 // Без выделения тянуть нечего: даём рамке стартовую область, ручки видны сразу.
                 val size = preview?.canvasSize()
@@ -2043,9 +1990,6 @@ fun main(args: Array<String>) {
             DisposableEffect(preview) {
                 preview?.onStrokeHistoryChanged = { undo, redo ->
                     strokeUndo = undo; strokeRedo = redo
-                    // Маршрутизатору Ctrl+Z нужна доступность истории штрихов и до состава UI.
-                    strokeHistoryFlags[0] = if (undo) 1 else 0
-                    strokeHistoryFlags[1] = if (redo) 1 else 0
                 }
                 preview?.onActionRejected = { reason -> metadataMessage = reason }
                 // Клик по холсту = конец ввода: без этого «залипший» флаг текстового поля
@@ -2251,7 +2195,6 @@ fun main(args: Array<String>) {
                             // чужими трансформами (баг после включения Transform/Mesh/Warp).
                             timelineSettings = TimelineSettings()
                             editPayloads = EditPayloads.EMPTY
-                            editHistory.clear()
                             selection = Selection.NONE
                             // Спринт 31: эффекты и символы старого проекта тоже не наследуются.
                             fxStack = emptyList()
@@ -2276,7 +2219,6 @@ fun main(args: Array<String>) {
                             VtLog.i("fx", "из проекта: эффектов ${fxStack.size}, символов ${symbols.size}")
                             timelineSettings = sidecar.settings
                             editPayloads = sidecar.payloads
-                            editHistory.clear()
                             VtLog.i(
                                 "timeline",
                                 "настройки открыты: режим=${timelineSettings.mode.name}, " +
@@ -2385,10 +2327,10 @@ fun main(args: Array<String>) {
                             listOf(
                                 // Sprint 28: меню идут тем же путём, что и Ctrl+Z, иначе пункт
                                 // «Undo» отменял штрих, даже когда последней была правка рамки.
-                                StudioMenuEntry("Undo", "Ctrl+Z", interactiveReady && (strokeUndo || editHistory.canUndo)) {
+                                StudioMenuEntry("Undo", "Ctrl+Z", interactiveReady && strokeUndo) {
                                     runAction(ActionId.UNDO)
                                 },
-                                StudioMenuEntry("Redo", "Ctrl+Shift+Z / Ctrl+Y", interactiveReady && (strokeRedo || editHistory.canRedo)) {
+                                StudioMenuEntry("Redo", "Ctrl+Shift+Z / Ctrl+Y", interactiveReady && strokeRedo) {
                                     runAction(ActionId.REDO)
                                 },
                                 null,
@@ -2595,13 +2537,13 @@ fun main(args: Array<String>) {
                                 StudioChip(
                                     "\u21B6 Undo",
                                     false,
-                                    interactiveReady && (strokeUndo || editHistory.canUndo),
+                                    interactiveReady && strokeUndo,
                                     emphasis = true,
                                 ) { runAction(ActionId.UNDO) }
                                 StudioChip(
                                     "Redo \u21B7",
                                     false,
-                                    interactiveReady && (strokeRedo || editHistory.canRedo),
+                                    interactiveReady && strokeRedo,
                                     emphasis = true,
                                 ) { runAction(ActionId.REDO) }
                                 StudioChip("Save", false, interactiveReady) { saveProjectQuick() }
@@ -3030,7 +2972,11 @@ fun main(args: Array<String>) {
                                 onPayloads = { updated ->
                                     // Правка сетки приходит из панели: пишем в историю байтами,
                                     // чтобы Ctrl+Z возвращал ровно то состояние, что было.
-                                    if (editHistory.push("сетка", editPayloads, updated)) {
+                                    if (editPayloads != updated) {
+                                        preview?.recordKeyChange(EditableSessionModel.KeyChange(
+                                            EditableSessionModel.EditKeys(editPayloads, timelineSettings),
+                                            EditableSessionModel.EditKeys(updated, timelineSettings),
+                                        ))
                                         editHistoryVersion += 1
                                     }
                                     editPayloads = updated

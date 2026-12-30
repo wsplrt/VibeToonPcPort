@@ -492,7 +492,7 @@ class RendererPreview(
     /** Сцена правки на текущем кадре: выделение, состояние рамки, сетка, ключи. */
     internal var editSceneProvider: (() -> EditScene?)? = null
     /** Коммит жеста: единственный путь записи ключей `TRANSFORM`/`MESH`/`WARP`. */
-    internal var onEditCommit: ((EditStep) -> Unit)? = null
+    internal var onEditCommit: ((EditStep) -> EditableSessionModel.KeyChange)? = null
     /** Выделение изменилось (прямоугольник/лассо по холсту). */
     internal var onSelectionChanged: ((Selection) -> Unit)? = null
 
@@ -504,11 +504,14 @@ class RendererPreview(
      */
     internal var onEditToolReset: (() -> Unit)? = null
 
-    /**
-     * Спринт 30: пиксели слоя запеклись (до/после) — UI кладёт снимок в историю правок,
-     * чтобы `Ctrl+Z` возвращал и ключ, и картинку.
-     */
-    internal var onEditPixels: ((LayerDeform.BakeResult) -> Unit)? = null
+    internal var onEditRestored: ((EditableSessionModel.EditKeys) -> Unit)? = null
+
+    internal fun recordKeyChange(keys: EditableSessionModel.KeyChange) {
+        submitDeform("ключи сетки") {
+            session?.recordDeformation(keys)
+            publishStrokeAvailability()
+        }
+    }
 
     /** Когда последний раз считали базовый кадр — для троттлинга CPU-пути в режиме правки. */
     @Volatile private var lastComposeAtMs = 0L
@@ -610,6 +613,10 @@ class RendererPreview(
      */
     @Volatile private var editComposeRequested = false
     private val editGesture = EditGesture()
+    private val nodeSamples = DeformDragSamples()
+    private val nodeTimer = javax.swing.Timer(16) {
+        nodeSamples.drain { x, y -> renderEditDrag(x, y, false, preview = true) }
+    }.apply { isRepeats = false }
     private var editDragging = false
     private var editPointerId: Int? = null
     private var selectionDraft: SelectionDraft? = null
@@ -1718,6 +1725,7 @@ class RendererPreview(
         }
         if (selectionDraft != null) selectionDraft = null
         editTool = value
+        prepareAutoGrid()
         editHoverTarget = EditTarget.NONE
         editLiveGrid = null
         presentSwapsEnabled = EditModePolicy.usePresentPath(value != null, presentAllowed, gpuOverlayAvailable)
@@ -1884,6 +1892,12 @@ class RendererPreview(
             requestEditOverlay()
             return true
         }
+        nodeTimer.stop()
+        nodeSamples.reset(x, y)
+        if (tool == EditTool.MESH || tool == EditTool.WARP) {
+            val hz = canvas.graphicsConfiguration?.device?.displayMode?.refreshRate?.takeIf { it > 0 } ?: 60
+            nodeTimer.initialDelay = (1000f / hz).roundToInt().coerceAtLeast(1)
+        }
         val target = editGesture.begin(scene, tool, projection, screen)
         if (!target.active) {
             VtLog.w("edit", "жест ${tool.name}: промах (нет цели под курсором; рамка=${scene.hasFrame})")
@@ -1931,28 +1945,37 @@ class RendererPreview(
 
     private fun continueEditGesture(x: Int, y: Int, shift: Boolean): Boolean {
         if (editTool == null) return false
-        val projection = editProjection() ?: return false
-        val screen = ImagePoint(x.toFloat(), y.toFloat())
         val draft = selectionDraft
         if (draft != null) {
-            selectionDraft = draft.extend(projection.screenToCanvas(screen))
+            val projection = editProjection() ?: return false
+            selectionDraft = draft.extend(projection.screenToCanvas(ImagePoint(x.toFloat(), y.toFloat())))
             requestEditOverlay()
             return true
         }
         if (!editGesture.isDragging) return false
-        val drag = editGesture.drag(projection, screen, shift)
+        if (editTool == EditTool.MESH || editTool == EditTool.WARP) {
+            nodeSamples.offer(x, y)
+            if (!nodeTimer.isRunning) nodeTimer.start()
+        } else {
+            renderEditDrag(x, y, shift, preview = true)
+        }
+        return true
+    }
+
+    private fun renderEditDrag(x: Int, y: Int, shift: Boolean, preview: Boolean) {
+        val projection = editGesture.startProjection ?: return
+        val drag = editGesture.drag(projection, ImagePoint(x.toFloat(), y.toFloat()), shift)
         if (drag.active) {
             editLiveTransform = drag.transform
             editLiveGrid = drag.grid
             // Источник нужен только если жест действительно сдвинул слой или сетку.
             if (editSource == null && (drag.transform != deformPrevTransform ||
-                    LayerDeform.deltaGrid(deformPrevGrid, drag.grid) != null)) {
+                    drag.grid != null && drag.grid != deformPrevGrid)) {
                 refreshDeformSource()
             }
             // Готовое превью само запрашивает вывод. Не отправляем старые пиксели второй раз.
-            updateDeformPreview(drag.transform, drag.grid)
+            if (preview) updateDeformPreview(drag.transform, drag.grid)
         }
-        return true
     }
 
     /** Отпускание кнопки: коммит жеста в ключи и историю. true — событие обработано. */
@@ -1969,6 +1992,12 @@ class RendererPreview(
         }
         if (!editGesture.isDragging) return false
         val tool = editTool
+        nodeTimer.stop()
+        if (tool == EditTool.MESH || tool == EditTool.WARP) {
+            nodeSamples.offer(x, y)
+            nodeSamples.drain { px, py -> renderEditDrag(px, py, false, preview = false) }
+            deformPreviewRequest.set(null)
+        }
         val gridAfter = editLiveGrid
         val step = editGesture.end()
         editDragging = false
@@ -1976,7 +2005,7 @@ class RendererPreview(
         editLiveGrid = null
         if (step != null) {
             VtLog.i("edit", "жест ${tool?.name}: шаг «${step.label}» → в историю")
-            onEditCommit?.invoke(step)
+            val keys = onEditCommit?.invoke(step) ?: return true
             // Спринт 30/31-fix: ключ и пиксели меняются вместе, но печётся **дельта** относительно
             // состояния на начало жеста — иначе второй жест сдвигал слой повторно.
             bakeDeform(
@@ -1984,7 +2013,7 @@ class RendererPreview(
                 nextTransform = step.transform,
                 previousGrid = deformPrevGrid,
                 nextGrid = gridAfter,
-                onDone = onEditPixels,
+                keys = keys,
             )
         } else {
             // Молча «проглоченный» жест — главная причина «Mesh/Warp не работают»: теперь он
@@ -2069,6 +2098,45 @@ class RendererPreview(
     internal fun autoGridFor(kind: KeyKind): DeformGrid? =
         if (kind == KeyKind.WARP) autoGridWarp else autoGridMesh
 
+    private var gridEpoch = 0L
+    private var gridLayer = -1
+    private var gridFrame = -1
+
+    // Resolve geometry before the first press without hiding the layer or reading GPU pixels.
+    private fun prepareAutoGrid() {
+        val epoch = ++gridEpoch
+        if (editTool != EditTool.MESH && editTool != EditTool.WARP) return
+        val layer = inputPreviewLayer(latestLayerPanel) ?: return
+        val model = session ?: return
+        val index = latestTimelineSnapshot?.activeIndex ?: 0
+        gridLayer = layer.id
+        gridFrame = index
+        autoGridMesh = null
+        autoGridWarp = null
+        val frame = if (compositeSession) {
+            LayerDeform.CanvasFrame(activeCanvasWidth, activeCanvasHeight, layer.x, layer.y)
+        } else LayerDeform.CanvasFrame(layer.width, layer.height, 0, 0)
+        worker.execute {
+            val pixels = model.layerPixelsForFrame(layer.id, index) ?: return@execute
+            val bounds = DeformAutoGrid.alphaBounds(layer.width, layer.height, pixels)
+            val outside = model.overscanFor(layer.id)?.let {
+                DeformAutoGrid.alphaBounds(it.width, it.height, it.rgba)?.apply {
+                    translate(it.left - frame.offsetX, it.top - frame.offsetY)
+                }
+            }
+            val content = if (bounds != null && outside != null) bounds.union(outside)
+                else bounds ?: outside ?: return@execute
+            val mesh = DeformAutoGrid.fitted(frame, content, KeyKind.MESH)
+            val warp = DeformAutoGrid.fitted(frame, content, KeyKind.WARP)
+            SwingUtilities.invokeLater {
+                if (epoch != gridEpoch || closed || failed || session !== model) return@invokeLater
+                autoGridMesh = mesh
+                autoGridWarp = warp
+                requestEditOverlay()
+            }
+        }
+    }
+
     private fun refreshDeformSource() {
         val layer = inputPreviewLayer(latestLayerPanel)
         if (layer == null) {
@@ -2119,10 +2187,6 @@ class RendererPreview(
             }
             val image = LayerDeform.imageOf(picked, layer.width, layer.height)
             // Спринт 34: авто-сетка Mesh/Warp по альфе слоя (порт мобильного VibeToon).
-            val autoMesh = runCatching { DeformAutoGrid.fromAlpha(layer.width, layer.height, picked, KeyKind.MESH) }.getOrNull()
-            val autoWarp = runCatching { DeformAutoGrid.fromAlpha(layer.width, layer.height, picked, KeyKind.WARP) }.getOrNull()
-            // Уменьшенная копия для AWT-слоя: масштабирование 4K-слоя на каждую перерисовку
-            // было вторым источником «зависания» при активном инструменте.
             source.rgba = picked
             source.image = image
             val scaled = overlayScaled(image, DEFORM_SOURCE_MAX_WIDTH)
@@ -2136,18 +2200,6 @@ class RendererPreview(
                     source.baseTransform = scene.transform
                     source.baseGrid = scene.grid
                 }
-                autoGridMesh = autoMesh
-                autoGridWarp = autoWarp
-                if (autoMesh != null || autoWarp != null) {
-                    VtLog.i(
-                        "deform",
-                        "авто-сетка слоя ${layer.id}: mesh=${autoMesh?.let { DeformAutoGrid.describe(it) } ?: "пусто"}, " +
-                            "warp=${autoWarp?.let { DeformAutoGrid.describe(it) } ?: "пусто"}",
-                    )
-                }
-                // Слой скрыт из композита — оверлей рисует его сам, но без копии холста на EDT:
-                // полноразмерный `canvasOf` (33 МБ на 4K-слое) подвешивал окно и на старте, и
-                // на входе в инструмент. `paintPreview` кладёт слой по его рамке сам.
                 deformPreviewImage = null
                 if (editDragging) updateDeformPreview(editLiveTransform, editLiveGrid)
                 requestEditOverlay()
@@ -2188,6 +2240,7 @@ class RendererPreview(
         deformPrevTransform = TransformState.IDENTITY
         deformPrevGrid = null
         deformPrevPivot = null
+        gridEpoch++
         autoGridMesh = null
         autoGridWarp = null
         val restoreLayer = deformHiddenLayerId
@@ -2259,10 +2312,10 @@ class RendererPreview(
      */
     private fun updateDeformPreview(transform: TransformState, grid: DeformGrid?) {
         val source = deformSource ?: return requestEditOverlay()
-        val deltaGrid = LayerDeform.deltaGrid(deformPrevGrid, grid)
+        val gridChanged = grid != null && grid != deformPrevGrid
         val identityMatrix = transform == deformPrevTransform
         val frame = gestureFrame ?: deformFrame()
-        if (identityMatrix && deltaGrid == null) {
+        if (identityMatrix && !gridChanged) {
             // Жест вернулся в исходную точку: превью сбрасывается, слой рисуется из `deformSource`
             // по своей рамке (см. [paintDeformLayerFallback]) — без копии холста на каждое движение.
             clearDeformPreview()
@@ -2407,7 +2460,7 @@ class RendererPreview(
         nextTransform: TransformState,
         previousGrid: DeformGrid?,
         nextGrid: DeformGrid?,
-        onDone: ((LayerDeform.BakeResult) -> Unit)? = null,
+        keys: EditableSessionModel.KeyChange,
     ) {
         check(SwingUtilities.isEventDispatchThread())
         val layerId = deformLayerId
@@ -2489,6 +2542,10 @@ class RendererPreview(
                 val snapshotBefore = LayerDeform.LayerPixelSnapshot(layerId, width, height, before)
                 val snapshotAfter = LayerDeform.LayerPixelSnapshot(layerId, width, height, after)
                 val overscanAfter = baked?.overscan?.takeUnless { it.isEmpty }
+                session?.recordDeformation(keys, LayerDeform.BakeResult(
+                    snapshotBefore, snapshotAfter, overscanBefore, overscanAfter,
+                ))
+                publishStrokeAvailability()
                 // Копия под AWT-слой считается здесь же, на рабочем потоке: на EDT масштабировать
                 // 4K-слой нельзя — это тот самый кадр «зависания».
                 source.overscan = overscanAfter
@@ -2505,7 +2562,6 @@ class RendererPreview(
                         // Спринт 33: пиксели за рамкой слоя живут вместе с пикселями слоя
                         // и уходят в проект (см. `EditableSessionModel.saveProject`).
                         setOverscan(overscanAfter)
-                        session?.setOverscan(layerId, overscanAfter)
                         deformSource = bakedImage
                         deformSourcePreview = bakedScaled
                         if (!editDragging) {
@@ -2518,14 +2574,6 @@ class RendererPreview(
                         }
                         requestEditOverlay()
                     }
-                    onDone?.invoke(
-                        LayerDeform.BakeResult(
-                            before = snapshotBefore,
-                            after = snapshotAfter,
-                            overscanBefore = overscanBefore,
-                            overscanAfter = overscanAfter,
-                        ),
-                    )
                 }
             }
         }
@@ -2606,15 +2654,8 @@ class RendererPreview(
         uploadedCelBuffers.remove(layerId)
         val model = session
         val synced = model?.replaceActiveLayerPixels(layerId, bytes.copyOf()) ?: false
-        // Патчи штрихов этого слоя описывают уже не то изображение (и старое поколение текстуры):
-        // оставлять их — значит гарантированно получить «Stale texture generation» на первом Ctrl+Z.
-        val dropped = model?.dropStrokeHistoryForLayer(layerId) ?: 0
-        VtLog.i(
-            "deform",
-            "слой $layerId ${width}×$height: поколение=$generation, " +
-                "модель=${if (synced) "обновлена" else "не обновлена"}, штрихов сброшено=$dropped",
-        )
-        publishStrokeAvailability()
+        // Stroke patches contain CPU bytes. Restore them against the refreshed GPU generation.
+        VtLog.i("deform", "слой $layerId ${width}×$height: поколение=$generation, модель=$synced")
     }
 
     /**
@@ -2639,25 +2680,36 @@ class RendererPreview(
         }
     }
 
-    /** Возврат пикселей слоя для `Ctrl+Z` / `Ctrl+Shift+Z` (рабочий поток). */
-    internal fun replaceLayerPixels(snapshot: LayerDeform.LayerPixelSnapshot) {
-        check(SwingUtilities.isEventDispatchThread())
-        submitDeform("откат слоя ${snapshot.layerId}") {
-            val applied = replaceLayerBytes(snapshot.layerId, snapshot.width, snapshot.height, snapshot.rgba)
-            if (applied != 0) {
-                VtLog.w("deform", "skip: undo-replace=$applied (слой ${snapshot.layerId}) — слой не вернулся")
+    private fun restoreDeformation(
+        model: EditableSessionModel, action: EditableSessionModel.EditAction.Deformation,
+        redo: Boolean, switchedFrame: Boolean,
+    ) {
+        val snapshot = action.pixels?.let { if (redo) it.after else it.before }
+        if (snapshot != null) {
+            if (switchedFrame || replaceLayerBytes(snapshot.layerId, snapshot.width, snapshot.height, snapshot.rgba) != 0) {
+                syncSessionToHost(model, reloadAllTextures = true)
             } else {
-                VtLog.i("deform", "откат пикселей слоя ${snapshot.layerId}: применено")
+                applySceneConfiguration(model)
             }
-            SwingUtilities.invokeLater {
-                if (closed || failed) return@invokeLater
-                editSource = null
-                deformSource = null
-                clearDeformPreview()
-                if (editTool != null && deformHiddenLayerId >= 0) refreshDeformSource()
+        }
+        SwingUtilities.invokeLater {
+            if (closed || failed || session !== model) return@invokeLater
+            onEditRestored?.invoke(if (redo) action.keys.after else action.keys.before)
+            if (snapshot != null) {
+                setOverscan(if (redo) action.pixels?.overscanAfter else action.pixels?.overscanBefore)
+                resetEditSourceAfterHistory()
                 refreshComposite("откат пикселей слоя ${snapshot.layerId}")
             }
         }
+    }
+
+    private fun resetEditSourceAfterHistory() {
+        prepareAutoGrid()
+        editSource = null
+        deformSource = null
+        deformSourcePreview = null
+        clearDeformPreview()
+        if (editTool != null && deformHiddenLayerId >= 0) refreshDeformSource()
     }
 
     /**
@@ -3399,8 +3451,8 @@ class RendererPreview(
     /** Worker snapshots are sent to the EDT in worker order. */
     private fun publishStrokeAvailability(navigation: Boolean = false) {
         val s = session
-        val undo = s?.canUndoEdit == true
-        val redo = s?.canRedoEdit == true
+        val undo = s?.nextUndoTarget() != null
+        val redo = s?.nextRedoTarget() != null
         val tlSnap = s?.let { model ->
             if (navigation) {
                 workerTimelineSnapshot?.copy(activeIndex = model.activeFramePosition) ?: model.timelineSnapshot()
@@ -3794,6 +3846,8 @@ class RendererPreview(
                         VtLog.i("history", "${if (redo) "redo" else "undo"}: применено (${applied.action::class.simpleName})")
                         invalidatePlaybackCache()
                         when (val act = applied.action) {
+                            is EditableSessionModel.EditAction.Deformation ->
+                                restoreDeformation(model, act, applied.redo, applied.switchedFrame)
                             is EditableSessionModel.EditAction.Stroke -> {
                                 if (applied.switchedFrame || !uploadedLayerGenerations.containsKey(act.layerId)) {
                                     syncSessionToHost(model, reloadAllTextures = true)
@@ -3819,19 +3873,8 @@ class RendererPreview(
                                         }
                                     }
                                     if (restored.isFailure) {
-                                        val dropped = model.dropStrokeHistoryForLayer(act.layerId)
-                                        VtLog.w(
-                                            "history",
-                                            "штрих не восстановлен (${restored.exceptionOrNull()?.message}): " +
-                                                "поколение текстуры слоя ${act.layerId} устарело, штрихов сброшено=$dropped",
-                                        )
-                                        // Модель уже вернула пиксели «до», GPU — нет: перезагружаем
-                                        // текстуры из модели, иначе штрих останется на экране.
+                                        VtLog.w("history", "штрих не восстановлен (${restored.exceptionOrNull()?.message}), перезагрузка из модели")
                                         syncSessionToHost(model, reloadAllTextures = true)
-                                        publishStrokeAvailability()
-                                        SwingUtilities.invokeLater {
-                                            onActionRejected?.invoke("Undo: штрих недоступен после деформации")
-                                        }
                                     } else {
                                         uploadedCelBuffers.remove(act.layerId)
                                         applySceneConfiguration(model)
@@ -3851,6 +3894,9 @@ class RendererPreview(
                                 // Layers (and their textures) appear or disappear: rebuild the whole scene.
                                 syncSessionToHost(model, reloadAllTextures = true)
                             }
+                        }
+                        if (applied.action is EditableSessionModel.EditAction.Stroke) SwingUtilities.invokeLater {
+                            if (!closed && session === model && editTool != null) resetEditSourceAfterHistory()
                         }
                         val onionChanged = when (val action = applied.action) {
                             is EditableSessionModel.EditAction.Stroke ->
@@ -4695,6 +4741,10 @@ class RendererPreview(
         if (closed || failed) return
         // Смена кадра при активном инструменте: источник превью принадлежал прошлому кадру
         // (другой cel) — переснимаем его, иначе превью показывает чужие пиксели.
+        if ((editTool == EditTool.MESH || editTool == EditTool.WARP) &&
+            (gridLayer != inputPreviewLayer(latestLayerPanel)?.id || gridFrame != (latestTimelineSnapshot?.activeIndex ?: 0))) {
+            prepareAutoGrid()
+        }
         if (editTool != null && editSource != null) {
             val frameIndex = latestTimelineSnapshot?.activeIndex ?: 0
             val layerId = inputPreviewLayer(latestLayerPanel)?.id ?: -1

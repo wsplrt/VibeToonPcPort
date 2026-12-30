@@ -47,7 +47,7 @@ internal class Sprint30SourceTest {
         assertTrue("refreshDeformSource()" in preview, "пиксели активного слоя снимаются один раз")
         assertTrue("updateDeformPreview(" in preview, "драг показывает живое превью деформации")
         assertTrue("bakeDeform(" in preview, "коммит запекает деформацию в слой")
-        assertTrue("replaceLayerPixels(" in preview, "откат возвращает пиксели слоя")
+        assertTrue("restoreDeformation(" in preview, "откат возвращает пиксели слоя")
         // Вызовы могут быть разложены по строкам (аргументы по одному на строку), поэтому
         // проверяем имя вызова и хост, а не конкретную вёрстку.
         assertTrue(
@@ -55,7 +55,7 @@ internal class Sprint30SourceTest {
                 Regex("replaceLayerChecked\\(\\s*host").containsMatchIn(preview),
             "обмен идёт существующими нативными вызовами, второй путь не появляется",
         )
-        assertTrue("onEditPixels" in preview, "снимок слоя уходит в историю")
+        assertTrue("session?.recordDeformation(" in preview, "снимок слоя уходит в историю")
         assertTrue("оверлей=%.1f мс" in preview && "деформация=%.1f мс" in preview,
             "в журнале есть время оверлея и превью деформации")
         assertFalse("renderHostPresented(host)\n            invalidateFrame()" in preview,
@@ -64,13 +64,11 @@ internal class Sprint30SourceTest {
 
     @Test
     fun ctrlZReturnsPixelsTogetherWithKey() {
-        val history = code("EditHistory.kt") ?: return
-        assertTrue("attachPixels(" in history, "пиксельная часть прикладывается к записи истории")
-        assertTrue("pendingPixels" in history, "отмена знает, какой снимок слоя вернуть")
+        val model = code("EditableSessionModel.kt") ?: return
+        assertTrue("is EditAction.Deformation ->" in model)
+        assertTrue("snapshot.rgba.copyOf()" in model)
         val main = code("Main.kt") ?: return
-        assertTrue("target.onEditPixels = {" in main, "UI принимает снимок слоя")
-        assertTrue("editHistory.pendingPixels" in main, "Undo/Redo возвращает пиксели")
-        assertTrue("target.replaceLayerPixels(pixels)" in main, "пиксели уходят обратно в слой")
+        assertTrue("target.onEditRestored = {" in main)
     }
 
     @Test

@@ -96,8 +96,8 @@ internal object WarpInfluence {
                 continue
             }
             changed = true
-            val dx = (node.dx + sx / w).coerceIn(-MAX_SHIFT / w, MAX_SHIFT / w)
-            val dy = (node.dy + sy / h).coerceIn(-MAX_SHIFT / h, MAX_SHIFT / h)
+            val dx = (node.dx + sx / w).coerceIn(-1f, 1f)
+            val dy = (node.dy + sy / h).coerceIn(-1f, 1f)
             nodes += DeformNode(node.col, node.row, dx, dy)
         }
         return if (changed) DeformGrid(grid.cols, grid.rows, nodes) else grid

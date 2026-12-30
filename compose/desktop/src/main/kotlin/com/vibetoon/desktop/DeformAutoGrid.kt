@@ -20,9 +20,8 @@ package com.vibetoon.desktop
  *    требует густой сетки, полноэкранная картинка — требует;
  *  * полностью прозрачный слой даёт `null` — вызывающая сторона остаётся на шаблоне.
  *
- * Отступы/шаг узлов: узлы равномерные (`i / cols`, `j / rows`), как в `MeshMath.generate`;
- * рамка сетки всегда совпадает с рамкой холста, поэтому привязка к содержимому выражается
- * плотностью, а не сдвигом узлов (иначе первая же правка узла «уезжала» бы от рисунка).
+ * fitted() stores the layer rectangle in canvas-normalized node offsets.
+ * The same nodes are used for hit testing, overlay and source sampling.
  */
 internal object DeformAutoGrid {
 
@@ -34,9 +33,6 @@ internal object DeformAutoGrid {
 
     /** Пресет `Standard` мобильного авто-генератора: 4 ячейки по длинной стороне. */
     const val MESH_DENSITY = 4
-
-    /** Сколько пикселей максимум просматривается по одной стороне: 4K-слой не тормозит вход. */
-    private const val SCAN_SIDE = 512
 
     /**
      * Канонический расчёт числа **ячеек** сетки: около [density] по длинной стороне,
@@ -59,8 +55,6 @@ internal object DeformAutoGrid {
     fun alphaBounds(width: Int, height: Int, rgba: ByteArray): java.awt.Rectangle? {
         if (width <= 0 || height <= 0) return null
         if (rgba.size < width.toLong() * height * 4L) return null
-        val stepX = (width / SCAN_SIDE).coerceAtLeast(1)
-        val stepY = (height / SCAN_SIDE).coerceAtLeast(1)
         var minX = Int.MAX_VALUE
         var minY = Int.MAX_VALUE
         var maxX = -1
@@ -77,13 +71,12 @@ internal object DeformAutoGrid {
                     if (y < minY) minY = y
                     if (y > maxY) maxY = y
                 }
-                x += stepX
+                x++
             }
-            y += stepY
+            y++
         }
         if (maxX < minX || maxY < minY) return null
-        // Шаг выборки расширяет найденную рамку до пикселя, который мы действительно видели.
-        return java.awt.Rectangle(minX, minY, maxX - minX + stepX, maxY - minY + stepY)
+        return java.awt.Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1)
     }
 
     /**
@@ -93,6 +86,21 @@ internal object DeformAutoGrid {
      */
     fun fromAlpha(width: Int, height: Int, rgba: ByteArray, kind: KeyKind): DeformGrid? {
         val content = alphaBounds(width, height, rgba) ?: return null
+        return template(width, height, content, kind)
+    }
+
+    fun fitted(frame: LayerDeform.CanvasFrame, content: java.awt.Rectangle, kind: KeyKind): DeformGrid {
+        val grid = template(frame.width, frame.height, content, kind)
+        return grid.copy(nodes = grid.nodes.map { node ->
+            val base = grid.templatePoint(node.col, node.row)
+            node.copy(
+                dx = (frame.offsetX + content.x + base.x * content.width) / frame.width - base.x,
+                dy = (frame.offsetY + content.y + base.y * content.height) / frame.height - base.y,
+            )
+        })
+    }
+
+    private fun template(width: Int, height: Int, content: java.awt.Rectangle, kind: KeyKind): DeformGrid {
         if (kind == KeyKind.WARP) {
             // Канон: у Warp всегда 4×4 контрольных точки — они и есть узлы нашей сетки.
             return DeformGrid.template(WARP_LATTICE_STEPS, WARP_LATTICE_STEPS)
