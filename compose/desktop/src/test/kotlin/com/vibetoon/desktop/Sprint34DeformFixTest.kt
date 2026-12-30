@@ -437,4 +437,82 @@ internal class Sprint34DeformFixTest {
         assertTrue("системное перемещение началось" in chrome && "системное перемещение завершено" in chrome,
             "старт и конец перемещения видны в журнале")
     }
+
+    @Test
+    fun repeatedMeshAndWarpReturnOverscanBeforeRelease() {
+        for (steps in listOf(2, 4)) {
+            val original = canvas(64, 48, 54, 4, 8, 8)
+            var layer = original
+            var over: LayerDeform.Overscan? = null
+            var grid = DeformGrid.template(steps, steps)
+            val pivot = ImagePoint(7f, 9f)
+            val transform = TransformState(scaleX = 1.4f, scaleY = 0.8f, rotationDeg = 17f)
+            for (shift in listOf(16, 24, 0, 16, 0)) {
+                val next = grid.copy(nodes = grid.nodes.map { it.copy(dx = shift / 64f) })
+                val live = LayerDeform.previewDelta(layer, transform, transform, grid, next, pivot,
+                    maxWidth = 0, previousOverscan = over)
+                val rect = live.bounds
+                assertEquals(java.awt.Rectangle(54 + shift, 4, 8, 8),
+                    opaqueBox(live.image, rect.offsetX, rect.offsetY))
+                val baked = LayerDeform.bakeDeltaWithOverscan(layer, transform, transform,
+                    grid, next, pivot, previousOverscan = over)
+                assertEquals(shift == 0, baked.overscan.isEmpty)
+                if (shift == 0) {
+                    assertTrue(LayerDeform.rgbaOf(original).contentEquals(LayerDeform.rgbaOf(baked.layer)))
+                } else {
+                    assertEquals(54 + shift, baked.overscan.left)
+                    assertEquals(8, baked.overscan.width)
+                    assertEquals(null, opaqueBox(baked.layer))
+                }
+                layer = baked.layer
+                over = baked.overscan.takeUnless { it.isEmpty }
+                grid = next
+            }
+        }
+    }
+
+    @Test
+    fun nodeCommitKeepsTransformAndPressProjection() {
+        for (tool in listOf(EditTool.MESH, EditTool.WARP)) {
+            val scene = EditScene(
+                selection = Selection(SelectionShape.RECTANGLE, listOf(ImagePoint(0f, 0f), ImagePoint(128f, 96f))),
+                canvasWidth = 128f, canvasHeight = 96f, pivot = ImagePoint(9f, 7f),
+                transform = TransformState(scaleX = 1.6f, scaleY = 1.3f, rotationDeg = 27f),
+                gridKind = if (tool == EditTool.MESH) KeyKind.MESH else KeyKind.WARP,
+                warpRadiusPx = if (tool == EditTool.WARP) 64f else 0f,
+            )
+            val gesture = EditGesture()
+            val zoom = LinearCanvasProjection(2f, 11f, 8f)
+            val start = zoom.canvasToScreen(ImagePoint(128f, 96f))
+            assertEquals(EditHitKind.NODE, gesture.begin(scene, tool, zoom, start).hit)
+            val end = ImagePoint(start.x + 16f, start.y)
+            val live = gesture.drag(zoom, end, false)
+            assertEquals(live.grid, gesture.drag(LinearCanvasProjection.IDENTITY, end, false).grid)
+            assertEquals(scene.transform, assertNotNull(gesture.end()).transform)
+        }
+    }
+
+    @Test
+    fun reducedPreviewPlacesNegativeCornerInCanvasSpace() {
+        val layer = canvas(1024, 768, 4, 4, 40, 40)
+        val grid = DeformGrid.template(2, 2)
+        val moved = grid.withNode(0, 0, -0.125f, -0.125f)
+        val pivot = ImagePoint(11f, 19f)
+        val identity = TransformState.IDENTITY
+        val live = LayerDeform.previewDelta(layer, identity, identity, grid, moved, pivot,
+            previousOverscan = null)
+        assertEquals(-128, live.bounds.offsetX)
+        assertEquals(-96, live.bounds.offsetY)
+        assertEquals(LayerDeform.PREVIEW_MAX_WIDTH, live.image.width)
+        val baked = LayerDeform.bakeDeltaWithOverscan(layer, identity, identity, grid, moved, pivot)
+        val box = assertNotNull(opaqueBox(live.image))
+        val scale = live.bounds.width.toFloat() / live.image.width
+        assertEquals(baked.overscan.left.toFloat(), live.bounds.offsetX + box.x * scale, scale)
+        assertEquals(baked.overscan.top.toFloat(), live.bounds.offsetY + box.y * scale, scale)
+        val back = LayerDeform.previewDelta(baked.layer, identity, identity, moved, grid, pivot,
+            previousOverscan = baked.overscan)
+        val inside = assertNotNull(opaqueBox(back.image))
+        assertEquals(4f, back.bounds.offsetX + inside.x * back.bounds.width.toFloat() / back.image.width, 5f)
+        assertEquals(4f, back.bounds.offsetY + inside.y * back.bounds.height.toFloat() / back.image.height, 5f)
+    }
 }

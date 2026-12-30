@@ -345,7 +345,7 @@ internal class Sprint32DeformPipelineTest {
             "до первого движения и после отмены слой рисуется из deformSource по своей рамке",
         )
         assertTrue(
-            "else paintDeformLayerFallback(g, targetW, targetH)" in preview,
+            "else paintDeformLayerFallback(layerGraphics)" in preview && "layerGraphics.transform(placement)" in preview,
             "оверлей показывает пиксели слоя и без посчитанного превью",
         )
         val layerDeform = code("LayerDeform.kt") ?: return

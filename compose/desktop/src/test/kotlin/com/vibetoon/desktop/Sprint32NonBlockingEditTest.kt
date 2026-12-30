@@ -84,7 +84,7 @@ internal class Sprint32NonBlockingEditTest {
         assertTrue("request.epoch != previewEpoch" in publish)
         assertTrue("requestEditOverlay()" in publish.substringAfter("deformPreviewImage = image", ""))
         val fallback = preview.substringAfter("private fun paintDeformLayerFallback(")
-        assertTrue("deformLayerWidth * sx" in fallback && "deformLayerHeight * sy" in fallback)
+        assertTrue("bounds.offsetX, bounds.offsetY, deformLayerWidth, deformLayerHeight" in fallback)
     }
 
     @Test

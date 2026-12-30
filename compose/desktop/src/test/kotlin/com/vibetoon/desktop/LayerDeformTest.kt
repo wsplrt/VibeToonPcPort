@@ -89,11 +89,19 @@ internal class LayerDeformTest {
     @Test
     fun warpLatticeFourByFourMovesOnlyLocalArea() {
         val source = solidSquare(64, 4, 0xFF884400.toInt())
+        // A horizontal drag inside a solid fill needs a visible landmark in the top cell.
+        val marker = 0xFF00CCFF.toInt()
+        for (y in 5..7) for (x in 19..23) source.setRGB(x, y, marker)
         val grid = EditPipeline.templateFor(KeyKind.WARP).withNode(1, 0, 0.25f, 0f)
         assertEquals(4, grid.cols)
         val baked = LayerDeform.bake(source, TransformState.IDENTITY, grid, ImagePoint(32f, 32f))
         val after = LayerDeform.rgbaOf(baked)
         assertTrue(!LayerDeform.rgbaOf(source).contentEquals(after), "Warp меняет пиксели")
+        assertEquals(marker, baked.getRGB(32, 6))
+        assertEquals(0xFF884400.toInt(), baked.getRGB(21, 6))
+        for (y in 24 until 64) for (x in 0 until 64) {
+            assertEquals(source.getRGB(x, y), baked.getRGB(x, y))
+        }
         assertEquals(1, LayerDeform.movedNodes(grid))
         assertTrue(LayerDeform.maxShiftPx(grid, 64, 64) > 10f, "смещение узла измеряется в пикселях холста")
     }

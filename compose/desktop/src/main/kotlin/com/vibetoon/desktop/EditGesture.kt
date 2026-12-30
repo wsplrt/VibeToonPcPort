@@ -131,6 +131,8 @@ internal data class EditDrag(
 internal class EditGesture {
 
     private var scene: EditScene? = null
+    val activeScene: EditScene? get() = scene.takeIf { active }
+    private var startProjection: CanvasProjection? = null
     private var target: EditTarget = EditTarget.NONE
     private var startCanvas = ImagePoint(0f, 0f)
     private var startTransform = TransformState.IDENTITY
@@ -159,7 +161,7 @@ internal class EditGesture {
         if (!scene.hasFrame) return EditTarget.NONE
         val canvasPoint = projection.screenToCanvas(screenPoint)
         val bounds = scene.bounds ?: return EditTarget.NONE
-        val pivot = scene.pivot ?: bounds.center
+        val pivot = bounds.center
         // Спринт 33: ручки рисуются **после** трансформации (см. [EditOverlayBuilder.build]),
         // поэтому и попадание считается в той же геометрии: точка экрана переводится обратным
         // преобразованием в координаты рамки. Раньше hit-test брал исходную рамку — при
@@ -246,6 +248,7 @@ internal class EditGesture {
         val found = targetAt(scene, tool, projection, screenPoint)
         if (!found.active) return EditTarget.NONE
         this.scene = scene
+        startProjection = projection
         target = found
         active = true
         startCanvas = projection.screenToCanvas(screenPoint)
@@ -264,7 +267,7 @@ internal class EditGesture {
     fun drag(projection: CanvasProjection, screenPoint: ImagePoint, uniformShift: Boolean): EditDrag {
         if (!active) return EditDrag(false)
         val scene = this.scene ?: return EditDrag(false)
-        val current = projection.screenToCanvas(screenPoint)
+        val current = (startProjection ?: projection).screenToCanvas(screenPoint)
         if (target.hit == EditHitKind.NODE) {
             val grid = scene.grid
             val canvasDx = current.x - startCanvas.x
@@ -344,6 +347,7 @@ internal class EditGesture {
         active = false
         target = EditTarget.NONE
         this.scene = null
+        startProjection = null
         if (scene == null) return null
         return when (finished.hit) {
             EditHitKind.NODE -> {
@@ -360,7 +364,7 @@ internal class EditGesture {
                         kind = scene.gridKind,
                         grid = grid,
                         selection = scene.selection,
-                    )
+                    ).copy(transform = scene.transform)
                 }
                 val node = grid.node(finished.col, finished.row)
                 val before = scene.grid.node(finished.col, finished.row)
@@ -376,7 +380,7 @@ internal class EditGesture {
                     dx = node.dx,
                     dy = node.dy,
                     selection = scene.selection,
-                )
+                ).copy(transform = scene.transform)
             }
             EditHitKind.BODY, EditHitKind.HANDLE -> {
                 if (previewTransform == scene.transform) return null
@@ -397,6 +401,7 @@ internal class EditGesture {
         active = false
         target = EditTarget.NONE
         scene = null
+        startProjection = null
         previewTransform = startTransform
         previewGrid = null
     }
@@ -446,7 +451,7 @@ internal object EditOverlayBuilder {
         if (tool == null) return EditOverlay(active = false)
         val bounds = scene.bounds ?: return EditOverlay(active = false)
         if (!scene.hasFrame) return EditOverlay(active = false)
-        val pivot = pivotOverride ?: bounds.center
+        val pivot = bounds.center
         val outline = scene.selection.points.map { projection.canvasToScreen(liveTransform.transform(it, pivot)) }
         val corners = listOf(
             ImagePoint(bounds.left, bounds.top),
