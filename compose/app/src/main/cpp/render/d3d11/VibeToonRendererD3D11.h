@@ -198,6 +198,7 @@ public:
     bool readbackEnabled() const { return readbackEnabled_; }
     // Копия кадра в back buffer + кольцо + Present. Без чтения пикселей в CPU.
     bool presentFrame(std::string& error);
+    bool setEditOverlay(const uint8_t* bgra, int width, int height, std::string& error);
     /**
      * Быстрая презентация последнего отправленного кадра без копирования и без ResizeBuffers:
      * DXGI сам растягивает back buffer на клиентскую область окна. По этой причине перетаскивание
@@ -428,6 +429,12 @@ private:
     // Вершинный буфер не нужен: вершины строятся в VS по SV_VertexID.
     ComPtr<ID3D11PixelShader> compositePs_;
     ComPtr<ID3D11PixelShader> presentPs_;
+    void drawEditOverlay(ID3D11RenderTargetView* target);
+    ComPtr<ID3D11PixelShader> editPs_;
+    ComPtr<ID3D11Texture2D> editTexture_;
+    ComPtr<ID3D11ShaderResourceView> editSrv_;
+    bool editVisible_ = false;
+    int editWidth_ = 0, editHeight_ = 0;
     ComPtr<ID3D11PixelShader> onionPs_;
     ComPtr<ID3D11PixelShader> dabPs_;
     ComPtr<ID3D11PixelShader> trianglePs_;

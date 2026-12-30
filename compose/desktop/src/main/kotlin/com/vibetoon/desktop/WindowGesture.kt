@@ -47,10 +47,10 @@ internal object WindowGestureState {
 /**
  * Минимальный интервал между записями геометрии окна.
  *
- * 8 мс — примерно кадр на 125 Гц: чаще окно всё равно не перерисуется, а каждая запись
- * `window.bounds`/`window.location` — это relayout Compose и Skia-Present на EDT.
+ * Не чаще одного изменения за 16 мс. На заставке оставляем больше времени Skia.
  */
-internal const val WINDOW_GEOMETRY_MIN_INTERVAL_NANOS = 8_000_000L
+internal const val WINDOW_GEOMETRY_MIN_INTERVAL_NANOS = 16_000_000L
+internal const val START_GEOMETRY_INTERVAL_NANOS = 32_000_000L
 
 /** Пора ли применять новую геометрию окна. */
 internal fun windowGeometryDue(

@@ -137,6 +137,17 @@ internal object TimelineSettingsCodec {
     private const val MAGIC = 0x56545431 // VTT1
     private const val VERSION_LEGACY = 1
     private const val VERSION_PAYLOADS = 2
+
+    /**
+     * Спринт 31: версия 3 добавляет в sidecar эффекты слоя и библиотеку символов.
+     *
+     * Обратная совместимость в обе стороны: файл версии 1/2 читается как раньше (списки пустые),
+     * а файл без эффектов/символов пишется прежней версией — старые сборки ничего не замечают.
+     */
+    private const val VERSION_FX = 3
+    const val MAX_FX = 64
+    const val MAX_SYMBOLS = 512
+    private const val MAX_NAME_CHARS = 200
     const val MAX_BYTES = 256 * 1024
     const val MAX_KEYS = 4096
     private const val MAX_FRAME = 100_000
@@ -145,7 +156,12 @@ internal object TimelineSettingsCodec {
      * Содержимое sidecar: настройки таймлайна и (начиная с версии 2) данные правок —
      * параметры `TRANSFORM`, сетки `MESH`/`WARP`.
      */
-    data class File(val settings: TimelineSettings = TimelineSettings(), val payloads: EditPayloads = EditPayloads.EMPTY)
+    data class File(
+        val settings: TimelineSettings = TimelineSettings(),
+        val payloads: EditPayloads = EditPayloads.EMPTY,
+        val fx: List<FxLayerSpec> = emptyList(),
+        val symbols: List<SymbolSpec> = emptyList(),
+    )
 
     /**
      * Кодирует настройки.
@@ -155,13 +171,26 @@ internal object TimelineSettingsCodec {
      * ключей, пишется версия 2 — старые сборки её отвергают и открывают проект со значениями по
      * умолчанию, а `.vtproj` не страдает ни в одном из случаев.
      */
-    fun encode(settings: TimelineSettings, payloads: EditPayloads = EditPayloads.EMPTY): ByteArray {
+    fun encode(
+        settings: TimelineSettings,
+        payloads: EditPayloads = EditPayloads.EMPTY,
+        fx: List<FxLayerSpec> = emptyList(),
+        symbols: List<SymbolSpec> = emptyList(),
+    ): ByteArray {
         val keys = settings.sortedKeys
         require(keys.size <= MAX_KEYS) { "слишком много ключей" }
+        val normalizedFx = FxStackPolicy.normalize(fx)
+        val validSymbols = symbols.filter(SymbolLibraryPolicy::isValid).take(MAX_SYMBOLS)
+        require(normalizedFx.size <= MAX_FX) { "слишком много эффектов" }
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
             out.writeInt(MAGIC)
-            out.writeInt(if (payloads.isEmpty) VERSION_LEGACY else VERSION_PAYLOADS)
+            val version = when {
+                normalizedFx.isNotEmpty() || validSymbols.isNotEmpty() -> VERSION_FX
+                !payloads.isEmpty -> VERSION_PAYLOADS
+                else -> VERSION_LEGACY
+            }
+            out.writeInt(version)
             out.writeByte(settings.mode.ordinal)
             out.writeByte(settings.gapFill.ordinal)
             out.writeByte(settings.curve.ordinal)
@@ -170,7 +199,29 @@ internal object TimelineSettingsCodec {
                 out.writeInt(key.frame)
                 out.writeByte(key.kind.ordinal)
             }
-            if (!payloads.isEmpty) EditPayloadsCodec.write(out, payloads)
+            // Блок данных правок обязателен для всех версий >= 2: версия 3 с пустыми ключами
+            // всё равно пишет его (нулевые счётчики), иначе чтение съехало бы на эффекты.
+            if (version >= VERSION_PAYLOADS) EditPayloadsCodec.write(out, payloads)
+            if (version >= VERSION_FX) {
+                out.writeInt(normalizedFx.size)
+                for (spec in normalizedFx) {
+                    out.writeInt(spec.id)
+                    out.writeUTF(spec.name.take(MAX_NAME_CHARS))
+                    out.writeByte(spec.kind.code)
+                    out.writeBoolean(spec.enabled)
+                    out.writeFloat(spec.opacity)
+                    out.writeFloat(spec.radiusPx)
+                    out.writeInt(spec.colorArgb)
+                }
+                out.writeInt(validSymbols.size)
+                for (spec in validSymbols) {
+                    out.writeInt(spec.id)
+                    out.writeUTF(spec.name.take(MAX_NAME_CHARS))
+                    out.writeInt(spec.startFrame)
+                    out.writeInt(spec.lengthFrames)
+                    out.writeBoolean(spec.loop)
+                }
+            }
         }
         return bytes.toByteArray().also { require(it.size <= MAX_BYTES) }
     }
@@ -185,7 +236,7 @@ internal object TimelineSettingsCodec {
             val input = DataInputStream(ByteArrayInputStream(bytes))
             if (input.readInt() != MAGIC) throw IOException("Не файл настроек таймлайна")
             val version = input.readInt()
-            if (version != VERSION_LEGACY && version != VERSION_PAYLOADS) {
+            if (version != VERSION_LEGACY && version != VERSION_PAYLOADS && version != VERSION_FX) {
                 throw IOException("Неизвестная версия настроек таймлайна")
             }
             val mode = enumAt(TimelineMode.entries, input.readUnsignedByte(), "режим")
@@ -200,8 +251,43 @@ internal object TimelineSettingsCodec {
                 keys.add(TimelineKey(frame, enumAt(KeyKind.entries, input.readUnsignedByte(), "тип ключа")))
             }
             val payloads = if (version >= VERSION_PAYLOADS) EditPayloadsCodec.read(input) else EditPayloads.EMPTY
+            var fx: List<FxLayerSpec> = emptyList()
+            var symbols: List<SymbolSpec> = emptyList()
+            if (version >= VERSION_FX) {
+                val fxCount = input.readInt()
+                if (fxCount !in 0..MAX_FX) throw IOException("Неверное число эффектов")
+                val fxList = ArrayList<FxLayerSpec>(fxCount)
+                repeat(fxCount) {
+                    val id = input.readInt()
+                    val name = input.readUTF()
+                    val kind = FxKind.fromCode(input.readUnsignedByte())
+                        ?: throw IOException("Неизвестный тип эффекта")
+                    val enabled = input.readBoolean()
+                    val opacity = input.readFloat()
+                    val radius = input.readFloat()
+                    val color = input.readInt()
+                    fxList.add(FxLayerSpec(id, name, kind, enabled, opacity, radius, color))
+                }
+                // Невалидные записи отбрасываются теми же правилами, что и в UI.
+                fx = FxStackPolicy.normalize(fxList)
+                val symbolCount = input.readInt()
+                if (symbolCount !in 0..MAX_SYMBOLS) throw IOException("Неверное число символов")
+                val symbolList = ArrayList<SymbolSpec>(symbolCount)
+                repeat(symbolCount) {
+                    symbolList.add(
+                        SymbolSpec(
+                            id = input.readInt(),
+                            name = input.readUTF(),
+                            startFrame = input.readInt(),
+                            lengthFrames = input.readInt(),
+                            loop = input.readBoolean(),
+                        ),
+                    )
+                }
+                symbols = symbolList.filter(SymbolLibraryPolicy::isValid)
+            }
             if (input.available() != 0) throw IOException("Лишние байты в настройках таймлайна")
-            return File(TimelineSettings(mode, gap, curve, keys), payloads)
+            return File(TimelineSettings(mode, gap, curve, keys), payloads, fx, symbols)
         } catch (e: IllegalArgumentException) {
             throw IOException("Повреждённые настройки таймлайна", e)
         }

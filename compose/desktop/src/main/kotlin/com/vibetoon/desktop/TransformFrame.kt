@@ -76,6 +76,29 @@ internal data class TransformState(
         return ImagePoint(m[0] * point.x + m[2] * point.y + m[4], m[1] * point.x + m[3] * point.y + m[5])
     }
 
+    /**
+     * Спринт 33: обратное преобразование «экранная точка холста → точка рамки».
+     *
+     * Нужно hit-test ручек: оверлей рисует их **после** трансформации (см. `EditOverlayBuilder`),
+     * поэтому попадание считается не по исходной рамке, а по её же преобразованной геометрии.
+     * Вырожденная матрица на слое (масштаб 0) возвращает `null` — вызывающая сторона берёт
+     * точку как есть, чтобы жест не «терялся».
+     */
+    fun inverseTransform(point: ImagePoint, pivot: ImagePoint): ImagePoint? {
+        val m = matrix(pivot)
+        val det = m[0] * m[3] - m[1] * m[2]
+        if (abs(det) < 1e-6f) return null
+        val x = point.x - m[4]
+        val y = point.y - m[5]
+        return ImagePoint((m[3] * x - m[2] * y) / det, (-m[1] * x + m[0] * y) / det)
+    }
+
+    /** Средний масштаб трансформации: во столько раз тянутся ручки на экране. */
+    fun scaleFactor(pivot: ImagePoint = ImagePoint(0f, 0f)): Float {
+        val m = matrix(pivot)
+        return kotlin.math.sqrt(abs(m[0] * m[3] - m[1] * m[2])).coerceAtLeast(1e-3f)
+    }
+
     /** Линейная смесь параметров — для интерполяции между ключами (угол остаётся градусами). */
     fun lerp(other: TransformState, t: Float): TransformState {
         val k = t.coerceIn(0f, 1f)
@@ -164,6 +187,8 @@ internal object TransformPolicy {
         current: ImagePoint,
         bounds: SelectionBounds,
         uniformShift: Boolean,
+        /** Опорная точка матрицы: та же, вокруг которой рисуется оверлей. */
+        pivot: ImagePoint = bounds.center,
     ): TransformState = when (mode) {
         TransformMode.MOVE -> original.copy(
             translateX = original.translateX + (current.x - start.x),
@@ -177,15 +202,35 @@ internal object TransformPolicy {
             deltaY = current.y - start.y,
             bounds = bounds,
             uniform = uniformShift,
+            pivot = pivot,
         )
 
         TransformMode.ROTATE -> rotate(
             original = original,
-            pivot = bounds.center,
+            pivot = pivot,
             start = start,
             current = current,
             snap = uniformShift,
         )
+    }
+
+    /**
+     * Точка, которая **не двигается**, когда тянут за [handle].
+     *
+     * Спринт 34: масштаб за ручку обязан держать противоположный угол/сторону на месте — как в
+     * графических пакетах. Без этого «тяну за левый верх» растягивал картинку вокруг центра:
+     * ручка уезжала от курсора, и жест выглядел сломанным.
+     */
+    fun anchorFor(handle: TransformHandle, bounds: SelectionBounds): ImagePoint? = when (handle) {
+        TransformHandle.NW -> ImagePoint(bounds.right, bounds.bottom)
+        TransformHandle.NE -> ImagePoint(bounds.left, bounds.bottom)
+        TransformHandle.SW -> ImagePoint(bounds.right, bounds.top)
+        TransformHandle.SE -> ImagePoint(bounds.left, bounds.top)
+        TransformHandle.N -> ImagePoint(bounds.center.x, bounds.bottom)
+        TransformHandle.S -> ImagePoint(bounds.center.x, bounds.top)
+        TransformHandle.W -> ImagePoint(bounds.right, bounds.center.y)
+        TransformHandle.E -> ImagePoint(bounds.left, bounds.center.y)
+        else -> null
     }
 
     /**
@@ -216,8 +261,10 @@ internal object TransformPolicy {
         deltaY: Float,
         bounds: SelectionBounds,
         uniform: Boolean,
+        pivot: ImagePoint,
     ): TransformState {
         if (handle == TransformHandle.NONE || handle == TransformHandle.MOVE) return original
+        if (!deltaX.isFinite() || !deltaY.isFinite()) return original
         val width = bounds.width.coerceAtLeast(1f)
         val height = bounds.height.coerceAtLeast(1f)
         // Знак зависит от того, тянем ли ручку вправо/влево и вниз/вверх.
@@ -231,19 +278,31 @@ internal object TransformPolicy {
             TransformHandle.N, TransformHandle.NE, TransformHandle.NW -> -1f
             else -> 0f
         }
-        val scaleX = if (horizontal == 0f) original.scaleX
-        else (original.scaleX + horizontal * deltaX / width).coerceIn(TransformState.MIN_SCALE, TransformState.MAX_SCALE)
-        val scaleY = if (vertical == 0f) original.scaleY
-        else (original.scaleY + vertical * deltaY / height).coerceIn(TransformState.MIN_SCALE, TransformState.MAX_SCALE)
-        if (!uniform) return original.copy(scaleX = scaleX, scaleY = scaleY)
-        // Shift: одинаковый масштаб по обеим осям — ведёт та, которую тянет ручка.
-        val driven = when {
-            handle.isCorner -> (scaleX + scaleY) * 0.5f
-            horizontal != 0f -> scaleX
-            else -> scaleY
+        // Масштаб только положительный: вырождение и «переворот» оси отсекаются здесь, а не
+        // в растеризаторе (иначе слой зеркалился на полпути жеста).
+        val rawX = if (horizontal == 0f) original.scaleX else original.scaleX + horizontal * deltaX / width
+        val rawY = if (vertical == 0f) original.scaleY else original.scaleY + vertical * deltaY / height
+        var scaleX = rawX.coerceIn(TransformState.MIN_SCALE, TransformState.MAX_SCALE)
+        var scaleY = rawY.coerceIn(TransformState.MIN_SCALE, TransformState.MAX_SCALE)
+        if (uniform) {
+            // Shift: одинаковый масштаб по обеим осям — ведёт та, которую тянет ручка.
+            val driven = when {
+                handle.isCorner -> (scaleX + scaleY) * 0.5f
+                horizontal != 0f -> scaleX
+                else -> scaleY
+            }
+            val unified = driven.coerceIn(TransformState.MIN_SCALE, TransformState.MAX_SCALE)
+            scaleX = unified
+            scaleY = unified
         }
-        val unified = driven.coerceIn(TransformState.MIN_SCALE, TransformState.MAX_SCALE)
-        return original.copy(scaleX = unified, scaleY = unified)
+        val scaled = original.copy(scaleX = scaleX, scaleY = scaleY)
+        // Закреплённая точка: противоположный угол/сторона остаётся на месте, компенсируем сдвигом.
+        val anchor = anchorFor(handle, bounds) ?: return scaled
+        val moved = scaled.transform(anchor, pivot)
+        return scaled.copy(
+            translateX = scaled.translateX + (anchor.x - moved.x),
+            translateY = scaled.translateY + (anchor.y - moved.y),
+        )
     }
 
     /** Углы живут в (-180, 180]: ключи не «наматывают» тысячи градусов. */

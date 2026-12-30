@@ -12,6 +12,17 @@ import kotlin.test.assertTrue
 class StrokeSampleQueueTest {
     private val out = FloatArray(StrokeSampleQueue.WIDTH)
 
+    @Test fun coalescedMovesKeepQueueTimeAndTerminalEvent() {
+        val queue = StrokeSampleQueue(8)
+        repeat(5) { queue.offer(PenPhase.MOVE, it.toFloat(), 0f, 1f) }
+        val beforeUp = System.nanoTime()
+        queue.offer(PenPhase.UP, 6f, 0f, 1f)
+        assertTrue(queue.coalesceMoves() > 0)
+        while (queue.size > 1) assertEquals(PenPhase.MOVE.wire, queue.poll(out))
+        assertEquals(PenPhase.UP.wire, queue.poll(out))
+        assertTrue(queue.lastPolledAtNanos >= beforeUp)
+    }
+
     @Test fun samplesComeBackInOrder() {
         val queue = StrokeSampleQueue(capacity = 8)
         assertTrue(queue.offer(PenPhase.DOWN, 1f, 2f, 0.5f, 3f, 4f))

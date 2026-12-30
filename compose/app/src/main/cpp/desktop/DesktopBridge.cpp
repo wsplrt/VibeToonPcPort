@@ -189,6 +189,46 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_vibetoon_desktop_NativeSmoke_hwndOfC
     return hwnd;
 }
 
+// Спринт 33: системное перемещение окна (WM_NCLBUTTONDOWN/HTCAPTION).
+// Отдаём жест Win32: модальный цикл двигает окно сам, без Compose-реlayout и Skia-Present на
+// каждый пиксель. HWND ищется вверх по иерархии (GA_ROOT): у нас может прийти холст внутри рамки.
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_beginWindowMove(JNIEnv*, jobject,
+                                                                                           jlong hwnd) {
+#if defined(_WIN32)
+    HWND window = reinterpret_cast<HWND>(static_cast<intptr_t>(hwnd));
+    if (!window) return JNI_FALSE;
+    HWND root = GetAncestor(window, GA_ROOT);
+    if (root) window = root;
+    if (!IsWindow(window)) return JNI_FALSE;
+    // Только верхнеуровневое окно с заголовком умеет HTCAPTION-перемещение.
+    if ((GetWindowLongPtrW(window, GWL_STYLE) & static_cast<LONG_PTR>(WS_CHILD)) != 0) return JNI_FALSE;
+    if (IsZoomed(window)) return JNI_FALSE;
+    RECT before{};
+    GetWindowRect(window, &before);
+    // Захват мыши держит дочернее окно Compose: без ReleaseCapture системный цикл перемещения
+    // не стартует и окно «не таскается вообще». ReleaseCapture обязан идти с того же потока,
+    // который ставил захват (EDT), поэтому вызов идёт прямо из обработчика указателя.
+    ReleaseCapture();
+    // SendMessage, а не PostMessage (спринт 34): WM_NCLBUTTONDOWN обязан попасть в DefWindowProc
+    // синхронно, пока кнопка мыши нажата и окно не перехватило состояние назад. Синхронный вызов
+    // сам крутит модальный цикл перемещения до отпускания кнопки — так же делают Chromium и Qt.
+    SendMessageW(window, WM_NCLBUTTONDOWN, static_cast<WPARAM>(HTCAPTION), 0);
+    RECT after{};
+    GetWindowRect(window, &after);
+    const bool moved = before.left != after.left || before.top != after.top;
+    // Фолбэк: синхронный жест не сдвинул окно (некоторые оболочки/WM-хуки глотают NCLBUTTONDOWN).
+    // SC_MOVE отправляем только пока кнопка нажата, иначе система ждала бы клика — «зависание».
+    if (!moved && (GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
+        ReleaseCapture();
+        SendMessageW(window, WM_SYSCOMMAND, static_cast<WPARAM>(SC_MOVE | HTCAPTION), 0);
+    }
+    return IsWindow(window) ? JNI_TRUE : JNI_FALSE;
+#else
+    (void)hwnd;
+    return JNI_FALSE;
+#endif
+}
+
 // Подключение swap chain к окну холста: кадр дальше уходит на экран без readback.
 // Пачка MOVE-сэмплов активного штриха: прямой FloatBuffer (x, y, давление, радиус) без копии
 // в промежуточный массив, один нативный батч оттисков на вызов.
@@ -284,6 +324,24 @@ extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setWindo
         next = ex & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
     }
     if (next != ex) SetWindowLongPtrW(h, GWL_EXSTYLE, next);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_vibetoon_desktop_NativeSmoke_setEditOverlay(
+    JNIEnv* env, jobject, jlong handle, jobject buffer, jint width, jint height, jboolean present) {
+    auto* host = from(handle);
+    if (!host) { fail(env, "null host"); return; }
+    const auto* pixels = buffer ? static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer)) : nullptr;
+    if (buffer && (!pixels || width <= 0 || height <= 0 || width > 2048 || height > 2048 ||
+                   env->GetDirectBufferCapacity(buffer) < static_cast<jlong>(width) * height * 4)) {
+        fail(env, "Invalid edit overlay buffer");
+        return;
+    }
+    try {
+        std::string error;
+        if (!host->setEditOverlay(pixels, width, height, present == JNI_TRUE, error)) fail(env, error);
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_redrawCursorRing(
@@ -716,6 +774,26 @@ extern "C" JNIEXPORT jint JNICALL Java_com_vibetoon_desktop_NativeSmoke_replaceL
     } catch (const std::exception& e) {
         fail(env, e.what());
         return -99;
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_com_vibetoon_desktop_NativeSmoke_flushStrokeBarrier(
+    JNIEnv* env, jobject, jlong handle) {
+    auto* host = from(handle);
+    if (!host) {
+        fail(env, "null host");
+        return JNI_FALSE;
+    }
+    try {
+        std::string error;
+        if (!host->flushStrokeBarrier(error)) {
+            if (!error.empty()) fail(env, error);
+            return JNI_FALSE;
+        }
+        return JNI_TRUE;
+    } catch (const std::exception& e) {
+        fail(env, e.what());
+        return JNI_FALSE;
     }
 }
 

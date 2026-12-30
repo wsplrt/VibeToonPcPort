@@ -158,18 +158,15 @@ fun main(args: Array<String>) {
         // Sprint 27: данные ключей — параметры TRANSFORM и сетки MESH/WARP. Живут вместе с
         // настройками таймлайна: один sidecar, одна запись, одно восстановление.
         var editPayloads by remember { mutableStateOf(EditPayloads.EMPTY) }
-        // История правок параметров (Undo/Redo для рамки и сетки, отдельно от нативных штрихов).
-        val editHistory = remember { EditHistory() }
         var editHistoryVersion by remember { mutableIntStateOf(0) }
         // Sprint 28: инструмент правки и выделение на холсте.
         var editTool by remember { mutableStateOf<EditTool?>(null) }
+        // Sprint 29: опорная точка трансформации (вокруг неё вращается рамка). Хранится в UI,
+        // а в ключ уходит запечённый сдвиг — файл проекта остаётся прежним формата.
+        var transformPivot by remember { mutableStateOf(TransformPivot.CENTER) }
         var selection by remember { mutableStateOf(Selection.NONE) }
         // Одна точка правды для Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z и пунктов меню.
-        val undoRouter = remember { UndoRouter() }
         val undoDecisionLog = remember { UndoDecisionLog() }
-        // Доступность истории штрихов [canUndo, canRedo] в виде, доступном до объявления
-        // Compose-состояния панели: маршрутизатор работает и до первого состава UI.
-        val strokeHistoryFlags = remember { IntArray(2) }
 
         // Единый диспетчер отмены/повтора: «выполнить сейчас или как только будет можно».
         // Команды, нажатые до готовности превью (грузится JNI/окно/документ), не теряются:
@@ -196,21 +193,8 @@ fun main(args: Array<String>) {
             // Документ ещё грузится/идёт штрих: `undoSmart` на пустой сессии команду теряет.
             if (!target.historyReady()) return false
             val undo = action != ActionId.REDO
-            val decision = undoRouter.decide(
-                canUndoStroke = strokeHistoryFlags[if (undo) 0 else 1] != 0,
-                canUndoParams = if (undo) editHistory.canUndo else editHistory.canRedo,
-            )
-            val text = undoRouter.describe(decision, undo)
+            val text = if (undo) "undo" else "redo"
             if (undoDecisionLog.shouldLog(text)) VtLog.i("history", text)
-            if (decision == null) return false
-            if (decision.stack == UndoStack.PARAMS) {
-                // Байты, а не объекты: отмена возвращает ровно то состояние, что было.
-                val bytes = (if (undo) editHistory.undo() else editHistory.redo()) ?: return false
-                val restored = editHistory.restore(bytes) ?: return false
-                editPayloads = restored
-                editHistoryVersion += 1
-                return true
-            }
             target.undoSmart(!undo)
             return true
         }
@@ -265,6 +249,13 @@ fun main(args: Array<String>) {
         // профиль кривой и ключи. Живут рядом с остальным состоянием таймлайна и пишутся
         // sidecar-файлом `<проект>.timeline`, поэтому формат `.vtproj` не меняется.
         var timelineSettings by remember { mutableStateOf(TimelineSettings()) }
+        // Спринт 31: эффекты слоя и символы. Живут рядом с ключами и сохраняются в тот же
+        // sidecar (версия 3); старые файлы читаются с пустыми списками.
+        var fxStack by remember { mutableStateOf(listOf<FxLayerSpec>()) }
+        SideEffect { preview?.setFxStack(fxStack) }
+        var symbols by remember { mutableStateOf(listOf<SymbolSpec>()) }
+        SideEffect { preview?.setSymbols(symbols) }
+        var selectedSymbolId by remember { mutableStateOf<Int?>(null) }
         // Автосейв: включается только после первого реального сохранения проекта (см. AutosavePolicy).
         var autosaveLastAtMs by remember { mutableStateOf(0L) }
         var autosaveWrites by remember { mutableIntStateOf(0) }
@@ -287,47 +278,103 @@ fun main(args: Array<String>) {
                     val frame = target.latestTimelineSnapshot?.activeIndex ?: 0
                     val size = target.canvasSize()
                     val kind = if (editTool?.keyKind == KeyKind.WARP) KeyKind.WARP else KeyKind.MESH
+                    // Спринт 34: пока деформер не анимирован (ключей `MESH`/`WARP` нет вовсе),
+                    // показывается авто-сетка по альфе слоя — порт мобильного VibeToon
+                    // ([DeformAutoGrid]). Как только ключи есть, работает прежняя интерполяция
+                    // `EditPipeline.gridFor`: выдумывать сетку на промежуточном кадре нельзя.
+                    val keyedGrid = EditPipeline.gridFor(timelineSettings, editPayloads, frame, kind)
+                    val gridForScene = if (DeformAutoKeyPolicy.animated(timelineSettings, editPayloads, kind)) {
+                        keyedGrid
+                    } else {
+                        target.autoGridFor(kind) ?: keyedGrid
+                    }
                     EditScene(
                         selection = selection,
                         transform = EditPipeline.transformFor(timelineSettings, editPayloads, frame),
-                        grid = EditPipeline.gridFor(timelineSettings, editPayloads, frame, kind),
+                        grid = gridForScene,
                         gridKind = kind,
                         settings = timelineSettings,
                         payloads = editPayloads,
                         frame = frame,
                         canvasWidth = (size?.first ?: EditableSessionModel.STARTER_WIDTH).toFloat(),
                         canvasHeight = (size?.second ?: EditableSessionModel.STARTER_HEIGHT).toFloat(),
+                        // Sprint 29: опорная точка и радиус влияния Warp — часть сцены правки,
+                        // поэтому жест и оверлей читают их из одного места.
+                        pivot = selection.bounds?.let { TransformPivotPolicy.pivotOf(transformPivot, it) },
+                        warpRadiusPx = if (editTool == EditTool.WARP) {
+                            WarpInfluence.defaultRadiusPx(
+                                (size?.first ?: EditableSessionModel.STARTER_WIDTH).toFloat(),
+                                (size?.second ?: EditableSessionModel.STARTER_HEIGHT).toFloat(),
+                            )
+                        } else {
+                            0f
+                        },
                     )
                 }
                 target.onEditCommit = { step ->
-                    val changed = editHistory.push(step.label, editPayloads, step.payloads)
-                    if (changed) {
-                        undoRouter.noteParamCommit()
-                        editHistoryVersion += 1
+                    // Sprint 29, блок 1/2: авто-ключи деформации по правилам мобильного VibeToon
+                    // (`DeformAutoKeyPolicy`, порт `domain/anim/DeformAutoKey.kt`). Политика
+                    // применяется после конвейера и перед историей, поэтому в `Undo` уходят
+                    // ровно те ключи, которые видит пользователь (включая ключ кадра 0).
+                    var settingsAfter = step.settings
+                    var payloadsAfter = step.payloads
+                    val deformKind = editTool?.keyKind?.takeIf { it == KeyKind.MESH || it == KeyKind.WARP }
+                    if (deformKind != null) {
+                        val grid = payloadsAfter.gridAt(deformKind, step.frame)
+                        if (grid != null) {
+                            val auto = DeformAutoKeyPolicy.key(settingsAfter, payloadsAfter, deformKind, step.frame, grid)
+                            if (auto.changed) {
+                                settingsAfter = auto.settings
+                                payloadsAfter = auto.payloads
+                                VtLog.i(
+                                    "edit",
+                                    "авто-ключи $deformKind @ ${step.frame}: кадры ${auto.addedFrames}, " +
+                                        "кадр 0=${auto.baselineAtZero}, сетка выровнена=${auto.dimensionsAdjusted}",
+                                )
+                            }
+                        }
                     }
-                    timelineSettings = step.settings
-                    editPayloads = step.payloads
-                    selection = step.selection
-                    VtLog.i(
-                        "edit",
-                        "${step.label}: ключей ${step.settings.sortedKeys.size}, " +
-                            if (changed) "в историю" else "без изменений",
+                    val change = EditableSessionModel.KeyChange(
+                        EditableSessionModel.EditKeys(editPayloads, timelineSettings),
+                        EditableSessionModel.EditKeys(payloadsAfter, settingsAfter),
                     )
+                    timelineSettings = settingsAfter
+                    editPayloads = payloadsAfter
+                    selection = step.selection
+                    editHistoryVersion += 1
+                    change
+                }
+                target.onEditRestored = { state ->
+                    editPayloads = state.payloads
+                    timelineSettings = state.settings
+                    editHistoryVersion += 1
                 }
                 target.onSelectionChanged = { updated ->
                     selection = updated
                     VtLog.i("edit", "выделение: ${updated.shape.name}, точек ${updated.points.size}")
+                }
+                // Sprint 29-fix: превью сбрасывает режим правки при смене документа (новый проект,
+                // открытие проекта/PSD). UI обязан выключить инструмент и убрать рамку старого
+                // документа, иначе новый стартует «внутри» чужого кадра.
+                target.onEditToolReset = {
+                    editTool = null
+                    selection = Selection.NONE
+                    VtLog.i("edit", "инструмент правки сброшен сменой документа")
                 }
             }
             onDispose {
                 target?.editSceneProvider = null
                 target?.onEditCommit = null
                 target?.onSelectionChanged = null
+                target?.onEditToolReset = null
+                target?.onEditRestored = null
             }
+        }
+        LaunchedEffect(preview, selection, transformPivot, editHistoryVersion) {
+            preview?.requestEditOverlay()
         }
         LaunchedEffect(preview, editTool) {
             preview?.setEditTool(editTool)
-            undoRouter.noteEditMode(editTool != null)
             if (editTool != null && !selection.isActive) {
                 // Без выделения тянуть нечего: даём рамке стартовую область, ручки видны сразу.
                 val size = preview?.canvasSize()
@@ -981,6 +1028,16 @@ fun main(args: Array<String>) {
         var timelineTracksHeight by remember { mutableStateOf(TIMELINE_TRACKS_HEIGHT.dp) }
         // «Чистое рисование»: таймлайна нет совсем (выбор режима — в New Project).
         var drawingOnly by remember { mutableStateOf(false) }
+        // Sprint 29-fix: в «Чистом рисовании» нет таймлайна — инструменты правки, привязанные к
+        // ключам кадра, там бессмысленны и мешали истории слоя. Инструмент гасится сразу, как
+        // только проект становится рисовательным (и не включается, пока режим такой).
+        LaunchedEffect(drawingOnly) {
+            if (drawingOnly && editTool != null) {
+                editTool = null
+                selection = Selection.NONE
+                VtLog.i("edit", "чистое рисование: инструменты правки выключены")
+            }
+        }
         var labRevision by remember { mutableStateOf(0) }
         var labPresets by remember { mutableStateOf(listOf<BrushPreset>()) }
         var labStatus by remember { mutableStateOf<String?>(null) }
@@ -1073,6 +1130,22 @@ fun main(args: Array<String>) {
                     // Файл могли удалить или перенести: такая карточка всё равно не откроется.
                     .filter { runCatching { java.nio.file.Files.isRegularFile(Path.of(it.path)) }.getOrDefault(true) }
             )
+        }
+        // Спринт 33: окно двигает система — стартовый экран и холст не обновляются, пока идёт
+        // жест (`WM_ENTERSIZEMOVE`…`WM_EXITSIZEMOVE` либо ручной перенос заголовка).
+        var windowDragging by remember { mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            while (true) {
+                val dragging = WindowGestureState.active
+                if (dragging != windowDragging) {
+                    windowDragging = dragging
+                    if (!dragging && WindowDragPause.deferred > 0) {
+                        VtLog.i("render", "${WindowDragPause.describe()} — обновления возобновлены")
+                        WindowDragPause.resetForTest()
+                    }
+                }
+                delay(80)
+            }
         }
         var pendingProject by remember { mutableStateOf<NewProjectConfig?>(null) }
         var pendingPsdOpen by remember { mutableStateOf<String?>(null) }
@@ -1242,7 +1315,7 @@ fun main(args: Array<String>) {
                 autosaveLastAtMs = System.currentTimeMillis()
                 // Sidecar настроек — в IO-пуле: на EDT не должно быть файловых операций,
                 // а сам проект пишет нативный saveProject на своём рабочем потоке.
-                withContext(Dispatchers.IO) { TimelineSettingsStore.write(recovery, timelineSettings, editPayloads) }
+                withContext(Dispatchers.IO) { TimelineSettingsStore.write(recovery, timelineSettings, editPayloads, fxStack, symbols) }
                 p.saveProject(recovery.toAbsolutePath().toString()) { failure ->
                     if (failure == null) {
                         autosaveWrites++
@@ -1349,7 +1422,7 @@ fun main(args: Array<String>) {
                     metadataMessage = "Project saved: ${path.fileName}"
                     // Sprint 26: настройки таймлайна едут рядом с проектом; автосейв включается
                     // именно с этого момента (у документа появился валидный путь и имя).
-                    TimelineSettingsStore.write(path, timelineSettings, editPayloads)
+                    TimelineSettingsStore.write(path, timelineSettings, editPayloads, fxStack, symbols)
                     AutosavePolicy.clearRecovery(path.toAbsolutePath().toString())
                     recoveryCandidate = null
                     autosaveLastAtMs = System.currentTimeMillis()
@@ -1728,7 +1801,43 @@ fun main(args: Array<String>) {
                     p?.setCameraZoom(1f); true
                 }
                 java.awt.event.KeyEvent.VK_F1 -> { showShortcuts = true; true }
-                java.awt.event.KeyEvent.VK_ESCAPE -> { selectTool(StudioTool.BRUSH); true }
+                java.awt.event.KeyEvent.VK_ESCAPE -> {
+                    // Sprint 29: Esc сначала сбрасывает инструмент правки (жест отменяется
+                    // `RendererPreview`), и только потом возвращает кисть — иначе «нажал Esc,
+                    // а инструмент остался» выглядело бы как зависший курсор.
+                    if (editTool != null) {
+                        editTool = EditToolRack.escape(editTool)
+                        VtLog.i("edit", "Esc: инструмент правки сброшен")
+                    } else {
+                        selectTool(StudioTool.BRUSH)
+                    }
+                    true
+                }
+                // Sprint 29, блок 2: хоткеи инструментов правки — та же таблица, что у
+                // `EditTool.fromLetter`; при вводе текста ветка не достигается (проверка выше).
+                java.awt.event.KeyEvent.VK_V -> {
+                    editTool = EditToolRack.toggle(editTool, EditToolSlot.TRANSFORM)
+                    VtLog.i("edit", "V → ${editTool?.name ?: "выключено"}")
+                    true
+                }
+                java.awt.event.KeyEvent.VK_G -> {
+                    editTool = EditToolRack.toggle(editTool, EditToolSlot.MESH)
+                    VtLog.i("edit", "G → ${editTool?.name ?: "выключено"}")
+                    true
+                }
+                java.awt.event.KeyEvent.VK_F -> {
+                    editTool = EditToolRack.toggle(editTool, EditToolSlot.WARP)
+                    VtLog.i("edit", "F → ${editTool?.name ?: "выключено"}")
+                    true
+                }
+                java.awt.event.KeyEvent.VK_X -> {
+                    editTool = EditToolRack.subMode(editTool, EditTool.SCALE)
+                    true
+                }
+                java.awt.event.KeyEvent.VK_R -> {
+                    editTool = EditToolRack.subMode(editTool, EditTool.ROTATE)
+                    true
+                }
                 java.awt.event.KeyEvent.VK_B -> { selectTool(StudioTool.BRUSH); true }
                 java.awt.event.KeyEvent.VK_M -> { selectTool(StudioTool.MARKER); true }
                 java.awt.event.KeyEvent.VK_E -> { selectTool(StudioTool.ERASER); true }
@@ -1881,9 +1990,6 @@ fun main(args: Array<String>) {
             DisposableEffect(preview) {
                 preview?.onStrokeHistoryChanged = { undo, redo ->
                     strokeUndo = undo; strokeRedo = redo
-                    // Маршрутизатору Ctrl+Z нужна доступность истории штрихов и до состава UI.
-                    strokeHistoryFlags[0] = if (undo) 1 else 0
-                    strokeHistoryFlags[1] = if (redo) 1 else 0
                 }
                 preview?.onActionRejected = { reason -> metadataMessage = reason }
                 // Клик по холсту = конец ввода: без этого «залипший» флаг текстового поля
@@ -2083,6 +2189,21 @@ fun main(args: Array<String>) {
                         if (!p.newStarterDocument(project.width, project.height)) {
                             documentLoading = false
                             metadataMessage = "New project could not start: renderer is busy"
+                        } else {
+                            // Sprint 29-fix: ключи, история и выделение старого проекта не должны
+                            // применяться к новому — иначе новый холст стартовал «сжатым» и с
+                            // чужими трансформами (баг после включения Transform/Mesh/Warp).
+                            timelineSettings = TimelineSettings()
+                            editPayloads = EditPayloads.EMPTY
+                            selection = Selection.NONE
+                            // Спринт 31: эффекты и символы старого проекта тоже не наследуются.
+                            fxStack = emptyList()
+                            symbols = emptyList()
+                            selectedSymbolId = null
+                            VtLog.i(
+                                "timeline",
+                                "новый проект: ключи и история правок сброшены (mode=${timelineSettings.mode.name})",
+                            )
                         }
                     } else if (projectFile != null) {
                         if (!p.openProjectDocument(projectFile)) {
@@ -2092,9 +2213,12 @@ fun main(args: Array<String>) {
                             // Sprint 26: sidecar настроек таймлайна рядом с проектом. Файла может
                             // не быть (старый проект) — тогда остаются значения по умолчанию.
                             val sidecar = TimelineSettingsStore.readFile(java.nio.file.Path.of(projectFile))
+                            fxStack = sidecar.fx
+                            symbols = sidecar.symbols
+                            selectedSymbolId = sidecar.symbols.firstOrNull()?.id
+                            VtLog.i("fx", "из проекта: эффектов ${fxStack.size}, символов ${symbols.size}")
                             timelineSettings = sidecar.settings
                             editPayloads = sidecar.payloads
-                            editHistory.clear()
                             VtLog.i(
                                 "timeline",
                                 "настройки открыты: режим=${timelineSettings.mode.name}, " +
@@ -2203,10 +2327,10 @@ fun main(args: Array<String>) {
                             listOf(
                                 // Sprint 28: меню идут тем же путём, что и Ctrl+Z, иначе пункт
                                 // «Undo» отменял штрих, даже когда последней была правка рамки.
-                                StudioMenuEntry("Undo", "Ctrl+Z", interactiveReady && (strokeUndo || editHistory.canUndo)) {
+                                StudioMenuEntry("Undo", "Ctrl+Z", interactiveReady && strokeUndo) {
                                     runAction(ActionId.UNDO)
                                 },
-                                StudioMenuEntry("Redo", "Ctrl+Shift+Z / Ctrl+Y", interactiveReady && (strokeRedo || editHistory.canRedo)) {
+                                StudioMenuEntry("Redo", "Ctrl+Shift+Z / Ctrl+Y", interactiveReady && strokeRedo) {
                                     runAction(ActionId.REDO)
                                 },
                                 null,
@@ -2358,6 +2482,7 @@ fun main(args: Array<String>) {
                             window = awtWindow,
                             documentLabel = documentLabel,
                             subtitle = if (showStart) "" else geometryText,
+                            startScreen = showStart,
                             onClose = { closeImmediately() },
                         )
                         StudioMenuBar(menus)
@@ -2386,6 +2511,8 @@ fun main(args: Array<String>) {
                             StartScreen(
                                 recent = recentProjects,
                                 enabled = preview != null,
+                                // Пока окно тянут, карточки не декодируют эскизы (см. спринт 33).
+                                dragPaused = windowDragging,
                                 onNewProject = { newProjectOpen = true },
                                 onOpenImage = { choosePsd() },
                                 onOpenProject = { chooseProjectOpen() },
@@ -2410,13 +2537,13 @@ fun main(args: Array<String>) {
                                 StudioChip(
                                     "\u21B6 Undo",
                                     false,
-                                    interactiveReady && (strokeUndo || editHistory.canUndo),
+                                    interactiveReady && strokeUndo,
                                     emphasis = true,
                                 ) { runAction(ActionId.UNDO) }
                                 StudioChip(
                                     "Redo \u21B7",
                                     false,
-                                    interactiveReady && (strokeRedo || editHistory.canRedo),
+                                    interactiveReady && strokeRedo,
                                     emphasis = true,
                                 ) { runAction(ActionId.REDO) }
                                 StudioChip("Save", false, interactiveReady) { saveProjectQuick() }
@@ -2524,6 +2651,51 @@ fun main(args: Array<String>) {
                                     onSmoothing = { smoothingAmount = it },
                                     onTextFocus = { onInputFocus("tools", it) },
                                     onOpenBrushLab = { brushLabOpen = !brushLabOpen },
+                                    // Sprint 29: три инструмента правки в основной панели.
+                                    editTool = editTool,
+                                    editToolsEnabled = !drawingOnly,
+                                    pivot = transformPivot,
+                                    editFrame = timelineSnap?.activeIndex ?: 0,
+                                    onEditTool = { next ->
+                                        editTool = next
+                                        VtLog.i("edit", "инструмент правки: ${next?.name ?: "выключен"}")
+                                    },
+                                    onPivot = { transformPivot = it },
+                                    // Спринт 31: FX и символы — те же списки, что уходят в проект.
+                                    fxStack = fxStack,
+                                    symbols = symbols,
+                                    selectedSymbolId = selectedSymbolId,
+                                    onFxAdd = { kind ->
+                                        val id = (fxStack.maxOfOrNull { it.id } ?: 0) + 1
+                                        fxStack = FxStackPolicy.normalize(
+                                            fxStack + FxLayerSpec(id, "${kind.label} $id", kind),
+                                        )
+                                        VtLog.i("fx", "добавлен эффект ${kind.name}#$id, стек=${fxStack.size}")
+                                    },
+                                    onFxToggle = { id ->
+                                        fxStack = fxStack.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }
+                                        VtLog.i("fx", "переключён эффект #$id")
+                                    },
+                                    onFxRemove = { id ->
+                                        fxStack = fxStack.filterNot { it.id == id }
+                                        VtLog.i("fx", "удалён эффект #$id")
+                                    },
+                                    onSymbolAdd = {
+                                        val id = SymbolLibraryPolicy.nextId(symbols)
+                                        val spec = SymbolSpec(
+                                            id = id,
+                                            name = "Symbol $id",
+                                            startFrame = timelineSnap?.activeIndex ?: 0,
+                                            lengthFrames = 12,
+                                        )
+                                        symbols = symbols + spec
+                                        selectedSymbolId = id
+                                        VtLog.i("fx", "добавлен символ #$id @ кадр ${spec.startFrame}")
+                                    },
+                                    onSymbolLoop = { id ->
+                                        symbols = symbols.map { if (it.id == id) it.copy(loop = !it.loop) else it }
+                                    },
+                                    onSymbolSelect = { id -> selectedSymbolId = id },
                                 )
                                 StudioSplitterVertical { dx -> leftDockWidth = (leftDockWidth + dx.dp).coerceIn(220.dp, 420.dp) }
                                 if (brushLabOpen) {
@@ -2800,7 +2972,11 @@ fun main(args: Array<String>) {
                                 onPayloads = { updated ->
                                     // Правка сетки приходит из панели: пишем в историю байтами,
                                     // чтобы Ctrl+Z возвращал ровно то состояние, что было.
-                                    if (editHistory.push("сетка", editPayloads, updated)) {
+                                    if (editPayloads != updated) {
+                                        preview?.recordKeyChange(EditableSessionModel.KeyChange(
+                                            EditableSessionModel.EditKeys(editPayloads, timelineSettings),
+                                            EditableSessionModel.EditKeys(updated, timelineSettings),
+                                        ))
                                         editHistoryVersion += 1
                                     }
                                     editPayloads = updated

@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -536,6 +537,31 @@ internal fun StudioToolBox(
     onSmoothing: (Float) -> Unit,
     onTextFocus: (Boolean) -> Unit = {},
     onOpenBrushLab: () -> Unit = {},
+    /**
+     * Sprint 29, блок 2: три инструмента правки (`Transform`/`Mesh`/`Warp`) живут в основной
+     * панели инструментов, рядом с кистями, а не кнопками в строке кадра.
+     */
+    editTool: EditTool? = null,
+    /** Sprint 29-fix: в «Чистом рисовании» (без таймлайна) инструменты правки выключены. */
+    editToolsEnabled: Boolean = true,
+    pivot: TransformPivot = TransformPivot.CENTER,
+    editFrame: Int = 0,
+    /**
+     * Спринт 31: минимальный UI эффектов и символов поверх контрактов
+     * (`FxStackPolicy`/`SymbolLibraryPolicy`). Тяжёлого рефакторинга нет: секция ниже
+     * инструментов правит те же списки, что сохраняются в sidecar проекта.
+     */
+    fxStack: List<FxLayerSpec> = emptyList(),
+    symbols: List<SymbolSpec> = emptyList(),
+    selectedSymbolId: Int? = null,
+    onFxAdd: (FxKind) -> Unit = {},
+    onFxToggle: (Int) -> Unit = {},
+    onFxRemove: (Int) -> Unit = {},
+    onSymbolAdd: () -> Unit = {},
+    onSymbolLoop: (Int) -> Unit = {},
+    onSymbolSelect: (Int) -> Unit = {},
+    onEditTool: (EditTool?) -> Unit = {},
+    onPivot: (TransformPivot) -> Unit = {},
     modifier: Modifier = Modifier.widthIn(min = 238.dp, max = 280.dp),
 ) {
     // Keep one focus signal for the window's shortcut dispatcher. Initial callbacks from newly
@@ -556,7 +582,16 @@ internal fun StudioToolBox(
     val hex = remember(color) { color.toHex() }
     val colorArgb = remember(color) { color.argbInt }
     val focusManager = LocalFocusManager.current
-    Column(modifier.fillMaxSize().background(StudioPalette.Panel)) {
+    BoxWithConstraints(modifier.fillMaxSize().background(StudioPalette.Panel)) {
+        // Спринт 32.1: порог сворачивания. В низком окне (док ниже COMPACT_DOCK_HEIGHT)
+        // блок FX/символов по умолчанию свёрнут в строку-заголовок, но инструменты,
+        // EDIT TOOLS и палитра остаются на месте.
+        val compact = maxHeight < COMPACT_DOCK_HEIGHT
+        var extrasOpen by remember(compact) { mutableStateOf(!compact) }
+        // Док прокручивается целиком. Раньше фиксированные секции (инструменты, EDIT TOOLS,
+        // FX/символы) съедали высоту маленького окна, колонка палитры получала 0 dp —
+        // панель выбора цвета уходила за край экрана и достать её было нельзя.
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         StudioDockHeader("Tools")
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (row in StudioTool.entries.chunked(3)) {
@@ -566,8 +601,122 @@ internal fun StudioToolBox(
             }
         }
         StudioHairline()
+        // Sprint 29: инструменты правки — отдельный блок над палитрой, с иконками, хоткеями и
+        // статусом («ключ TRANSFORM @ кадр»). Кнопки панели и хоткеи зовут один и тот же переход
+        // `EditToolRack.toggle`, поэтому состояние не расходится.
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Text("EDIT TOOLS", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
+            Spacer(Modifier.height(4.dp))
+            EditToolRackPanel(
+                active = editTool,
+                pivot = pivot,
+                frame = editFrame,
+                enabled = enabled && editToolsEnabled,
+                onTool = onEditTool,
+                onPivot = onPivot,
+            )
+        }
+        StudioHairline()
+        // Спринт 31: FX и символы — компактная секция в том же доке. Состояние живёт в `Main`,
+        // здесь только вызовы готовых политик, поэтому панель и сохранение не расходятся.
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
+            val activeFx = FxStackPolicy.active(fxStack).size
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "FX · ${activeFx}/${fxStack.size}",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = StudioPalette.TextDim,
+                )
+                if (compact) {
+                    Spacer(Modifier.width(6.dp))
+                    StudioChip(if (extrasOpen) "свернуть" else "развернуть", extrasOpen, enabled) {
+                        extrasOpen = !extrasOpen
+                    }
+                }
+            }
+            if (compact && !extrasOpen) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "FX и символы свёрнуты (маленькое окно), символов ${symbols.size}",
+                    fontSize = 10.sp,
+                    color = StudioPalette.TextDim,
+                )
+            }
+            if (!compact || extrasOpen) {
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                StudioChip("+ Glow", false, enabled) { onFxAdd(FxKind.GLOW) }
+                StudioChip("+ Blur", false, enabled) { onFxAdd(FxKind.BLUR) }
+                StudioChip("+ Tone", false, enabled) { onFxAdd(FxKind.TONE) }
+            }
+            if (fxStack.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                for (spec in fxStack.take(FxStackPolicy.MAX_STACK)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StudioChip(spec.name.take(14), spec.enabled, enabled) { onFxToggle(spec.id) }
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "${spec.kind.label} ${(spec.opacity * 100f).toInt()}%",
+                            fontSize = 10.sp,
+                            color = StudioPalette.TextDim,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "×",
+                            fontSize = 12.sp,
+                            color = StudioPalette.TextDim,
+                            modifier = Modifier.clickable(enabled = enabled) { onFxRemove(spec.id) },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "SYMBOLS · ${symbols.size}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = StudioPalette.TextDim,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                StudioChip("+ Symbol", false, enabled) { onSymbolAdd() }
+            }
+            for (spec in symbols.take(4)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StudioChip(
+                        spec.name.take(12),
+                        spec.id == selectedSymbolId,
+                        enabled,
+                    ) { onSymbolSelect(spec.id) }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "кадры ${spec.startFrame}..${spec.startFrame + spec.lengthFrames - 1}",
+                        fontSize = 10.sp,
+                        color = StudioPalette.TextDim,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (spec.loop) "↻ цикл" else "→ один раз",
+                        fontSize = 10.sp,
+                        color = StudioPalette.TextDim,
+                        modifier = Modifier.clickable(enabled = enabled) { onSymbolLoop(spec.id) },
+                    )
+                }
+            }
+            }
+        }
+        StudioHairline()
+        // Палитра больше не единственная прокручиваемая часть: док прокручивается целиком,
+        // поэтому здесь обычная колонка без weight (weight внутри scroll не имеет смысла).
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(8.dp),
+            Modifier.fillMaxWidth().padding(8.dp),
         ) {
             Text("PALETTE", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = StudioPalette.TextDim)
             Spacer(Modifier.height(6.dp))
@@ -673,5 +822,9 @@ internal fun StudioToolBox(
             Spacer(Modifier.height(8.dp))
             StudioChip("Brush Lab…", false, enabled) { onOpenBrushLab() }
         }
+        }
     }
 }
+
+/** Высота дока, ниже которой FX/символы сворачиваются (маленькое окно). */
+internal val COMPACT_DOCK_HEIGHT = 520.dp

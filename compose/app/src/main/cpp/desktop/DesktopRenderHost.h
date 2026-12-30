@@ -44,6 +44,7 @@ public:
     bool attachPresentSurface(void* hwnd, std::string& error);
     void detachPresentSurface();
     bool presentsToWindow() const;
+    bool setEditOverlay(const uint8_t* bgra, int width, int height, bool present, std::string& error);
     void setCursorRing(bool visible, float x, float y, float radius, float width);
     /**
      * Пере-презентует последний готовый кадр с новым положением кольца курсора, не
@@ -140,6 +141,18 @@ public:
      * @return true, если копия готова (или уже была)
      */
     bool prefetchStrokeMirror(int layerId, std::string& error);
+    /**
+     * Барьер штриха (Krita: `KisImageBarrierLock` / `KisStrokeStrategy::cancelStroke`).
+     *
+     * Любое изменение слоя вне штриха — замена буфера (деформация), undo/redo патча —
+     * сначала фиксирует активный штрих: его пиксели остаются на слое, патч уходит в историю,
+     * `strokeActive_` снимается. Без барьера незакрытый штрих (потерянное событие отпускания
+     * пера, штрих, не доехавший до `phase == 2`) держит блокировку и любой Ctrl+Z получает
+     * «Stale texture generation or active stroke».
+     *
+     * @return true, если барьера больше нет (штриха не было или он зафиксирован)
+     */
+    bool flushStrokeBarrier(std::string& error);
     /** Вызовы нативного хоста не с рабочего потока (их не должно быть вовсе). */
     uint64_t wrongThreadCalls() const { return wrongThreadCalls_; }
     /** Смоук: сила, длина переноса, spacing и влияние давления. */
@@ -197,6 +210,7 @@ private:
         std::vector<uint8_t> pixels;
         uint64_t stamp = 0;
     };
+    void discardMirror(int layerId);
     void storeMirror(int layerId, int width, int height, const unsigned char* rgba, size_t stride);
     bool ensureMirror(int layerId, std::string& error);
     void updateMirrorRect(int layerId, int x, int y, int w, int h, const unsigned char* rgba);

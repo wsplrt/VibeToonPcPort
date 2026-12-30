@@ -39,9 +39,9 @@ internal fun directFrameImage(buffer: ByteBuffer, width: Int, height: Int): Buff
     val sampleModel = PixelInterleavedSampleModel(DataBuffer.TYPE_BYTE, width, height, 4, stride, intArrayOf(0, 1, 2, 3))
     val raster = Raster.createWritableRaster(sampleModel, DirectFrameBuffer(buffer, stride * height), Point(0, 0))
     val colorModel = ComponentColorModel(
-        SRGB_COLOR_SPACE, intArrayOf(0, 1, 2, 3), true, true, Transparency.TRANSLUCENT, DataBuffer.TYPE_BYTE,
+        SRGB_COLOR_SPACE, intArrayOf(8, 8, 8, 8), true, true, Transparency.TRANSLUCENT, DataBuffer.TYPE_BYTE,
     )
-    return BufferedImage(colorModel, raster, false, null)
+    return BufferedImage(colorModel, raster, true, null)
 }
 
 /**
@@ -56,24 +56,31 @@ internal fun frameImage(buffer: ByteBuffer, width: Int, height: Int): BufferedIm
         copyFrameImage(buffer, width, height)
     }
 
-private fun copyFrameImage(buffer: ByteBuffer, width: Int, height: Int): BufferedImage {
-    val image = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB_PRE)
-    val pixels = (image.raster.dataBuffer as java.awt.image.DataBufferInt).data
-    val row = ByteArray(width * 4)
-    val stride = width * 4
-    for (y in 0 until height) {
-        buffer.position(y * stride)
-        buffer.get(row, 0, stride)
-        val base = y * width
-        for (x in 0 until width) {
-            val i = x * 4
-            val r = row[i].toInt() and 0xFF
-            val g = row[i + 1].toInt() and 0xFF
-            val b = row[i + 2].toInt() and 0xFF
-            val a = row[i + 3].toInt() and 0xFF
-            pixels[base + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
-        }
+/** Два буфера на worker. Пока EDT выводит один, заполняется другой.
+ * Кэш воспроизведения хранит кадры дольше, поэтому получает отдельный снимок.
+ */
+internal class AwtFrameBuffer {
+    private val slots = arrayOfNulls<BufferedImage>(2)
+    private var next = 0
+
+    fun update(rgba: ByteBuffer, width: Int, height: Int, retained: Boolean): BufferedImage {
+        if (retained) return copyFrameImage(rgba, width, height)
+        val image = copyFrameImage(rgba, width, height, slots[next])
+        slots[next] = image
+        next = next xor 1
+        return image
     }
+}
+
+// На EDT Java2D выполнял ICC-преобразование каждого пикселя нестандартного Raster.
+// RGBA8 уже premultiplied. Достаточно переставить байты один раз при публикации кадра.
+private fun copyFrameImage(buffer: ByteBuffer, width: Int, height: Int, reuse: BufferedImage? = null): BufferedImage {
+    require(width > 0 && height > 0 && width.toLong() * height <= buffer.capacity() / 4)
+    val image = reuse?.takeIf { it.width == width && it.height == height }
+        ?: BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB_PRE)
+    val pixels = (image.raster.dataBuffer as java.awt.image.DataBufferInt).data
+    buffer.duplicate().clear().order(ByteOrder.BIG_ENDIAN).asIntBuffer().get(pixels)
+    for (i in pixels.indices) pixels[i] = Integer.rotateRight(pixels[i], 8)
     return image
 }
 

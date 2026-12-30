@@ -191,6 +191,53 @@ internal fun draggedWindowLocation(windowStart: Point, pointerStart: Point, poin
         windowStart.y + (pointerNow.y - pointerStart.y),
     )
 
+/**
+ * Спринт 33: системное перемещение окна вместо ручного.
+ *
+ * Отдаём жест Windows (`WM_NCLBUTTONDOWN/HTCAPTION`): окно двигает системный модальный цикл,
+ * Compose не пересобирает иерархию и не делает Skia-Present на каждый пиксель. Пока цикл идёт,
+ * приходят `WM_ENTERSIZEMOVE`/`WM_EXITSIZEMOVE` — по ним ставится [WindowGestureState], поэтому
+ * фоновые обновления стартового экрана и холста на это время приостанавливаются.
+ *
+ * @return `true` — жест отдан системе (ручной перенос не нужен); `false` — платформа без Win32
+ *   или HWND не получен, тогда работает прежний путь с [WindowGeometryThrottle].
+ */
+internal fun beginSystemWindowMove(window: AwtWindow): Boolean {
+    val frame = window as? Frame ?: return false
+    if (isFrameMaximized(frame)) return false
+    val hwnd = runCatching { NativeSmoke.hwndOfComponent(frame) }.getOrDefault(0L)
+    if (hwnd == 0L) {
+        VtLog.w("render", "системное перемещение окна: HWND не получен — ручной перенос")
+        return false
+    }
+    val before = frame.location
+    // Пауза фоновых обновлений включается до вызова: окно не должно пересобирать кадры,
+    // пока система крутит свой цикл перемещения.
+    WindowGestureState.begin(1)
+    val startedAtNanos = System.nanoTime()
+    VtLog.i("render", "окно: системное перемещение началось (hwnd=$hwnd, ${before.x},${before.y})")
+    // Спринт 34: вызов синхронный — на Windows он крутит модальный цикл перемещения и
+    // возвращается после отпускания кнопки. `PostMessage` (спринт 33) возвращал управление
+    // сразу, жест «терялся», и окно не двигалось ни на стартовом экране, ни в проекте.
+    val accepted = runCatching { NativeSmoke.beginWindowMove(hwnd) }.getOrDefault(false)
+    WindowGestureState.end()
+    val after = frame.location
+    val millis = (System.nanoTime() - startedAtNanos) / 1_000_000.0
+    VtLog.i(
+        "render",
+        "окно: системное перемещение завершено (%.0f мс, %d,%d → %d,%d)".format(
+            millis, before.x, before.y, after.x, after.y,
+        ),
+    )
+    if (!accepted) {
+        VtLog.w("render", "системное перемещение окна недоступно (hwnd=$hwnd) — ручной перенос")
+        return false
+    }
+    // Жест прошёл мимо Compose: кадр заказывается один раз после него (во время — отложен).
+    frame.invalidate()
+    return true
+}
+
 /** Pure maximised-state test (AWT `Frame.extendedState` bits); no window instance needed. */
 internal fun isMaximizedState(extendedState: Int): Boolean =
     (extendedState and Frame.MAXIMIZED_BOTH) == Frame.MAXIMIZED_BOTH
@@ -209,6 +256,7 @@ internal fun StudioTitleBar(
     window: AwtWindow,
     documentLabel: String,
     subtitle: String,
+    startScreen: Boolean,
     onClose: () -> Unit,
 ) {
     var maximized by remember(window) { mutableStateOf(isFrameMaximized(window as? Frame)) }
@@ -221,19 +269,22 @@ internal fun StudioTitleBar(
     val dragAnchor = remember { arrayOfNulls<TitleDragAnchor>(1) }
     // Геометрия окна пишется не чаще кадра: каждое `window.location = …` — это relayout
     // Compose и Skia-Present на EDT, а событий за жест приходит десятки.
-    val dragThrottle = remember(window) {
+    val dragThrottle = remember(window, startScreen) {
         WindowGeometryThrottle(apply = { location, _ ->
-            if (location != null && window.isDisplayable) window.location = location
-        })
+            if (location != null && window.isDisplayable && location != window.location) window.location = location
+        }, minIntervalNanos = if (startScreen) START_GEOMETRY_INTERVAL_NANOS else WINDOW_GEOMETRY_MIN_INTERVAL_NANOS)
     }
     Row(
         Modifier.fillMaxWidth().height(StudioTitleHeight).background(StudioPalette.Surface)
-            .pointerInput(window) {
+            .pointerInput(window, dragThrottle) {
                 detectDragGestures(
                     onDragStart = {
                         dragAnchor[0] = null
                         val frame = window as? Frame ?: return@detectDragGestures
                         if (isFrameMaximized(frame)) return@detectDragGestures
+                        // Спринт 33: перемещение отдаётся системе — окно двигает Win32, а не
+                        // Compose (иначе каждый пиксель жеста = relayout + Skia-Present на EDT).
+                        if (beginSystemWindowMove(window)) return@detectDragGestures
                         val pointer = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
                         dragAnchor[0] = TitleDragAnchor(window.location, pointer)
                         WindowGestureState.begin(1)

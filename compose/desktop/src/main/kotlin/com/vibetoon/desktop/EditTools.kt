@@ -54,8 +54,16 @@ internal object EditToolCursors {
     fun spec(tool: EditTool, zoom: Float = 1f, dpiScale: Float = 1f): ToolCursorSpec =
         ToolCursorPolicy.specForGlyph(tool.glyph, zoom, dpiScale)
 
-    fun cursor(tool: EditTool, zoom: Float = 1f, dpiScale: Float = 1f): java.awt.Cursor =
-        ToolCursors.cursorFor(spec(tool, zoom, dpiScale))
+    /**
+     * Спринт 33: курсор инструмента правки — стандартная системная стрелка.
+     *
+     * Свои нарисованные курсоры у `Transform`/`Mesh`/`Warp` убраны (см. [EditCursorPolicy]):
+     * форма действия читается по ручке/узлу, а указатель остаётся системным.
+     */
+    fun cursor(@Suppress("UNUSED_PARAMETER") tool: EditTool,
+               @Suppress("UNUSED_PARAMETER") zoom: Float = 1f,
+               @Suppress("UNUSED_PARAMETER") dpiScale: Float = 1f): java.awt.Cursor =
+        EditCursorPolicy.systemCursor()
 }
 
 /**
@@ -71,6 +79,13 @@ internal data class EditStep(
     /** Состояние сетки/рамки, которое видит пользователь после шага. */
     val selection: Selection = Selection.NONE,
     val transform: TransformState = TransformState.IDENTITY,
+    /**
+     * Sprint 29: кадр, на котором сделана правка.
+     *
+     * Нужен авто-ключам деформации (`DeformAutoKeyPolicy`): правило «первая правка на кадре > 0
+     * ставит исходную форму на кадр 0» зависит именно от кадра, а не от подписи шага.
+     */
+    val frame: Int = 0,
 )
 
 /**
@@ -99,6 +114,7 @@ internal object EditPipeline {
             payloads = nextPayloads,
             selection = selection,
             transform = state,
+            frame = frame,
         )
     }
 
@@ -125,6 +141,32 @@ internal object EditPipeline {
             settings = nextSettings,
             payloads = nextPayloads,
             selection = selection,
+            frame = frame,
+        )
+    }
+
+    /**
+     * Шаг сетки целиком (Sprint 29, инструмент `Warp`).
+     *
+     * `Warp` двигает все узлы в радиусе влияния, поэтому коммитится сетка, а не один узел.
+     * Ключ `MESH`/`WARP` пишется тем же upsert, что и `commitNode`, — второй путь записи ключей
+     * не появляется, sidecar/`Undo` остаются согласованными.
+     */
+    fun commitGrid(
+        settings: TimelineSettings,
+        payloads: EditPayloads,
+        frame: Int,
+        kind: KeyKind,
+        grid: DeformGrid,
+        selection: Selection = Selection.NONE,
+    ): EditStep {
+        val (nextSettings, nextPayloads) = EditKeyBinding.bindGrid(settings, frame, payloads, kind, grid)
+        return EditStep(
+            label = "${if (kind == KeyKind.MESH) "Mesh" else "Warp"} (локально) @ $frame",
+            settings = nextSettings,
+            payloads = nextPayloads,
+            selection = selection,
+            frame = frame,
         )
     }
 
@@ -134,7 +176,19 @@ internal object EditPipeline {
         payloads: EditPayloads,
         frame: Int,
         kind: KeyKind,
-    ): DeformGrid = EditKeyBinding.gridAt(settings, frame, payloads, kind) ?: DeformGrid.template()
+    ): DeformGrid = EditKeyBinding.gridAt(settings, frame, payloads, kind) ?: templateFor(kind)
+
+    /**
+     * Сетка по умолчанию для инструмента.
+     *
+     * Sprint 29-fix: `Warp` работает на канонной решётке 4×4 (`WARP_LATTICE_STEPS`),
+     * а не на 3×3 от `Mesh`. Раньше `Warp` показывал 3×3 и «локальная деформация» двигала три
+     * узла вместо шестнадцати — инструмент выглядел неработающим.
+     */
+    fun templateFor(kind: KeyKind): DeformGrid = when (kind) {
+        KeyKind.WARP -> DeformGrid.template(WARP_LATTICE_STEPS, WARP_LATTICE_STEPS)
+        else -> DeformGrid.template()
+    }
 
     /** Параметры рамки на кадре — то, что показывает панель и применяет композитор. */
     fun transformFor(settings: TimelineSettings, payloads: EditPayloads, frame: Int): TransformState =

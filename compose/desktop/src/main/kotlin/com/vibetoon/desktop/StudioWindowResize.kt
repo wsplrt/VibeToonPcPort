@@ -28,8 +28,7 @@ import java.awt.Frame
 import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.Rectangle
-import java.awt.event.ComponentAdapter
-import java.awt.event.ComponentEvent
+import java.awt.event.WindowStateListener
 import java.awt.Window as AwtWindow
 
 /**
@@ -171,21 +170,15 @@ internal fun StudioWindowResizeFrame(
  * The eight grab strips of the frameless window. Must be called inside the `Box` that spans the
  * entire window content; the strips are invisible and only handle pointer input and the cursor.
  *
- * A maximised window has no resize border, so the strips disappear (and the cursor goes back to
- * the standard arrow) until the window is restored. Maximise/restore is picked up from
- * `componentResized`, which AWT fires for both state transitions and for our own edge drags.
+ * Only maximise/restore changes the strips. Ordinary resize events must not update Compose state.
  */
 @Composable
 internal fun BoxScope.StudioWindowResizeHandles(window: AwtWindow, enabled: Boolean = true) {
     var resizable by remember(window) { mutableStateOf(!isFrameMaximized(window as? Frame)) }
     DisposableEffect(window) {
-        val listener = object : ComponentAdapter() {
-            override fun componentResized(event: ComponentEvent) {
-                resizable = !isFrameMaximized(window as? Frame)
-            }
-        }
-        window.addComponentListener(listener)
-        onDispose { window.removeComponentListener(listener) }
+        val listener = WindowStateListener { resizable = !isFrameMaximized(window as? Frame) }
+        window.addWindowStateListener(listener)
+        onDispose { window.removeWindowStateListener(listener) }
     }
     if (!enabled || !resizable) return
     val border = StudioResizeBorder
@@ -233,7 +226,7 @@ private fun StudioResizeStrip(window: AwtWindow, edge: StudioResizeEdge, modifie
                 // пересобирал всё Compose-дерево и упирался в Skia-Present на EDT.
                 val throttle = WindowGeometryThrottle(apply = { _, bounds ->
                     if (bounds != null && window.isDisplayable && bounds != window.bounds) window.bounds = bounds
-                })
+                }, minIntervalNanos = 24_000_000L)
                 detectDragGestures(
                     onDragStart = {
                         startBounds = null

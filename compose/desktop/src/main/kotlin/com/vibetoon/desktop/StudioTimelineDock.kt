@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -501,8 +502,9 @@ internal fun StudioTimelineDock(
     var fpsMenuOpen by remember { mutableStateOf(false) }
     var onionMenuOpen by remember { mutableStateOf(false) }
     var selectedFrames by remember(frameCount) { mutableStateOf(emptySet<Int>()) }
-    // Две нижние вкладки: кадры (лента cel'ов) и редактор кривых интерполяции.
-    var curvesTab by remember { mutableStateOf(false) }
+    // Sprint 29, блок 1: у таймлайна один слот — либо панель кадров, либо панель ключей.
+    // Второго состояния («вкладка Curves») больше нет: и то и другое — `settings.mode`.
+    val slotPlan = TimelineSlotPlan.of(settings.mode, frameCount, tracksHeight.value)
     // Дорожки повторяют дерево слоёв: папка — своя строка, её дети — с отступом.
     // Свернуть группу можно (▾/▸), тогда её дорожки в таймлайне скрыты.
     var collapsedTracks by remember { mutableStateOf(setOf<Int>()) }
@@ -554,6 +556,10 @@ internal fun StudioTimelineDock(
     val vertical = rememberScrollState()
     val frameWidthPx = with(LocalDensity.current) { CEL_WIDTH.dp.toPx() }.coerceAtLeast(1f)
     var scrubIndex by remember(frameCount) { mutableStateOf(-1) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // Sprint 29, блок 4: раскладка верхней панели зависит от ширины дока (полные или
+    // компактные подписи, нужна ли прокрутка). Само правило — чистая функция `AdaptiveHeader`.
+    val headerLayout = AdaptiveHeader.layout(maxWidth.value)
     Column(Modifier.fillMaxWidth().background(StudioPalette.Sunken).border(1.dp, StudioPalette.Border)) {
         Row(
             // heightIn, а не height: при 125–150 % DPI и крупном системном шрифте строка
@@ -709,10 +715,14 @@ internal fun StudioTimelineDock(
                 )
             }
         }
+        // Sprint 29, блок 4: индикатор прокрутки — видно, что справа есть ещё элементы.
+        HeaderScrollHint(headerLayout.scrollRequired)
         // Sprint 26: режим таймлайна, заполнение промежутков и профиль кривой.
-        // Отдельная строка, чтобы не менять существующие группы операций с кадрами.
+        // Sprint 29: строка прокручивается по горизонтали, чтобы на узком доке
+        // «Cells/Curve/режим» оставались достижимыми мышью.
         Row(
             Modifier.fillMaxWidth().background(StudioPalette.Panel)
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         ) {
             StudioTimelineModeBar(
@@ -723,49 +733,10 @@ internal fun StudioTimelineDock(
                 onCurve = { preset -> onSettings(settings.copy(curve = preset)) },
             )
         }
-        // Полоса ключей: фигуры по типам (ромб/квадрат/круг/треугольник/шестиугольник),
-        // контрастная обводка и оверлей кривой заполнения промежутков.
-        Row(
-            Modifier.fillMaxWidth().background(StudioPalette.Panel)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-            TimelineKeyStrip(
-                settings = settings,
-                frameCount = frameCount,
-                activeIndex = activeIndex,
-                enabled = canEdit,
-                onClickFrame = onToggleKeyAt,
-            )
-        }
-        // Sprint 27: ключи TRANSFORM/MESH/WARP на активном кадре и превью сетки деформации.
-        // Значения идут через общий upsert, поэтому сразу видны в полосе ключей и в sidecar.
-        Row(
-            Modifier.fillMaxWidth().background(StudioPalette.Panel)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-        ) {
-            StudioEditKeysPanel(
-                settings = settings,
-                payloads = payloads,
-                frame = activeIndex,
-                enabled = canEdit,
-                onAddKey = { kind ->
-                    val grid = when (kind) {
-                        KeyKind.MESH, KeyKind.WARP -> DeformGrid.template()
-                        else -> null
-                    }
-                    val nextPayloads = if (grid != null) payloads.withGrid(kind, activeIndex, grid) else payloads
-                    onSettings(settings.withKey(TimelineKey(activeIndex, kind)))
-                    onPayloads(nextPayloads)
-                },
-                onResetGrid = { kind ->
-                    onPayloads(payloads.withGrid(kind, activeIndex, DeformGrid.template()))
-                },
-                onClearKeys = { kind ->
-                    onSettings(settings.withoutKeysAt(activeIndex))
-                    onPayloads(payloads.withoutFrame(activeIndex, kind))
-                },
-            )
-        }
+        // Sprint 29, блок 1: отдельной полосы ключей над покадровой сеткой больше нет —
+        // ключи живут в панели ключей (`KeyframeSlotPanel`), которая занимает это же место.
+        // Sprint 29, блок 2: `Transform`/`+Mesh`/`+Warp` больше не кнопки этой строки —
+        // они подняты в основную панель инструментов (`EditToolRack`).
         // Управление кадрами и cel'ами: две группы, без дублей. Всё, что касается длины
         // рисунка, делается мышью за края cel'а, поэтому кнопок «Hold» больше нет.
         Row(
@@ -826,17 +797,35 @@ internal fun StudioTimelineDock(
             StudioChip("\u21B7", false, canEdit && timeline?.canRedoTimeline == true) { onRedoTimeline() }
             Spacer(Modifier.weight(1f))
             // Качество воспроизведения — один циклический чип вместо трёх.
-            StudioChip("Play: ${playResolution.label}", playResolution != PlayResolution.AUTO, canEdit) {
+            StudioChip(
+                if (headerLayout.compact) playResolution.label else "Play: ${playResolution.label}",
+                playResolution != PlayResolution.AUTO,
+                canEdit,
+            ) {
                 val next = PlayResolution.entries[(PlayResolution.entries.indexOf(playResolution) + 1) % PlayResolution.entries.size]
                 onSelectPlayResolution(next)
             }
             // Вкладки должны быть кликабельными всегда: раньше enabled=false отключал
             // clickable, и до раздела Curves было невозможно добраться.
-            StudioChip("Cels", !curvesTab, true) { curvesTab = false }
-            StudioChip("Curves", curvesTab, true) { curvesTab = true }
+            // Sprint 29, блок 1: это не вкладки, а переключатель слота — тот же
+            // `settings.mode`, который читает `TimelineSlotPlan`, поэтому «две панели сразу»
+            // невозможно. Подписи сжимаются по ширине дока (`AdaptiveHeader`).
+            StudioChip(
+                AdaptiveHeader.labelOf(headerLayout, HeaderItemId.CELS),
+                slotPlan.frameByFrameVisible,
+                true,
+            ) { onSettings(settings.copy(mode = TimelineMode.FRAME_BY_FRAME)) }
+            StudioChip(
+                AdaptiveHeader.labelOf(headerLayout, HeaderItemId.KEYS),
+                slotPlan.keyframesVisible,
+                true,
+            ) { onSettings(settings.copy(mode = TimelineMode.KEYFRAMES)) }
         }
+        if (slotPlan.frameByFrameVisible) {
+        // Панель кадров — крупная: ту же высоту получает панель ключей, поэтому переключение
+        // режима не прыгает по высоте и не схлопывает холст рядом (инвариант «холст не 0×0»).
         Column(
-            Modifier.fillMaxWidth().height(tracksHeight.coerceAtLeast(72.dp)).verticalScroll(vertical),
+            Modifier.fillMaxWidth().height(slotPlan.panelHeightDp.dp).verticalScroll(vertical),
         ) {
             Row(Modifier.fillMaxWidth()) {
                 Column(Modifier.width(TRACK_HEADER_WIDTH.dp)) {
@@ -977,15 +966,24 @@ internal fun StudioTimelineDock(
                 }
             }
         }
-        if (curvesTab) {
-            CurveEditorPanel(
-                curve = curve,
-                frameCount = frameCount.coerceAtLeast(1),
+        } else {
+            // Панель ключей: широкая дорожка, шкала времени, читаемые ключи и редактор кривой.
+            KeyframeSlotPanel(
+                settings = settings,
+                frameCount = frameCount,
                 activeIndex = activeIndex,
-                layerName = curveLayerName,
                 enabled = canEdit,
-                onChange = onChangeCurve,
+                height = slotPlan.panelHeightDp.dp,
+                onSeek = onSeek,
+                onToggleKey = onToggleKeyAt,
+                onPrevKey = onPrevKey,
+                onNextKey = onNextKey,
+                curve = curve,
+                curveLayerName = curveLayerName,
+                onChangeCurve = onChangeCurve,
+                payloads = payloads,
             )
         }
+    }
     }
 }

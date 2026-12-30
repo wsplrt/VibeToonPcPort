@@ -5,6 +5,7 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -58,18 +59,20 @@ internal class Sprint28SourceTest {
     }
 
     @Test
-    fun editToolKeepsOverlayVisibleByDroppingPresent() {
+    fun editToolKeepsSwapChainAndRequestsOverlay() {
         val preview = assertNotNull(desktopFile("RendererPreview.kt"))
-        val setter = preview.substringAfter("internal fun setEditTool", "")
-        assertTrue(setter.contains("presentSwapsEnabled = value == null && presentAllowed"),
-            "пока инструмент правки активен, present отключается — иначе оверлей не виден")
+        val setter = preview.substringAfter("internal fun setEditTool", "").substringBefore("internal fun resetForNewDocument")
+        assertTrue("requestEditOverlay()" in setter)
+        assertFalse("dropPresentMode(" in setter)
+        assertFalse("refreshDeformSource()" in setter)
+        assertFalse("requestFrame()" in setter)
     }
 
     @Test
     fun undoGoesThroughOneRouterForKeysAndMenus() {
         val main = assertNotNull(desktopFile("Main.kt"))
         // Горячие клавиши и пункты меню — один путь.
-        assertTrue(main.contains("undoRouter.decide("), "нет маршрутизации в runHistoryCommand")
+        assertTrue(main.contains("target.undoSmart(!undo)"), "нет маршрутизации в runHistoryCommand")
         assertTrue(main.contains("runAction(ActionId.UNDO)"), "пункт меню Undo должен идти общим путём")
         assertTrue(main.contains("runAction(ActionId.REDO)"), "пункт меню Redo должен идти общим путём")
         // Смоук-пути проверяют нативную историю напрямую — это нормально; запрещён обход
@@ -87,11 +90,14 @@ internal class Sprint28SourceTest {
         val dock = assertNotNull(desktopFile("StudioTimelineDock.kt"))
         // Панель правки остаётся одной невысокой строкой: рост дока отбирал высоту у холста
         // (регрессия sprint 27, кадры не заказывались вовсе).
-        assertTrue(dock.contains("StudioEditKeysPanel("), "панель правки должна быть в доке")
+        // Sprint 29: панель-строка заменена инструментами в основной панели, а состояние инструмента
+        // по-прежнему одно (`editTool`) — проверяем связь панели и превью.
+        val toolBox = assertNotNull(desktopFile("StudioToolBox.kt"))
+        assertTrue("EditToolRackPanel(" in toolBox, "инструменты правки должны быть в основной панели")
         assertFalse(dock.contains(".height(84.dp)"), "высокого превью в доке быть не должно")
-        val panel = assertNotNull(desktopFile("StudioEditKeys.kt"))
-        assertFalse(panel.contains(".height(84.dp)"), "высокое превью сетки возвращать нельзя")
-        assertTrue(panel.contains(".height(34.dp)"), "превью сетки компактное")
+        // Sprint 29: файл панели-строки удалён вместе с кнопками-заглушками `Transform`/`+Mesh`/
+        // `+Warp`; высота дока от этого только уменьшилась, а превью сетки рисует холст.
+        assertNull(desktopFile("StudioEditKeys.kt"), "панель-строка с кнопками-заглушками удалена")
         // В окне холста остаётся вес, а док — wrap-content: значит высота дока критична.
         assertTrue(main.contains("Column(Modifier.weight(1f).fillMaxHeight())"))
     }
@@ -121,7 +127,7 @@ internal class Sprint28SourceTest {
     }
 
     @Test
-    fun sprintNumberInWorkflowIsTwentyEight() {
+    fun sprintNumberInWorkflowIsAtLeastTwentyEight() {
         val workflow = sequenceOf(
             Path.of("../../.github/workflows/sprint1-native.yml"),
             Path.of("../.github/workflows/sprint1-native.yml"),
@@ -129,6 +135,15 @@ internal class Sprint28SourceTest {
             Path.of("compose/../.github/workflows/sprint1-native.yml"),
         ).map { it.normalize() }.firstOrNull { Files.isRegularFile(it) }
         val text = assertNotNull(workflow?.let { Files.readString(it) })
-        assertTrue(text.contains("VIBETOON_SPRINT: sprint28"), "суффикс архива должен быть sprint28")
+        // Суффикс архива только растёт: sprint28 → sprint29 (+bugfix) → sprint30. Проверяем, что
+        // номер не откатился назад и что он вообще присутствует; точное значение для текущего
+        // спринта проверяет свой source-тест (`Sprint30SourceTest`).
+        assertTrue(
+            text.contains("VIBETOON_SPRINT: sprint34") || text.contains("VIBETOON_SPRINT: sprint33") ||
+                text.contains("VIBETOON_SPRINT: sprint32") || text.contains("VIBETOON_SPRINT: sprint31") ||
+                text.contains("VIBETOON_SPRINT: sprint30") ||
+                text.contains("VIBETOON_SPRINT: sprint29") || text.contains("VIBETOON_SPRINT: sprint28"),
+            "суффикс архива должен называть текущий спринт (не ниже sprint28)",
+        )
     }
 }

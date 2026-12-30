@@ -33,6 +33,31 @@ internal class EditableSessionModel(
      */
     pixelBudgetOverride: Long? = null,
 ) {
+    /** Immutable, normalized FX stack shared by preview and export on the render worker. */
+    @Volatile private var fxStack: List<FxLayerSpec> = emptyList()
+    @Volatile private var symbols: List<SymbolSpec> = emptyList()
+
+    /** Installs the session FX stack. The caller supplies an immutable snapshot. */
+    fun setFxStack(stack: List<FxLayerSpec>) {
+        fxStack = FxStackPolicy.normalize(stack).toList()
+    }
+
+    /** Installs timeline symbol instances without changing v1/v2 project pixel data. */
+    fun setSymbols(symbols: List<SymbolSpec>) {
+        this.symbols = symbols.filter(SymbolLibraryPolicy::isValid).toList()
+    }
+
+    /** Resolves a symbol instance to its source frame using the canonical looping policy. */
+    fun symbolFrameAt(symbolId: Int, timelineFrame: Int): Int? {
+        val symbol = symbols.firstOrNull { it.id == symbolId } ?: return null
+        val offset = timelineFrame - symbol.startFrame
+        return if (!symbol.loop && offset < 0) symbol.startFrame else SymbolLibraryPolicy.frameFor(symbol, offset)
+    }
+
+    /** Returns the symbol instances whose declared ranges cover the timeline frame. */
+    fun symbolsAt(timelineFrame: Int): List<SymbolSpec> =
+        SymbolLibraryPolicy.covering(symbols, timelineFrame)
+
     /** Фактический бюджет этой сессии: нижняя граница — [MAX_WORKING_PIXEL_BYTES]. */
     val workingPixelBudget: Long = pixelBudgetOverride ?: adaptivePixelBudget()
 
@@ -79,7 +104,17 @@ internal class EditableSessionModel(
             }
     }
 
+    data class EditKeys(val payloads: EditPayloads, val settings: TimelineSettings)
+    data class KeyChange(val before: EditKeys, val after: EditKeys)
+
     sealed interface EditAction {
+        data class Deformation(val frameId: Int, val keys: KeyChange, val pixels: LayerDeform.BakeResult?) : EditAction {
+            val bytes: Long get() = pixels?.let {
+                it.before.rgba.size.toLong() + it.after.rgba.size +
+                    (it.overscanBefore?.bytes ?: 0) + (it.overscanAfter?.bytes ?: 0)
+            } ?: 0L
+        }
+
         data class Stroke(
             val frameId: Int,
             val layerId: Int,
@@ -315,7 +350,17 @@ internal class EditableSessionModel(
         }
 
     const val PROJECT_MAGIC = "VIBETOON-PROJECT"
-    const val PROJECT_VERSION = 1
+
+    /**
+     * Версия формата проекта.
+     *
+     * 2 — спринт 33: добавлены записи `overscan` (пиксели слоя за его рамкой). Файлы версии 1
+     * читаются как раньше: у них просто нет этих записей.
+     */
+    const val PROJECT_VERSION = 2
+
+    /** Самая старая версия, которую ещё умеем читать. */
+    const val PROJECT_MIN_VERSION = 1
     const val PROJECT_EXTENSION = "vtproj"
 
     /** Читает проект, сохранённый [saveProject]. Бросает исключение с понятной причиной. */
@@ -338,8 +383,9 @@ internal class EditableSessionModel(
         val lines = manifestText.lineSequence().filter { it.isNotBlank() }.toList()
         val header = lines.firstOrNull()?.split(' ') ?: error("Пустой манифест проекта")
         require(header.size == 2 && header[0] == PROJECT_MAGIC) { "Это не файл проекта VibeToon" }
-        require(header[1].toInt() == PROJECT_VERSION) {
-            "Проект сохранён несовместимой версией (${header[1]}), ожидается $PROJECT_VERSION"
+        val version = header[1].toIntOrNull() ?: 0
+        require(version in PROJECT_MIN_VERSION..PROJECT_VERSION) {
+            "Проект сохранён несовместимой версией ($version), поддерживаются $PROJECT_MIN_VERSION…$PROJECT_VERSION"
         }
         var width = 0
         var height = 0
@@ -354,6 +400,7 @@ internal class EditableSessionModel(
         val framePlan = ArrayList<Pair<Int, String>>()
         val celPlan = ArrayList<IntArray>()      // index, layerId, length, art, bytes
         val basePlan = ArrayList<Pair<Int, Int>>() // layerId, bytes
+        val overscanPlan = ArrayList<IntArray>()    // layerId, left, top, width, height, bytes
         for (line in lines.drop(1)) {
             val parts = line.split(' ')
             when (parts[0]) {
@@ -395,6 +442,15 @@ internal class EditableSessionModel(
                     intArrayOf(parts[1].toInt(), parts[2].toInt(), parts[3].toInt(), parts[4].toInt(), parts[5].toInt())
                 )
                 "base" -> basePlan.add(parts[1].toInt() to parts[2].toInt())
+                // Спринт 33: пиксели слоя, ушедшие за его рамку (координаты холста).
+                "overscan" -> if (parts.size >= 7) {
+                    overscanPlan.add(
+                        intArrayOf(
+                            parts[1].toInt(), parts[2].toInt(), parts[3].toInt(),
+                            parts[4].toInt(), parts[5].toInt(), parts[6].toInt(),
+                        ),
+                    )
+                }
             }
         }
         require(width > 0 && height > 0) { "В проекте нет размеров холста" }
@@ -431,6 +487,15 @@ internal class EditableSessionModel(
             require(bytes.size == expected) { "Повреждены данные слоя $layerId" }
             model.baseLayerPixels[layerId] = bytes
         }
+        for (plan in overscanPlan) {
+            val layerId = plan[0]
+            val bytes = blobs["overscan_$layerId"] ?: continue
+            if (bytes.size != plan[5]) continue
+            model.setOverscan(
+                layerId,
+                LayerDeform.Overscan(plan[1], plan[2], plan[3], plan[4], bytes),
+            )
+        }
         model.activeFrameIndex = activeIndex.coerceIn(model.frames.indices)
         model.nextFrameId = maxOf(nextFrame, model.frames.size + 1, model.frames.maxOf { it.id } + 1)
         model.nextLayerId = maxOf(nextLayer, layerInfos.maxOf { it.id } + 1)
@@ -454,6 +519,15 @@ internal class EditableSessionModel(
     private val layerEntries = ArrayList(initialLayers)
     private var selectedLayerId: Int? = initialLayers.firstOrNull { it.previewable }?.info?.id
     private val baseLayerPixels = linkedMapOf<Int, ByteArray>()
+
+    /**
+     * Спринт 33: пиксели слоя за его рамкой.
+     *
+     * Слой в нативе имеет фиксированную рамку, поэтому при деформации/переносе часть картинки
+     * выходит за неё. Такие пиксели хранятся здесь в координатах холста и сохраняются в проект
+     * отдельной записью, чтобы «перенос за холст» переживал сохранение и переоткрытие.
+     */
+    private val overscanPixels = linkedMapOf<Int, LayerDeform.Overscan>()
     private var nextFrameId = 2
     private var nextLayerId = (initialLayers.maxOfOrNull { it.info.id } ?: 0) + 1
     private val frames = mutableListOf(FrameCell(1, "Frame 1"))
@@ -467,6 +541,14 @@ internal class EditableSessionModel(
     private val undoStack = ArrayDeque<EditAction>()
     private val redoStack = ArrayDeque<EditAction>()
     private var patchBytesUsed = 0
+    private var deformBytes = 0L
+
+    // Called on the same worker as the upload, before any subsequent stroke.
+    fun recordDeformation(keys: KeyChange, pixels: LayerDeform.BakeResult? = null) {
+        if (pixels == null && keys.before == keys.after) return
+        if (pixels != null) setOverscan(pixels.after.layerId, pixels.overscanAfter)
+        pushEdit(EditAction.Deformation(frames[activeFrameIndex].id, keys, pixels))
+    }
 
     /**
      * Монотонная метка «когда запись истории появилась». Одна на обе истории — штриховую и
@@ -652,9 +734,10 @@ internal class EditableSessionModel(
 
     fun nextRedoTarget(): HistoryTarget? = pickNewer(
         strokesEmpty = redoStack.isEmpty(),
-        strokeStamp = redoStamps.lastOrNull() ?: Long.MIN_VALUE,
+        // Redo replays the oldest undone command first.
+        strokeStamp = -(redoStamps.lastOrNull() ?: 0L),
         timelineEmpty = timelineRedo.isEmpty(),
-        timelineStamp = timelineRedoStamps.lastOrNull() ?: Long.MIN_VALUE,
+        timelineStamp = -(timelineRedoStamps.lastOrNull() ?: 0L),
     )
 
     /**
@@ -1153,6 +1236,74 @@ internal class EditableSessionModel(
         return true
     }
 
+    /**
+     * Пиксели слоя заменены целиком (деформация `TRANSFORM`/`MESH`/`WARP` и её откат).
+     *
+     * Модель — источник правды при повторной загрузке текстур (`syncSessionToHost`). Если её не
+     * обновить, ближайший сик (смена кадра, видимость слоя, восстановление после потери контекста)
+     * вернёт на GPU пиксели «до деформации», и правка визуально исчезнет — именно это выглядело
+     * как «Transform/Mesh/Warp не работают».
+     *
+     * Массив забирается во владение (как в [putInitialLayerPixels]): вызывающий больше его не меняет.
+     */
+    fun replaceActiveLayerPixels(layerId: Int, rgba: ByteArray): Boolean {
+        val entry = layerEntries.firstOrNull { it.info.id == layerId && it.previewable } ?: return false
+        val expected = entry.info.width.toLong() * entry.info.height * 4L
+        if (rgba.size.toLong() != expected) return false
+        if (activeFrameIndex !in frames.indices) return false
+        baseLayerPixels[layerId] = rgba
+        val celIndex = celStartIndex(layerId, activeFrameIndex) ?: activeFrameIndex
+        val buffer = frames[celIndex].layerBuffers[layerId]
+        // Общий с базой буфер заменяем тем же массивом (лишней копии не появляется), отдельный —
+        // тоже: размер тот же, поэтому бюджет пикселей не растёт.
+        if (buffer != null) frames[celIndex].layerBuffers[layerId] = rgba
+        invalidateCelThumbnail(frames[celIndex].id, layerId)
+        return true
+    }
+
+    /**
+     * Сбрасывает штриховые записи слоя, чьи пиксели заменены целиком.
+     *
+     * Патч описывает **старое** изображение и старое поколение текстуры: восстановление такого
+     * патча натив отвергает («Stale texture generation or active stroke»), а `Ctrl+Z` вместо
+     * отмены деформации получал мёртвое превью. После сброса `Ctrl+Z` идёт в историю ключей,
+     * где у записи деформации лежит полный снимок «до/после».
+     *
+     * @return сколько записей снято (для журнала).
+     */
+    fun dropStrokeHistoryForLayer(layerId: Int): Int {
+        var removed = 0
+        fun retain(
+            stack: ArrayDeque<EditAction>,
+            stamps: ArrayDeque<Long>,
+        ): Pair<MutableList<EditAction>, MutableList<Long>> {
+            val keptActions = ArrayList<EditAction>(stack.size)
+            val keptStamps = ArrayList<Long>(stamps.size)
+            stack.forEachIndexed { index, action ->
+                if (action is EditAction.Stroke && action.layerId == layerId) {
+                    patchBytesUsed -= actionBytes(action)
+                    removed++
+                } else {
+                    keptActions.add(action)
+                    keptStamps.add(stamps.elementAtOrNull(index) ?: 0L)
+                }
+            }
+            return keptActions to keptStamps
+        }
+        val undo = retain(undoStack, undoStamps)
+        undoStack.clear()
+        undoStack.addAll(undo.first)
+        undoStamps.clear()
+        undoStamps.addAll(undo.second)
+        val redo = retain(redoStack, redoStamps)
+        redoStack.clear()
+        redoStack.addAll(redo.first)
+        redoStamps.clear()
+        redoStamps.addAll(redo.second)
+        patchBytesUsed = patchBytesUsed.coerceAtLeast(0)
+        return removed
+    }
+
     /** Buffer of the cel covering [frameIndex]; a fresh empty cel is started when the layer is empty there. */
     private fun ensureMutableFrameLayerBuffer(frameIndex: Int, info: LayerInfo): ByteArray? {
         if (frameIndex !in frames.indices) return null
@@ -1175,6 +1326,7 @@ internal class EditableSessionModel(
     /** Releases any pixel data and patch budget an evicted history entry still held. */
     private fun releaseAction(action: EditAction) {
         patchBytesUsed -= actionBytes(action)
+        if (action is EditAction.Deformation) deformBytes -= action.bytes
         if (action is EditAction.LayerStructure) {
             for (layer in action.detached.values) detachedBytesUsed -= layer.bytes
             action.detached.clear()
@@ -1194,14 +1346,17 @@ internal class EditableSessionModel(
         // уничтожив только что нарисованное. Раньше он оставался живым — отсюда «Ctrl+Y съел штрих».
         clearTimelineRedo()
         val cost = actionBytes(action)
+        val snapshotBytes = (action as? EditAction.Deformation)?.bytes ?: 0L
         while (undoStack.isNotEmpty() &&
-            (undoStack.size >= MAX_HISTORY_ENTRIES || patchBytesUsed + cost > MAX_PATCH_HISTORY_BYTES)) {
+            (undoStack.size >= MAX_HISTORY_ENTRIES || patchBytesUsed + cost > MAX_PATCH_HISTORY_BYTES ||
+                (snapshotBytes > 0 && deformBytes + snapshotBytes > 256L * 1024 * 1024))) {
             releaseAction(undoStack.removeFirst())
             undoStamps.removeFirstOrNull()
         }
         undoStack.addLast(action)
         undoStamps.addLast(nextHistoryStamp())
         patchBytesUsed += cost
+        deformBytes += snapshotBytes
     }
 
     data class AppliedEdit(
@@ -1245,6 +1400,26 @@ internal class EditableSessionModel(
     private data class EditOutcome(val applied: Boolean, val switchedFrame: Boolean)
 
     private fun applyEdit(action: EditAction, redo: Boolean): EditOutcome = when (action) {
+        is EditAction.Deformation -> {
+            val bake = action.pixels
+            val index = frames.indexOfFirst { it.id == action.frameId }
+            if (bake == null) EditOutcome(true, false)
+            else if (index < 0) EditOutcome(false, false)
+            else {
+                val snapshot = if (redo) bake.after else bake.before
+                val switched = activeFrameIndex != index
+                val oldIndex = activeFrameIndex
+                activeFrameIndex = index
+                if (replaceActiveLayerPixels(snapshot.layerId, snapshot.rgba.copyOf())) {
+                    selectedLayerId = snapshot.layerId
+                    setOverscan(snapshot.layerId, if (redo) bake.overscanAfter else bake.overscanBefore)
+                    EditOutcome(true, switched)
+                } else {
+                    activeFrameIndex = oldIndex
+                    EditOutcome(false, false)
+                }
+            }
+        }
         is EditAction.ToggleVisibility -> {
             val idx = layerEntries.indexOfFirst { it.info.id == action.layerId }
             if (idx >= 0) {
@@ -2064,6 +2239,19 @@ internal class EditableSessionModel(
         invalidateAllCelThumbnails()
     }
 
+    /** Спринт 33: буфер пикселей за рамкой слоя (или `null`, если его нет). */
+    internal fun overscanFor(layerId: Int): LayerDeform.Overscan? = overscanPixels[layerId]
+
+    /** Спринт 33: положить/сбросить буфер пикселей за рамкой слоя. */
+    internal fun setOverscan(layerId: Int, overscan: LayerDeform.Overscan?) {
+        if (layerId < 0) return
+        if (overscan == null || overscan.isEmpty) overscanPixels.remove(layerId)
+        else overscanPixels[layerId] = overscan
+    }
+
+    /** Сколько слоёв имеет пиксели за рамкой (диагностика и тесты). */
+    internal fun overscanLayerCount(): Int = overscanPixels.size
+
     // --- Сохранение и загрузка проекта (.vtproj) ---
 
     /**
@@ -2104,6 +2292,17 @@ internal class EditableSessionModel(
         for ((layerId, bytes) in baseLayerPixels) {
             manifest.append("base ").append(layerId).append(' ').append(bytes.size).append('\n')
         }
+        // Спринт 33: пиксели за рамкой слоя — отдельные записи, формат тот же (сырые RGBA).
+        for ((layerId, overscan) in overscanPixels) {
+            if (overscan.isEmpty) continue
+            manifest.append("overscan ")
+                .append(layerId).append(' ')
+                .append(overscan.left).append(' ')
+                .append(overscan.top).append(' ')
+                .append(overscan.width).append(' ')
+                .append(overscan.height).append(' ')
+                .append(overscan.rgba.size).append('\n')
+        }
         for ((index, cell) in frames.withIndex()) {
             manifest.append("frame ").append(index).append(' ').append(cell.id).append(' ')
                 .append(cell.label.replace('\n', ' ')).append('\n')
@@ -2124,6 +2323,12 @@ internal class EditableSessionModel(
             for ((layerId, bytes) in baseLayerPixels) {
                 zip.putNextEntry(java.util.zip.ZipEntry("base_$layerId"))
                 zip.write(bytes)
+                zip.closeEntry()
+            }
+            for ((layerId, overscan) in overscanPixels) {
+                if (overscan.isEmpty) continue
+                zip.putNextEntry(java.util.zip.ZipEntry("overscan_$layerId"))
+                zip.write(overscan.rgba)
                 zip.closeEntry()
             }
             for ((index, cell) in frames.withIndex()) {
@@ -2154,7 +2359,11 @@ internal class EditableSessionModel(
     /** Builds the Renderer::setScene stream for the current layer stack and active selection.
      * In compositeCanvas mode, all visible loaded layers are composited bottom-to-top;
      * in isolated fallback mode (e.g. giant >4096 PSD canvas), only the selected layer is shown at (0,0) if visible. */
-    fun buildSceneSpec(uploadedLayerIds: Set<Int>, isolateSelectedLayer: Boolean = false): SceneSpec {
+    fun buildSceneSpec(
+        uploadedLayerIds: Set<Int>,
+        isolateSelectedLayer: Boolean = false,
+        excludeLayerId: Int = -1,
+    ): SceneSpec {
         val active = selectedEntry?.takeIf { it.previewable && uploadedLayerIds.contains(it.info.id) }
         if (isolateSelectedLayer && compositeCanvas) {
             val info = active?.info
@@ -2247,6 +2456,10 @@ internal class EditableSessionModel(
                 }
                 if (!entry.previewable || info.id !in uploadedLayerIds) continue
                 if (!isEffectivelyVisible(info.id)) continue
+                // Правка деформации: слой, чьи пиксели сейчас рисует AWT-оверлей, из композита
+                // убирается. Иначе под превью оставался старый слой, и «перемещённый» кадр
+                // выглядел как две копии — инструменты казались сломанными.
+                if (info.id == excludeLayerId) continue
                 val opacity = effectiveLayerOpacity(info.id) * curveOpacity(info.id, activeFrameIndex)
                 if (opacity <= 0f) continue
                 emitLayer(entry, opacity)
@@ -2260,6 +2473,7 @@ internal class EditableSessionModel(
             if (info.kindCode == GROUP_KIND || info.id in emittedLayers) continue
             if (!entry.previewable || info.id !in uploadedLayerIds) continue
             if (!isEffectivelyVisible(info.id)) continue
+            if (info.id == excludeLayerId) continue
             val opacity = effectiveLayerOpacity(info.id)
             if (opacity <= 0f) continue
             emitLayer(entry, opacity)
@@ -2297,9 +2511,10 @@ internal class EditableSessionModel(
                 val rgba = layerPixelsForFrame(active.info.id, frameIndex)
                 if (rgba != null) {
                     val opacity = if (active.info.opacity.isFinite()) (active.info.opacity.coerceIn(0f, 1f) * 255f).roundToInt() else 255
-                    val composed = FlatRgbaCompositor.compose(
+                    val composed = FlatRgbaCompositor.composeWithFx(
                         w, h,
                         listOf(FlatRgbaCompositor.Layer(0, 0, w, h, opacity, true, sanitizePremultiplied(rgba))),
+                        fxStack,
                     )
                     writePremultipliedToImage(composed, image)
                 }
@@ -2399,7 +2614,7 @@ internal class EditableSessionModel(
             out
         }
         val image = BufferedImage(canvasWidth, canvasHeight, BufferedImage.TYPE_INT_ARGB_PRE)
-        writePremultipliedToImage(composed, image)
+        writePremultipliedToImage(FxPixelBaker.bake(canvasWidth, canvasHeight, composed, fxStack), image)
         return image
     }
 

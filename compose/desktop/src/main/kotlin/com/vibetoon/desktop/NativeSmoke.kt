@@ -96,12 +96,33 @@ object NativeSmoke {
     external fun restoreLayerStrokePatch(host: Long, layerId: Int, generation: Long, x: Int, y: Int, width: Int, height: Int, pixels: ByteArray)
     external fun copyShaderVerified(host: Long): Boolean
     external fun replaceLayerChecked(host: Long, id: Int, width: Int, height: Int, pixels: java.nio.ByteBuffer): Int
+    /**
+     * Барьер штриха (Krita: `KisImageBarrierLock`): фиксирует активный штрих перед изменением
+     * слоя вне штриха (замена пикселей, undo/redo патча). `true` — барьера больше нет.
+     */
+    external fun flushStrokeBarrier(host: Long): Boolean
     // ---- презентация в окно (DXGI flip model) ----------------------------
     // Кадр уходит прямо в swap chain окна: на двиге мыши нет Map(READ) и копии вьюпорта.
     external fun hwndOfComponent(component: java.awt.Component): Long
 
     /** Делает окно «сквозным» для мыши (WS_EX_TRANSPARENT/LAYERED/NOACTIVATE). */
     external fun setWindowClickThrough(hwnd: Long, enabled: Boolean)
+
+    /**
+     * Спринт 33: системное перемещение окна.
+     *
+     * Отдаёт жест Windows: `ReleaseCapture` + **синхронный** `WM_NCLBUTTONDOWN/HTCAPTION` — окно
+     * двигает системный модальный цикл (как за настоящий заголовок), а не Compose, который на
+     * каждый пиксель пересобирал иерархию и Skia-Present на EDT. Спринт 34: вызов блокирующий
+     * (возвращается после отпускания кнопки), поэтому `PostMessage` больше не используется —
+     * с ним жест терялся и окно не двигалось. `false` — платформа без Win32 (Linux/CI), HWND
+     * не получен или окно максимизировано.
+     *
+     * Пока цикл идёт, приходит `WM_ENTERSIZEMOVE` (в журнале «окно: начался жест»), по
+     * завершении — `WM_EXITSIZEMOVE`: фоновые обновления стартового экрана и холста на это
+     * время приостанавливаются, а кадр считается один раз после жеста.
+     */
+    external fun beginWindowMove(hwnd: Long): Boolean
     external fun attachPresentSurface(host: Long, hwnd: Long): Boolean
     external fun detachPresentSurface(host: Long)
     external fun presentsToWindow(host: Long): Boolean
@@ -112,6 +133,7 @@ object NativeSmoke {
     external fun setPressureResponse(host: Long, gamma: Float, sizeInfluence: Float, alphaInfluence: Float)
 
     /** Пере-презентовать последний кадр с новым кольцом курсора (без пересчёта сцены). */
+    external fun setEditOverlay(host: Long, bgra: java.nio.ByteBuffer?, width: Int, height: Int, present: Boolean)
     external fun redrawCursorRing(host: Long): Boolean
 
     /**

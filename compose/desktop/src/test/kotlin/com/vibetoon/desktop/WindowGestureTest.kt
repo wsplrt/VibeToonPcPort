@@ -14,6 +14,27 @@ import kotlin.test.assertTrue
  * записей геометрии окна (каждая запись — relayout Compose и Present на EDT).
  */
 class WindowGestureTest {
+    @Test fun geometryBurstKeepsLastPositionAndBoundsTheNumberOfWrites() {
+        for (interval in listOf(WINDOW_GEOMETRY_MIN_INTERVAL_NANOS, START_GEOMETRY_INTERVAL_NANOS)) {
+            var now = 0L
+            var latest = -1
+            var scheduled: (() -> Unit)? = null
+            val throttle = WindowGeometryThrottle(
+                apply = { location, _ -> latest = checkNotNull(location).x },
+                minIntervalNanos = interval, clock = { now },
+                schedule = { _, callback -> scheduled = callback },
+            )
+            repeat(1000) { i ->
+                now = i * 1_000_000L
+                throttle.submit(location = Point(i, 0))
+            }
+            throttle.flush()
+            scheduled?.invoke()
+            assertEquals(999, latest)
+            assertTrue(throttle.applied <= if (interval == START_GEOMETRY_INTERVAL_NANOS) 33 else 64)
+        }
+    }
+
     @Test fun gestureStateTogglesAndResets() {
         WindowGestureState.resetForTest()
         assertFalse(WindowGestureState.active)

@@ -388,6 +388,15 @@ float4 PSMain(float4 pos : SV_Position, float2 px : TEXCOORD0, float4 color : CO
 // Кольцо курсора кисти: рисуется в back buffer поверх готового кадра, поэтому
 // не попадает ни в кадр пипетки, ни в экспорт. Геометрия — тот же полноэкранный
 // треугольник с ограниченным viewport'ом вокруг кольца.
+// TYPE_INT_ARGB_PRE на Windows хранится как BGRA. Текстура не входит в кадр документа.
+const char* kEditPs = R"(
+Texture2D<float4> proxy : register(t0);
+SamplerState linearClamp : register(s0);
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    return proxy.Sample(linearClamp, uv);
+}
+)";
+
 const char* kRingPs = R"(
 cbuffer DabCB : register(b0) {
     float4 gDabCenter;  // xy - центр в пикселях вьюпорта, z - радиус, w - толщина
@@ -792,6 +801,7 @@ bool RendererD3D11::createShaders(std::string& error) {
     if (!pixelShader(kTrianglePs, trianglePs_)) return false;
     if (!pixelShader(kDabAlphaLockPs, dabAlphaLockPs_)) return false;
     if (!pixelShader(kRingPs, ringPs_)) return false;
+    if (!pixelShader(kEditPs, editPs_)) return false;
     if (!pixelShader(kDabBatchPs, dabBatchPs_)) return false;
     if (!pixelShader(kDabBatchLockPs, dabBatchLockPs_)) return false;
 
@@ -2797,6 +2807,66 @@ bool RendererD3D11::drawCursorRing(ID3D11RenderTargetView* target, std::string& 
     return true;
 }
 
+bool RendererD3D11::setEditOverlay(const uint8_t* bgra, int width, int height, std::string& error) {
+    editVisible_ = false;
+    if (!bgra) return true;
+    if (!editSrv_ || width != editWidth_ || height != editHeight_) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(width);
+        desc.Height = static_cast<UINT>(height);
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        editSrv_.Reset();
+        editTexture_.Reset();
+        HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &editTexture_);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(editTexture_.Get(), nullptr, &editSrv_);
+        if (FAILED(hr)) {
+            error = "Edit overlay texture: " + hresultText(hr);
+            return false;
+        }
+        editWidth_ = width;
+        editHeight_ = height;
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    const HRESULT hr = context_->Map(editTexture_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (FAILED(hr)) {
+        error = "Edit overlay upload: " + hresultText(hr);
+        return false;
+    }
+    const size_t stride = static_cast<size_t>(width) * 4;
+    for (int y = 0; y < height; ++y) {
+        const auto row = static_cast<size_t>(y);
+        std::memcpy(static_cast<uint8_t*>(mapped.pData) + row * mapped.RowPitch, bgra + row * stride, stride);
+    }
+    context_->Unmap(editTexture_.Get(), 0);
+    editVisible_ = true;
+    return true;
+}
+
+void RendererD3D11::drawEditOverlay(ID3D11RenderTargetView* target) {
+    if (!editVisible_) return;
+    D3D11_VIEWPORT viewport{};
+    viewport.Width = static_cast<float>(viewportWidth_);
+    viewport.Height = static_cast<float>(viewportHeight_);
+    viewport.MaxDepth = 1.0f;
+    context_->RSSetViewports(1, &viewport);
+    context_->OMSetRenderTargets(1, &target, nullptr);
+    context_->OMSetBlendState(alphaBlend_.Get(), nullptr, 0xFFFFFFFF);
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->VSSetShader(quadVs_.Get(), nullptr, 0);
+    context_->PSSetShader(editPs_.Get(), nullptr, 0);
+    context_->PSSetSamplers(0, 1, sampler_.GetAddressOf());
+    context_->PSSetShaderResources(0, 1, editSrv_.GetAddressOf());
+    context_->Draw(3, 0);
+    ID3D11ShaderResourceView* none = nullptr;
+    context_->PSSetShaderResources(0, 1, &none);
+    context_->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
 bool RendererD3D11::presentFrame(std::string& error) { return presentFrameInternal(error, 0); }
 
 bool RendererD3D11::presentStretchedFrame(std::string& error) {
@@ -2832,7 +2902,8 @@ bool RendererD3D11::presentStretchedFrame(std::string& error) {
                     copied = true;
                     backWidth_ = viewportWidth_;
                     backHeight_ = viewportHeight_;
-                    if (ring_.visible) {
+                    drawEditOverlay(backRtv.Get());
+                    if (!editVisible_ && ring_.visible) {
                         const bool ringOk = drawCursorRing(backRtv.Get(), error);
                         backRtv.Reset();
                         backBuffer.Reset();
@@ -2920,7 +2991,8 @@ bool RendererD3D11::presentFrameInternal(std::string& error, int depth) {
     // Кадр уже посчитан в frame_: копия целиком на видеокарте, без чтения в CPU.
     context_->CopyResource(backBuffer.Get(), frame_.Get());
     bool ringDrawn = true;
-    if (ring_.visible) ringDrawn = drawCursorRing(backRtv.Get(), error);
+    drawEditOverlay(backRtv.Get());
+    if (!editVisible_ && ring_.visible) ringDrawn = drawCursorRing(backRtv.Get(), error);
     // Flip model требует отпустить back buffer до Present. Ссылки обязаны быть
     // освобождены и в случае ошибки кольца: иначе ResizeBuffers получит E_ACCESSDENIED.
     backRtv.Reset();
