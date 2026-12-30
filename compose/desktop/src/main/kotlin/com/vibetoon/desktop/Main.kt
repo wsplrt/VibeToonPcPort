@@ -283,7 +283,9 @@ fun main(args: Array<String>) {
         // Спринт 31: эффекты слоя и символы. Живут рядом с ключами и сохраняются в тот же
         // sidecar (версия 3); старые файлы читаются с пустыми списками.
         var fxStack by remember { mutableStateOf(listOf<FxLayerSpec>()) }
+        SideEffect { preview?.setFxStack(fxStack) }
         var symbols by remember { mutableStateOf(listOf<SymbolSpec>()) }
+        SideEffect { preview?.setSymbols(symbols) }
         var selectedSymbolId by remember { mutableStateOf<Int?>(null) }
         // Автосейв: включается только после первого реального сохранения проекта (см. AutosavePolicy).
         var autosaveLastAtMs by remember { mutableStateOf(0L) }

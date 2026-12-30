@@ -33,6 +33,31 @@ internal class EditableSessionModel(
      */
     pixelBudgetOverride: Long? = null,
 ) {
+    /** Immutable, normalized FX stack shared by preview and export on the render worker. */
+    @Volatile private var fxStack: List<FxLayerSpec> = emptyList()
+    @Volatile private var symbols: List<SymbolSpec> = emptyList()
+
+    /** Installs the session FX stack. The caller supplies an immutable snapshot. */
+    fun setFxStack(stack: List<FxLayerSpec>) {
+        fxStack = FxStackPolicy.normalize(stack).toList()
+    }
+
+    /** Installs timeline symbol instances without changing v1/v2 project pixel data. */
+    fun setSymbols(symbols: List<SymbolSpec>) {
+        this.symbols = symbols.filter(SymbolLibraryPolicy::isValid).toList()
+    }
+
+    /** Resolves a symbol instance to its source frame using the canonical looping policy. */
+    fun symbolFrameAt(symbolId: Int, timelineFrame: Int): Int? {
+        val symbol = symbols.firstOrNull { it.id == symbolId } ?: return null
+        val offset = timelineFrame - symbol.startFrame
+        return if (!symbol.loop && offset < 0) symbol.startFrame else SymbolLibraryPolicy.frameFor(symbol, offset)
+    }
+
+    /** Returns the symbol instances whose declared ranges cover the timeline frame. */
+    fun symbolsAt(timelineFrame: Int): List<SymbolSpec> =
+        SymbolLibraryPolicy.covering(symbols, timelineFrame)
+
     /** Фактический бюджет этой сессии: нижняя граница — [MAX_WORKING_PIXEL_BYTES]. */
     val workingPixelBudget: Long = pixelBudgetOverride ?: adaptivePixelBudget()
 
@@ -2443,9 +2468,10 @@ internal class EditableSessionModel(
                 val rgba = layerPixelsForFrame(active.info.id, frameIndex)
                 if (rgba != null) {
                     val opacity = if (active.info.opacity.isFinite()) (active.info.opacity.coerceIn(0f, 1f) * 255f).roundToInt() else 255
-                    val composed = FlatRgbaCompositor.compose(
+                    val composed = FlatRgbaCompositor.composeWithFx(
                         w, h,
                         listOf(FlatRgbaCompositor.Layer(0, 0, w, h, opacity, true, sanitizePremultiplied(rgba))),
+                        fxStack,
                     )
                     writePremultipliedToImage(composed, image)
                 }
@@ -2545,7 +2571,7 @@ internal class EditableSessionModel(
             out
         }
         val image = BufferedImage(canvasWidth, canvasHeight, BufferedImage.TYPE_INT_ARGB_PRE)
-        writePremultipliedToImage(composed, image)
+        writePremultipliedToImage(FxPixelBaker.bake(canvasWidth, canvasHeight, composed, fxStack), image)
         return image
     }
 

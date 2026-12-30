@@ -54,4 +54,17 @@ internal class FxSymbolContractsTest {
         assertFalse(SymbolLibraryPolicy.isValid(looped.copy(lengthFrames = 0)))
         assertFalse(SymbolLibraryPolicy.isValid(looped.copy(name = " ")))
     }
+
+    @Test
+    fun sessionResolvesSymbolInstancesWithoutChangingLegacyPixels() {
+        val session = EditableSessionModel.starter(4, 4)
+        val walk = SymbolSpec(7, "walk", startFrame = 2, lengthFrames = 3, loop = true)
+        val invalid = SymbolSpec(-1, "bad", startFrame = 0, lengthFrames = 2)
+        session.setSymbols(listOf(walk, invalid))
+        assertEquals(3, session.symbolFrameAt(7, 0), "ссылка до начала диапазона идёт по канонической арифметике")
+        assertEquals(2, session.symbolFrameAt(7, 5), "цикл символа заворачивает диапазон")
+        assertEquals(listOf(walk), session.symbolsAt(2))
+        assertEquals(listOf(walk), session.symbolsAt(4))
+        assertTrue(session.symbolsAt(8).isEmpty())
+    }
 }

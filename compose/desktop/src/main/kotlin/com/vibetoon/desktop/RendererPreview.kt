@@ -212,6 +212,9 @@ class RendererPreview(
         private set
     @Volatile internal var compositeSession = false
         private set
+    @Volatile private var fxStack: List<FxLayerSpec> = emptyList()
+    @Volatile private var symbols: List<SymbolSpec> = emptyList()
+    private val fxActive: Boolean get() = fxStack.any { it.enabled && it.opacity > 0f }
     @Volatile internal var latestTimelineSnapshot: EditableSessionModel.TimelineSnapshot? = null
     /** Onion skin is a display overlay only; it never changes layer pixels or exported frames. */
     @Volatile internal var onionSettings = OnionSkinSettings()
@@ -4958,6 +4961,14 @@ class RendererPreview(
             }
             val closeTracker = PsdCloseTracker()
             try {
+                if (fxActive) {
+                    session?.setFxStack(fxStack)
+                    if (presentMode) dropPresentMode(host, "активен FX-стек, кадр считается FxPixelBaker", penalize = false)
+                    presentSwapsEnabled = false
+                } else {
+                    presentSwapsEnabled = EditModePolicy.usePresentPath(editTool != null, presentAllowed, gpuOverlayAvailable)
+                }
+                session?.setSymbols(symbols)
                 if (host == 0L) {
                     hostWidth = pixelWidth; hostHeight = pixelHeight
                     val hostStartedAt = System.nanoTime()
@@ -4971,6 +4982,8 @@ class RendererPreview(
                         val loaded = loadPsdEditableSession(psd, layerIndex, layerState, closeTracker)
                         originalPsdBaseline = layerState.layers.toList()
                         session = loaded
+                        loaded.setFxStack(fxStack)
+                        loaded.setSymbols(symbols)
                         syncSessionToHost(loaded, reloadAllTextures = true)
                         publishLayers(LayerPanelState.from(layerState))
                         publishStrokeAvailability()
@@ -4978,6 +4991,8 @@ class RendererPreview(
                         // Хост пересоздан (например, после сбоя кадра): документ в модели
                         // остаётся открытым, текстуры загружаются заново. Раньше в этом
                         // случае холст был пустым и оставался только «создать новый проект».
+                        checkNotNull(session).setFxStack(fxStack)
+                        checkNotNull(session).setSymbols(symbols)
                         syncSessionToHost(checkNotNull(session), reloadAllTextures = true)
                         publishLayers(LayerPanelState.from(layerState))
                         publishStrokeAvailability()
@@ -5108,6 +5123,8 @@ class RendererPreview(
                     }
                 }
                 val onionPlan = onionSettings.slots
+                session?.setFxStack(fxStack)
+                session?.setSymbols(symbols)
                 val drawOnion = onionSettings.enabled && onionPlan.isNotEmpty() && !timelinePlaybackActive &&
                     !isolateSelectedLayer
                 if (drawOnion) {
@@ -5184,6 +5201,15 @@ class RendererPreview(
                     frame ?: runCatching {
                         frameImage(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight)
                     }.getOrNull()
+                } else if (fxActive) {
+                    frameStep = "FX через FxPixelBaker"
+                    val baked = session?.renderExportFrame(session?.activeFramePosition ?: 0)
+                    if (baked != null) {
+                        frame = baked
+                        baked
+                    } else {
+                        awtFrames.update(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight, retained = cacheActive)
+                    }
                 } else {
                     frameStep = "кадр через CPU"
                     awtFrames.update(NativeSmoke.renderHostDirect(host), pixelWidth, pixelHeight, retained = cacheActive)
@@ -5596,6 +5622,28 @@ class RendererPreview(
         if (overlayInFlight) return
         overlayInFlight = true
         SwingUtilities.invokeLater { submitEditOverlay() }
+    }
+
+    /** Updates the immutable FX snapshot used by both CPU preview and export. */
+    internal fun setFxStack(stack: List<FxLayerSpec>) {
+        check(SwingUtilities.isEventDispatchThread())
+        val normalized = FxStackPolicy.normalize(stack).toList()
+        if (fxStack == normalized) return
+        fxStack = normalized
+        session?.setFxStack(normalized)
+        // The native scene has no FX pass. Active effects deliberately select the CPU frame
+        // path, where the same FxPixelBaker is used by preview and export.
+        presentSwapsEnabled = presentAllowed && !fxActive
+        invalidateFrame()
+    }
+
+    internal fun setSymbols(value: List<SymbolSpec>) {
+        check(SwingUtilities.isEventDispatchThread())
+        val normalized = value.filter(SymbolLibraryPolicy::isValid).toList()
+        if (symbols == normalized) return
+        symbols = normalized
+        session?.setSymbols(normalized)
+        invalidateFrame()
     }
 
     private fun submitEditOverlay() {

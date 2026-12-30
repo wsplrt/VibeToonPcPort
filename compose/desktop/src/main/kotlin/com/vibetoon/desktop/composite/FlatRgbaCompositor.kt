@@ -1,5 +1,8 @@
 package com.vibetoon.desktop.composite
 
+import com.vibetoon.desktop.FxLayerSpec
+import com.vibetoon.desktop.FxPixelBaker
+
 /**
  * Experimental in-memory primitive for caller-supplied flat, normal-blend layers.
  * This is NOT a PSD compositor: PSD masks, groups, clipping, blend modes and
@@ -86,4 +89,8 @@ internal object FlatRgbaCompositor {
         }
         return out
     }
+
+    /** Composes the N-layer stack first, then applies the same deterministic FX pass as preview. */
+    fun composeWithFx(width: Int, height: Int, layers: List<Layer>, fx: List<FxLayerSpec>): ByteArray =
+        FxPixelBaker.bake(width, height, compose(width, height, layers), fx)
 }
