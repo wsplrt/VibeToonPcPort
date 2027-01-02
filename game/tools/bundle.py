@@ -18,19 +18,22 @@ DIST = HERE.parent / "dist"
 def main() -> int:
     index = (WEB / "index.html").read_text(encoding="utf-8")
     js = (WEB / "game.js").read_text(encoding="utf-8")
+    tex = (WEB / "textures.js").read_text(encoding="utf-8")
     wasm = (WEB / "megamesivo.wasm").read_bytes()
     b64 = base64.b64encode(wasm).decode("ascii")
 
-    tag = '<script src="game.js"></script>'
-    if tag not in index:
-        print("bundle: в index.html нет тега game.js", file=sys.stderr)
-        return 1
+    tags = ['<script src="textures.js"></script>', '<script src="game.js"></script>']
+    for tag in tags:
+        if tag not in index:
+            print(f"bundle: в index.html нет тега {tag}", file=sys.stderr)
+            return 1
 
     inline = (
         f'<script>window.__MEGAMESIVO_WASM_B64="{b64}";</script>\n'
+        f"<script>\n{tex}\n</script>\n"
         f"<script>\n{js}\n</script>"
     )
-    out = index.replace(tag, inline)
+    out = index.replace(tags[0], "").replace(tags[1], inline)
     DIST.mkdir(parents=True, exist_ok=True)
     target = DIST / "MEGAMESIVO.html"
     target.write_text(out, encoding="utf-8")

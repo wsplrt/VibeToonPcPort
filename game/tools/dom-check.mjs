@@ -15,27 +15,82 @@ const errors = [];
 const err = (m) => { errors.push(m); };
 
 /* ───────────────────────── мок WebGL2 ───────────────────────── */
+
 const GL = {
-  ARRAY_BUFFER: 0x8892, STATIC_DRAW: 0x88e4, DYNAMIC_DRAW: 0x88e8,
-  FLOAT: 0x1406, TRIANGLE_STRIP: 5, VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30,
-  COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82, BLEND: 0x0be2, DEPTH_TEST: 0x0b71,
-  CULL_FACE: 0x0b44, ONE: 1, ONE_MINUS_SRC_ALPHA: 0x0303, COLOR_BUFFER_BIT: 0x4000,
+  ARRAY_BUFFER: 0x8892,
+  ELEMENT_ARRAY_BUFFER: 0x8893,
+  STATIC_DRAW: 0x88e4,
+  DYNAMIC_DRAW: 0x88e8,
+  FLOAT: 0x1406,
+  UNSIGNED_SHORT: 0x1403,
+  UNSIGNED_BYTE: 0x1401,
+  TRIANGLE_STRIP: 5,
+  TRIANGLES: 4,
+  VERTEX_SHADER: 0x8b31,
+  FRAGMENT_SHADER: 0x8b30,
+  COMPILE_STATUS: 0x8b81,
+  LINK_STATUS: 0x8b82,
+  BLEND: 0x0be2,
+  DEPTH_TEST: 0x0b71,
+  CULL_FACE: 0x0b44,
+  SRC_ALPHA: 0x0302,
+  ONE: 1,
+  ONE_MINUS_SRC_ALPHA: 0x0303,
+  ZERO: 0,
+  COLOR_BUFFER_BIT: 0x4000,
+  DEPTH_BUFFER_BIT: 0x0100,
+  LEQUAL: 0x0203,
+  TEXTURE_2D_ARRAY: 0x8c1a,
+  TEXTURE0: 0x84c0,
+  RGBA8: 0x8058,
+  RGBA: 0x1908,
+  TEXTURE_MIN_FILTER: 0x2801,
+  TEXTURE_MAG_FILTER: 0x2800,
+  TEXTURE_WRAP_S: 0x2802,
+  TEXTURE_WRAP_T: 0x2803,
+  LINEAR_MIPMAP_LINEAR: 0x2703,
+  LINEAR: 0x2601,
+  REPEAT: 0x2901,
+  UNPACK_FLIP_Y_WEBGL: 0x9240,
 };
+
+const STRIDES = new Set([0, 36, 40, 44]);
 
 function makeGL() {
   const buffers = new Map();
   const vaos = new Map();
-  const gl = { ...GL, drawingBufferWidth: 0, drawingBufferHeight: 0, _draws: [] };
-
+  const gl = { ...GL, drawingBufferWidth: 0, drawingBufferHeight: 0, _draws: [], _tris: [] };
   let current = null;
-  gl.createBuffer = () => { const b = { id: Symbol('buf'), bytes: 0 }; buffers.set(b, b); return b; };
-  gl.bindBuffer = (target, b) => { current = b; };
+  let elBuf = null;
+
+  gl.createBuffer = () => {
+    const b = { id: Symbol('buf'), bytes: 0, elems: 0 };
+    buffers.set(b, b);
+    return b;
+  };
+  gl.bindBuffer = (target, b) => {
+    if (target === GL.ELEMENT_ARRAY_BUFFER) {
+      elBuf = b;
+      if (gl._vao) gl._vao.elBuf = b;
+      return;
+    }
+    current = b;
+  };
   gl.bufferData = (target, data, usage) => {
-    if (!current) return err('bufferData без bindBuffer');
-    // допустимо: размер числом или типизированный массив
-    if (typeof data === 'number') current.bytes = data;
-    else if (data && typeof data.byteLength === 'number') current.bytes = data.byteLength;
-    else return err('bufferData с невалидными данными: ' + typeof data);
+    const b = target === GL.ELEMENT_ARRAY_BUFFER ? elBuf : current;
+    if (!b) return err('bufferData без bindBuffer');
+    if (typeof data === 'number') {
+      b.bytes = data;
+      b.elems = target === GL.ELEMENT_ARRAY_BUFFER ? data / 2 : 0;
+    } else if (data && typeof data.byteLength === 'number') {
+      b.bytes = data.byteLength;
+      if (target === GL.ELEMENT_ARRAY_BUFFER) {
+        if (!(data instanceof Uint16Array)) err('индексы не Uint16Array');
+        b.elems = data.length;
+      }
+    } else {
+      return err('bufferData с невалидными данными: ' + typeof data);
+    }
   };
   gl.bufferSubData = (target, offset, data) => {
     if (!current) return err('bufferSubData без bindBuffer');
@@ -43,74 +98,216 @@ function makeGL() {
       err(`переполнение буфера: subData ${offset + data.byteLength} > ${current.bytes}`);
     }
     if (!(data instanceof Float32Array)) err('bufferSubData не Float32Array');
-    if (data.some && !Number.isFinite(data[0])) err('в буфер улетел NaN');
+    if (data.length && !Number.isFinite(data[0])) err('в буфер улетел NaN');
   };
-  gl.createVertexArray = () => { const v = { attrs: new Map(), bufs: new Map() }; vaos.set(v, v); return v; };
-  gl.bindVertexArray = (v) => { gl._vao = v; };
-  gl.enableVertexAttribArray = (loc) => { checkVao(); gl._vao.attrs.set(loc, true); };
-  gl.disableVertexAttribArray = (loc) => { checkVao(); gl._vao.attrs.delete(loc); };
-  gl.vertexAttribPointer = (loc, size, type, norm, stride, offset) => {
-    if (!current) return err('vertexAttribPointer без bindBuffer');
+
+  gl.createVertexArray = () => {
+    const v = { attrs: new Map(), div: new Map(), elBuf: null };
+    vaos.set(v, v);
+    return v;
+  };
+  gl.bindVertexArray = (v) => {
+    gl._vao = v;
+    if (v) elBuf = v.elBuf;
+  };
+  function checkVao() {
+    if (!gl._vao) err('операция с атрибутами без bindVertexArray');
+  }
+  gl.enableVertexAttribArray = (loc) => {
     checkVao();
-    gl._vao.bufs.set(loc, current);
-    if (stride !== 0 && stride !== 40) err('неожиданный stride: ' + stride);
-    if (offset !== undefined && offset + size * 4 > stride && stride !== 0) err(`атрибут ${loc} выходит за stride (offset ${offset})`);
+    gl._vao.attrs.set(loc, { buf: null, size: 0, stride: 0, offset: 0 });
+  };
+  gl.disableVertexAttribArray = (loc) => {
+    checkVao();
+    gl._vao.attrs.delete(loc);
+  };
+  gl.vertexAttribPointer = (loc, size, type, norm, stride, offset) => {
+    checkVao();
+    if (!current) return err('vertexAttribPointer без bindBuffer');
+    const a = gl._vao.attrs.get(loc);
+    if (!a) return err('vertexAttribPointer для выключенного атрибута ' + loc);
+    if (!STRIDES.has(stride)) err(`неожиданный stride: ${stride}`);
+    if (stride !== 0 && offset + size * 4 > stride) {
+      err(`атрибут ${loc} выходит за stride ${stride} (offset ${offset}, size ${size})`);
+    }
+    a.buf = current;
+    a.size = size;
+    a.stride = stride;
+    a.offset = offset;
   };
   gl.vertexAttribDivisor = (loc, d) => {
     checkVao();
     if (d !== 1) err('divisor для инстансов должен быть 1, получено ' + d);
+    gl._vao.div.set(loc, d);
   };
-  function checkVao() { if (!gl._vao) err('операция с атрибутами без bindVertexArray'); }
 
   gl.createShader = (t) => ({ type: t, src: '' });
-  gl.shaderSource = (s, src) => { s.src = src; };
+  gl.shaderSource = (s, src) => {
+    s.src = src;
+  };
   gl.compileShader = (s) => {
     if (!s.src.startsWith('#version 300 es')) err('шейдер без #version 300 es');
-    if (s.type === GL.VERTEX_SHADER && !s.src.includes('layout(location=0) in vec2 aQuad')) err('VS без aQuad');
-    if (s.type === GL.VERTEX_SHADER && s.src.includes('undefined')) err('VS содержит undefined');
+    if (s.src.includes('undefined')) err('шейдер содержит undefined');
+    // flat/smooth/noperspective — квалификаторы GLSL, их нельзя брать именами
+    for (const bad of ['flat', 'smooth', 'noperspective']) {
+      if (new RegExp(`\\b(float|int|vec[234]|ivec[234])\\s+${bad}\\b`).test(s.src)) {
+        err(`шейдер использует зарезервированное слово ${bad} как имя`);
+      }
+    }
+    if (s.type === GL.VERTEX_SHADER) {
+      if (!/layout\(location=0\) in vec[234] a/.test(s.src)) err('VS без layout(location=0) in a*');
+      if (!/uniform mat4 uVP|void main/.test(s.src)) err('VS без uVP/main');
+    } else {
+      if (!s.src.includes('out vec4')) err('FS без out vec4');
+      if (!s.src.includes('precision highp float')) err('FS без precision');
+    }
     s.ok = true;
   };
-  gl.getShaderParameter = (s, p) => (p === GL.COMPILE_STATUS ? true : true);
+  gl.getShaderParameter = (s, p) => (p === GL.COMPILE_STATUS ? !!s.ok : true);
   gl.getShaderInfoLog = () => '';
-  gl.createProgram = () => ({ shaders: [] });
+
+  gl.createProgram = () => ({ shaders: [], uniforms: new Map() });
   gl.attachShader = (p, s) => p.shaders.push(s);
-  gl.linkProgram = (p) => { p.ok = p.shaders.length === 2; if (!p.ok) err('программа без двух шейдеров'); };
+  gl.linkProgram = (p) => {
+    p.ok = p.shaders.length === 2;
+    if (!p.ok) err('программа без двух шейдеров');
+  };
   gl.getProgramParameter = (p, k) => (k === GL.LINK_STATUS ? !!p.ok : true);
   gl.getProgramInfoLog = () => '';
-  gl.useProgram = (p) => { gl._program = p; };
-  gl.getUniformLocation = (p, name) => { if (!p) err('getUniformLocation без программы'); return { name }; };
-  gl.uniform2f = (loc, a, b) => {
-    if (!loc) err('uniform2f с null-loc');
-    if (loc && loc.name === 'uRes' && (!(a > 100) || !(b > 100))) err(`uRes подозрительный: ${a}x${b}`);
+  gl.useProgram = (p) => {
+    gl._program = p;
+  };
+  gl.getUniformLocation = (p, name) => {
+    if (!p) err('getUniformLocation без программы');
+    const loc = { name, prog: p };
+    p.uniforms.set(name, loc);
+    return loc;
+  };
+
+  function uniNum(name, v) {
+    if (!Number.isFinite(v)) err(`uniform ${name} = ${v}`);
+    return v;
+  }
+  gl.uniform1f = (loc, v) => {
+    if (!loc) return err('uniform1f с null-loc');
+    uniNum(loc.name, v);
+    if (loc.name === 'uTan' && !(v > 0.05 && v < 3)) err('uTan вне разумного: ' + v);
+    if (loc.name === 'uAspect' && !(v > 0.2 && v < 8)) err('uAspect вне разумного: ' + v);
+    if (loc.name === 'uFogNear' && !(v > 1)) err('uFogNear подозрительный: ' + v);
+  };
+  gl.uniform1i = (loc, v) => {
+    if (!loc) return err('uniform1i с null-loc');
+    if (loc.name === 'uTex' && v !== 0) err('uTex должен быть 0, получено ' + v);
   };
   gl.uniform3f = (loc, a, b, c) => {
-    if (!loc) err('uniform3f с null-loc');
-    if (loc && loc.name === 'uCam') {
-      if (!Number.isFinite(a) || !Number.isFinite(b)) err('uCam NaN');
-      if (!(c > 0.05 && c < 10)) err('uCam.z (zoom) вне разумного: ' + c);
+    if (!loc) return err('uniform3f с null-loc');
+    for (const v of [a, b, c]) uniNum(loc.name, v);
+    if (['uFwd', 'uRight', 'uUp', 'uLight'].includes(loc.name)) {
+      const l = Math.hypot(a, b, c);
+      if (Math.abs(l - 1) > 0.02) err(`uniform ${loc.name} не единичный: ${l.toFixed(3)}`);
+    }
+    if (loc.name === 'uUp' && !(b > 0.5)) err('uUp смотрит вниз: ' + b);
+    if (loc.name === 'uRight' && !(a > 0)) err('uRight.x должен быть > 0: ' + a);
+    if (loc.name === 'uEye' && !(b > 100)) err('uEye слишком низко: ' + b);
+  };
+  gl.uniformMatrix4fv = (loc, transpose, m) => {
+    if (!loc) return err('uniformMatrix4fv с null-loc');
+    if (transpose) err('uniformMatrix4fv с transpose=true');
+    if (!m || m.length !== 16) return err('матрица не 16 элементов');
+    for (let i = 0; i < 16; i++) if (!Number.isFinite(m[i])) return err(`матрица: m[${i}] NaN`);
+    const bottom = Math.hypot(m[3], m[7], m[11]);
+    if (Math.abs(bottom - 1) > 0.02) err(`нижняя строка VP не единичная: ${bottom.toFixed(3)}`);
+    if (Math.abs(m[15]) > 20000) err('w-компонента VP подозрительная: ' + m[15]);
+  };
+
+  gl.createTexture = () => ({ id: Symbol('tex'), layers: 0, tiles: 0 });
+  gl.bindTexture = () => {};
+  gl.activeTexture = () => {};
+  gl.pixelStorei = () => {};
+  gl.texImage3D = (target, level, ifmt, w, h, depth, border, fmt, type, data) => {
+    if (target !== GL.TEXTURE_2D_ARRAY) err('texImage3D не в 2D-массив');
+    if (ifmt !== GL.RGBA8) err('формат текстурного массива не RGBA8: ' + ifmt);
+    if (depth !== 16) err('слоёв в атласе должно быть 16, получено ' + depth);
+    if (w !== h) err('тайл не квадратный: ' + w + 'x' + h);
+    if (w < 64 || w > 2048) err('размер тайла подозрительный: ' + w);
+    if (!data || data.length !== w * h * depth * 4) {
+      err(`texImage3D: данных ${data ? data.length : 0}, ожидали ${w * h * depth * 4}`);
     }
   };
+  gl.generateMipmap = () => {};
+  gl.texParameteri = () => {};
+  gl.texParameterf = () => {};
+  gl.getExtension = () => null;
+
   gl.viewport = () => {};
   gl.clearColor = () => {};
+  gl.clearDepth = () => {};
   gl.clear = () => {};
   gl.enable = () => {};
   gl.disable = () => {};
-  gl.blendFunc = (a, b) => {
-    if (![GL.ONE, GL.ONE_MINUS_SRC_ALPHA].includes(a) || ![GL.ONE, GL.ONE_MINUS_SRC_ALPHA].includes(b)) {
-      err(`странный blendFunc(${a},${b})`);
-    }
+  gl.depthFunc = (f) => {
+    if (f !== GL.LEQUAL) err('depthFunc не LEQUAL: ' + f);
   };
+  gl.depthMask = () => {};
+  gl.blendFunc = (a, b) => {
+    const ok = [
+      [GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA],
+      [GL.SRC_ALPHA, GL.ONE],
+    ].some(([x, y]) => x === a && y === b);
+    if (!ok) err(`странный blendFunc(${a},${b})`);
+  };
+
+  function checkAttrs(want) {
+    if (!gl._vao) {
+      err('draw без VAO');
+      return false;
+    }
+    for (let loc = 0; loc <= want; loc++) {
+      const a = gl._vao.attrs.get(loc);
+      if (!a) {
+        err('атрибут ' + loc + ' не включён перед draw');
+        return false;
+      }
+      if (!a.buf) {
+        err('атрибут ' + loc + ' без буфера');
+        return false;
+      }
+    }
+    return true;
+  }
+
+  gl.drawArrays = (mode, first, count) => {
+    if (mode !== GL.TRIANGLE_STRIP) err('drawArrays не TRIANGLE_STRIP');
+    if (count !== 4) err('drawArrays count != 4: ' + count);
+    if (!gl._vao) return err('drawArrays без VAO');
+  };
+
   gl.drawArraysInstanced = (mode, first, count, instances) => {
     if (mode !== GL.TRIANGLE_STRIP) err('draw не TRIANGLE_STRIP');
     if (count !== 4) err('draw count != 4: ' + count);
-    if (!gl._vao) return err('draw без VAO');
-    for (const loc of [0, 1, 2, 3, 4, 5]) {
-      if (!gl._vao.attrs.get(loc)) err('атрибут ' + loc + ' не включён перед draw');
-    }
-    if (!(instances > 0)) return;
+    if (instances <= 0) return;
+    const top = Math.max(...gl._vao.attrs.keys());
+    if (!checkAttrs(top)) return;
     gl._draws.push(instances);
   };
-  gl.getExtension = () => null;
+
+  gl.drawElementsInstanced = (mode, count, type, offset, instances) => {
+    if (mode !== GL.TRIANGLES) err('drawElements не TRIANGLES');
+    if (type !== GL.UNSIGNED_SHORT) err('индексы не UNSIGNED_SHORT');
+    if (!gl._vao) return err('drawElements без VAO');
+    if (!gl._vao.elBuf) return err('drawElements без индексного буфера');
+    if (count > gl._vao.elBuf.elems) {
+      err(`drawElements: индексов ${count} > в буфере ${gl._vao.elBuf.elems}`);
+    }
+    for (let loc = 4; loc <= 7; loc++) {
+      if (gl._vao.div.get(loc) !== 1) err('инстансный атрибут ' + loc + ' без divisor=1');
+    }
+    if (!checkAttrs(7)) return;
+    if (instances <= 0) return;
+    gl._draws.push(instances);
+    gl._tris.push((count / 3) * instances);
+  };
+
   gl._buffers = buffers;
   gl._vaos = vaos;
   return gl;
@@ -200,7 +397,9 @@ class FakeCtx {
 }
 
 /* ───────────────────────── запуск game.js ───────────────────────── */
-const src = fs.readFileSync(path.join(root, 'web/game.js'), 'utf8');
+const texSrc = fs.readFileSync(path.join(root, 'web/textures.js'), 'utf8');
+const gameSrc = fs.readFileSync(path.join(root, 'web/game.js'), 'utf8');
+const src = texSrc + '\n' + gameSrc;
 const wasmBytes = fs.readFileSync(path.join(root, 'web/megamesivo.wasm'));
 
 const fakeFetch = async (url) => ({

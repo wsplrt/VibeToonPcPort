@@ -4,7 +4,11 @@
 //! живых врагов и 60 fps: пространственная сетка, пулинг частиц, один
 //! instanced-вызов на проход.
 
-use crate::render::{self, RenderBuf, SH_BOX, SH_CIRCLE, SH_GLOW, SH_RING, SH_TRI};
+use crate::mesh::{
+    self, M_BOSS, M_BRUTE, M_CHARGE, M_PICK_HEALTH, M_PICK_RAGE, M_PLAYER_CANNON, M_PLAYER_GUN,
+    M_PLAYER_MELEE, M_ROCK, M_RUNNER, M_SPIT, M_SWARM, T_BLOOD, T_FLESH, T_GLOW, T_GORE,
+};
+use crate::render::{self, Cam, RenderBuf};
 use crate::rng::Rng;
 
 // ─────────────────────────── константы мира ───────────────────────────
@@ -260,9 +264,12 @@ pub struct Part {
     pub r: f32,
     pub g: f32,
     pub b: f32,
-    pub shape: f32,
+    pub tile: f32,
     pub glow: bool,
     pub drag: f32,
+    /// высота над землёй и вертикальная скорость (3D-разлёт мяса)
+    pub h: f32,
+    pub vh: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -367,11 +374,16 @@ pub struct World {
     // камера/вид
     pub cam_x: f32,
     pub cam_y: f32,
-    pub zoom: f32,
+    pub cam_h: f32,
+    pub cam_d: f32,
+    pub cam: Cam,
+    pub vp_arr: [f32; 16],
+    pub rocks: Vec<(f32, f32, f32, f32)>,
+    pub meshes: Vec<mesh::Mesh>,
     pub shake: f32,
     pub vw: f32,
     pub vh: f32,
-    pub cam_arr: [f32; 8],
+    pub cam_arr: [f32; 32],
     pub hud_arr: [f32; 32],
 
     pub max_enemies: usize,
@@ -438,11 +450,16 @@ impl World {
             best_wave: 1,
             cam_x: 0.0,
             cam_y: 0.0,
-            zoom: 0.6,
+            cam_h: 800.0,
+            cam_d: 864.0,
+            cam: Cam::new(),
+            vp_arr: [0.0; 16],
+            rocks: Vec::new(),
+            meshes: mesh::build_all(),
             shake: 0.0,
             vw: 1280.0,
             vh: 720.0,
-            cam_arr: [0.0; 8],
+            cam_arr: [0.0; 32],
             hud_arr: [0.0; 32],
             max_enemies: 2600,
             stamp_next: 1,
@@ -507,6 +524,16 @@ impl World {
         self.shake = 0.0;
         self.cam_x = 0.0;
         self.cam_y = 0.0;
+        self.rocks.clear();
+        let mut srng = Rng::new(9001);
+        let n = 96;
+        for i in 0..n {
+            let a = i as f32 / n as f32 * core::f32::consts::TAU;
+            let r = ARENA_R + srng.range(-30.0, 40.0);
+            let sc = srng.range(0.55, 1.5);
+            self.rocks
+                .push((a.cos() * r, a.sin() * r, sc, srng.range(0.0, 6.283)));
+        }
     }
 
     // ─────────────────────────── утилиты ───────────────────────────
@@ -588,9 +615,11 @@ impl World {
                 r: (ev.r * shade).min(1.0),
                 g: ev.g * shade * 0.35,
                 b: ev.b * shade * 0.45,
-                shape: SH_CIRCLE,
+                tile: T_GORE as f32,
                 glow: false,
                 drag: 3.6,
+                h: self.rng.range(18.0, 62.0),
+                vh: self.rng.range(40.0, 260.0),
             };
             self.part(p);
         }
@@ -634,9 +663,11 @@ impl World {
             r: (r * 0.95).min(1.0),
             g: g * 0.4,
             b: b * 0.42,
-            shape: SH_BOX,
+            tile: T_GORE as f32,
             glow: false,
             drag: 2.4,
+            h: self.rng.range(24.0, 70.0),
+            vh: self.rng.range(120.0, 460.0),
         };
         self.part(p);
     }
@@ -661,9 +692,11 @@ impl World {
                 r: col.0,
                 g: col.1,
                 b: col.2,
-                shape: SH_GLOW,
+                tile: T_GLOW as f32,
                 glow: true,
                 drag: 6.0,
+                h: 40.0,
+                vh: 0.0,
             };
             self.part(p);
         }
@@ -791,35 +824,35 @@ impl World {
                 e.speed = (150.0 + w * 2.2).min(360.0);
                 e.dmg = 9.0;
                 e.r = 1.0;
-                e.g = 0.42;
-                e.b = 0.18;
+                e.g = 0.5;
+                e.b = 0.34;
             }
             K_SWARM => {
                 e.size = 10.0;
                 e.hp = 7.0 * hp_scale;
                 e.speed = (205.0 + w * 2.5).min(420.0);
                 e.dmg = 5.0;
-                e.r = 0.98;
-                e.g = 0.52;
-                e.b = 0.95;
+                e.r = 1.0;
+                e.g = 0.6;
+                e.b = 0.66;
             }
             K_BRUTE => {
                 e.size = 31.0;
                 e.hp = 130.0 * hp_scale;
                 e.speed = (78.0 + w * 0.8).min(150.0);
                 e.dmg = 19.0;
-                e.r = 0.55;
-                e.g = 0.22;
-                e.b = 1.0;
+                e.r = 0.82;
+                e.g = 0.34;
+                e.b = 0.52;
             }
             K_SPIT => {
                 e.size = 19.0;
                 e.hp = 36.0 * hp_scale;
                 e.speed = (94.0 + w).min(190.0);
                 e.dmg = 8.0;
-                e.r = 0.35;
-                e.g = 1.0;
-                e.b = 0.55;
+                e.r = 0.52;
+                e.g = 0.88;
+                e.b = 0.5;
             }
             K_CHARGE => {
                 e.size = 23.0;
@@ -827,8 +860,8 @@ impl World {
                 e.speed = (120.0 + w * 1.4).min(300.0);
                 e.dmg = 15.0;
                 e.r = 1.0;
-                e.g = 0.85;
-                e.b = 0.12;
+                e.g = 0.78;
+                e.b = 0.34;
             }
             _ => {
                 e.size = 64.0;
@@ -953,10 +986,16 @@ impl World {
         }
         let rage_on = self.rage_t > 0.0;
 
-        // прицел: экранные пиксели от центра → мир через реальную камеру
-        let wx = self.cam_x + mx / self.zoom;
-        let wy = self.cam_y + my / self.zoom;
-        self.aim = (wy - self.py).atan2(wx - self.px);
+        // прицел: точка на земле под курсором; если курсор почти в ногах —
+        // берём горизонтальное направление луча (устойчиво у центра экрана)
+        let (wx, wz) = self.cam.ground_hit(mx, my);
+        let dxa = wx - self.px;
+        let dza = wz - self.py;
+        if dxa * dxa + dza * dza > 900.0 {
+            self.aim = dza.atan2(dxa);
+        } else if let Some((hx, hz)) = self.cam.ray_xz(mx, my) {
+            self.aim = hz.atan2(hx);
+        }
 
         // движение
         let mut dx: f32 = 0.0;
@@ -1003,9 +1042,11 @@ impl World {
                     r: 0.85,
                     g: 0.1,
                     b: 0.14,
-                    shape: SH_CIRCLE,
+                    tile: T_GORE as f32,
                     glow: false,
                     drag: 5.0,
+                    h: 20.0,
+                    vh: 60.0,
                 };
                 self.part(p);
             }
@@ -1748,9 +1789,11 @@ impl World {
                 r: col.0,
                 g: col.1,
                 b: col.2,
-                shape: SH_GLOW,
+                tile: T_GLOW as f32,
                 glow: true,
                 drag: 3.0,
+                h: 45.0,
+                vh: 0.0,
             };
             self.part(p);
         }
@@ -1917,6 +1960,16 @@ impl World {
             p.x += p.vx * dt;
             p.y += p.vy * dt;
             p.rot += p.spin * dt;
+            // вертикаль: мясо летит по дуге и падает на землю
+            p.vh -= 1500.0 * dt;
+            p.h += p.vh * dt;
+            if p.h < 0.0 {
+                p.h = 0.0;
+                p.vh = -p.vh * 0.22;
+                if p.vh.abs() < 40.0 {
+                    p.vh = 0.0;
+                }
+            }
             p.life -= dt;
             if p.life <= 0.0 {
                 self.parts.swap_remove(i);
@@ -1983,22 +2036,66 @@ impl World {
         let k = (dt * 7.0).min(1.0);
         self.cam_x += (self.px - self.cam_x) * k;
         self.cam_y += (self.py - self.cam_y) * k;
-        let alive = self.enemies.iter().filter(|e| !e.dead).count() as f32;
+        // чем больше орда — тем дальше камера (лучше видно месиво)
+        let alive = self.enemies.len() as f32;
         let crowd = (alive / 1500.0).clamp(0.0, 1.0);
-        let base = (self.vh / 1320.0).clamp(0.36, 1.5);
-        let target = (base * (1.0 - 0.34 * crowd)).max(0.30);
-        self.zoom += (target - self.zoom) * (dt * 2.0).min(1.0);
+        let scale = (self.vh / 760.0).clamp(0.72, 1.7);
+        let want_h = scale * 800.0 * (1.0 + crowd * 0.35);
+        let want_d = want_h * 1.08;
+        let s = (dt * 2.2).min(1.0);
+        self.cam_h += (want_h - self.cam_h) * s;
+        self.cam_d += (want_d - self.cam_d) * s;
         self.shake *= 0.88f32.powf(dt * 60.0);
         let sh = self.shake;
-        let t = self.time;
-        self.cam_arr[0] = self.cam_x + (t * 91.0).sin() * sh * 0.35;
-        self.cam_arr[1] = self.cam_y + (t * 71.0).cos() * sh * 0.35;
-        self.cam_arr[2] = self.zoom;
-        self.cam_arr[3] = sh;
-        self.cam_arr[4] = t;
-        self.cam_arr[5] = self.rage_t;
+        let yaw: f32 = 0.14;
+        let (sy, cy) = yaw.sin_cos();
+        let sx = (self.time * 91.0).sin() * sh * 2.0;
+        let sz = (self.time * 71.0).cos() * sh * 2.0;
+        self.cam.eye = [
+            self.cam_x + self.cam_d * sy + sx,
+            self.cam_h,
+            self.cam_y + self.cam_d * cy + sz,
+        ];
+        self.cam.target = [self.cam_x, 30.0, self.cam_y];
+        self.cam.vw = self.vw;
+        self.cam.vh = self.vh;
+        self.cam.update();
+        self.vp_arr = self.cam.vp;
+        self.cam_arr[0] = self.cam.eye[0];
+        self.cam_arr[1] = self.cam.eye[1];
+        self.cam_arr[2] = self.cam.eye[2];
+        self.cam_arr[3] = self.cam.fov_y;
+        self.cam_arr[4] = self.cam_h * 0.95;
+        self.cam_arr[5] = self.cam_h * 3.6;
         self.cam_arr[6] = self.hurt_flash;
         self.cam_arr[7] = if self.gameover { 1.0 } else { 0.0 };
+        // базис камеры для билбордов и земли — считаем один раз здесь
+        let f = norm3([
+            self.cam.target[0] - self.cam.eye[0],
+            self.cam.target[1] - self.cam.eye[1],
+            self.cam.target[2] - self.cam.eye[2],
+        ]);
+        let r = norm3([-f[2], 0.0, f[0]]);
+        let u = [
+            r[1] * f[2] - r[2] * f[1],
+            r[2] * f[0] - r[0] * f[2],
+            r[0] * f[1] - r[1] * f[0],
+        ];
+        self.cam_arr[8] = f[0];
+        self.cam_arr[9] = f[1];
+        self.cam_arr[10] = f[2];
+        self.cam_arr[11] = r[0];
+        self.cam_arr[12] = r[1];
+        self.cam_arr[13] = r[2];
+        self.cam_arr[14] = u[0];
+        self.cam_arr[15] = u[1];
+        self.cam_arr[16] = u[2];
+        self.cam_arr[17] = self.cam.target[0];
+        self.cam_arr[18] = self.cam.target[1];
+        self.cam_arr[19] = self.cam.target[2];
+        self.cam_arr[20] = ARENA_R;
+        self.cam_arr[21] = self.time;
+        self.cam_arr[22] = self.cam.fov_y;
     }
 
     // ─────────────────────────── шаг ───────────────────────────
@@ -2073,417 +2170,418 @@ impl World {
     }
 }
 
-// ─────────────────────────── рендер ───────────────────────────
+// ─────────────────────────── рендер (3D) ───────────────────────────
+
+const TAU: f32 = core::f32::consts::TAU;
+
+#[inline]
+fn norm3(a: [f32; 3]) -> [f32; 3] {
+    let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+        .sqrt()
+        .max(0.000001);
+    [a[0] / l, a[1] / l, a[2] / l]
+}
 
 impl World {
+    /// Ступенчатая анимация: время квантуется по 1/12 секунды — «low-fps»,
+    /// как в Megabonk. Возвращает дробную фазу цикла 0..1.
+    #[inline]
+    fn anim_cycle(&self, seed: f32, speed: f32) -> f32 {
+        let t = ((self.time + seed) * 12.0).floor() / 12.0;
+        (t * speed).fract()
+    }
+
     pub fn build_render(&mut self) {
-        self.rb.solid.clear();
-        self.rb.glow.clear();
-        let solid = &mut self.rb.solid;
-        let glow = &mut self.rb.glow;
+        self.rb.clear();
+        let t = self.time;
+        let px = self.px;
+        let py = self.py;
 
-        // арена
-        render::dot(glow, 0.0, 0.0, ARENA_R, 0.0, 0.8, 0.06, 0.12, 0.55, SH_RING);
-        render::dot(
-            glow,
-            0.0,
-            0.0,
-            ARENA_R * 0.994,
-            0.0,
-            1.0,
-            0.25,
-            0.25,
-            0.22,
-            SH_RING,
-        );
-        // пол: редкая сетка, чтобы читалось движение
-        let step = 400.0;
-        let mut gy = -ARENA_R + step;
-        while gy < ARENA_R {
-            render::push(
-                solid,
+        // ── камни по краю арены
+        for i in 0..self.rocks.len() {
+            let (x, z, sc, rot) = self.rocks[i];
+            render::push_inst(
+                &mut self.rb.inst[M_ROCK],
+                x,
+                -8.0,
+                z,
+                rot,
+                sc,
                 0.0,
-                gy,
-                ARENA_R * 0.98,
-                1.2,
                 0.0,
-                0.16,
-                0.03,
-                0.06,
-                0.5,
-                SH_BOX,
+                0.95,
+                0.9,
+                0.88,
+                1.0,
             );
-            gy += step;
-        }
-        let mut gx = -ARENA_R + step;
-        while gx < ARENA_R {
-            render::push(
-                solid,
-                gx,
+            render::push_decal(
+                &mut self.rb.decal,
+                x,
+                z,
+                52.0 * sc,
+                rot,
+                T_GLOW as f32,
                 0.0,
-                1.2,
-                ARENA_R * 0.98,
                 0.0,
-                0.16,
-                0.03,
-                0.06,
-                0.5,
-                SH_BOX,
+                0.0,
+                0.35,
             );
-            gx += step;
         }
 
-        // декали
+        // ── лужи крови (на земле)
         for d in self.decals.iter() {
             if d.life <= 0.0 {
                 continue;
             }
             let a = (d.life / d.max_life).clamp(0.0, 1.0);
-            render::dot(
-                solid,
+            render::push_decal(
+                &mut self.rb.decal,
                 d.x,
                 d.y,
-                d.size * (0.55 + 0.45 * a),
+                d.size * (0.6 + 0.4 * a),
                 d.rot,
-                d.r * 0.8,
+                T_BLOOD as f32,
+                d.r,
                 d.g,
                 d.b,
-                a * 0.62,
-                SH_CIRCLE,
+                a * 0.85,
             );
         }
 
-        // пикапы
-        for p in self.pickups.iter() {
-            let (r, g, b) = if p.kind == 0 {
-                (1.0, 0.25, 0.35)
-            } else {
-                (1.0, 0.75, 0.15)
+        // ── орда
+        for i in 0..self.enemies.len() {
+            let e = self.enemies[i];
+            if e.dead {
+                continue;
+            }
+            let (model, base, amp, spd, bob_amt) = match e.kind {
+                K_RUNNER => (M_RUNNER, 16.0, 0.62, 2.4, 2.6),
+                K_SWARM => (M_SWARM, 10.0, 0.85, 3.1, 2.2),
+                K_BRUTE => (M_BRUTE, 31.0, 0.36, 1.5, 3.2),
+                K_SPIT => (M_SPIT, 19.0, 0.45, 1.7, 2.0),
+                K_CHARGE => (M_CHARGE, 23.0, 0.70, 2.7, 2.0),
+                _ => (M_BOSS, 64.0, 0.30, 1.1, 4.5),
             };
-            let s = 15.0 + (p.phase * 2.0).sin() * 3.0;
-            render::dot(glow, p.x, p.y, s * 2.2, 0.0, r, g, b, 0.4, SH_GLOW);
-            render::dot(solid, p.x, p.y, s, p.phase, r, g, b, 1.0, SH_BOX);
+            let scale = (e.size / base).max(0.15);
+            let yaw = (py - e.y).atan2(px - e.x);
+            let cyc = self.anim_cycle(e.phase * 0.16, spd);
+            let bob = (cyc * TAU).sin().abs() * bob_amt * scale;
+            let f = e.flash.clamp(0.0, 1.0);
+            let r = e.r + (1.0 - e.r) * f;
+            let g = e.g + (1.0 - e.g) * f;
+            let b = e.b + (1.0 - e.b) * f;
+            render::push_inst(
+                &mut self.rb.inst[model],
+                e.x,
+                bob,
+                e.y,
+                yaw,
+                scale,
+                cyc,
+                amp,
+                r,
+                g,
+                b,
+                1.0,
+            );
+            render::push_decal(
+                &mut self.rb.decal,
+                e.x,
+                e.y,
+                e.size * 1.45,
+                0.0,
+                T_GLOW as f32,
+                0.0,
+                0.0,
+                0.0,
+                0.42,
+            );
+            if e.burn > 0.0 {
+                let flick = ((t * 11.0).floor() / 11.0 * 9.0 + e.phase).sin() * 0.5 + 0.5;
+                render::push_bil(
+                    &mut self.rb.glow,
+                    e.x,
+                    20.0 + flick * 26.0,
+                    e.y,
+                    e.size * 1.7,
+                    0.0,
+                    T_GLOW as f32,
+                    1.0,
+                    0.42,
+                    0.08,
+                    0.55,
+                );
+            }
+            if e.elite || e.kind == K_BOSS {
+                render::push_bil(
+                    &mut self.rb.glow,
+                    e.x,
+                    12.0,
+                    e.y,
+                    e.size * 2.4,
+                    0.0,
+                    T_GLOW as f32,
+                    e.r,
+                    e.g,
+                    e.b,
+                    0.32,
+                );
+            }
+            if e.hp < e.max_hp && (e.size > 24.0 || e.elite || e.kind == K_BOSS) {
+                // полоска hp висит над моделью (билборд-полоска)
+                let frac = (e.hp / e.max_hp).clamp(0.0, 1.0);
+                let top = match e.kind {
+                    K_BOSS => 300.0,
+                    K_BRUTE => 165.0,
+                    K_CHARGE => 130.0,
+                    K_SPIT => 120.0,
+                    _ => 90.0,
+                } * scale;
+                render::push_bil(
+                    &mut self.rb.bil,
+                    e.x,
+                    top,
+                    e.y,
+                    e.size * 0.9,
+                    0.0,
+                    99.0,
+                    0.05,
+                    0.02,
+                    0.02,
+                    0.75,
+                );
+                render::push_bil(
+                    &mut self.rb.bil,
+                    e.x,
+                    top,
+                    e.y,
+                    e.size * 0.9 * frac,
+                    0.0,
+                    100.0,
+                    1.0,
+                    0.2,
+                    0.16,
+                    0.95,
+                );
+            }
         }
 
-        // частицы
-        for p in self.parts.iter() {
+        // ── игрок
+        if !self.gameover {
+            let wk = WEAPONS[self.weapon.min(WEAPON_COUNT - 1)].kind;
+            let model = if wk == W_SAW {
+                M_PLAYER_MELEE
+            } else if wk == W_ROCKET || wk == W_BFG {
+                M_PLAYER_CANNON
+            } else {
+                M_PLAYER_GUN
+            };
+            let speed = (self.pvx * self.pvx + self.pvy * self.pvy).sqrt();
+            let moving = speed > 45.0;
+            let cyc = self.anim_cycle(0.0, if moving { 2.3 } else { 0.0 });
+            let amp = if moving { 0.85 } else { 0.0 };
+            let bob = if moving {
+                (cyc * TAU).sin().abs() * 3.4
+            } else {
+                (t * 1.6).sin() * 1.2
+            };
+            let glowpulse = if self.rage_t > 0.0 { 1.0 } else { 0.0 };
+            render::push_decal(
+                &mut self.rb.decal,
+                px,
+                py,
+                self.player_r * 1.5,
+                0.0,
+                T_GLOW as f32,
+                0.0,
+                0.0,
+                0.0,
+                0.5,
+            );
+            render::push_inst(
+                &mut self.rb.inst[model],
+                px,
+                bob,
+                py,
+                self.aim,
+                1.12,
+                cyc,
+                amp,
+                1.0,
+                0.97,
+                0.94,
+                1.0,
+            );
+            if self.muzzle > 0.05 {
+                let m = self.muzzle;
+                let mx = px + self.aim.cos() * 46.0;
+                let my = py + self.aim.sin() * 46.0;
+                render::push_bil(
+                    &mut self.rb.glow,
+                    mx,
+                    58.0,
+                    my,
+                    34.0 + 46.0 * m,
+                    0.0,
+                    T_GLOW as f32,
+                    1.0,
+                    0.86,
+                    0.42,
+                    m,
+                );
+            }
+            if glowpulse > 0.0 {
+                let flick = ((t * 12.0).floor() / 12.0 * 7.0).sin() * 0.5 + 0.5;
+                render::push_bil(
+                    &mut self.rb.glow,
+                    px,
+                    30.0 + flick * 40.0,
+                    py,
+                    120.0,
+                    0.0,
+                    T_GLOW as f32,
+                    1.0,
+                    0.3,
+                    0.08,
+                    0.5,
+                );
+            }
+        }
+
+        // ── пикапы
+        for i in 0..self.pickups.len() {
+            let p = self.pickups[i];
+            let model = if p.kind == 0 {
+                M_PICK_HEALTH
+            } else {
+                M_PICK_RAGE
+            };
+            let hover = 8.0 + (t * 3.0 + p.phase).sin() * 7.0;
+            let (cr, cg, cb) = if p.kind == 0 {
+                (1.0, 0.25, 0.35)
+            } else {
+                (1.0, 0.78, 0.15)
+            };
+            render::push_inst(
+                &mut self.rb.inst[model],
+                p.x,
+                hover,
+                p.y,
+                t * 1.4 + p.phase,
+                1.0,
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+            );
+            render::push_bil(
+                &mut self.rb.glow,
+                p.x,
+                hover + 22.0,
+                p.y,
+                62.0,
+                0.0,
+                T_GLOW as f32,
+                cr,
+                cg,
+                cb,
+                0.45,
+            );
+            render::push_decal(
+                &mut self.rb.decal,
+                p.x,
+                p.y,
+                30.0,
+                0.0,
+                T_GLOW as f32,
+                0.0,
+                0.0,
+                0.0,
+                0.35,
+            );
+        }
+
+        // ── снаряды (трассеры-билборды)
+        for i in 0..self.bullets.len() {
+            let b = self.bullets[i];
+            let (cr, cg, cb, size) = match b.kind {
+                B_SMALL => (1.0, 0.88, 0.42, 7.0),
+                B_SHOT => (1.0, 0.72, 0.3, 6.0),
+                B_ROCKET => (1.0, 0.6, 0.25, 15.0),
+                B_FLAME => (1.0, 0.5, 0.12, 17.0),
+                B_RAIL => (0.72, 0.95, 1.0, 11.0),
+                B_BFG => (0.62, 1.0, 0.35, 40.0),
+                B_SPIT => (0.45, 1.0, 0.5, 11.0),
+                _ => (1.0, 0.35, 0.35, 20.0),
+            };
+            let hy = if b.hostile { 34.0 } else { 48.0 };
+            render::push_bil(
+                &mut self.rb.glow,
+                b.x,
+                hy,
+                b.y,
+                size * 2.2,
+                0.0,
+                T_GLOW as f32,
+                cr,
+                cg,
+                cb,
+                0.9,
+            );
+            render::push_bil(
+                &mut self.rb.glow,
+                b.x - b.vx * 0.014,
+                hy,
+                b.y - b.vy * 0.014,
+                size * 1.3,
+                0.0,
+                T_GLOW as f32,
+                cr,
+                cg,
+                cb,
+                0.45,
+            );
+        }
+
+        // ── частицы мяса/искр
+        for i in 0..self.parts.len() {
+            let p = self.parts[i];
             if p.life <= 0.0 {
                 continue;
             }
-            let t = (p.life / p.max_life).clamp(0.0, 1.0);
-            let a = if p.shape == SH_GLOW {
-                t
-            } else {
-                (t * 1.6).min(1.0)
-            };
-            let buf: &mut Vec<f32> = if p.glow { &mut *glow } else { &mut *solid };
-            if p.shape == SH_GLOW {
-                render::dot(
-                    buf,
+            let k = (p.life / p.max_life).clamp(0.0, 1.0);
+            let a = if p.glow { k } else { (k * 1.7).min(1.0) };
+            let y = p.h + p.size * 0.55;
+            if p.glow {
+                render::push_bil(
+                    &mut self.rb.glow,
                     p.x,
+                    y,
                     p.y,
-                    p.size * (1.0 + (1.0 - t) * 1.2),
+                    p.size * 2.4,
                     p.rot,
+                    p.tile,
                     p.r,
                     p.g,
                     p.b,
                     a,
-                    SH_GLOW,
                 );
-            } else if p.shape == SH_CIRCLE {
-                // капли крови — вытянутые по скорости
-                let sp = (p.vx * p.vx + p.vy * p.vy).sqrt();
-                if sp > 260.0 {
-                    let k = (sp / 900.0).min(1.6);
-                    render::seg(
-                        buf,
-                        p.x - p.vx * 0.012 * k,
-                        p.y - p.vy * 0.012 * k,
-                        p.x,
-                        p.y,
-                        p.size * 0.55,
-                        p.r,
-                        p.g,
-                        p.b,
-                        a,
-                    );
-                    render::dot(
-                        buf,
-                        p.x,
-                        p.y,
-                        p.size * 0.7,
-                        0.0,
-                        p.r,
-                        p.g,
-                        p.b,
-                        a,
-                        SH_CIRCLE,
-                    );
-                } else {
-                    render::dot(buf, p.x, p.y, p.size, 0.0, p.r, p.g, p.b, a, SH_CIRCLE);
-                }
             } else {
-                render::dot(buf, p.x, p.y, p.size, p.rot, p.r, p.g, p.b, a, p.shape);
-            }
-        }
-
-        // враги
-        for e in self.enemies.iter() {
-            if e.dead {
-                continue;
-            }
-            let f = e.flash.clamp(0.0, 1.0);
-            let r = e.r + (1.0 - e.r) * f;
-            let g = e.g + (1.0 - e.g) * f * 0.9;
-            let b = e.b + (1.0 - e.b) * f * 0.9;
-            let sz = e.size;
-            let look = (self.py - e.y).atan2(self.px - e.x);
-            // тёмный контур — силуэт читается на кровавых лужах
-            render::dot(
-                solid,
-                e.x,
-                e.y,
-                sz * 1.15,
-                0.0,
-                0.02,
-                0.008,
-                0.018,
-                0.92,
-                SH_CIRCLE,
-            );
-            // тело (форма зависит от типа)
-            let shape = match e.kind {
-                K_BRUTE => SH_BOX,
-                K_CHARGE => SH_TRI,
-                K_BOSS => SH_BOX,
-                _ => SH_CIRCLE,
-            };
-            let body_rot = if shape == SH_BOX {
-                e.phase * 0.5
-            } else {
-                e.phase * 0.15
-            };
-            render::dot(solid, e.x, e.y, sz, body_rot, r, g, b, 1.0, shape);
-            // тёмное ядро
-            render::dot(
-                solid,
-                e.x,
-                e.y,
-                sz * 0.4,
-                0.0,
-                r * 0.16,
-                g * 0.05,
-                b * 0.07,
-                0.85,
-                SH_CIRCLE,
-            );
-            // глаз, смотрящий на игрока
-            let ex = e.x + look.cos() * sz * 0.34;
-            let ey = e.y + look.sin() * sz * 0.34;
-            render::dot(
-                solid,
-                ex,
-                ey,
-                sz * 0.17,
-                0.0,
-                1.0,
-                0.88,
-                0.82,
-                0.97,
-                SH_CIRCLE,
-            );
-            // свечение только у особых
-            if e.elite || e.kind == K_BOSS {
-                let gl = if e.kind == K_BOSS { 0.55 } else { 0.34 };
-                render::dot(glow, e.x, e.y, sz * 1.7, 0.0, r, g, b, gl, SH_GLOW);
-            }
-            // полоска hp
-            if e.hp < e.max_hp && (e.size > 24.0 || e.elite || e.kind == K_BOSS) {
-                let frac = (e.hp / e.max_hp).clamp(0.0, 1.0);
-                let w = sz * 1.1;
-                render::push(
-                    solid,
-                    e.x,
-                    e.y - sz - 8.0,
-                    w,
-                    2.2,
-                    0.0,
-                    0.05,
-                    0.02,
-                    0.02,
-                    0.8,
-                    SH_BOX,
+                render::push_bil(
+                    &mut self.rb.bil,
+                    p.x,
+                    y,
+                    p.y,
+                    p.size * 1.5,
+                    p.rot,
+                    p.tile,
+                    p.r,
+                    p.g,
+                    p.b,
+                    a,
                 );
-                render::push(
-                    solid,
-                    e.x - w * (1.0 - frac),
-                    e.y - sz - 8.0,
-                    w * frac,
-                    2.2,
-                    0.0,
-                    1.0,
-                    0.3,
-                    0.22,
-                    0.95,
-                    SH_BOX,
-                );
-            }
-            if e.kind == K_BOSS {
-                render::dot(
-                    glow,
-                    e.x,
-                    e.y,
-                    sz * 1.3,
-                    -e.phase * 0.8,
-                    r,
-                    g,
-                    b,
-                    0.8,
-                    SH_RING,
-                );
-                for k in 0..3 {
-                    let a = e.phase * 0.6 + k as f32 * 2.094;
-                    render::dot(
-                        glow,
-                        e.x + a.cos() * sz * 1.5,
-                        e.y + a.sin() * sz * 1.5,
-                        sz * 0.26,
-                        a,
-                        1.0,
-                        0.35,
-                        0.5,
-                        0.8,
-                        SH_GLOW,
-                    );
-                }
-            }
-            if e.burn > 0.0 {
-                render::dot(glow, e.x, e.y, sz * 1.25, 0.0, 1.0, 0.5, 0.1, 0.45, SH_GLOW);
-            }
-        }
-
-        // пули
-        for b in self.bullets.iter() {
-            let (cr, cg, cb, sz, shape) = match b.kind {
-                B_SMALL => (1.0, 0.9, 0.45, 6.0, SH_CIRCLE),
-                B_SHOT => (1.0, 0.75, 0.3, 5.0, SH_CIRCLE),
-                B_ROCKET => (1.0, 0.6, 0.25, 12.0, SH_CIRCLE),
-                B_FLAME => (1.0, 0.5, 0.12, 13.0, SH_GLOW),
-                B_RAIL => (0.7, 0.95, 1.0, 9.0, SH_CIRCLE),
-                B_BFG => (0.6, 1.0, 0.35, 30.0, SH_GLOW),
-                B_SPIT => (0.45, 1.0, 0.5, 9.0, SH_CIRCLE),
-                _ => (1.0, 0.35, 0.35, 16.0, SH_GLOW),
-            };
-            // след
-            let tr = 0.028;
-            render::seg(
-                glow,
-                b.x - b.vx * tr,
-                b.y - b.vy * tr,
-                b.x,
-                b.y,
-                sz * 0.75,
-                cr,
-                cg,
-                cb,
-                0.85,
-            );
-            render::dot(glow, b.x, b.y, sz * 1.8, 0.0, cr, cg, cb, 0.38, SH_GLOW);
-            render::dot(glow, b.x, b.y, sz * 0.8, 0.0, cr, cg, cb, 1.0, shape);
-        }
-
-        // игрок
-        let px = self.px;
-        let py = self.py;
-        let pr = self.player_r;
-        if !self.gameover {
-            let aim = self.aim;
-            // ноги-тень
-            render::dot(glow, px, py, pr * 2.2, 0.0, 1.0, 0.55, 0.35, 0.26, SH_GLOW);
-            // маркер игрока
-            render::dot(
-                solid,
-                px,
-                py,
-                pr * 1.12,
-                0.0,
-                1.0,
-                0.15,
-                0.22,
-                0.95,
-                SH_RING,
-            );
-            render::dot(glow, px, py, pr * 1.8, 0.0, 0.85, 0.95, 1.0, 0.45, SH_RING);
-            // тело
-            render::dot(solid, px, py, pr, 0.0, 0.97, 0.95, 0.92, 1.0, SH_CIRCLE);
-            render::dot(
-                solid,
-                px,
-                py,
-                pr * 0.62,
-                0.0,
-                0.15,
-                0.1,
-                0.12,
-                1.0,
-                SH_CIRCLE,
-            );
-            // ствол: длина зависит от оружия
-            let (wl, ww, wr, wg, wb) = match WEAPONS[self.weapon.min(WEAPON_COUNT - 1)].kind {
-                W_SHOTGUN => (58.0, 9.0, 0.55, 0.55, 0.6),
-                W_MINIGUN => (66.0, 12.0, 0.4, 0.42, 0.45),
-                W_ROCKET => (60.0, 13.0, 0.35, 0.45, 0.4),
-                W_FLAME => (48.0, 11.0, 0.5, 0.4, 0.2),
-                W_RAIL => (72.0, 7.0, 0.45, 0.75, 0.9),
-                W_SAW => (46.0, 14.0, 0.75, 0.6, 0.2),
-                W_BFG => (62.0, 18.0, 0.4, 0.9, 0.35),
-                _ => (44.0, 8.0, 0.5, 0.5, 0.55),
-            };
-            let bx = px + aim.cos() * (pr * 0.5 + wl * 0.5);
-            let by = py + aim.sin() * (pr * 0.5 + wl * 0.5);
-            render::push(solid, bx, by, wl * 0.5, ww, aim, wr, wg, wb, 1.0, SH_BOX);
-            // вспышка
-            if self.muzzle > 0.05 {
-                let m = self.muzzle;
-                let mx = px + aim.cos() * (pr + wl + 6.0);
-                let my = py + aim.sin() * (pr + wl + 6.0);
-                render::dot(
-                    glow,
-                    mx,
-                    my,
-                    16.0 + 26.0 * m,
-                    0.0,
-                    1.0,
-                    0.85,
-                    0.4,
-                    m,
-                    SH_GLOW,
-                );
-                render::dot(glow, mx, my, 9.0 * m, 0.0, 1.0, 1.0, 0.9, m, SH_GLOW);
-            }
-            // ярость
-            if self.rage_t > 0.0 {
-                let t = self.time;
-                for k in 0..6 {
-                    let a = t * 3.0 + k as f32 * 1.047;
-                    render::dot(
-                        glow,
-                        px + a.cos() * pr * 1.9,
-                        py + a.sin() * pr * 1.9,
-                        9.0,
-                        a,
-                        1.0,
-                        0.35,
-                        0.1,
-                        0.8,
-                        SH_GLOW,
-                    );
-                }
-                render::dot(glow, px, py, pr * 3.2, 0.0, 1.0, 0.25, 0.1, 0.28, SH_GLOW);
-            }
-            // рывок
-            if self.dash_t > 0.0 {
-                render::dot(glow, px, py, pr * 2.0, 0.0, 1.0, 0.6, 0.5, 0.6, SH_GLOW);
             }
         }
     }

@@ -66,7 +66,7 @@ fn main() {
             input |= 128;
         }
         let a = std::time::Instant::now();
-        w.step(dt, input, dx * w.zoom, dy * w.zoom);
+        w.step(dt, input, dx * 400.0, dy * 400.0);
         let ms = a.elapsed().as_secs_f64() * 1000.0;
         worst = worst.max(ms);
     }

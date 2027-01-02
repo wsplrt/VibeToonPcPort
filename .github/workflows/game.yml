@@ -34,6 +34,9 @@ jobs:
       - name: rustfmt
         run: cd game/rust && cargo fmt --check
 
+      - name: камера: инварианты VP ↔ луч мыши (x86-тесты)
+        run: cd game/rust && cargo test --lib --release --target x86_64-unknown-linux-gnu
+
       - name: build wasm + single-file bundle
         run: ./game/build.sh
 
@@ -47,7 +50,10 @@ jobs:
         run: BUNDLE=1 node game/tools/dom-check.mjs
 
       - name: horde benchmark (3000 enemies)
-        run: node game/tools/sim-check.mjs 600 3000
+        run: node game/tools/sim-check.mjs 900 3000
+
+      - name: бот-прогон 6000 кадров (волны, смерти, gore)
+        run: node game/tools/sim-check.mjs 6000 0
 
       - name: native core run (panics surface with messages)
         run: cd game/rust && cargo run --release --target x86_64-unknown-linux-gnu --bin bench 3600
