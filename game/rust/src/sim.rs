@@ -953,10 +953,10 @@ impl World {
         }
         let rage_on = self.rage_t > 0.0;
 
-        // прицел: экранные пиксели от центра → мир
-        let wx = mx / self.zoom;
-        let wy = my / self.zoom;
-        self.aim = wy.atan2(wx);
+        // прицел: экранные пиксели от центра → мир через реальную камеру
+        let wx = self.cam_x + mx / self.zoom;
+        let wy = self.cam_y + my / self.zoom;
+        self.aim = (wy - self.py).atan2(wx - self.px);
 
         // движение
         let mut dx: f32 = 0.0;
@@ -981,7 +981,7 @@ impl World {
 
         // рывок
         if input & 64 != 0 && self.dash_cd <= 0.0 && (l > 0.0) {
-            self.dash_cd = 2.1;
+            self.dash_cd = 1.8;
             self.dash_t = 0.16;
             self.dash_dx = dx;
             self.dash_dy = dy;
@@ -1307,7 +1307,7 @@ impl World {
         if self.gameover || self.rage_t > 0.0 || self.dash_t > 0.0 || self.iframes > 0.0 {
             return;
         }
-        self.iframes = 0.26;
+        self.iframes = 0.3;
         self.hp -= dmg;
         self.hurt_flash = 1.0;
         self.shake_add(6.0 + dmg * 0.5);
@@ -1542,7 +1542,7 @@ impl World {
             }
         }
         if dmg_to_player > 0.0 {
-            self.hurt_player(dmg_to_player.min(18.0), dmg_from.0, dmg_from.1);
+            self.hurt_player(dmg_to_player.min(14.0), dmg_from.0, dmg_from.1);
         }
     }
 
@@ -2056,7 +2056,7 @@ impl World {
         h[9] = if self.gameover { 1.0 } else { 0.0 };
         h[10] = self.wave_kills as f32;
         h[11] = self.wave_target as f32;
-        h[12] = 1.0 - (self.dash_cd / 2.1).clamp(0.0, 1.0);
+        h[12] = 1.0 - (self.dash_cd / 1.8).clamp(0.0, 1.0);
         h[13] = self.weapon as f32;
         h[14] = if self.rage_t > 0.0 { 1.0 } else { 0.0 };
         h[15] = self.rage_t;
