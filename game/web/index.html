@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>МЕГА МЕСИЛОВО</title>
+<style>
+  :root {
+    --blood: #e01b32;
+    --blood-dim: #7a0e1c;
+    --bone: #f4ece4;
+    --acid: #b6ff3a;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    background: #07030a; overflow: hidden;
+    font-family: "Impact", "Haettenschweiler", "Arial Narrow", "Oswald", system-ui, sans-serif;
+    color: var(--bone);
+    user-select: none; -webkit-user-select: none;
+    touch-action: none;
+  }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+  #fx { position: fixed; inset: 0; pointer-events: none; }
+  #vignette {
+    position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at center, rgba(0,0,0,0) 42%, rgba(0,0,0,.82) 100%);
+  }
+  #hurt {
+    position: fixed; inset: 0; pointer-events: none; opacity: 0;
+    background: radial-gradient(ellipse at center, rgba(255,0,25,0) 30%, rgba(190,0,20,.75) 100%);
+    transition: opacity .08s linear;
+  }
+  #rage {
+    position: fixed; inset: 0; pointer-events: none; opacity: 0;
+    background: radial-gradient(ellipse at center, rgba(255,60,0,0) 35%, rgba(255,70,0,.32) 100%);
+    mix-blend-mode: screen;
+  }
+  .hud { position: fixed; pointer-events: none; text-transform: uppercase; letter-spacing: .06em; }
+
+  /* ── левый верх: жизнь / ярость / рывок ── */
+  #stats { top: 14px; left: 16px; width: min(340px, 40vw); }
+  .barwrap { position: relative; height: 20px; background: #17070c; border: 2px solid #2b0a13; margin-bottom: 6px; overflow: hidden; }
+  .barwrap > i { position: absolute; inset: 0; transform-origin: left center; transition: transform .09s linear; }
+  #hpbar > i { background: linear-gradient(90deg, #ff2d3f, #8d0a18); }
+  #hpbar.low > i { background: linear-gradient(90deg, #ff6a00, #7a0208); animation: pulse .5s infinite alternate; }
+  #ragebar > i { background: linear-gradient(90deg, #ffb200, #ff4d00); }
+  #ragebar.full { box-shadow: 0 0 14px #ff7a00, inset 0 0 12px #ff7a00; }
+  #dashbar > i { background: linear-gradient(90deg, #7fe7ff, #1063a8); }
+  .barlabel {
+    font-size: 12px; letter-spacing: .16em; color: #c9a7ad; margin: 0 0 3px 2px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @keyframes pulse { from { filter: brightness(1); } to { filter: brightness(1.7); } }
+
+  /* ── центр сверху: волна ── */
+  #wavebox { top: 12px; left: 50%; transform: translateX(-50%); text-align: center; }
+  #wave { font-size: 15px; color: #ffb3bd; letter-spacing: .3em; }
+  #waveprog { width: min(320px, 46vw); height: 6px; background: #1c070d; border: 1px solid #3a0b16; margin: 6px auto 0; }
+  #waveprog > i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, var(--blood), #ff8a5c); transition: width .2s linear; }
+  #alive { font-size: 26px; margin-top: 4px; color: #fff; text-shadow: 0 0 18px #ff2d4a, 0 2px 0 #400; }
+  #alive small { font-size: 12px; color: #d08b95; letter-spacing: .2em; }
+
+  /* ── правый верх: счёт ── */
+  #scorebox { top: 14px; right: 16px; text-align: right; }
+  #score { font-size: 32px; color: #fff; text-shadow: 0 0 22px rgba(255,45,74,.8); line-height: 1; }
+  #kills { font-size: 14px; color: #ffb3bd; margin-top: 2px; }
+  #combo { font-size: 20px; color: var(--acid); text-shadow: 0 0 16px rgba(182,255,58,.8); min-height: 22px; }
+  #fps { font-size: 11px; color: #6b5560; font-family: ui-monospace, monospace; margin-top: 6px; letter-spacing: .05em; }
+
+  /* ── низ: оружие ── */
+  #weapons {
+    bottom: 14px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; max-width: 96vw;
+  }
+  .wslot {
+    position: relative; min-width: 104px; padding: 7px 10px 8px;
+    background: #12060b; border: 2px solid #2a0b14; text-align: center;
+    font-size: 12px; letter-spacing: .08em; color: #8f6f78; transition: .09s linear;
+  }
+  .wslot .num { display: block; font-size: 10px; color: #5e4048; letter-spacing: .2em; }
+  .wslot.on {
+    color: #fff; border-color: var(--blood); background: #2a0710;
+    box-shadow: 0 0 18px rgba(224,27,50,.55), inset 0 0 14px rgba(224,27,50,.25);
+    transform: translateY(-3px) scale(1.03);
+  }
+  .wslot.on .num { color: #ff8a9c; }
+  .wslot.hint { border-color: #4a2f0e; }
+  .wslot.hint.on { border-color: #ffb200; box-shadow: 0 0 18px rgba(255,178,0,.5); }
+
+  /* ── баннеры / оверлеи ── */
+  #banner {
+    position: fixed; top: 38%; left: 50%; transform: translate(-50%, -50%) scale(.8);
+    font-size: clamp(28px, 7vw, 92px); letter-spacing: .1em; color: #fff;
+    text-shadow: 0 0 40px #ff2d4a, 0 0 90px #8d0a18, 0 6px 0 #38000a;
+    opacity: 0; pointer-events: none; white-space: nowrap; text-align: center;
+  }
+  #banner.show { animation: bannerIn 1.9s ease-out forwards; }
+  @keyframes bannerIn {
+    0% { opacity: 0; transform: translate(-50%,-50%) scale(.6) rotate(-3deg); }
+    14% { opacity: 1; transform: translate(-50%,-50%) scale(1.06) rotate(1deg); }
+    26% { transform: translate(-50%,-50%) scale(1) rotate(0deg); }
+    76% { opacity: 1; }
+    100% { opacity: 0; transform: translate(-50%,-56%) scale(1.05); }
+  }
+
+  .panel {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 18px;
+    background: radial-gradient(ellipse at center, rgba(30,2,8,.86), rgba(4,1,6,.96));
+    backdrop-filter: blur(3px); text-align: center; padding: 24px; z-index: 10;
+  }
+  .panel.hidden { display: none; }
+  .title {
+    font-size: clamp(44px, 13vw, 148px); line-height: .86; margin: 0;
+    color: #fff; letter-spacing: .02em;
+    text-shadow: 0 0 30px #ff2d4a, 0 0 80px #8d0a18, 0 8px 0 #4a0010, 0 12px 30px #000;
+  }
+  .title em { color: var(--blood); font-style: normal; }
+  .subtitle { color: #d59aa4; font-size: clamp(12px, 1.6vw, 17px); letter-spacing: .34em; }
+  .keys {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 8px 22px; max-width: 780px; width: 100%;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: clamp(11px, 1.3vw, 14px); color: #c2a5ad; text-align: left;
+    letter-spacing: .02em; text-transform: none;
+  }
+  .keys b { color: #fff; background: #2a0a12; border: 1px solid #571322; padding: 1px 7px; border-radius: 3px; margin-right: 6px; font-weight: 600; }
+  .btn {
+    pointer-events: auto; cursor: pointer;
+    font-family: inherit; font-size: clamp(18px, 2.6vw, 30px); letter-spacing: .18em;
+    padding: 14px 44px; color: #fff; background: linear-gradient(180deg, #e01b32, #6d0713);
+    border: 3px solid #ff5c72; box-shadow: 0 0 34px rgba(224,27,50,.7), inset 0 0 20px rgba(255,255,255,.15);
+    text-transform: uppercase; transition: .12s ease;
+  }
+  .btn:hover { transform: scale(1.045); box-shadow: 0 0 52px rgba(255,60,90,.95); }
+  .btn:active { transform: scale(.98); }
+  .final { font-size: clamp(26px, 6vw, 62px); color: #fff; text-shadow: 0 0 30px #ff2d4a; }
+  .final small { display: block; font-size: clamp(12px, 1.7vw, 18px); color: #d59aa4; letter-spacing: .28em; margin-top: 6px; }
+  .statline { font-family: ui-monospace, monospace; font-size: clamp(13px, 1.8vw, 19px); color: #e7cfd4; }
+  .statline b { color: var(--acid); }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; background: #07030a; z-index: 20;
+    font-family: ui-monospace, monospace; letter-spacing: .3em; color: #a2767f; font-size: 14px; }
+  #err { position: fixed; left: 8px; bottom: 8px; max-width: 70vw; color: #ff8a8a; font-family: ui-monospace, monospace;
+    font-size: 12px; white-space: pre-wrap; z-index: 30; }
+  #pausetip { bottom: 62px; right: 16px; font-family: ui-monospace, monospace; font-size: 11px; color: #6b5560; letter-spacing: .1em; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="vignette"></div>
+<div id="hurt"></div>
+<div id="rage"></div>
+
+<div id="stats" class="hud">
+  <div class="barlabel">МЯСО / HP <span id="hpnum">100</span></div>
+  <div class="barwrap" id="hpbar"><i></i></div>
+  <div class="barlabel">ЯРОСТЬ <span id="ragenum">0%</span></div>
+  <div class="barwrap" id="ragebar"><i></i></div>
+  <div class="barlabel">РЫВОК</div>
+  <div class="barwrap" id="dashbar" style="height:10px"><i></i></div>
+</div>
+
+<div id="wavebox" class="hud">
+  <div id="wave">ВОЛНА 1</div>
+  <div id="waveprog"><i></i></div>
+  <div id="alive">0 <small>ТВАРЕЙ</small></div>
+</div>
+
+<div id="scorebox" class="hud">
+  <div id="score">0</div>
+  <div id="kills">0 УБИЙСТВ</div>
+  <div id="combo"></div>
+  <div id="fps">—</div>
+</div>
+
+<div id="weapons" class="hud"></div>
+<div id="banner"></div>
+<div id="pausetip" class="hud">P — ПАУЗА</div>
+
+<div id="startPanel" class="panel">
+  <h1 class="title">МЕГА<br><em>МЕСИЛОВО</em></h1>
+  <div class="subtitle">ОРДЫ · КРОВЬ · КИШКИ · 8 СТВОЛОВ</div>
+  <div class="keys">
+    <div><b>WASD</b> движение</div>
+    <div><b>МЫШЬ</b> прицел</div>
+    <div><b>ЛКМ</b> огонь</div>
+    <div><b>ПКМ</b> бензопила</div>
+    <div><b>ПРОБЕЛ</b> рывок</div>
+    <div><b>R</b> ярость (когда полна)</div>
+    <div><b>1..8 / колесо</b> оружие</div>
+    <div><b>P</b> пауза</div>
+    <div><b>ENTER</b> рестарт</div>
+    <div><b>F</b> фуллскрин</div>
+  </div>
+  <button class="btn" id="startBtn">НАЧАТЬ МЯСО</button>
+</div>
+
+<div id="deadPanel" class="panel hidden">
+  <div class="final">ТЕБЯ РАЗОРВАЛИ<small>МЯСО ПОБЕДИЛО</small></div>
+  <div class="statline" id="deadStats"></div>
+  <button class="btn" id="retryBtn">ЕЩЁ МЯСА</button>
+</div>
+
+<div id="pausePanel" class="panel hidden">
+  <div class="final">ПАУЗА<small>ОНИ ЖДУТ</small></div>
+  <div class="statline">P — продолжить · ENTER — заново</div>
+</div>
+
+<div id="loading">ЗАГРУЖАЮ МЯСО…</div>
+<div id="err"></div>
+
+<script src="game.js"></script>
+</body>
+</html>

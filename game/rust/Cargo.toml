@@ -1,0 +1,16 @@
+[package]
+name = "megamesivo"
+version = "1.0.0"
+edition = "2021"
+description = "МЕГА МЕСИЛОВО — custom Rust engine core (wasm32-unknown-unknown, zero crates)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

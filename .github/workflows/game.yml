@@ -1,0 +1,56 @@
+name: Rust game (МЕГА МЕСИЛОВО)
+
+on:
+  push:
+    paths:
+      - 'game/**'
+      - '.github/workflows/game.yml'
+  pull_request:
+    paths:
+      - 'game/**'
+      - '.github/workflows/game.yml'
+  workflow_dispatch:
+
+jobs:
+  build-and-check:
+    name: wasm build + headless checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: rustfmt
+        run: cd game/rust && cargo fmt --check
+
+      - name: build wasm + single-file bundle
+        run: ./game/build.sh
+
+      - name: ABI / GPU-data check
+        run: node game/tools/abi-check.mjs
+
+      - name: horde benchmark (3000 enemies)
+        run: node game/tools/sim-check.mjs 600 3000
+
+      - name: native core run (panics surface with messages)
+        run: cd game/rust && cargo run --release --target x86_64-unknown-linux-gnu --bin bench 3600
+
+      - name: upload playable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: megamesivo-html
+          path: |
+            game/dist/MEGAMESIVO.html
+            game/web/megamesivo.wasm
+          if-no-files-found: error

@@ -25,3 +25,6 @@ __pycache__/
 # Generated alpha-channel metadata test fixture
 /fixtures/psd/alpha-metadata.psd
 /fixtures/psd/flat-composite.psd
+
+# Rust game build products (МЕГА МЕСИЛОВО)
+/game/rust/target/

@@ -9,6 +9,10 @@
   GIF/MP4 требуют внешний `ffmpeg`. Подробные ограничения и лицензирование описаны в
   [`docs/qt/readiness.md`](docs/qt/readiness.md), Compose/Qt parity — в
   [`docs/qt/parity.md`](docs/qt/parity.md), сборка — в [`qt/README.md`](qt/README.md).
+- **Мини-игра `МЕГА МЕСИЛОВО`:** топ-даун мясорубка на собственном движке на Rust
+  (`game/`): 8 стволов, кровь/гибсы/декали и до 3000 врагов в кадре. Ядро собирается в
+  `wasm32` без единой внешней крейты, хост — WebGL2 в браузере; подробности, скриншоты и
+  обоснование стека (свой движок vs Godot+Rust) — в [`game/README.md`](game/README.md).
 - **Проверки Qt:** CTest (в том числе Krita-блоки 1–11) выполняется job `Qt skeleton build`
   из `.github/workflows/qt-build.yml`; набор тестов и ручная Windows/GPU-матрица приведены
   в [`docs/qt/readiness.md`](docs/qt/readiness.md).
