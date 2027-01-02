@@ -23,7 +23,7 @@ JS-хостом (WebGL2 + WebAudio). Godot + `gdext` для этой задач�
 | Размер сборки | **70 КБ** wasm + 30 КБ JS | Godot web-export: десятки МБ (движок + шаблоны), долгий старт |
 | Контроль над рендером | Один инстанс-буфер, два `drawArraysInstanced` за кадр. Кровь/гибсы/декали рисуются той же пачкой | Свои шейдеры и batching в Godot есть, но поверх чужого рендер-графа; тысячи мелких квадов надо руками укладывать в `MultiMesh` |
 | Зависимости | **ноль крейтов**, `rustc` + `wasm32-unknown-unknown`. Собирается офлайн | `godot` бинарник + `gdext` + совпадение версий Godot/gdext + export templates (~1 ГБ) |
-| Проверяемость без человека | `tools/sim-check.mjs`, `tools/abi-check.mjs`, `tools/preview.mjs` (софт-рендер в PNG), нативный `bench` — всё гоняется в CI | Нужен запуск редактора/экспорта, headless-проверка геймплея неудобна |
+| Проверяемость без человека | `tools/sim-check.mjs`, `tools/abi-check.mjs`, `tools/dom-check.mjs` (мок-WebGL2: проверяет весь GL-конвейер и HUD), `tools/preview.mjs` (софт-рендер в PNG), нативный `bench` — всё гоняется в CI | Нужен запуск редактора/экспорта, headless-проверка геймплея неудобна |
 | Портативность | Ядро (`game/rust/src/sim.rs`) вообще не знает про GPU/OS: тот же код собран нативно в `src/bin/bench.rs`. Бэкенд можно заменить на `wgpu`, SDL или D3D11 под Compose-оболочку репозитория | Портируется «бесплатно», но только внутри Godot |
 | Скорость итерации | Правка Rust → 1.2 с сборка → кадр. Вся «мясная» математика в одном файле | Пересборка GDExtension + перезапуск редактора |
 
@@ -99,6 +99,17 @@ wasm: 70 КБ
 То есть на 60 fps остаётся ~14 мс бюджета на GPU — с двумя инстанс-вызовами это
 совсем немного.
 
+Проверки можно прогнать локально:
+
+```bash
+node game/tools/sim-check.mjs 900 3000   # бенчмарк орды
+node game/tools/abi-check.mjs            # данные для GPU без NaN/битых форм
+node game/tools/dom-check.mjs            # game.js + мок-WebGL2 (ловит ошибки конвейера)
+BUNDLE=1 node game/tools/dom-check.mjs   # то же для одиночного HTML (wasm из base64)
+node game/tools/preview.mjs 3000 out.png # софт-рендер кадра в PNG
+cd game/rust && cargo run --release --target x86_64-unknown-linux-gnu --bin bench
+```
+
 ---
 
 ## 5. Сборка и запуск
@@ -137,6 +148,7 @@ game/
   dist/MEGAMESIVO.html   одиночный файл (генерируется)
   tools/sim-check.mjs    бенчмарк ядра в Node
   tools/abi-check.mjs    проверка данных, которые уходят в GPU (NaN/формы/цвета)
+  tools/dom-check.mjs    интеграционный прогон game.js с мок-WebGL2 и мок-DOM
   tools/preview.mjs      софт-рендер кадра в PNG (эти самые скриншоты)
   tools/bundle.py        сборка одиночного HTML
 ```

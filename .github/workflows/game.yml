@@ -40,6 +40,12 @@ jobs:
       - name: ABI / GPU-data check
         run: node game/tools/abi-check.mjs
 
+      - name: DOM + WebGL pipeline check (мок-WebGL2)
+        run: node game/tools/dom-check.mjs
+
+      - name: single-file bundle check (base64 wasm, без fetch)
+        run: BUNDLE=1 node game/tools/dom-check.mjs
+
       - name: horde benchmark (3000 enemies)
         run: node game/tools/sim-check.mjs 600 3000
 
